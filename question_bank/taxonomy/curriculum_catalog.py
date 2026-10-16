@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 _CATALOG_PATH = (
-    Path(__file__).resolve().parent / "catalogs" / "bnu_math_2024_v2.json"
+    Path(__file__).resolve().parent / "catalogs" / "bnu_math_2024_v3.json"
 )
 _EXPECTED_VOLUME_IDS = (
     "bnu24-math-g7-upper",
@@ -16,9 +16,10 @@ _EXPECTED_VOLUME_IDS = (
     "bnu24-math-g8-upper",
     "bnu24-math-g8-lower",
     "bnu24-math-g9-upper",
+    "bnu24-math-g9-lower",
 )
-_EXPECTED_RETAINED_COUNTS = (243, 185, 259, 229, 208)
-_EXPECTED_TOTAL_NODES = 1124
+_EXPECTED_RETAINED_COUNTS = (243, 185, 259, 229, 208, 146)
+_EXPECTED_TOTAL_NODES = 1270
 _LEGACY_CHAPTER_LABELS = {
     "bnu24-math-g7-upper-c03": ("七年级上册 第三章 字母表示数",),
     "bnu24-math-g7-upper-c06": ("七年级上册 第六章 丰富的数据世界",),
@@ -272,7 +273,7 @@ def _validate_volume(
 
 @lru_cache(maxsize=1)
 def load_curriculum_catalog() -> dict[str, Any]:
-    """Load and validate the bundled five-volume catalog without network I/O."""
+    """Load and validate the bundled six-volume catalog without network I/O."""
 
     payload = _load_json()
     if payload.get("schema_version") != 2:
@@ -288,7 +289,7 @@ def load_curriculum_catalog() -> dict[str, Any]:
     ):
         raise CurriculumCatalogError("Bundled curriculum catalog is invalid")
     raw_volumes = payload.get("volumes")
-    if not isinstance(raw_volumes, list) or len(raw_volumes) != 5:
+    if not isinstance(raw_volumes, list) or len(raw_volumes) != len(_EXPECTED_VOLUME_IDS):
         raise CurriculumCatalogError("Bundled curriculum catalog is invalid")
     seen_ids: set[str] = set()
     volumes = [

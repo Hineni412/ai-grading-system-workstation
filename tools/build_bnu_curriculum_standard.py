@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import copy
 import hashlib
 import json
 import re
@@ -167,10 +169,16 @@ def _content_hash(payload: dict[str, Any]) -> str:
 
 def _build_curriculum_and_nodes(
     source: dict[str, Any],
+    *,
+    volume_ids: tuple[str, ...] = EXPECTED_VOLUME_IDS,
+    retained_counts: tuple[int, ...] = EXPECTED_RETAINED_COUNTS,
+    level_totals: tuple[int, int, int] = (
+        EXPECTED_CHAPTER_COUNT, EXPECTED_SECTION_COUNT, EXPECTED_LEAF_COUNT
+    ),
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     raw_volumes = source.get("volumes")
-    if not isinstance(raw_volumes, list) or len(raw_volumes) != 5:
-        raise ValueError("source snapshot must contain five volumes")
+    if not isinstance(raw_volumes, list) or len(raw_volumes) != len(volume_ids):
+        raise ValueError("source snapshot has an unexpected volume count")
 
     built_volumes: list[dict[str, Any]] = []
     flat_nodes: list[dict[str, Any]] = []
@@ -179,7 +187,7 @@ def _build_curriculum_and_nodes(
         if not isinstance(raw_volume, dict):
             raise ValueError("source volume must be an object")
         volume_id = str(raw_volume.get("id") or "").strip()
-        expected_id = EXPECTED_VOLUME_IDS[volume_order - 1]
+        expected_id = volume_ids[volume_order - 1]
         if volume_id != expected_id:
             raise ValueError(f"unexpected volume order: {volume_id}")
         volume_label = str(raw_volume.get("label") or "").strip()
@@ -334,11 +342,11 @@ def _build_curriculum_and_nodes(
             }
         )
 
-    if tuple(observed_counts) != EXPECTED_RETAINED_COUNTS:
+    if tuple(observed_counts) != retained_counts:
         raise ValueError(f"unexpected retained volume counts: {observed_counts}")
     level_counts = Counter(int(node["level"]) for node in flat_nodes)
-    if len(flat_nodes) != EXPECTED_NODE_COUNT or level_counts != Counter(
-        {1: EXPECTED_CHAPTER_COUNT, 2: EXPECTED_SECTION_COUNT, 3: EXPECTED_LEAF_COUNT}
+    if len(flat_nodes) != sum(retained_counts) or level_counts != Counter(
+        dict(enumerate(level_totals, start=1))
     ):
         raise ValueError(f"unexpected node counts: {level_counts}")
     if len({node["id"] for node in flat_nodes}) != len(flat_nodes):
@@ -539,6 +547,11 @@ def _build_taxonomy(
 def _build_release(
     legacy_release: dict[str, Any],
     nodes: list[dict[str, Any]],
+    *,
+    source_id: str = SOURCE_ID,
+    source_path: Path = SOURCE_PATH,
+    source_title: str = "组卷网北师大版（2024）七上至九上教材目录一次性来源快照",
+    parent_count: int = EXPECTED_PARENT_RELATION_COUNT,
 ) -> dict[str, Any]:
     node_by_id = {str(node["id"]): node for node in nodes}
     core_nodes: list[dict[str, Any]] = []
@@ -563,7 +576,7 @@ def _build_release(
                 "curriculum_anchors": [anchor],
                 "observable_evidence": "学生作答中能够观察到对该节点知识的识别、表示、运算、论证或直接应用。",
                 "rationale": "依据用户确认的北师大版五册教材目录结构建立稳定知识身份。",
-                "evidence_source_ids": [SOURCE_ID],
+                "evidence_source_ids": [source_id],
             }
         )
         dispositions.append(
@@ -578,7 +591,7 @@ def _build_release(
                 "rationale": "教材路径节点同时作为精细知识词和独立图谱节点。",
                 "confidence": 1.0,
                 "review_priority": "normal",
-                "evidence_source_ids": [SOURCE_ID],
+                "evidence_source_ids": [source_id],
             }
         )
         mappings.append(
@@ -606,11 +619,11 @@ def _build_release(
                     "basis_kind": "curriculum_structure",
                     "strength": "required",
                     "rationale": f"“{node['label']}”在教材目录中直接隶属于“{parent['label']}”。",
-                    "evidence_source_ids": [SOURCE_ID],
+                    "evidence_source_ids": [source_id],
                     "source_locator": str(source_ref["relative_url"]),
                 }
             )
-    if len(relations) != EXPECTED_PARENT_RELATION_COUNT:
+    if len(relations) != parent_count:
         raise ValueError(f"unexpected parent relation count: {len(relations)}")
 
     payload = {
@@ -620,10 +633,10 @@ def _build_release(
         "predecessor_release_id": str(legacy_release.get("release_id") or ""),
         "sources": [
             {
-                "source_id": SOURCE_ID,
+                "source_id": source_id,
                 "kind": "approved_textbook_catalog_snapshot",
-                "title": "组卷网北师大版（2024）七上至九上教材目录一次性来源快照",
-                "reference": SOURCE_PATH.name,
+                "title": source_title,
+                "reference": source_path.name,
             }
         ],
         "core_nodes": core_nodes,
@@ -636,7 +649,138 @@ def _build_release(
     return payload
 
 
+G9_SOURCE_PATH = CATALOG_DIR / "xkw_bnu_math_2024_g9_lower_2026-10-16.source.json"
+G9_CURRICULUM_OUTPUT = CATALOG_DIR / "bnu_math_2024_v3.json"
+G9_SOURCE_ID = "xkw_bnu_g9_lower_snapshot_2026_10_16"
+G9_VOLUME_ID = "bnu24-math-g9-lower"
+G9_RELEASE_ID = "kgr_bnu_math_curriculum_2026_10_v12"
+
+
+def build_six_volume_curriculum() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Append the verified new-edition G9 tree without changing the first five."""
+    source = _read_json(SOURCE_PATH)
+    addition = _read_json(G9_SOURCE_PATH)
+    source["volumes"].extend(addition["volumes"])
+    for key in ("raw_nodes", "excluded_nodes", "retained_nodes"):
+        source["statistics"][key] += addition["statistics"][key]
+    curriculum, nodes = _build_curriculum_and_nodes(
+        source,
+        volume_ids=(*EXPECTED_VOLUME_IDS, G9_VOLUME_ID),
+        retained_counts=(*EXPECTED_RETAINED_COUNTS, 146),
+        level_totals=(40, 140, 1090),
+    )
+    if curriculum["volumes"][:5] != _read_json(CURRICULUM_OUTPUT)["volumes"]:
+        raise ValueError("G9 addition changed an existing volume")
+    curriculum["catalog_id"] = "bnu-math-2024-curriculum-v3"
+    curriculum["knowledge_standard_id"] = "bnu-math-2024-curriculum-knowledge-v3"
+    curriculum["capture"].update({
+        "captured_at": "2026-10-16",
+        "mode": "offline_verified_catalog_snapshots",
+        "scope": "北师大版（2024）七上至九下六册章、小节和子知识点",
+        "source_snapshot": [SOURCE_PATH.name, G9_SOURCE_PATH.name],
+    })
+    for chapter in curriculum["volumes"][-1]["chapters"]:
+        for section in chapter["sections"]:
+            if "问题解决活动" in section["label"] or chapter["kind"] == "activity":
+                section["kind"] = "activity"
+    return curriculum, nodes
+
+
+def build_g9_lower_release(base_release: dict[str, Any]) -> dict[str, Any]:
+    """Build an additive successor in memory; publication uses the existing repository."""
+    from question_bank.knowledge_graph_release.contracts import KnowledgeGraphRelease
+    from question_bank.knowledge_graph_release.loader import load_taxonomy_catalog_for_release
+    from question_bank.knowledge_graph_release.validation import validate_release
+
+    base = KnowledgeGraphRelease.from_mapping(base_release)
+    taxonomy = load_taxonomy_catalog_for_release(base)
+    validate_release(base, taxonomy).raise_for_errors()
+    curriculum, all_nodes = build_six_volume_curriculum()
+    nodes = [node for node in all_nodes if node["volume_id"] == G9_VOLUME_ID]
+    new_ids = {node["id"] for node in nodes}
+    old_ids = {node["stable_key"] for node in base.payload["core_nodes"]}
+    if new_ids & old_ids or base.release_id == G9_RELEASE_ID:
+        raise ValueError("G9 lower standard is already present; refuse to append twice")
+    existing_curriculum_ids = {
+        node["id"] for node in all_nodes if node["volume_id"] != G9_VOLUME_ID
+    }
+    if not existing_curriculum_ids <= old_ids:
+        raise ValueError("Base release does not contain the existing five-volume standard")
+    addition = _build_release(
+        base.payload, nodes,
+        source_id=G9_SOURCE_ID,
+        source_path=G9_SOURCE_PATH,
+        source_title="组卷网北师大版（2024）九下展开章节树离线核验快照",
+        parent_count=142,
+    )
+    for node in addition["core_nodes"]:
+        node["rationale"] = "依据已核验的北师大版（2024）九下目录建立稳定知识身份。"
+    terms = []
+    # Full paths are unambiguous; retrieval hints retain short labels without
+    # modifying aliases or teacher decisions on any existing term.
+    for node in nodes:
+        terms.append(_term(
+            term_id=node["id"], dimension="knowledge", name=node["display_name"],
+            origin=G9_SOURCE_ID, source_paths=[node["path"]],
+            retrieval_hints=[node["label"], *node["path"][1:]],
+        ))
+    volume = curriculum["volumes"][-1]
+    for chapter in volume["chapters"]:
+        terms.append(_term(
+            term_id=chapter["id"], dimension="curriculum",
+            name=f"{volume['label']} {chapter['label']}",
+            origin=G9_SOURCE_ID,
+            source_paths=[[volume["label"], chapter["label"]]],
+            retrieval_hints=[chapter["label"]],
+        ))
+    if {term["id"] for term in terms} & {term["id"] for term in taxonomy["terms"]}:
+        raise ValueError("G9 term identity collides with the active vocabulary")
+    taxonomy["terms"].extend(terms)
+    revision = base.taxonomy_revision + 1
+    taxonomy["revision"] = revision
+    taxonomy["expected_approved_knowledge_count"] = sum(
+        term["dimension"] == "knowledge" and term["status"] == "approved"
+        for term in taxonomy["terms"]
+    )
+    taxonomy["source_snapshot"] = {
+        "files": [SOURCE_PATH.name, G9_SOURCE_PATH.name],
+        "observed_at": "2026-10-16", "knowledge_node_count": 1270,
+        "curriculum_chapter_count": 40, "runtime_refresh": False,
+    }
+    policy = taxonomy["classification_policy"]
+    policy["knowledge_selection"]["volume_order"] = [
+        volume["id"] for volume in curriculum["volumes"]
+    ]
+    policy["rule"] = policy["rule"].replace("七上至九上五册", "七上至九下六册")
+    payload = base.to_dict()
+    payload.pop("content_hash", None)
+    payload.update({
+        "release_id": G9_RELEASE_ID, "predecessor_release_id": base.release_id,
+        "taxonomy_revision": revision, "taxonomy_catalog": taxonomy,
+    })
+    for key in ("sources", "core_nodes", "fine_term_dispositions", "mappings", "relations"):
+        payload[key].extend(copy.deepcopy(addition[key]))
+    result = KnowledgeGraphRelease.from_mapping(payload)
+    validate_release(result, taxonomy).raise_for_errors()
+    return result.to_dict()
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the offline BNU curriculum standard")
+    parser.add_argument(
+        "--include-g9-lower", action="store_true",
+        help="Write only the six-volume runtime catalog; does not modify any database",
+    )
+    args = parser.parse_args()
+    if args.include_g9_lower:
+        curriculum, _ = build_six_volume_curriculum()
+        # Small writes also support desktop environments with bounded edit payloads.
+        with G9_CURRICULUM_OUTPUT.open("w", encoding="utf-8", newline="\n") as output:
+            for fragment in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(curriculum):
+                output.write(fragment)
+            output.write("\n")
+        print(json.dumps({"catalog": G9_CURRICULUM_OUTPUT.name, **curriculum["statistics"]}))
+        return
     source = _read_json(SOURCE_PATH)
     legacy_catalog = _read_json(LEGACY_TAXONOMY_PATH)
     legacy_release = _read_json(LEGACY_RELEASE_PATH)

@@ -1350,7 +1350,7 @@ export function decodeCurriculumCatalog(value: unknown): CurriculumCatalog {
     value.edition.trim().length === 0 ||
     !isCurriculumCatalogStatistics(value.statistics) ||
     !Array.isArray(value.volumes) ||
-    value.volumes.length !== 5 ||
+    value.volumes.length === 0 ||
     !value.volumes.every(isCurriculumVolume)
   ) {
     throw new Error('Invalid curriculum catalog')

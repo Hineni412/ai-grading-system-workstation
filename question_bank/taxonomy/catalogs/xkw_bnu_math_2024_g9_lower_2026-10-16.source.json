@@ -1,0 +1,2939 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "xkw-bnu-math-2024-g9-lower-2026-10-16",
+  "status": "source_snapshot",
+  "source": {
+    "provider": "学科网组卷",
+    "site_url": "https://zujuan.xkw.com",
+    "observed_date": "2026-10-16",
+    "collection_mode": "user_saved_expanded_chapter_dom",
+    "runtime_refresh": false,
+    "scope": "北师大版（2024）九年级下册左侧完整章节树",
+    "excluded_content": [
+      "题目正文",
+      "答案",
+      "解析",
+      "图片",
+      "账号数据",
+      "Cookie",
+      "脚本",
+      "隐藏接口"
+    ],
+    "edition_evidence": {
+      "selected_label": "北师大版",
+      "selected_new_version": true,
+      "version_id": "195847",
+      "qbmid": "1255",
+      "same_edition_previous_volumes": [
+        {
+          "label": "七年级上册",
+          "tree_id": "195861"
+        },
+        {
+          "label": "七年级下册",
+          "tree_id": "212429"
+        },
+        {
+          "label": "八年级上册",
+          "tree_id": "225845"
+        },
+        {
+          "label": "八年级下册",
+          "tree_id": "234863"
+        },
+        {
+          "label": "九年级上册",
+          "tree_id": "260617"
+        }
+      ],
+      "basis": "新版选择状态；同一版本的前五册编号与现有2024目录逐册一致"
+    }
+  },
+  "retention_policy": {
+    "excluded_labels": [
+      "回顾与思考",
+      "复习题"
+    ],
+    "match_mode": "exact_title",
+    "retain_all_other_catalog_nodes": true,
+    "preserve_source_order": true
+  },
+  "future_selection_policy": {
+    "preferred_selection": "deepest_confident_node",
+    "fallback": "nearest_confident_ancestor",
+    "do_not_infer_child_from_parent_only_evidence": true,
+    "activation_requires_governed_taxonomy_release": true
+  },
+  "volumes": [
+    {
+      "id": "bnu24-math-g9-lower",
+      "label": "九年级下册",
+      "grade": "九年级",
+      "semester": "下学期",
+      "textbook_version": "北师大版（2024）",
+      "source_edition_label": "北师大版",
+      "source": {
+        "url": "https://zujuan.xkw.com/czsx/zj270826/",
+        "page_heading": "北师大版 九年级下册",
+        "tree_id": "270826",
+        "captured_at": "2026-10-16",
+        "collection_mode": "user_saved_expanded_chapter_dom"
+      },
+      "statistics": {
+        "raw_nodes": 152,
+        "excluded_nodes": 6,
+        "retained_nodes": 146
+      },
+      "nodes": [
+        {
+          "node_id": "1",
+          "parent_node_id": null,
+          "order": 1,
+          "source_order": 1,
+          "level": 1,
+          "label": "第一章 直角三角形的边角关系",
+          "path": [
+            "第一章 直角三角形的边角关系"
+          ],
+          "source_ref": {
+            "node_id": "270895",
+            "relative_url": "/czsx/zj270895"
+          },
+          "source_leaf": false,
+          "children": [
+            {
+              "node_id": "1.1",
+              "parent_node_id": "1",
+              "order": 1,
+              "source_order": 1,
+              "level": 2,
+              "label": "1 锐角三角函数",
+              "path": [
+                "第一章 直角三角形的边角关系",
+                "1 锐角三角函数"
+              ],
+              "source_ref": {
+                "node_id": "270896",
+                "relative_url": "/czsx/zj270896"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "1.1.1",
+                  "parent_node_id": "1.1",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "正切的概念辨析",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "正切的概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5882",
+                    "relative_url": "/czsx/zj270896/ctk5882"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.2",
+                  "parent_node_id": "1.1",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "求角的正切值",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "求角的正切值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5881",
+                    "relative_url": "/czsx/zj270896/ctk5881"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.3",
+                  "parent_node_id": "1.1",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "已知正切值求边长",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "已知正切值求边长"
+                  ],
+                  "source_ref": {
+                    "node_id": "5883",
+                    "relative_url": "/czsx/zj270896/ctk5883"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.4",
+                  "parent_node_id": "1.1",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "坡度坡比问题(解直角三角形的应用）",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "坡度坡比问题(解直角三角形的应用）"
+                  ],
+                  "source_ref": {
+                    "node_id": "188414",
+                    "relative_url": "/czsx/zj270896/ctk188414"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.5",
+                  "parent_node_id": "1.1",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "正弦的概念辨析",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "正弦的概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5875",
+                    "relative_url": "/czsx/zj270896/ctk5875"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.6",
+                  "parent_node_id": "1.1",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "求角的正弦值",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "求角的正弦值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5876",
+                    "relative_url": "/czsx/zj270896/ctk5876"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.7",
+                  "parent_node_id": "1.1",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "已知正弦值求边长",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "已知正弦值求边长"
+                  ],
+                  "source_ref": {
+                    "node_id": "5877",
+                    "relative_url": "/czsx/zj270896/ctk5877"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.8",
+                  "parent_node_id": "1.1",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "余弦的概念辨析",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "余弦的概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5879",
+                    "relative_url": "/czsx/zj270896/ctk5879"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.9",
+                  "parent_node_id": "1.1",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "求角的余弦值",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "求角的余弦值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5878",
+                    "relative_url": "/czsx/zj270896/ctk5878"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.10",
+                  "parent_node_id": "1.1",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "已知余弦求边长",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "已知余弦求边长"
+                  ],
+                  "source_ref": {
+                    "node_id": "5880",
+                    "relative_url": "/czsx/zj270896/ctk5880"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.11",
+                  "parent_node_id": "1.1",
+                  "order": 11,
+                  "source_order": 11,
+                  "level": 3,
+                  "label": "互余两角三角函数的关系",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "互余两角三角函数的关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5873",
+                    "relative_url": "/czsx/zj270896/ctk5873"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.12",
+                  "parent_node_id": "1.1",
+                  "order": 12,
+                  "source_order": 12,
+                  "level": 3,
+                  "label": "特殊三角形的三角函数",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "特殊三角形的三角函数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5884",
+                    "relative_url": "/czsx/zj270896/ctk5884"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.13",
+                  "parent_node_id": "1.1",
+                  "order": 13,
+                  "source_order": 13,
+                  "level": 3,
+                  "label": "特殊角三角函数值的混合运算",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "特殊角三角函数值的混合运算"
+                  ],
+                  "source_ref": {
+                    "node_id": "5885",
+                    "relative_url": "/czsx/zj270896/ctk5885"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.14",
+                  "parent_node_id": "1.1",
+                  "order": 14,
+                  "source_order": 14,
+                  "level": 3,
+                  "label": "由特殊角的三角函数值判断三角形形状",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "由特殊角的三角函数值判断三角形形状"
+                  ],
+                  "source_ref": {
+                    "node_id": "5886",
+                    "relative_url": "/czsx/zj270896/ctk5886"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.15",
+                  "parent_node_id": "1.1",
+                  "order": 15,
+                  "source_order": 15,
+                  "level": 3,
+                  "label": "根据特殊角三角函数值求角的度数",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "根据特殊角三角函数值求角的度数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5887",
+                    "relative_url": "/czsx/zj270896/ctk5887"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.16",
+                  "parent_node_id": "1.1",
+                  "order": 16,
+                  "source_order": 16,
+                  "level": 3,
+                  "label": "已知角度比较三角函数值的大小",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "已知角度比较三角函数值的大小"
+                  ],
+                  "source_ref": {
+                    "node_id": "5889",
+                    "relative_url": "/czsx/zj270896/ctk5889"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.17",
+                  "parent_node_id": "1.1",
+                  "order": 17,
+                  "source_order": 17,
+                  "level": 3,
+                  "label": "根据三角函数值判断锐角的取值范围",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "根据三角函数值判断锐角的取值范围"
+                  ],
+                  "source_ref": {
+                    "node_id": "5890",
+                    "relative_url": "/czsx/zj270896/ctk5890"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.18",
+                  "parent_node_id": "1.1",
+                  "order": 18,
+                  "source_order": 18,
+                  "level": 3,
+                  "label": "利用同角三角函数关系求值",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "利用同角三角函数关系求值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5891",
+                    "relative_url": "/czsx/zj270896/ctk5891"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.19",
+                  "parent_node_id": "1.1",
+                  "order": 19,
+                  "source_order": 19,
+                  "level": 3,
+                  "label": "求证同角三角函数关系式",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "求证同角三角函数关系式"
+                  ],
+                  "source_ref": {
+                    "node_id": "5892",
+                    "relative_url": "/czsx/zj270896/ctk5892"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.20",
+                  "parent_node_id": "1.1",
+                  "order": 20,
+                  "source_order": 20,
+                  "level": 3,
+                  "label": "用计算器求锐角三角函数值",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "用计算器求锐角三角函数值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5869",
+                    "relative_url": "/czsx/zj270896/ctk5869"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.21",
+                  "parent_node_id": "1.1",
+                  "order": 21,
+                  "source_order": 21,
+                  "level": 3,
+                  "label": "给出三角函数值，用计算器求锐角度数",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "给出三角函数值，用计算器求锐角度数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5888",
+                    "relative_url": "/czsx/zj270896/ctk5888"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.22",
+                  "parent_node_id": "1.1",
+                  "order": 22,
+                  "source_order": 22,
+                  "level": 3,
+                  "label": "仰角俯角问题(解直角三角形的应用)",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "仰角俯角问题(解直角三角形的应用)"
+                  ],
+                  "source_ref": {
+                    "node_id": "188412",
+                    "relative_url": "/czsx/zj270896/ctk188412"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.1.23",
+                  "parent_node_id": "1.1",
+                  "order": 23,
+                  "source_order": 23,
+                  "level": 3,
+                  "label": "三角函数综合",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "1 锐角三角函数",
+                    "三角函数综合"
+                  ],
+                  "source_ref": {
+                    "node_id": "5874",
+                    "relative_url": "/czsx/zj270896/ctk5874"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "1.2",
+              "parent_node_id": "1",
+              "order": 2,
+              "source_order": 2,
+              "level": 2,
+              "label": "2 解直角三角形",
+              "path": [
+                "第一章 直角三角形的边角关系",
+                "2 解直角三角形"
+              ],
+              "source_ref": {
+                "node_id": "270897",
+                "relative_url": "/czsx/zj270897"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "1.2.1",
+                  "parent_node_id": "1.2",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "解直角三角形的相关计算",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "2 解直角三角形",
+                    "解直角三角形的相关计算"
+                  ],
+                  "source_ref": {
+                    "node_id": "5895",
+                    "relative_url": "/czsx/zj270897/ctk5895"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.2.2",
+                  "parent_node_id": "1.2",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "解非直角三角形",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "2 解直角三角形",
+                    "解非直角三角形"
+                  ],
+                  "source_ref": {
+                    "node_id": "5896",
+                    "relative_url": "/czsx/zj270897/ctk5896"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.2.3",
+                  "parent_node_id": "1.2",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "构造直角三角形求不规则图形的边长或面积",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "2 解直角三角形",
+                    "构造直角三角形求不规则图形的边长或面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5897",
+                    "relative_url": "/czsx/zj270897/ctk5897"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "1.3",
+              "parent_node_id": "1",
+              "order": 3,
+              "source_order": 3,
+              "level": 2,
+              "label": "3 三角函数的应用",
+              "path": [
+                "第一章 直角三角形的边角关系",
+                "3 三角函数的应用"
+              ],
+              "source_ref": {
+                "node_id": "270898",
+                "relative_url": "/czsx/zj270898"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "1.3.1",
+                  "parent_node_id": "1.3",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "方位角问题(解直角三角形的应用)",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "3 三角函数的应用",
+                    "方位角问题(解直角三角形的应用)"
+                  ],
+                  "source_ref": {
+                    "node_id": "188413",
+                    "relative_url": "/czsx/zj270898/ctk188413"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "1.3.2",
+                  "parent_node_id": "1.3",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "其他问题（解直角三角形的应用）",
+                  "path": [
+                    "第一章 直角三角形的边角关系",
+                    "3 三角函数的应用",
+                    "其他问题（解直角三角形的应用）"
+                  ],
+                  "source_ref": {
+                    "node_id": "188415",
+                    "relative_url": "/czsx/zj270898/ctk188415"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "1.4",
+              "parent_node_id": "1",
+              "order": 4,
+              "source_order": 4,
+              "level": 2,
+              "label": "☆ 问题解决活动：利用三角函数测高",
+              "path": [
+                "第一章 直角三角形的边角关系",
+                "☆ 问题解决活动：利用三角函数测高"
+              ],
+              "source_ref": {
+                "node_id": "270899",
+                "relative_url": "/czsx/zj270899"
+              },
+              "source_leaf": true,
+              "children": []
+            }
+          ]
+        },
+        {
+          "node_id": "2",
+          "parent_node_id": null,
+          "order": 2,
+          "source_order": 2,
+          "level": 1,
+          "label": "第二章 反比例函数",
+          "path": [
+            "第二章 反比例函数"
+          ],
+          "source_ref": {
+            "node_id": "270902",
+            "relative_url": "/czsx/zj270902"
+          },
+          "source_leaf": false,
+          "children": [
+            {
+              "node_id": "2.1",
+              "parent_node_id": "2",
+              "order": 1,
+              "source_order": 1,
+              "level": 2,
+              "label": "1 认识反比例函数",
+              "path": [
+                "第二章 反比例函数",
+                "1 认识反比例函数"
+              ],
+              "source_ref": {
+                "node_id": "270903",
+                "relative_url": "/czsx/zj270903"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "2.1.1",
+                  "parent_node_id": "2.1",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "用反比例函数描述数量关系",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "用反比例函数描述数量关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5256",
+                    "relative_url": "/czsx/zj270903/ctk5256"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.1.2",
+                  "parent_node_id": "2.1",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "根据定义判断是否是反比例函数",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "根据定义判断是否是反比例函数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5257",
+                    "relative_url": "/czsx/zj270903/ctk5257"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.1.3",
+                  "parent_node_id": "2.1",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "根据反比例函数的定义求参数",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "根据反比例函数的定义求参数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5258",
+                    "relative_url": "/czsx/zj270903/ctk5258"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.1.4",
+                  "parent_node_id": "2.1",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "求反比例函数解析式",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "求反比例函数解析式"
+                  ],
+                  "source_ref": {
+                    "node_id": "5254",
+                    "relative_url": "/czsx/zj270903/ctk5254"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.1.5",
+                  "parent_node_id": "2.1",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "求反比例函数值",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "求反比例函数值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5259",
+                    "relative_url": "/czsx/zj270903/ctk5259"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.1.6",
+                  "parent_node_id": "2.1",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "由反比例函数值求自变量",
+                  "path": [
+                    "第二章 反比例函数",
+                    "1 认识反比例函数",
+                    "由反比例函数值求自变量"
+                  ],
+                  "source_ref": {
+                    "node_id": "5260",
+                    "relative_url": "/czsx/zj270903/ctk5260"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "2.2",
+              "parent_node_id": "2",
+              "order": 2,
+              "source_order": 2,
+              "level": 2,
+              "label": "2 反比例函数的图象",
+              "path": [
+                "第二章 反比例函数",
+                "2 反比例函数的图象"
+              ],
+              "source_ref": {
+                "node_id": "270904",
+                "relative_url": "/czsx/zj270904"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "2.2.1",
+                  "parent_node_id": "2.2",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "判断（画）反比例函数图象",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "判断（画）反比例函数图象"
+                  ],
+                  "source_ref": {
+                    "node_id": "5261",
+                    "relative_url": "/czsx/zj270904/ctk5261"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.2",
+                  "parent_node_id": "2.2",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "已知反比例函数的图象，判断其解析式",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "已知反比例函数的图象，判断其解析式"
+                  ],
+                  "source_ref": {
+                    "node_id": "5262",
+                    "relative_url": "/czsx/zj270904/ctk5262"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.3",
+                  "parent_node_id": "2.2",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "由反比例函数图象的对称性求点的坐标",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "由反比例函数图象的对称性求点的坐标"
+                  ],
+                  "source_ref": {
+                    "node_id": "5263",
+                    "relative_url": "/czsx/zj270904/ctk5263"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.4",
+                  "parent_node_id": "2.2",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "已知双曲线分布的象限，求参数范围",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "已知双曲线分布的象限，求参数范围"
+                  ],
+                  "source_ref": {
+                    "node_id": "5264",
+                    "relative_url": "/czsx/zj270904/ctk5264"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.5",
+                  "parent_node_id": "2.2",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "判断反比例函数的增减性",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "判断反比例函数的增减性"
+                  ],
+                  "source_ref": {
+                    "node_id": "5265",
+                    "relative_url": "/czsx/zj270904/ctk5265"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.6",
+                  "parent_node_id": "2.2",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "判断反比例函数图象所在象限",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "判断反比例函数图象所在象限"
+                  ],
+                  "source_ref": {
+                    "node_id": "5266",
+                    "relative_url": "/czsx/zj270904/ctk5266"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.7",
+                  "parent_node_id": "2.2",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "已知反比例函数的增减性求参数",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "已知反比例函数的增减性求参数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5267",
+                    "relative_url": "/czsx/zj270904/ctk5267"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.8",
+                  "parent_node_id": "2.2",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "比较反比例函数值或自变量的大小",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "比较反比例函数值或自变量的大小"
+                  ],
+                  "source_ref": {
+                    "node_id": "5268",
+                    "relative_url": "/czsx/zj270904/ctk5268"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.9",
+                  "parent_node_id": "2.2",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "已知比例系数求特殊图形的面积",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "已知比例系数求特殊图形的面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5269",
+                    "relative_url": "/czsx/zj270904/ctk5269"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.10",
+                  "parent_node_id": "2.2",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "根据图形面积求比例系数（解析式）",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "根据图形面积求比例系数（解析式）"
+                  ],
+                  "source_ref": {
+                    "node_id": "5270",
+                    "relative_url": "/czsx/zj270904/ctk5270"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.11",
+                  "parent_node_id": "2.2",
+                  "order": 11,
+                  "source_order": 11,
+                  "level": 3,
+                  "label": "一次函数与反比例函数图象综合判断",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "一次函数与反比例函数图象综合判断"
+                  ],
+                  "source_ref": {
+                    "node_id": "188398",
+                    "relative_url": "/czsx/zj270904/ctk188398"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.12",
+                  "parent_node_id": "2.2",
+                  "order": 12,
+                  "source_order": 12,
+                  "level": 3,
+                  "label": "一次函数与反比例函数的交点问题",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "一次函数与反比例函数的交点问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "188399",
+                    "relative_url": "/czsx/zj270904/ctk188399"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.13",
+                  "parent_node_id": "2.2",
+                  "order": 13,
+                  "source_order": 13,
+                  "level": 3,
+                  "label": "一次函数与反比例函数的实际应用",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "一次函数与反比例函数的实际应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "188400",
+                    "relative_url": "/czsx/zj270904/ctk188400"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.14",
+                  "parent_node_id": "2.2",
+                  "order": 14,
+                  "source_order": 14,
+                  "level": 3,
+                  "label": "一次函数与反比例函数的其他综合应用",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "一次函数与反比例函数的其他综合应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "188401",
+                    "relative_url": "/czsx/zj270904/ctk188401"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.15",
+                  "parent_node_id": "2.2",
+                  "order": 15,
+                  "source_order": 15,
+                  "level": 3,
+                  "label": "反比例函数、二次函数图象综合判断",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "反比例函数、二次函数图象综合判断"
+                  ],
+                  "source_ref": {
+                    "node_id": "5220",
+                    "relative_url": "/czsx/zj270904/ctk5220"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "2.2.16",
+                  "parent_node_id": "2.2",
+                  "order": 16,
+                  "source_order": 16,
+                  "level": 3,
+                  "label": "反比例函数与几何综合",
+                  "path": [
+                    "第二章 反比例函数",
+                    "2 反比例函数的图象",
+                    "反比例函数与几何综合"
+                  ],
+                  "source_ref": {
+                    "node_id": "5249",
+                    "relative_url": "/czsx/zj270904/ctk5249"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "2.3",
+              "parent_node_id": "2",
+              "order": 3,
+              "source_order": 3,
+              "level": 2,
+              "label": "3 反比例函数的应用",
+              "path": [
+                "第二章 反比例函数",
+                "3 反比例函数的应用"
+              ],
+              "source_ref": {
+                "node_id": "270905",
+                "relative_url": "/czsx/zj270905"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "2.3.1",
+                  "parent_node_id": "2.3",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "实际问题与反比例函数",
+                  "path": [
+                    "第二章 反比例函数",
+                    "3 反比例函数的应用",
+                    "实际问题与反比例函数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5248",
+                    "relative_url": "/czsx/zj270905/ctk5248"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "node_id": "3",
+          "parent_node_id": null,
+          "order": 3,
+          "source_order": 3,
+          "level": 1,
+          "label": "第三章 圆",
+          "path": [
+            "第三章 圆"
+          ],
+          "source_ref": {
+            "node_id": "270908",
+            "relative_url": "/czsx/zj270908"
+          },
+          "source_leaf": false,
+          "children": [
+            {
+              "node_id": "3.1",
+              "parent_node_id": "3",
+              "order": 1,
+              "source_order": 1,
+              "level": 2,
+              "label": "1 圆的有关性质",
+              "path": [
+                "第三章 圆",
+                "1 圆的有关性质"
+              ],
+              "source_ref": {
+                "node_id": "270909",
+                "relative_url": "/czsx/zj270909"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "3.1.1",
+                  "parent_node_id": "3.1",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "圆的基本概念辨析",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "圆的基本概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5637",
+                    "relative_url": "/czsx/zj270909/ctk5637"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.2",
+                  "parent_node_id": "3.1",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "求圆中弦的条数",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "求圆中弦的条数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5638",
+                    "relative_url": "/czsx/zj270909/ctk5638"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.3",
+                  "parent_node_id": "3.1",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "求过圆内一点的最长弦",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "求过圆内一点的最长弦"
+                  ],
+                  "source_ref": {
+                    "node_id": "5639",
+                    "relative_url": "/czsx/zj270909/ctk5639"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.4",
+                  "parent_node_id": "3.1",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "圆的周长和面积问题",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "圆的周长和面积问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5641",
+                    "relative_url": "/czsx/zj270909/ctk5641"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.5",
+                  "parent_node_id": "3.1",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "求小圆绕某图形一圈自转的圈数",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "求小圆绕某图形一圈自转的圈数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5642",
+                    "relative_url": "/czsx/zj270909/ctk5642"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.6",
+                  "parent_node_id": "3.1",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "判断点与圆的位置关系",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "判断点与圆的位置关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5670",
+                    "relative_url": "/czsx/zj270909/ctk5670"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.7",
+                  "parent_node_id": "3.1",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "利用点与圆的位置关系求半径",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用点与圆的位置关系求半径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5671",
+                    "relative_url": "/czsx/zj270909/ctk5671"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.8",
+                  "parent_node_id": "3.1",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "点与圆上一点的最值问题",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "点与圆上一点的最值问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "212349",
+                    "relative_url": "/czsx/zj270909/ctk212349"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.9",
+                  "parent_node_id": "3.1",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "利用垂径定理求值",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用垂径定理求值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5643",
+                    "relative_url": "/czsx/zj270909/ctk5643"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.10",
+                  "parent_node_id": "3.1",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "利用垂径定理求平行弦问题",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用垂径定理求平行弦问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5644",
+                    "relative_url": "/czsx/zj270909/ctk5644"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.11",
+                  "parent_node_id": "3.1",
+                  "order": 11,
+                  "source_order": 11,
+                  "level": 3,
+                  "label": "利用垂径定理求同心圆问题",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用垂径定理求同心圆问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5645",
+                    "relative_url": "/czsx/zj270909/ctk5645"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.12",
+                  "parent_node_id": "3.1",
+                  "order": 12,
+                  "source_order": 12,
+                  "level": 3,
+                  "label": "利用垂径定理求解其他问题",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用垂径定理求解其他问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5646",
+                    "relative_url": "/czsx/zj270909/ctk5646"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.13",
+                  "parent_node_id": "3.1",
+                  "order": 13,
+                  "source_order": 13,
+                  "level": 3,
+                  "label": "垂径定理的推论",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "垂径定理的推论"
+                  ],
+                  "source_ref": {
+                    "node_id": "5632",
+                    "relative_url": "/czsx/zj270909/ctk5632"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.14",
+                  "parent_node_id": "3.1",
+                  "order": 14,
+                  "source_order": 14,
+                  "level": 3,
+                  "label": "垂径定理的实际应用",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "垂径定理的实际应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "5633",
+                    "relative_url": "/czsx/zj270909/ctk5633"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.15",
+                  "parent_node_id": "3.1",
+                  "order": 15,
+                  "source_order": 15,
+                  "level": 3,
+                  "label": "圆心角概念辨析及简单运算",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "圆心角概念辨析及简单运算"
+                  ],
+                  "source_ref": {
+                    "node_id": "5649",
+                    "relative_url": "/czsx/zj270909/ctk5649"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.16",
+                  "parent_node_id": "3.1",
+                  "order": 16,
+                  "source_order": 16,
+                  "level": 3,
+                  "label": "利用弧、弦、圆心角的关系求解",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用弧、弦、圆心角的关系求解"
+                  ],
+                  "source_ref": {
+                    "node_id": "5647",
+                    "relative_url": "/czsx/zj270909/ctk5647"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.17",
+                  "parent_node_id": "3.1",
+                  "order": 17,
+                  "source_order": 17,
+                  "level": 3,
+                  "label": "利用弧、弦、圆心角的关系求证",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "利用弧、弦、圆心角的关系求证"
+                  ],
+                  "source_ref": {
+                    "node_id": "5648",
+                    "relative_url": "/czsx/zj270909/ctk5648"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.18",
+                  "parent_node_id": "3.1",
+                  "order": 18,
+                  "source_order": 18,
+                  "level": 3,
+                  "label": "求圆弧的度数",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "求圆弧的度数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5650",
+                    "relative_url": "/czsx/zj270909/ctk5650"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.19",
+                  "parent_node_id": "3.1",
+                  "order": 19,
+                  "source_order": 19,
+                  "level": 3,
+                  "label": "圆周角的概念辨析及简单运算",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "圆周角的概念辨析及简单运算"
+                  ],
+                  "source_ref": {
+                    "node_id": "5651",
+                    "relative_url": "/czsx/zj270909/ctk5651"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.20",
+                  "parent_node_id": "3.1",
+                  "order": 20,
+                  "source_order": 20,
+                  "level": 3,
+                  "label": "圆周角定理",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "圆周角定理"
+                  ],
+                  "source_ref": {
+                    "node_id": "5652",
+                    "relative_url": "/czsx/zj270909/ctk5652"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.21",
+                  "parent_node_id": "3.1",
+                  "order": 21,
+                  "source_order": 21,
+                  "level": 3,
+                  "label": "同弧或等弧所对的圆周角相等",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "同弧或等弧所对的圆周角相等"
+                  ],
+                  "source_ref": {
+                    "node_id": "5653",
+                    "relative_url": "/czsx/zj270909/ctk5653"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.22",
+                  "parent_node_id": "3.1",
+                  "order": 22,
+                  "source_order": 22,
+                  "level": 3,
+                  "label": "半圆（直径）所对的圆周角是直角",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "半圆（直径）所对的圆周角是直角"
+                  ],
+                  "source_ref": {
+                    "node_id": "5654",
+                    "relative_url": "/czsx/zj270909/ctk5654"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.23",
+                  "parent_node_id": "3.1",
+                  "order": 23,
+                  "source_order": 23,
+                  "level": 3,
+                  "label": "90度的圆周角所对的弦是直径",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "90度的圆周角所对的弦是直径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5655",
+                    "relative_url": "/czsx/zj270909/ctk5655"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.24",
+                  "parent_node_id": "3.1",
+                  "order": 24,
+                  "source_order": 24,
+                  "level": 3,
+                  "label": "已知圆内接四边形求角度",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "已知圆内接四边形求角度"
+                  ],
+                  "source_ref": {
+                    "node_id": "5696",
+                    "relative_url": "/czsx/zj270909/ctk5696"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.1.25",
+                  "parent_node_id": "3.1",
+                  "order": 25,
+                  "source_order": 25,
+                  "level": 3,
+                  "label": "求四边形外接圆的直径",
+                  "path": [
+                    "第三章 圆",
+                    "1 圆的有关性质",
+                    "求四边形外接圆的直径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5697",
+                    "relative_url": "/czsx/zj270909/ctk5697"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "3.2",
+              "parent_node_id": "3",
+              "order": 2,
+              "source_order": 2,
+              "level": 2,
+              "label": "2 确定圆的条件",
+              "path": [
+                "第三章 圆",
+                "2 确定圆的条件"
+              ],
+              "source_ref": {
+                "node_id": "270910",
+                "relative_url": "/czsx/zj270910"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "3.2.1",
+                  "parent_node_id": "3.2",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "求能确定的圆的个数",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "求能确定的圆的个数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5680",
+                    "relative_url": "/czsx/zj270910/ctk5680"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.2",
+                  "parent_node_id": "3.2",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "已知半径和圆上两点作圆",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "已知半径和圆上两点作圆"
+                  ],
+                  "source_ref": {
+                    "node_id": "5672",
+                    "relative_url": "/czsx/zj270910/ctk5672"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.3",
+                  "parent_node_id": "3.2",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "判断确定圆的条件",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "判断确定圆的条件"
+                  ],
+                  "source_ref": {
+                    "node_id": "5678",
+                    "relative_url": "/czsx/zj270910/ctk5678"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.4",
+                  "parent_node_id": "3.2",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "确定圆心(尺规作图)",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "确定圆心(尺规作图)"
+                  ],
+                  "source_ref": {
+                    "node_id": "5679",
+                    "relative_url": "/czsx/zj270910/ctk5679"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.5",
+                  "parent_node_id": "3.2",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "画圆(尺规作图)",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "画圆(尺规作图)"
+                  ],
+                  "source_ref": {
+                    "node_id": "5659",
+                    "relative_url": "/czsx/zj270910/ctk5659"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.6",
+                  "parent_node_id": "3.2",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "三角形外接圆的概念辨析",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "三角形外接圆的概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5673",
+                    "relative_url": "/czsx/zj270910/ctk5673"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.7",
+                  "parent_node_id": "3.2",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "求三角形外心坐标",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "求三角形外心坐标"
+                  ],
+                  "source_ref": {
+                    "node_id": "5674",
+                    "relative_url": "/czsx/zj270910/ctk5674"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.8",
+                  "parent_node_id": "3.2",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "求特殊三角形外接圆的半径",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "求特殊三角形外接圆的半径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5675",
+                    "relative_url": "/czsx/zj270910/ctk5675"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.9",
+                  "parent_node_id": "3.2",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "已知外心的位置判断三角形的形状",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "已知外心的位置判断三角形的形状"
+                  ],
+                  "source_ref": {
+                    "node_id": "5676",
+                    "relative_url": "/czsx/zj270910/ctk5676"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.2.10",
+                  "parent_node_id": "3.2",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "判断三角形外接圆的圆心位置",
+                  "path": [
+                    "第三章 圆",
+                    "2 确定圆的条件",
+                    "判断三角形外接圆的圆心位置"
+                  ],
+                  "source_ref": {
+                    "node_id": "5677",
+                    "relative_url": "/czsx/zj270910/ctk5677"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "3.3",
+              "parent_node_id": "3",
+              "order": 3,
+              "source_order": 3,
+              "level": 2,
+              "label": "3 直线和圆的位置关系",
+              "path": [
+                "第三章 圆",
+                "3 直线和圆的位置关系"
+              ],
+              "source_ref": {
+                "node_id": "270911",
+                "relative_url": "/czsx/zj270911"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "3.3.1",
+                  "parent_node_id": "3.3",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "判断直线和圆的位置关系",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "判断直线和圆的位置关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5681",
+                    "relative_url": "/czsx/zj270911/ctk5681"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.2",
+                  "parent_node_id": "3.3",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "已知直线和圆的位置关系求半径的取值",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "已知直线和圆的位置关系求半径的取值"
+                  ],
+                  "source_ref": {
+                    "node_id": "5682",
+                    "relative_url": "/czsx/zj270911/ctk5682"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.3",
+                  "parent_node_id": "3.3",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "已知直线和圆的位置关系求圆心到直线的距离",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "已知直线和圆的位置关系求圆心到直线的距离"
+                  ],
+                  "source_ref": {
+                    "node_id": "5683",
+                    "relative_url": "/czsx/zj270911/ctk5683"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.4",
+                  "parent_node_id": "3.3",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "求圆平移到与直线相切时圆心经过的距离",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "求圆平移到与直线相切时圆心经过的距离"
+                  ],
+                  "source_ref": {
+                    "node_id": "5684",
+                    "relative_url": "/czsx/zj270911/ctk5684"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.5",
+                  "parent_node_id": "3.3",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "求直线平移到与圆相切时运动的距离",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "求直线平移到与圆相切时运动的距离"
+                  ],
+                  "source_ref": {
+                    "node_id": "5685",
+                    "relative_url": "/czsx/zj270911/ctk5685"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.6",
+                  "parent_node_id": "3.3",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "有关切线的概念辨析",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "有关切线的概念辨析"
+                  ],
+                  "source_ref": {
+                    "node_id": "5687",
+                    "relative_url": "/czsx/zj270911/ctk5687"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.7",
+                  "parent_node_id": "3.3",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "切线的性质定理",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "切线的性质定理"
+                  ],
+                  "source_ref": {
+                    "node_id": "5662",
+                    "relative_url": "/czsx/zj270911/ctk5662"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.8",
+                  "parent_node_id": "3.3",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "判断或补全使直线为切线的条件",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "判断或补全使直线为切线的条件"
+                  ],
+                  "source_ref": {
+                    "node_id": "5688",
+                    "relative_url": "/czsx/zj270911/ctk5688"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.9",
+                  "parent_node_id": "3.3",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "证明某直线是圆的切线",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "证明某直线是圆的切线"
+                  ],
+                  "source_ref": {
+                    "node_id": "5689",
+                    "relative_url": "/czsx/zj270911/ctk5689"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.10",
+                  "parent_node_id": "3.3",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "切线的性质和判定的综合应用",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "切线的性质和判定的综合应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "5663",
+                    "relative_url": "/czsx/zj270911/ctk5663"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.11",
+                  "parent_node_id": "3.3",
+                  "order": 11,
+                  "source_order": 11,
+                  "level": 3,
+                  "label": "切线的应用",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "切线的应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "5686",
+                    "relative_url": "/czsx/zj270911/ctk5686"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.12",
+                  "parent_node_id": "3.3",
+                  "order": 12,
+                  "source_order": 12,
+                  "level": 3,
+                  "label": "直角三角形周长、面积与内切圆半径的关系",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "直角三角形周长、面积与内切圆半径的关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5692",
+                    "relative_url": "/czsx/zj270911/ctk5692"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.13",
+                  "parent_node_id": "3.3",
+                  "order": 13,
+                  "source_order": 13,
+                  "level": 3,
+                  "label": "圆外切四边形模型",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "圆外切四边形模型"
+                  ],
+                  "source_ref": {
+                    "node_id": "5693",
+                    "relative_url": "/czsx/zj270911/ctk5693"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.14",
+                  "parent_node_id": "3.3",
+                  "order": 14,
+                  "source_order": 14,
+                  "level": 3,
+                  "label": "三角形内心有关应用",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "三角形内心有关应用"
+                  ],
+                  "source_ref": {
+                    "node_id": "5694",
+                    "relative_url": "/czsx/zj270911/ctk5694"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.15",
+                  "parent_node_id": "3.3",
+                  "order": 15,
+                  "source_order": 15,
+                  "level": 3,
+                  "label": "一般三角形周长、面积与内切圆半径的关系",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "一般三角形周长、面积与内切圆半径的关系"
+                  ],
+                  "source_ref": {
+                    "node_id": "5695",
+                    "relative_url": "/czsx/zj270911/ctk5695"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.16",
+                  "parent_node_id": "3.3",
+                  "order": 16,
+                  "source_order": 16,
+                  "level": 3,
+                  "label": "三角形内切圆与外接圆综合",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "三角形内切圆与外接圆综合"
+                  ],
+                  "source_ref": {
+                    "node_id": "5666",
+                    "relative_url": "/czsx/zj270911/ctk5666"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.17",
+                  "parent_node_id": "3.3",
+                  "order": 17,
+                  "source_order": 17,
+                  "level": 3,
+                  "label": "应用切线长定理求解",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "应用切线长定理求解"
+                  ],
+                  "source_ref": {
+                    "node_id": "5690",
+                    "relative_url": "/czsx/zj270911/ctk5690"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.18",
+                  "parent_node_id": "3.3",
+                  "order": 18,
+                  "source_order": 18,
+                  "level": 3,
+                  "label": "应用切线长定理求证",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "应用切线长定理求证"
+                  ],
+                  "source_ref": {
+                    "node_id": "5691",
+                    "relative_url": "/czsx/zj270911/ctk5691"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.19",
+                  "parent_node_id": "3.3",
+                  "order": 19,
+                  "source_order": 19,
+                  "level": 3,
+                  "label": "过圆外一点作圆的切线(尺规作图)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "过圆外一点作圆的切线(尺规作图)"
+                  ],
+                  "source_ref": {
+                    "node_id": "188408",
+                    "relative_url": "/czsx/zj270911/ctk188408"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.20",
+                  "parent_node_id": "3.3",
+                  "order": 20,
+                  "source_order": 20,
+                  "level": 3,
+                  "label": "圆内知识综合(圆的综合问题)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "圆内知识综合(圆的综合问题)"
+                  ],
+                  "source_ref": {
+                    "node_id": "182532",
+                    "relative_url": "/czsx/zj270911/ctk182532"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.21",
+                  "parent_node_id": "3.3",
+                  "order": 21,
+                  "source_order": 21,
+                  "level": 3,
+                  "label": "圆与三角形的综合(圆的综合问题)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "圆与三角形的综合(圆的综合问题)"
+                  ],
+                  "source_ref": {
+                    "node_id": "182533",
+                    "relative_url": "/czsx/zj270911/ctk182533"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.22",
+                  "parent_node_id": "3.3",
+                  "order": 22,
+                  "source_order": 22,
+                  "level": 3,
+                  "label": "圆与四边形的综合(圆的综合问题)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "圆与四边形的综合(圆的综合问题)"
+                  ],
+                  "source_ref": {
+                    "node_id": "182534",
+                    "relative_url": "/czsx/zj270911/ctk182534"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.23",
+                  "parent_node_id": "3.3",
+                  "order": 23,
+                  "source_order": 23,
+                  "level": 3,
+                  "label": "圆与函数的综合(圆的综合问题)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "圆与函数的综合(圆的综合问题)"
+                  ],
+                  "source_ref": {
+                    "node_id": "182535",
+                    "relative_url": "/czsx/zj270911/ctk182535"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.3.24",
+                  "parent_node_id": "3.3",
+                  "order": 24,
+                  "source_order": 24,
+                  "level": 3,
+                  "label": "其他问题(圆的综合问题)",
+                  "path": [
+                    "第三章 圆",
+                    "3 直线和圆的位置关系",
+                    "其他问题(圆的综合问题)"
+                  ],
+                  "source_ref": {
+                    "node_id": "182536",
+                    "relative_url": "/czsx/zj270911/ctk182536"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "3.4",
+              "parent_node_id": "3",
+              "order": 4,
+              "source_order": 4,
+              "level": 2,
+              "label": "4 圆内接正多边形",
+              "path": [
+                "第三章 圆",
+                "4 圆内接正多边形"
+              ],
+              "source_ref": {
+                "node_id": "270912",
+                "relative_url": "/czsx/zj270912"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "3.4.1",
+                  "parent_node_id": "3.4",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "求正多边形的中心角",
+                  "path": [
+                    "第三章 圆",
+                    "4 圆内接正多边形",
+                    "求正多边形的中心角"
+                  ],
+                  "source_ref": {
+                    "node_id": "5701",
+                    "relative_url": "/czsx/zj270912/ctk5701"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.4.2",
+                  "parent_node_id": "3.4",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "已知正多边形的中心角求边数",
+                  "path": [
+                    "第三章 圆",
+                    "4 圆内接正多边形",
+                    "已知正多边形的中心角求边数"
+                  ],
+                  "source_ref": {
+                    "node_id": "5702",
+                    "relative_url": "/czsx/zj270912/ctk5702"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.4.3",
+                  "parent_node_id": "3.4",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "尺规作图——正多边形",
+                  "path": [
+                    "第三章 圆",
+                    "4 圆内接正多边形",
+                    "尺规作图——正多边形"
+                  ],
+                  "source_ref": {
+                    "node_id": "5700",
+                    "relative_url": "/czsx/zj270912/ctk5700"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.4.4",
+                  "parent_node_id": "3.4",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "正多边形和圆的综合",
+                  "path": [
+                    "第三章 圆",
+                    "4 圆内接正多边形",
+                    "正多边形和圆的综合"
+                  ],
+                  "source_ref": {
+                    "node_id": "5699",
+                    "relative_url": "/czsx/zj270912/ctk5699"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "node_id": "3.5",
+              "parent_node_id": "3",
+              "order": 5,
+              "source_order": 5,
+              "level": 2,
+              "label": "5 弧长及扇形的面积",
+              "path": [
+                "第三章 圆",
+                "5 弧长及扇形的面积"
+              ],
+              "source_ref": {
+                "node_id": "270913",
+                "relative_url": "/czsx/zj270913"
+              },
+              "source_leaf": false,
+              "children": [
+                {
+                  "node_id": "3.5.1",
+                  "parent_node_id": "3.5",
+                  "order": 1,
+                  "source_order": 1,
+                  "level": 3,
+                  "label": "求弧长",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求弧长"
+                  ],
+                  "source_ref": {
+                    "node_id": "5707",
+                    "relative_url": "/czsx/zj270913/ctk5707"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.2",
+                  "parent_node_id": "3.5",
+                  "order": 2,
+                  "source_order": 2,
+                  "level": 3,
+                  "label": "求扇形半径",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求扇形半径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5708",
+                    "relative_url": "/czsx/zj270913/ctk5708"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.3",
+                  "parent_node_id": "3.5",
+                  "order": 3,
+                  "source_order": 3,
+                  "level": 3,
+                  "label": "求圆心角",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求圆心角"
+                  ],
+                  "source_ref": {
+                    "node_id": "5709",
+                    "relative_url": "/czsx/zj270913/ctk5709"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.4",
+                  "parent_node_id": "3.5",
+                  "order": 4,
+                  "source_order": 4,
+                  "level": 3,
+                  "label": "求某点的弧形运动路径长度",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求某点的弧形运动路径长度"
+                  ],
+                  "source_ref": {
+                    "node_id": "5710",
+                    "relative_url": "/czsx/zj270913/ctk5710"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.5",
+                  "parent_node_id": "3.5",
+                  "order": 5,
+                  "source_order": 5,
+                  "level": 3,
+                  "label": "求扇形面积",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求扇形面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5711",
+                    "relative_url": "/czsx/zj270913/ctk5711"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.6",
+                  "parent_node_id": "3.5",
+                  "order": 6,
+                  "source_order": 6,
+                  "level": 3,
+                  "label": "求图形旋转后扫过的面积",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求图形旋转后扫过的面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5712",
+                    "relative_url": "/czsx/zj270913/ctk5712"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.7",
+                  "parent_node_id": "3.5",
+                  "order": 7,
+                  "source_order": 7,
+                  "level": 3,
+                  "label": "求弓形面积",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求弓形面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5713",
+                    "relative_url": "/czsx/zj270913/ctk5713"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.8",
+                  "parent_node_id": "3.5",
+                  "order": 8,
+                  "source_order": 8,
+                  "level": 3,
+                  "label": "求其他不规则图形的面积",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求其他不规则图形的面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5715",
+                    "relative_url": "/czsx/zj270913/ctk5715"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.9",
+                  "parent_node_id": "3.5",
+                  "order": 9,
+                  "source_order": 9,
+                  "level": 3,
+                  "label": "求圆锥侧面积",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求圆锥侧面积"
+                  ],
+                  "source_ref": {
+                    "node_id": "5716",
+                    "relative_url": "/czsx/zj270913/ctk5716"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.10",
+                  "parent_node_id": "3.5",
+                  "order": 10,
+                  "source_order": 10,
+                  "level": 3,
+                  "label": "求圆锥底面半径",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求圆锥底面半径"
+                  ],
+                  "source_ref": {
+                    "node_id": "5717",
+                    "relative_url": "/czsx/zj270913/ctk5717"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.11",
+                  "parent_node_id": "3.5",
+                  "order": 11,
+                  "source_order": 11,
+                  "level": 3,
+                  "label": "求圆锥的高",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求圆锥的高"
+                  ],
+                  "source_ref": {
+                    "node_id": "5718",
+                    "relative_url": "/czsx/zj270913/ctk5718"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.12",
+                  "parent_node_id": "3.5",
+                  "order": 12,
+                  "source_order": 12,
+                  "level": 3,
+                  "label": "求圆锥侧面展开图的圆心角",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "求圆锥侧面展开图的圆心角"
+                  ],
+                  "source_ref": {
+                    "node_id": "5719",
+                    "relative_url": "/czsx/zj270913/ctk5719"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.13",
+                  "parent_node_id": "3.5",
+                  "order": 13,
+                  "source_order": 13,
+                  "level": 3,
+                  "label": "圆锥的实际问题",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "圆锥的实际问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5720",
+                    "relative_url": "/czsx/zj270913/ctk5720"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                },
+                {
+                  "node_id": "3.5.14",
+                  "parent_node_id": "3.5",
+                  "order": 14,
+                  "source_order": 14,
+                  "level": 3,
+                  "label": "圆锥侧面上最短路径问题",
+                  "path": [
+                    "第三章 圆",
+                    "5 弧长及扇形的面积",
+                    "圆锥侧面上最短路径问题"
+                  ],
+                  "source_ref": {
+                    "node_id": "5706",
+                    "relative_url": "/czsx/zj270913/ctk5706"
+                  },
+                  "source_leaf": true,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "node_id": "4",
+          "parent_node_id": null,
+          "order": 4,
+          "source_order": 4,
+          "level": 1,
+          "label": "综合与实践",
+          "path": [
+            "综合与实践"
+          ],
+          "source_ref": {
+            "node_id": "270916",
+            "relative_url": "/czsx/zj270916"
+          },
+          "source_leaf": false,
+          "children": [
+            {
+              "node_id": "4.1",
+              "parent_node_id": "4",
+              "order": 1,
+              "source_order": 1,
+              "level": 2,
+              "label": "制作遮阳篷模型",
+              "path": [
+                "综合与实践",
+                "制作遮阳篷模型"
+              ],
+              "source_ref": {
+                "node_id": "270917",
+                "relative_url": "/czsx/zj270917"
+              },
+              "source_leaf": true,
+              "children": []
+            },
+            {
+              "node_id": "4.2",
+              "parent_node_id": "4",
+              "order": 2,
+              "source_order": 2,
+              "level": 2,
+              "label": "制作视力表",
+              "path": [
+                "综合与实践",
+                "制作视力表"
+              ],
+              "source_ref": {
+                "node_id": "270918",
+                "relative_url": "/czsx/zj270918"
+              },
+              "source_leaf": true,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "excluded_nodes": [
+    {
+      "label": "回顾与思考",
+      "path": [
+        "第一章 直角三角形的边角关系",
+        "回顾与思考"
+      ],
+      "source_ref": {
+        "node_id": "270900",
+        "relative_url": "/czsx/zj270900"
+      }
+    },
+    {
+      "label": "复习题",
+      "path": [
+        "第一章 直角三角形的边角关系",
+        "复习题"
+      ],
+      "source_ref": {
+        "node_id": "270901",
+        "relative_url": "/czsx/zj270901"
+      }
+    },
+    {
+      "label": "回顾与思考",
+      "path": [
+        "第二章 反比例函数",
+        "回顾与思考"
+      ],
+      "source_ref": {
+        "node_id": "270906",
+        "relative_url": "/czsx/zj270906"
+      }
+    },
+    {
+      "label": "复习题",
+      "path": [
+        "第二章 反比例函数",
+        "复习题"
+      ],
+      "source_ref": {
+        "node_id": "270907",
+        "relative_url": "/czsx/zj270907"
+      }
+    },
+    {
+      "label": "回顾与思考",
+      "path": [
+        "第三章 圆",
+        "回顾与思考"
+      ],
+      "source_ref": {
+        "node_id": "270914",
+        "relative_url": "/czsx/zj270914"
+      }
+    },
+    {
+      "label": "复习题",
+      "path": [
+        "第三章 圆",
+        "复习题"
+      ],
+      "source_ref": {
+        "node_id": "270915",
+        "relative_url": "/czsx/zj270915"
+      }
+    }
+  ],
+  "statistics": {
+    "volumes": 1,
+    "raw_nodes": 152,
+    "excluded_nodes": 6,
+    "retained_nodes": 146,
+    "chapters_and_activity_groups": 4,
+    "sections_and_activities": 14,
+    "knowledge_points": 128,
+    "excluded_by_label": {
+      "回顾与思考": 3,
+      "复习题": 3
+    }
+  }
+}
