@@ -82,8 +82,8 @@ def generate_contract(target: str) -> dict[str, object]:
             target,
             db_path=database,
             migrations_dir=migrations_dir,
-            backup_dir_override=root / "backups",
             logger_override=_QuietLogger(),
+            create_backup=False,
         )
         if report.error:
             raise ValueError("migration manifest cannot build the current schema")

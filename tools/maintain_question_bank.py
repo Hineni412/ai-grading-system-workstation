@@ -321,9 +321,12 @@ def main() -> int:
         if args.apply:
             if args.operation == "standard" and not report.get("rehearsal_passed"):
                 raise ValueError("请先为受影响题目提供 --links 并通过预演")
-            backup_dir = root / "backups" / ("question_maintenance_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
-            backup_dir.mkdir(parents=True)
-            snapshot(bank, backup_dir / "question_bank_before.db")
+            from update_tools.backup_core import compress_database_snapshot
+            backup_dir = root / "backups"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            raw_backup = backup_dir / ("question_bank_before_maintenance_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".db")
+            snapshot(bank, raw_backup)
+            backup = compress_database_snapshot(raw_backup)
             if args.operation == "errors":
                 report = reconcile_errors(bank, grading, root, sorted(set(args.sessions)))
             else:
@@ -332,7 +335,7 @@ def main() -> int:
                                if key not in {"rehearsal_passed", "integrity_ok", "foreign_keys_ok"}}:
                     raise ValueError("数据已变化，请重新预演")
                 install_standard(bank, release, current, replacements)
-            report["backup"] = backup_dir.name
+            report["backup"] = backup.name
             report["applied"] = True
         if args.apply:
             report.update(verify_database(bank))

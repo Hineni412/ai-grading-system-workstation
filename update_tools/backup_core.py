@@ -580,6 +580,72 @@ def restore_backup(
     return result
 
 
+# ── 数据库快照压缩 ──────────────────────────────────
+
+def compress_database_snapshot(raw_db: Path, *, keep: int = 3) -> Path:
+    """把写完的原始数据库快照压缩为同名 .zip，并按库保留最新 keep 份。
+
+    输入是 ``<库名>_before_<原因>_<时间>.db`` 形式的完整快照；压缩包只含
+    一个与原始文件同名的成员，解压即还原。压缩失败时删除半成品、保留原始
+    .db 并返回原路径，调用方不因压缩失败而中断。
+    """
+    raw_db = Path(raw_db)
+    zip_path = raw_db.with_suffix(".zip")
+    try:
+        fd, temporary_value = tempfile.mkstemp(
+            dir=raw_db.parent,
+            prefix=f".{zip_path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        temporary = Path(temporary_value)
+        try:
+            with zipfile.ZipFile(
+                temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6
+            ) as archive:
+                archive.write(raw_db, raw_db.name)
+            with zipfile.ZipFile(temporary, "r") as archive:
+                if archive.testzip() is not None:
+                    raise ValueError("compressed snapshot failed verification")
+            os.replace(temporary, zip_path)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+        raw_db.unlink()
+    except Exception as exc:
+        _get_logger().warning(
+            "数据库快照压缩失败，保留原始文件 %s: %s",
+            raw_db.name,
+            type(exc).__name__,
+        )
+        return raw_db
+    _prune_compressed_snapshots(zip_path, keep=keep)
+    return zip_path
+
+
+def _prune_compressed_snapshots(zip_path: Path, *, keep: int) -> None:
+    """同一目录内按库只保留最新 keep 个 ``<前缀>_before_*.zip``。"""
+    prefix = zip_path.name.split("_before_", 1)[0]
+    candidates: list[tuple[int, str, Path]] = []
+    for candidate in zip_path.parent.glob(f"{prefix}_before_*.zip"):
+        try:
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            candidates.append(
+                (candidate.stat().st_mtime_ns, candidate.name, candidate)
+            )
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    for index, (_mtime_ns, _name, candidate) in enumerate(candidates):
+        if index < keep or candidate == zip_path:
+            continue
+        try:
+            candidate.unlink()
+        except OSError:
+            continue
+
+
 # ── 工具函数 ──────────────────────────────────────────
 
 def _format_bytes(size_bytes: int) -> str:

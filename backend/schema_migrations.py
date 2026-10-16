@@ -116,8 +116,8 @@ def _expected_schema_signature(
                     target,
                     db_path=reference_db,
                     migrations_dir=selected_root,
-                    backup_dir_override=work_root / "backups",
                     logger_override=_QuietMigrationLogger(),
+                    create_backup=False,
                 )
                 if report.error:
                     raise SchemaVersionError(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 import json
+import os
 import sqlite3
+import zipfile
 from types import SimpleNamespace
 from pathlib import Path
 import pytest
@@ -111,7 +113,18 @@ def test_confirmed_update_reuses_protected_migration_and_rolls_back_both_databas
     result = offline.apply_confirmed_migrations(paths=paths)
     assert result["status"] == ("rolled_back" if fail_second else "applied")
     assert result["migrations_applied"] == (0 if fail_second else 2)
-    assert Path(str(result["backup_path"])).is_file()
+    backup_path = Path(str(result["backup_path"]))
+    assert backup_path.is_file()
+    # 应用阶段数据未变化：before_apply 复用 before_update，不新增 zip，
+    # 迁移也不在暂存目录写原始 .db 副本。
+    assert "_before_update" in backup_path.name
+    assert [
+        path.name for path in paths.backups_dir.glob("backup_*.zip")
+    ] == [backup_path.name]
+    staging = (
+        paths.ops_state_dir / "operations" / str(result["operation_id"]) / "staging"
+    )
+    assert not (staging / "migration-backups").exists()
     journal = OpsOperationJournal(paths.ops_state_dir)
     assert journal.load_public(str(result["operation_id"]))["status"] == result["status"]
     assert not journal.pending_exists()
@@ -247,6 +260,24 @@ def test_migration_backup_includes_committed_wal_content(tmp_path: Path) -> None
         "CREATE TABLE migration_probe (id INTEGER PRIMARY KEY);",
         encoding="utf-8",
     )
+    (migrations / "001_probe.sql").write_text(
+        "ALTER TABLE migration_probe ADD COLUMN note TEXT;",
+        encoding="utf-8",
+    )
+
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    legacy_raw = backup_dir / "grading_before_legacy.db"
+    legacy_raw.write_bytes(b"legacy-raw-snapshot")
+    older_zips: list[Path] = []
+    for index in range(3):
+        name = f"grading_before_older_2000010{index + 1}_000000"
+        older = backup_dir / f"{name}.zip"
+        with zipfile.ZipFile(older, "w") as archive:
+            archive.writestr(f"{name}.db", b"older")
+        past = 1_600_000_000 + index
+        os.utime(older, (past, past))
+        older_zips.append(older)
 
     source = sqlite3.connect(database)
     try:
@@ -260,10 +291,28 @@ def test_migration_backup_includes_committed_wal_content(tmp_path: Path) -> None
             "grading",
             db_path=database,
             migrations_dir=migrations,
+            backup_dir_override=backup_dir,
         )
         assert report.error is None, report.error
-        backup = Path(report.results[0].backup_path or "")
-        with sqlite3.connect(backup) as copied:
+        assert len(report.results) == 2
+        backup_paths = {result.backup_path for result in report.results}
+        assert len(backup_paths) == 1
+        backup = Path(backup_paths.pop() or "")
+        assert backup.suffix == ".zip"
+        assert backup.is_file()
+        assert list(backup_dir.glob("grading_before_migration_*.db")) == []
+        remaining = sorted(path.name for path in backup_dir.glob("grading_before_*.zip"))
+        assert remaining == sorted(
+            [older_zips[1].name, older_zips[2].name, backup.name]
+        )
+        assert legacy_raw.read_bytes() == b"legacy-raw-snapshot"
+        extracted = tmp_path / "extracted"
+        extracted.mkdir()
+        with zipfile.ZipFile(backup) as archive:
+            assert archive.namelist() == [backup.stem + ".db"]
+            member = extracted / archive.namelist()[0]
+            member.write_bytes(archive.read(archive.namelist()[0]))
+        with sqlite3.connect(member) as copied:
             assert copied.execute("SELECT value FROM preserved").fetchone() == (
                 "committed-in-wal",
             )

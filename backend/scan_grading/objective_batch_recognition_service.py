@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 import re
@@ -119,7 +120,6 @@ def run_objective_batch_recognition(
     answer_regions: list[dict[str, Any]],
     rubric: dict[str, Any],
     answer_key: dict[str, Any],
-    output_root: Path,
     recognition_client: Any | None = None,
     recognition_model: str | None = None,
     fallback_recognition_client: Any | None = None,
@@ -140,7 +140,7 @@ def run_objective_batch_recognition(
     review_items: list[dict[str, Any]] = []
     usage_records: list[dict[str, Any]] = []
     client = recognition_client or ObjectiveBatchRecognitionClient()
-    builder = ObjectivePaperAtlasBuilder(output_root)
+    builder = ObjectivePaperAtlasBuilder()
 
     # Compatibility-only arguments.  Objective recognition is now one logical
     # request per paper; automatic fallback/retry batching is intentionally
@@ -234,8 +234,7 @@ def run_objective_batch_recognition(
             usage["chain_type"] = "objective_paper_recognition"
             usage["effective_uncached_tokens"] = (usage.get("total_tokens") or 0) - (usage.get("cached_tokens") or 0)
 
-        with Path(atlas["atlas_path"]).open("rb") as image_file:
-            image_bytes = image_file.read()
+        image_bytes = atlas["atlas_bytes"]
         try:
             if rate_limiter is not None:
                 rate_limiter.acquire()
@@ -466,7 +465,6 @@ class ObjectivePaperAtlasBuilder:
 
     def __init__(
         self,
-        output_root: Path,
         *,
         padding_ratio: float = 0.025,
         minimum_padding: int = 24,
@@ -474,7 +472,6 @@ class ObjectivePaperAtlasBuilder:
         max_width: int = 1800,
         jpeg_quality: int = 90,
     ) -> None:
-        self.output_root = Path(output_root)
         self.padding_ratio = max(0.0, float(padding_ratio))
         self.minimum_padding = max(0, int(minimum_padding))
         self.page_gap = max(0, int(page_gap))
@@ -632,16 +629,9 @@ class ObjectivePaperAtlasBuilder:
                     composite = resized
                     _scale_objective_page_records(page_records, scale)
 
-                output_dir = (
-                    self.output_root
-                    / f"session_{session_id}"
-                    / "objective_papers"
-                    / _safe_path_part(entry.paper_key)
-                )
-                output_dir.mkdir(parents=True, exist_ok=True)
-                atlas_path = output_dir / f"request_{int(request_index):03d}.jpg"
-                manifest_path = output_dir / f"request_{int(request_index):03d}_manifest.json"
-                composite.save(atlas_path, format="JPEG", quality=self.jpeg_quality)
+                buffer = io.BytesIO()
+                composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
+                atlas_bytes = buffer.getvalue()
             finally:
                 composite.close()
         finally:
@@ -682,15 +672,9 @@ class ObjectivePaperAtlasBuilder:
                 if spec.question_id in visible_question_ids
             },
             "pages": page_records,
-            "atlas_path": str(atlas_path),
         }
-        manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
         return {
-            "atlas_path": atlas_path,
-            "manifest_path": manifest_path,
+            "atlas_bytes": atlas_bytes,
             "manifest": manifest,
         }
 
@@ -715,59 +699,6 @@ def _scaled_int_bbox(bbox: Mapping[str, Any], scale: float) -> dict[str, int]:
         key: max(0, int(round(_int(bbox.get(key)) * scale)))
         for key in ("x", "y", "w", "h")
     }
-
-
-class ObjectiveBatchAtlasBuilder:
-    def __init__(self, output_root: Path, max_width: int = 1600, jpeg_quality: int = 88) -> None:
-        self.output_root = Path(output_root)
-        self.max_width = max_width
-        self.jpeg_quality = jpeg_quality
-
-    def build(
-        self,
-        *,
-        session_id: int | str,
-        spec: ObjectiveQuestionSpec,
-        crop_items: list[dict[str, Any]],
-        batch_index: int,
-    ) -> dict[str, Any]:
-        output_dir = self.output_root / f"session_{session_id}" / f"objective_{_safe_path_part(spec.question_id)}"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        atlas_path = output_dir / f"batch_{batch_index}.jpg"
-        manifest_path = output_dir / f"batch_{batch_index}_manifest.json"
-        images: list[Image.Image] = []
-        items: list[dict[str, Any]] = []
-        try:
-            for item_index, crop_item in enumerate(crop_items, start=1):
-                entry: ObjectivePaperEntry = crop_item["entry"]
-                image = Image.open(crop_item["crop_path"]).convert("RGB")
-                images.append(image)
-                items.append(
-                    {
-                        "paper_key": entry.paper_key,
-                        "student_id": entry.student_id,
-                        "student_name": entry.student_name,
-                        "item_index": item_index,
-                        "question_id": spec.question_id,
-                        "question_type": spec.question_type,
-                        "bbox": crop_item.get("bbox") or {},
-                    }
-                )
-            _save_atlas(items, images, atlas_path, self.max_width, self.jpeg_quality)
-        finally:
-            for image in images:
-                image.close()
-        manifest = {
-            "schema_version": 1,
-            "mode": "objective_batch_recognition",
-            "session_id": session_id,
-            "question_id": spec.question_id,
-            "question_type": spec.question_type,
-            "items": items,
-            "atlas_path": str(atlas_path),
-        }
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"atlas_path": atlas_path, "manifest_path": manifest_path, "manifest": manifest}
 
 
 class ObjectiveBatchRecognitionClient:
@@ -868,11 +799,6 @@ def build_objective_paper_prompt(
         }
         for spec in specs
     ]
-    public_manifest = {
-        key: value
-        for key, value in manifest.items()
-        if key != "atlas_path"
-    }
     return "\n".join(
         [
             "You are grading all requested objective questions from one student's continuous paper image.",
@@ -917,7 +843,7 @@ def build_objective_paper_prompt(
                 "rubric": {key: value for key, value in spec.rubric.items() if not str(key).endswith("_base64")},
             } for spec in specs]),
             "BATCH_MANIFEST_JSON:",
-            _stable_json(public_manifest),
+            _stable_json(manifest),
         ]
     )
 
@@ -1205,35 +1131,6 @@ def _accepted_objective_item(
     return {"paper_key": paper_key, "detail": detail, "metadata": metadata}
 
 
-def crop_objective_region(
-    *,
-    entry: ObjectivePaperEntry,
-    question_id: str,
-    regions: list[dict[str, Any]],
-    output_root: Path,
-) -> tuple[Path, dict[str, int]]:
-    region = next((item for item in regions if _region_qid(item) == question_id), None)
-    if region is None:
-        raise ValueError("objective_region_not_found")
-    page = "back" if str(region.get("page") or "front").lower() == "back" else "front"
-    source = Path(entry.group.enhanced_back_image or entry.group.back_image) if page == "back" else Path(entry.group.enhanced_front_image or entry.group.front_image)
-    if not source.exists():
-        raise ValueError("objective_source_image_missing")
-    output_root.mkdir(parents=True, exist_ok=True)
-    with Image.open(source) as image:
-        rgb = image.convert("RGB")
-        width, height = rgb.size
-        from backend.answer_regions.answer_region_geometry import scaled_region_bbox
-        left, top, right, bottom = scaled_region_bbox(region, width, height)
-        if right <= left or bottom <= top:
-            raise ValueError("objective_invalid_bbox")
-        crop = rgb.crop((left, top, right, bottom))
-    path = output_root / f"{_safe_path_part(entry.paper_key)}_{_safe_path_part(question_id)}.jpg"
-    crop.save(path, format="JPEG", quality=88)
-    crop.close()
-    return path, {"x": left, "y": top, "w": right - left, "h": bottom - top}
-
-
 def _review_detail(
     spec: ObjectiveQuestionSpec,
     reason: str,
@@ -1370,38 +1267,6 @@ def _objective_has_clear_replacement_reason(reason: str) -> bool:
 
 def _answer_map(answer_key: dict[str, Any]) -> dict[str, Any]:
     return answer_forms_map(answer_key)
-
-
-def _save_atlas(items: list[dict[str, Any]], images: list[Image.Image], atlas_path: Path, max_width: int, jpeg_quality: int) -> None:
-    margin = 14
-    gap = 10
-    label_h = 34
-    max_tile_w = max_width - margin * 2
-    scaled: list[Image.Image] = []
-    for image in images:
-        if image.width > max_tile_w:
-            ratio = max_tile_w / image.width
-            scaled.append(image.resize((int(image.width * ratio), int(image.height * ratio)), Image.Resampling.LANCZOS))
-        else:
-            scaled.append(image.copy())
-    width = max(image.width for image in scaled) + margin * 2
-    height = margin + sum(label_h + image.height + gap for image in scaled) + margin
-    atlas = Image.new("RGB", (width, height), "white")
-    draw = ImageDraw.Draw(atlas)
-    y = margin
-    try:
-        for item, image in zip(items, scaled):
-            label = f"{item['item_index']:02d}. paper_key={item['paper_key']} student={item.get('student_id')} name={item.get('student_name')}"
-            draw.rectangle((margin, y, width - margin, y + label_h - 4), fill=(242, 244, 247))
-            draw.text((margin + 8, y + 8), label, fill=(20, 30, 40))
-            y += label_h
-            atlas.paste(image, (margin, y))
-            y += image.height + gap
-        atlas.save(atlas_path, format="JPEG", quality=jpeg_quality)
-    finally:
-        atlas.close()
-        for image in scaled:
-            image.close()
 
 
 def _to_data_url(image_bytes: bytes) -> str:

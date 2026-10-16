@@ -4,6 +4,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import zlib
+import zipfile
 from collections.abc import Iterable
 from contextlib import closing
 from datetime import datetime
@@ -58,13 +60,11 @@ _AUTOMATIC_BACKUP_REASONS = frozenset(
 )
 
 
-def prune_automatic_backups(paths: Any) -> int:
-    """Keep the newest AUTOMATIC_BACKUP_KEEP automatic zips; return freed bytes."""
-    journal = OpsOperationJournal(Path(paths.ops_state_dir))
-    if journal.pending_exists():
-        return 0
+def _automatic_backup_candidates(
+    backups_dir: Path,
+) -> list[tuple[str, str, Path]]:
     candidates: list[tuple[str, str, Path]] = []
-    for path in Path(paths.backups_dir).glob("backup_*.zip"):
+    for path in backups_dir.glob("backup_*.zip"):
         match = _BACKUP_NAME.fullmatch(path.name)
         if match is None or match.group(2) not in _AUTOMATIC_BACKUP_REASONS:
             continue
@@ -72,6 +72,15 @@ def prune_automatic_backups(paths: Any) -> int:
             continue
         candidates.append((match.group(1), path.name, path))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates
+
+
+def prune_automatic_backups(paths: Any) -> int:
+    """Keep the newest AUTOMATIC_BACKUP_KEEP automatic zips; return freed bytes."""
+    journal = OpsOperationJournal(Path(paths.ops_state_dir))
+    if journal.pending_exists():
+        return 0
+    candidates = _automatic_backup_candidates(Path(paths.backups_dir))
     freed = 0
     for _stamp, _name, path in candidates[AUTOMATIC_BACKUP_KEEP:]:
         try:
@@ -250,6 +259,10 @@ def create_safety_backup(
                 staging_root,
                 archive_names=archive_names,
             )
+            if entries:
+                reused = _reusable_automatic_backup(output_root, entries)
+                if reused is not None:
+                    return reused
             write_export_zip(entries, archive_path)
             _validate_zip(
                 archive_path,
@@ -261,6 +274,68 @@ def create_safety_backup(
         destination.unlink(missing_ok=True)
         raise OpsPreBackupFailed("preparation safety backup failed") from exc
     return destination
+
+
+def _reusable_automatic_backup(
+    backups_dir: Path,
+    entries: list[ExportEntry],
+) -> Path | None:
+    """Return the newest automatic backup when it already covers ``entries``.
+
+    Byte-identical member content means the new zip would only duplicate an
+    existing restore point, so the existing file is reused instead.  Any read
+    failure falls back to writing a fresh backup.
+    """
+    try:
+        candidates = _automatic_backup_candidates(backups_dir)
+        if not candidates:
+            return None
+        candidate = candidates[0][2]
+        return candidate if _automatic_backup_matches(candidate, entries) else None
+    except Exception:
+        return None
+
+
+def _automatic_backup_matches(candidate: Path, entries: list[ExportEntry]) -> bool:
+    sources = {str(entry.arc_name): Path(entry.source_path) for entry in entries}
+    with zipfile.ZipFile(candidate, "r") as archive:
+        infos = archive.infolist()
+        if {info.filename for info in infos} != set(sources):
+            return False
+        by_name = {info.filename: info for info in infos}
+        for arc_name, info in by_name.items():
+            if int(info.file_size) != sources[arc_name].stat().st_size:
+                return False
+        for arc_name, info in by_name.items():
+            if _source_crc32(sources[arc_name]) != int(info.CRC):
+                return False
+        for arc_name, info in by_name.items():
+            if not _member_bytes_equal(archive, info, sources[arc_name]):
+                return False
+    return True
+
+
+def _source_crc32(source: Path) -> int:
+    checksum = 0
+    with source.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum = zlib.crc32(chunk, checksum)
+    return checksum
+
+
+def _member_bytes_equal(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    source: Path,
+) -> bool:
+    with archive.open(info, "r") as member, source.open("rb") as stream:
+        while True:
+            member_chunk = member.read(1024 * 1024)
+            source_chunk = stream.read(1024 * 1024)
+            if member_chunk != source_chunk:
+                return False
+            if not member_chunk:
+                return True
 
 
 def run_ops_restore_prepare_job(

@@ -296,9 +296,7 @@ def _apply_migrations(*, paths: Any, manifest: OpsOperationManifest, journal: Op
             db_path=db_path,
             migrations_dir=Path(paths.project_root) / "migrations" / target_name,
             logger_override=_QuietLogger(),
-            backup_dir_override=(
-                Path(manifest.staging_root) / "migration-backups" / target_name
-            ),
+            create_backup=False,
         )
         if report.error:
             raise RuntimeError("migration apply failed")

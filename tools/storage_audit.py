@@ -205,7 +205,16 @@ def find_retention_candidates(data_root: Path, *, now_timestamp: float | None = 
                     )
                 )
 
-        db_backups = sorted(backups_dir.glob("grading_before_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+        db_backups = sorted(
+            (
+                *backups_dir.glob("grading_before_*.db"),
+                *backups_dir.glob("grading_before_*.zip"),
+                *backups_dir.glob("question_bank_before_*.db"),
+                *backups_dir.glob("question_bank_before_*.zip"),
+            ),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         for path in db_backups[20:]:
             if _older_than(path, 14, now):
                 candidates.append(

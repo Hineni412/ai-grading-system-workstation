@@ -781,7 +781,6 @@ class GradingService:
                     answer_key=grader.answer_key,
                     llm_client=self.llm_client,
                     grading_model=grading_model,
-                    output_root=get_path_manager().outputs_dir / "ai_grading",
                     objective_batch_size=bounded_int(
                         os.getenv("LLM_OBJECTIVE_BATCH_SIZE"),
                         OBJECTIVE_BATCH_SIZE_MAX,

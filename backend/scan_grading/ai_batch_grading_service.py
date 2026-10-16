@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+import io
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -91,7 +92,6 @@ def run_ai_batch_grading(
     answer_key: dict[str, Any],
     llm_client: Any,
     grading_model: str | None,
-    output_root: Path,
     objective_batch_size: int = 15,
     min_confidence: float = 80.0,
     include_objective_local: bool = True,
@@ -118,7 +118,6 @@ def run_ai_batch_grading(
             answer_regions=answer_regions,
             rubric=rubric,
             answer_key=answer_key,
-            output_root=output_root / "objective_batch",
             recognition_client=llm_client,
             recognition_model=grading_model,
             batch_size=objective_batch_size,
@@ -141,7 +140,7 @@ def run_ai_batch_grading(
             if not item.get("has_model_score", True)
         )
 
-    builder: Any = FullPageEvidenceBuilder(output_root=output_root)
+    builder: Any = FullPageEvidenceBuilder()
     major_tasks: list[
         tuple[
             MajorQuestionSpec,
@@ -220,7 +219,6 @@ def run_ai_batch_grading(
                     answer_regions=answer_regions,
                     llm_client=llm_client,
                     grading_model=grading_model,
-                    output_root=output_root,
                     batch_index=batch_index,
                     min_confidence=min_confidence,
                     builder=builder,
@@ -499,13 +497,11 @@ class FullPageEvidenceBuilder:
 
     def __init__(
         self,
-        output_root: Path,
         *,
         page_gap: int = 18,
         max_width: int = 1800,
         jpeg_quality: int = 90,
     ) -> None:
-        self.output_root = Path(output_root)
         self.page_gap = max(0, int(page_gap))
         self.max_width = max(640, int(max_width))
         self.jpeg_quality = max(60, min(95, int(jpeg_quality)))
@@ -666,19 +662,9 @@ class FullPageEvidenceBuilder:
                         for part_id, (page, bbox) in composite_part_bbox.items()
                     }
 
-                output_dir = (
-                    self.output_root
-                    / f"session_{session_id}"
-                    / "full_page"
-                    / _safe_path_part(entry.paper_key)
-                )
-                output_dir.mkdir(parents=True, exist_ok=True)
-                atlas_path = (
-                    output_dir
-                    / f"{_safe_path_part(spec.question_id)}_{int(batch_index):03d}.jpg"
-                )
-                manifest_path = output_dir / f"{atlas_path.stem}_manifest.json"
-                composite.save(atlas_path, format="JPEG", quality=self.jpeg_quality)
+                buffer = io.BytesIO()
+                composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
+                atlas_bytes = buffer.getvalue()
             finally:
                 composite.close()
         finally:
@@ -721,14 +707,8 @@ class FullPageEvidenceBuilder:
             "batch_index": int(batch_index),
             "pages": page_records,
             "items": [item],
-            "atlas_path": str(atlas_path),
         }
-
-        manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return {"atlas_path": atlas_path, "manifest_path": manifest_path, "manifest": manifest}
+        return {"atlas_bytes": atlas_bytes, "manifest": manifest}
 
 
 def _scale_bbox_records(records: list[dict[str, Any]], scale: float) -> None:
@@ -754,7 +734,6 @@ def grade_major_question_batch(
     answer_regions: list[dict[str, Any]],
     llm_client: Any,
     grading_model: str | None,
-    output_root: Path,
     batch_index: int,
     min_confidence: float = 80.0,
     builder: Any | None = None,
@@ -767,7 +746,7 @@ def grade_major_question_batch(
     ] | None = None,
     validation_retry_limit: int = 1,
 ) -> dict[str, Any]:
-    atlas_builder = builder or FullPageEvidenceBuilder(output_root)
+    atlas_builder = builder or FullPageEvidenceBuilder()
     atlas = atlas_builder.build(
         session_id=session_id,
         spec=spec,
@@ -835,8 +814,7 @@ def grade_major_question_batch(
         current["effective_uncached_tokens"] = (current.get("total_tokens") or 0) - (current.get("cached_tokens") or 0)
         usage_attempts.append(current)
 
-    with Path(atlas["atlas_path"]).open("rb") as image_file:
-        image_bytes = image_file.read()
+    image_bytes = atlas["atlas_bytes"]
 
     static_images = []
     if question_stem_image_bytes:
@@ -1198,13 +1176,7 @@ def build_ai_major_prompt(
         "【期望返回的 JSON 结构示例 (RESPONSE_SCHEMA_JSON)】：",
         _stable_json(schema),
         "【本批次清单 (BATCH_MANIFEST_JSON)】：",
-        _stable_json(
-            {
-                key: value
-                for key, value in manifest.items()
-                if key != "atlas_path"
-            }
-        )
+        _stable_json(manifest)
     ])
 
     return system_prompt, static_prompt, dynamic_prompt

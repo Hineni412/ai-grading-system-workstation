@@ -325,6 +325,7 @@ def main() -> int:
             import sqlite3
             import tempfile
             from datetime import datetime
+            from update_tools.backup_core import compress_database_snapshot
             database = (args.preview_db or args.activate_and_repair_db).resolve(strict=True)
             if args.preview_db:
                 with tempfile.TemporaryDirectory(prefix='criterion_repair_preview_') as folder:
@@ -345,6 +346,7 @@ def main() -> int:
                     source.backup(target)
                 source.close()
                 target.close()
+                backup = compress_database_snapshot(backup)
                 result = apply_teaching_repair(database, _load_json(args.teaching_standard), release_payload, vocabulary)
                 result['backup'] = str(backup)
             print(json.dumps(result, ensure_ascii=False, indent=2))

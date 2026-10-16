@@ -366,6 +366,13 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
         paths,
         {"user_data/databases/grading_system.db": paths.db_path.read_bytes()},
     )
+    preparation_name = next(
+        path.name
+        for path in paths.backups_dir.glob("backup_*_before_restore*.zip")
+    )
+    backups_before = sorted(
+        path.name for path in paths.backups_dir.glob("backup_*.zip")
+    )
     from backend.ops import offline
 
     real_backup = offline.create_safety_backup
@@ -394,7 +401,13 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
         assert (
             connection.execute("SELECT value FROM sample").fetchone()[0] == before_value
         )
-    assert journal.load_public(OPERATION_ID)["status"] == (
+    # 数据未变化时 before_apply 复用准备阶段的相同备份，不再重复写 zip。
+    assert sorted(
+        path.name for path in paths.backups_dir.glob("backup_*.zip")
+    ) == backups_before
+    public = journal.load_public(OPERATION_ID)
+    assert public["recovery"]["backup_filename"] == preparation_name
+    assert public["status"] == (
         "rolled_back" if fail_apply else "applied"
     )
 

@@ -39,6 +39,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from backend.performance.metrics import instrument_sqlite_connection
+from update_tools.backup_core import compress_database_snapshot
 
 # ── 日志 ──────────────────────────────────────────────
 
@@ -507,12 +508,15 @@ def run_migrations(
     migrations_dir: Path | None = None,
     logger_override: Any | None = None,
     backup_dir_override: Path | None = None,
+    create_backup: bool = True,
 ) -> MigrationReport:
     """对指定数据库执行所有未执行的迁移。
 
     - ``db_path``/``migrations_dir``：显式覆盖目标路径（预演/测试用副本库）；缺省用真实目标。
     - ``stamp_only``：把待执行迁移记录为已应用但不执行 SQL（基线打标用，
       适用于 Schema 已由运行时初始化建成、且旧迁移含不可盲目重放的数据语句的库）。
+    - ``create_backup``：在首个实际执行的迁移前备份一次数据库；每次调用最多一份，
+      结束后压缩为 .zip。一次性临时库传 False。
     """
     targets = _get_targets()
 
@@ -601,10 +605,14 @@ def run_migrations(
                 if not current_pending:
                     conn.commit()
                     return report
-                stamp_backup = _backup_database(
-                    db_path,
-                    "stamp_only",
-                    backup_dir=effective_backup_dir,
+                stamp_backup = (
+                    _backup_database(
+                        db_path,
+                        "stamp_only",
+                        backup_dir=effective_backup_dir,
+                    )
+                    if create_backup
+                    else None
                 )
                 logger.info(
                     "打标前备份已创建: %s",
@@ -631,7 +639,6 @@ def run_migrations(
                         )
                     )
                 conn.commit()
-                return report
             except Exception as exc:
                 conn.rollback()
                 logger.error(
@@ -640,7 +647,14 @@ def run_migrations(
                 )
                 report.error = "migration backup failed; database unchanged"
                 return report
+            if stamp_backup is not None:
+                compressed_backup = compress_database_snapshot(stamp_backup)
+                for result in report.results:
+                    if result.backup_path == str(stamp_backup):
+                        result.backup_path = str(compressed_backup)
+            return report
 
+        shared_backup: Path | None = None
         for mig in pending:
             # 检查破坏性操作
             warnings = _check_destructive(mig)
@@ -673,25 +687,29 @@ def run_migrations(
                     MigrationResult(name=mig.name, status="skipped")
                 )
                 continue
-            try:
-                backup_path = _backup_database(
-                    db_path,
-                    f"migration_{mig.name}",
-                    backup_dir=effective_backup_dir,
+            # 每次调用最多备份一次：在首个实际执行的迁移写锁内创建，
+            # 保证副本先于任何迁移 SQL 存在；后续迁移复用同一路径。
+            if create_backup and shared_backup is None:
+                try:
+                    shared_backup = _backup_database(
+                        db_path,
+                        f"migration_{mig.name}",
+                        backup_dir=effective_backup_dir,
+                    )
+                except Exception as exc:
+                    conn.rollback()
+                    logger.error(
+                        "迁移 %s 的执行前备份失败: %s",
+                        mig.name,
+                        type(exc).__name__,
+                    )
+                    report.error = "migration backup failed; database unchanged"
+                    break
+                logger.info(
+                    "迁移前备份已创建: %s",
+                    shared_backup.name if shared_backup else "none",
                 )
-            except Exception as exc:
-                conn.rollback()
-                logger.error(
-                    "迁移 %s 的执行前备份失败: %s",
-                    mig.name,
-                    type(exc).__name__,
-                )
-                report.error = "migration backup failed; database unchanged"
-                break
-            logger.info(
-                "迁移前备份已创建: %s",
-                backup_path.name if backup_path else "none",
-            )
+            backup_path = shared_backup
             tracking_existed_before = _migrations_table_exists(conn)
             _ensure_migrations_table(conn, commit=False)
 
@@ -746,6 +764,12 @@ def run_migrations(
                     name=mig.name, status="applied",
                     backup_path=str(backup_path) if backup_path else None,
                 ))
+        # 循环结束后事务已全部关闭；压缩共享快照并把结果里的路径换成 .zip。
+        if shared_backup is not None:
+            compressed_backup = compress_database_snapshot(shared_backup)
+            for result in report.results:
+                if result.backup_path == str(shared_backup):
+                    result.backup_path = str(compressed_backup)
     finally:
         conn.close()
 
@@ -784,6 +808,7 @@ def preview_migrations(
             db_path=candidate,
             migrations_dir=Path(migrations_dir),
             logger_override=_PreviewLogger(),
+            create_backup=False,
         )
         if report.error:
             raise RuntimeError("migration preview failed")
