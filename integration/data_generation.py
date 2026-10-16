@@ -599,3 +599,117 @@ def question_version_state(db_path: _PATH_TYPE) -> QuestionVersionState | None:
         except (sqlite3.Error, TypeError, ValueError):
             return None
         return QuestionVersionState(int(row[0]), versions)
+
+
+def file_state(path: object) -> tuple:
+    """(path, dev, ino, size, mtime_ns) identity for one file, or a missing marker."""
+    source = Path(path)  # type: ignore[arg-type]
+    try:
+        resolved = source.resolve(strict=True)
+        info = resolved.stat()
+    except OSError:
+        return (str(source.resolve(strict=False)), "missing")
+    return (
+        str(resolved),
+        int(info.st_dev),
+        int(info.st_ino),
+        int(info.st_size),
+        int(info.st_mtime_ns),
+    )
+
+
+def directory_file_state(path: object) -> tuple:
+    """Recursive (relpath, size, mtime_ns) listing; covers add/remove/change."""
+    source = Path(path)  # type: ignore[arg-type]
+    try:
+        resolved = source.resolve(strict=True)
+        entries = []
+        for item in resolved.rglob("*"):
+            try:
+                info = item.stat()
+            except OSError:
+                continue
+            if item.is_file():
+                entries.append(
+                    (
+                        str(item.relative_to(resolved)),
+                        int(info.st_size),
+                        int(info.st_mtime_ns),
+                    )
+                )
+    except OSError:
+        return (str(source.resolve(strict=False)), "missing")
+    return (str(resolved), tuple(sorted(entries)))
+
+
+def _path_identity(path: Path) -> tuple:
+    try:
+        resolved = Path(path).resolve(strict=True)
+        info = resolved.stat()
+        identity = f"{int(info.st_dev)}:{int(info.st_ino)}"
+    except OSError:
+        resolved = Path(path).resolve(strict=False)
+        identity = "missing"
+    return (str(resolved), identity)
+
+
+def grading_read_token(repositories: object) -> tuple | None:
+    """Version token for the grading read view behind ``repositories``.
+
+    Live reads use the ``results`` data version; a borrowed pinned read-only
+    connection instead reads the same version row through that connection, so
+    the token names exactly the pinned snapshot (``PRAGMA data_version`` is a
+    per-connection counter and cannot key a shared cache).  Returns ``None``
+    — never cache — for an open read-write transaction or when the schema
+    lacks trigger coverage.
+    """
+    db_path = getattr(repositories, "db_path", None)
+    if db_path is None:
+        return None
+    database = getattr(repositories, "_database", repositories)
+    external = getattr(database, "_external_connection", None)
+    if external is not None and external.in_transaction:
+        try:
+            query_only = bool(
+                external.execute("PRAGMA query_only").fetchone()[0]
+            )
+        except (sqlite3.Error, TypeError, IndexError):
+            return None
+        if not query_only:
+            return None
+        if data_versions(db_path) is None:
+            return None
+        try:
+            row = external.execute(
+                "SELECT version FROM data_versions WHERE domain='results'"
+            ).fetchone()
+        except (sqlite3.Error, TypeError):
+            return None
+        if row is None:
+            return None
+        return ("pinned", *_path_identity(Path(db_path)), int(row[0]))
+    token = data_version_token(db_path, "results")
+    if token is not None:
+        return token
+    try:
+        commits = commit_generation(db_path)
+    except (OSError, sqlite3.Error):
+        return None
+    return ("commits", *_path_identity(Path(db_path)), commits)
+
+
+def question_bank_read_token(db_path: object) -> tuple | None:
+    """All-domain data version token for the question bank, else commits."""
+    if db_path is None:
+        return None
+    path = Path(db_path)  # type: ignore[arg-type]
+    if not path.is_file():
+        return None
+    token = data_version_token(path)
+    if token is not None:
+        return token
+    try:
+        commits = commit_generation(path)
+    except (OSError, sqlite3.Error):
+        return None
+    return ("commits", *_path_identity(path), commits)

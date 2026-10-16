@@ -17,12 +17,20 @@ from backend.scan_grading.grading_completeness import (
     review_confidence_threshold,
 )
 from path_manager import resolve_stored_file_path
+from integration.data_generation import file_state, grading_read_token
+from integration.result_cache import (
+    ResultCache,
+    cache_values,
+    get_or_compute_versioned,
+)
 from backend.question_id_contract import (
     QuestionIdCatalog,
     QuestionIdContractError,
     canonicalize_question_document,
     question_id_coordinates,
 )
+
+_LIST_ITEMS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
 
 REVIEW_CONFIRMED_REASON = "人工复核已确认"
 REVIEW_CONFIRMED_CATEGORY = "已复核"
@@ -128,6 +136,65 @@ class ReviewApplicationService:
         self.manual_review_service = manual_review_service
 
     def list_items(
+        self,
+        session_id: int,
+        session: dict[str, Any],
+        *,
+        requested_question_id: str | None = None,
+        needs_review_only: bool = False,
+        scope: str | None = None,
+        manual_context: dict[str, Any] | None = None,
+        include_evidence: bool = True,
+    ) -> list[ReviewItem]:
+        key = (
+            "review-list-items",
+            str(Path(self.db.db_path).resolve(strict=False)),
+            int(session_id),
+            cache_values(session),
+            (
+                str(requested_question_id)
+                if requested_question_id is not None
+                else None
+            ),
+            bool(needs_review_only),
+            str(scope) if scope is not None else None,
+            cache_values(manual_context),
+            bool(include_evidence),
+        )
+        return get_or_compute_versioned(
+            _LIST_ITEMS_CACHE,
+            key,
+            lambda: self._list_items_token(session),
+            lambda: self._list_items_uncached(
+                int(session_id),
+                session,
+                requested_question_id=requested_question_id,
+                needs_review_only=needs_review_only,
+                scope=scope,
+                manual_context=manual_context,
+                include_evidence=include_evidence,
+            ),
+        )
+
+    def _list_items_token(self, session: dict[str, Any]) -> tuple | None:
+        """Version/file inputs for list_items; None disables the cache."""
+        grading = grading_read_token(self.db)
+        if grading is None:
+            return None
+        # _load_scoring_item_map reads this file on every call.
+        rubric_value = session.get("rubric_path")
+        rubric_state = (
+            file_state(
+                resolve_stored_file_path(
+                    rubric_value, data_root=_data_root(self.db)
+                )
+            )
+            if str(rubric_value or "").strip()
+            else ("rubric", "unset")
+        )
+        return (grading, rubric_state)
+
+    def _list_items_uncached(
         self,
         session_id: int,
         session: dict[str, Any],

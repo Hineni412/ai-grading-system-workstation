@@ -22,6 +22,14 @@ from backend.jobs.manager import JobContext, JobManager
 from backend.jobs.store import JobRecord
 from backend.repositories.access import as_grading_repositories
 from backend.repositories.grading_database import open_grading_repositories
+from integration.data_generation import (
+    directory_file_state,
+    file_state,
+    grading_read_token,
+    question_bank_read_token,
+)
+from integration.result_cache import ResultCache, get_or_compute_versioned
+from path_manager import resolve_stored_file_path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -212,6 +220,9 @@ def pending_review_count(
     )
 
 
+_PIPELINE_STATUS_CACHE = ResultCache(16, max_bytes=8 * 1024 * 1024)
+
+
 def build_report_pipeline_status(
     *,
     db: Any,
@@ -226,6 +237,138 @@ def build_report_pipeline_status(
 
     待补 = stale + missing；old_prompt 的结果仍可读，不计入待补、不自动重算。
     """
+    repositories = as_grading_repositories(db)
+    planned = get_or_compute_versioned(
+        _PIPELINE_STATUS_CACHE,
+        (
+            "report-pipeline-status",
+            str(Path(repositories.db_path).resolve(strict=False)),
+            int(session_id),
+            str(Path(reports_dir).resolve(strict=False)),
+            bool(retry_failed),
+            bool(regenerate_existing),
+        ),
+        lambda: _report_pipeline_token(
+            repositories, int(session_id), Path(reports_dir)
+        ),
+        lambda: _report_pipeline_plan(
+            repositories,
+            int(session_id),
+            Path(reports_dir),
+            retry_failed=retry_failed,
+            regenerate_existing=regenerate_existing,
+        ),
+    )
+    return {
+        "auto_generate": planned["auto_generate"],
+        "configured": planned["configured"],
+        "service_name": planned["service_name"],
+        "model_name": planned["model_name"],
+        "active_job_id": active_job_id,
+        "review_pending": int(review_pending),
+        "causes": planned["causes"],
+        "personal_reports": planned["personal_reports"],
+        "complete": planned["complete"],
+    }
+
+
+def _report_pipeline_token(
+    repositories: Any, session_id: int, reports_dir: Path
+) -> tuple | None:
+    """All inputs the planning read touches; None disables the cache."""
+    from backend.session_analysis import infer_data_root, question_bank_db_path
+
+    grading = grading_read_token(repositories)
+    if grading is None:
+        return None
+    parts: list[Any] = [
+        grading,
+        directory_file_state(reports_dir / ".class_analysis"),
+        directory_file_state(
+            reports_dir / ".personal_reports" / f"session_{session_id}"
+        ),
+        directory_file_state(reports_dir / ".analysis_narrative_cache"),
+        directory_file_state(reports_dir / ".cache"),
+        _content_generation_file_states(),
+    ]
+    root = infer_data_root(repositories.db_path)
+    if root is not None:
+        session_row = (
+            repositories.sessions.get_grading_session(int(session_id)) or {}
+        )
+        rubric_value = session_row.get("rubric_path")
+        answer_key_value = session_row.get("answer_key_path")
+        parts.extend(
+            (
+                file_state(
+                    resolve_stored_file_path(rubric_value, data_root=root)
+                )
+                if str(rubric_value or "").strip()
+                else ("rubric", "unset"),
+                file_state(
+                    resolve_stored_file_path(answer_key_value, data_root=root)
+                )
+                if str(answer_key_value or "").strip()
+                else ("answer_key", "unset"),
+                file_state(
+                    root
+                    / "templates"
+                    / f"session_{session_id}"
+                    / "import_context.json"
+                ),
+                file_state(
+                    root
+                    / "config"
+                    / "uploaded"
+                    / f"evidence_snapshot-{session_id}.json"
+                ),
+                directory_file_state(
+                    root
+                    / "config"
+                    / "uploaded"
+                    / "config_sources"
+                    / f"session-{session_id}"
+                ),
+            )
+        )
+    qb_path = question_bank_db_path(repositories.db_path)
+    if qb_path is not None:
+        qb = question_bank_read_token(qb_path)
+        if qb is None:
+            return None
+        parts.append(qb)
+    return tuple(parts)
+
+
+def _content_generation_file_states() -> tuple:
+    """File inputs behind resolve_content_generation_settings/public_info."""
+    from backend.llm.api_profiles import (
+        _backup_path,
+        _migration_marker_path,
+        get_api_profile_store,
+    )
+
+    store = get_api_profile_store()
+    return tuple(
+        file_state(path)
+        for path in (
+            store.path,
+            _backup_path(store.path),
+            store.task_bindings_path,
+            _migration_marker_path(store.path),
+            *store.legacy_paths,
+        )
+    )
+
+
+def _report_pipeline_plan(
+    repositories: Any,
+    session_id: int,
+    reports_dir: Path,
+    *,
+    retry_failed: bool,
+    regenerate_existing: bool,
+) -> dict[str, Any]:
     from backend.model_profiles.content_generation import (
         content_generation_public_info,
         resolve_content_generation_settings,
@@ -236,7 +379,6 @@ def build_report_pipeline_status(
         plan_cause_calls,
     )
 
-    repositories = as_grading_repositories(db)
     store = ClassAnalysisStateStore(Path(reports_dir))
     state = store.load(int(session_id)) or {}
     configured = resolve_content_generation_settings() is not None
@@ -297,8 +439,6 @@ def build_report_pipeline_status(
         "configured": configured,
         "service_name": service_name if configured else None,
         "model_name": model_name if configured else None,
-        "active_job_id": active_job_id,
-        "review_pending": int(review_pending),
         "causes": {
             "pending_questions": int(cause_plan["pending_questions"]),
             "total_questions": int(cause_plan["total_questions"]),

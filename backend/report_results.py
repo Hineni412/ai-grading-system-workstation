@@ -10,10 +10,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from integration.data_generation import file_state
+from integration.result_cache import ResultCache, get_or_compute_versioned
+
 RESULT_STATES = ("current", "stale", "missing")
 _RESULT_KINDS = frozenset({"causes", "personal_report"})
 PERSONAL_REPORTS_DIRNAME = ".personal_reports"
 _PERSONAL_REPORT_REPLACE_LOCK = threading.Lock()
+_LEGACY_INDEX_CACHE = ResultCache(32, max_bytes=8 * 1024 * 1024)
 
 
 def resolve_result_state(
@@ -79,20 +83,20 @@ class PersonalReportStore:
         return {"narrative": None, "read_error": read_error} if read_error else None
 
     def _legacy_index(self, session_id: int) -> dict:
-        entries = {}
         paths = (
             (self.base_dir.parent / ".analysis_narrative_cache" / "personal_index" / f"session_{int(session_id)}.json", "students"),
             (self.base_dir.parent / ".class_analysis" / f"{int(session_id)}.json", "personal_index"),
         )
-        for path, key in paths:
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            saved = payload.get(key) if isinstance(payload, dict) else None
-            if isinstance(saved, dict):
-                entries.update(saved)
-        return entries
+        return get_or_compute_versioned(
+            _LEGACY_INDEX_CACHE,
+            (
+                "legacy-report-index",
+                str(self.base_dir.resolve(strict=False)),
+                int(session_id),
+            ),
+            lambda: tuple(file_state(path) for path, _key in paths),
+            lambda: _legacy_index_entries(paths),
+        )
 
     def _legacy_entry(self, session_id: int, student_id: int) -> dict[str, Any] | None:
         saved = self._legacy_index(session_id).get(str(int(student_id)))
@@ -163,6 +167,21 @@ class PersonalReportStore:
     def delete_session(self, session_id: int) -> None:
         shutil.rmtree(self._session_dir(session_id), ignore_errors=True)
 
+
+
+def _legacy_index_entries(
+    paths: tuple[tuple[Path, str], ...],
+) -> dict:
+    entries = {}
+    for path, key in paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        saved = payload.get(key) if isinstance(payload, dict) else None
+        if isinstance(saved, dict):
+            entries.update(saved)
+    return entries
 
 
 def _legacy_cache_load(cache_dir: Path, key: str) -> Any:

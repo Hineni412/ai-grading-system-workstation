@@ -10,11 +10,21 @@ from pathlib import Path
 from typing import Any
 
 from backend.config_generation.score_policy import OBJECTIVE_TYPES
+from integration.data_generation import (
+    file_state,
+    grading_read_token,
+    question_bank_read_token,
+)
 from integration.diagnosis_profile_service import _step_point_observations, _teacher_step_records
 from integration.question_tag_projection_service import QuestionTagProjectionService
+from integration.result_cache import ResultCache, get_or_compute_versioned
+from path_manager import resolve_stored_file_path
 from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
 from question_bank.services.question_read_service import _open_direct_read_connection
-from question_bank.solution_evidence.evidence_snapshot import load_snapshot
+from question_bank.solution_evidence.evidence_snapshot import (
+    load_snapshot,
+    snapshot_path,
+)
 
 STEP_STATE_LABELS = {
     "independent": "独立失分", "carried": "受前一步影响", "met": "已完成",
@@ -81,7 +91,83 @@ class SessionStepDiagnosis:
     session_name: str = ""
 
 
+_STEP_DIAGNOSIS_CACHE = ResultCache(24, max_bytes=32 * 1024 * 1024)
+
+
 def build_session_step_diagnosis(
+    db, session_id: int, *, student_ids: Sequence[int],
+    question_bank_path: Path | None = None, include_patterns: bool = False,
+) -> SessionStepDiagnosis:
+    """Current exam display only. No mastery updates, model calls or saved state."""
+    from backend.session_analysis import question_bank_db_path
+
+    bank_source = question_bank_path or question_bank_db_path(Path(db.db_path))
+    try:
+        normalized_student_ids = tuple(int(value) for value in student_ids)
+    except (TypeError, ValueError):
+        normalized_student_ids = tuple(student_ids)
+    key = (
+        "session-step-diagnosis",
+        str(Path(db.db_path).resolve(strict=False)),
+        int(session_id),
+        normalized_student_ids,
+        bool(include_patterns),
+        str(bank_source) if bank_source is not None else "",
+    )
+    return get_or_compute_versioned(
+        _STEP_DIAGNOSIS_CACHE,
+        key,
+        lambda: session_step_diagnosis_token(db, int(session_id), bank_source),
+        lambda: _build_session_step_diagnosis_uncached(
+            db,
+            int(session_id),
+            student_ids=student_ids,
+            question_bank_path=question_bank_path,
+            include_patterns=include_patterns,
+        ),
+    )
+
+
+def session_step_diagnosis_token(
+    db, session_id: int, question_bank_path: Path | None
+) -> tuple | None:
+    """Version/file inputs for build_session_step_diagnosis; None disables cache."""
+    grading = grading_read_token(db)
+    if grading is None:
+        return None
+    if question_bank_path is None:
+        return (grading, "no-question-bank")
+    bank_path = Path(question_bank_path)
+    if not bank_path.is_file():
+        return None
+    qb = question_bank_read_token(bank_path)
+    if qb is None:
+        return None
+    session_row = db.sessions.get_grading_session(int(session_id)) or {}
+    raw_rubric = str(session_row.get("rubric_path") or "").strip()
+    db_path = Path(db.db_path)
+    data_root = (
+        db_path.parent.parent if db_path.parent.name == "databases" else None
+    )
+    if raw_rubric:
+        # Mirrors results.ResultRepository._resolve_stored_file_path.
+        rubric_state = file_state(
+            resolve_stored_file_path(raw_rubric, data_root=data_root)
+        )
+    else:
+        rubric_state = ("rubric", "unset")
+    root = bank_path.parent.parent
+    return (
+        grading,
+        qb,
+        rubric_state,
+        file_state(
+            snapshot_path(root / "config" / "uploaded", int(session_id))
+        ),
+    )
+
+
+def _build_session_step_diagnosis_uncached(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
 ) -> SessionStepDiagnosis:
@@ -127,19 +213,7 @@ def build_session_step_diagnosis(
             _release_skill_key_rules(bank) if key_step_scope else (set(), {}, "")
         )
 
-        def _current_point_sk(version_id: str, pid: str) -> set[str]:
-            if not version_id or not active_release_id:
-                return set()
-            return {
-                str(row[0]) for row in bank.execute(
-                    "SELECT stable_key FROM evidence_point_knowledge_links "
-                    "WHERE evidence_version_id = ? AND evidence_point_id = ? "
-                    "AND graph_release_id = ? AND role = 'direct' "
-                    "AND resolution_status = 'resolved' AND stable_key LIKE 'sk_%'",
-                    (version_id, pid, active_release_id))
-            }
-
-        def _point_keys(frozen: dict[str, Any], pid: str) -> list[str]:
+        def _resolved_skill_keys(frozen: dict[str, Any], pid: str) -> list[str]:
             raw = []
             for link in (frozen.get("links") or {}).get(str(pid), ()):
                 key = str(link.get("stable_key") or link.get("term_id") or "")
@@ -154,9 +228,47 @@ def build_session_step_diagnosis(
                 mapped = _resolve_snapshot_skill_key(key, active_sk, replacements)
                 if mapped and mapped not in resolved:
                     resolved.append(mapped)
+            return resolved
+
+        # 歧义点消歧只发生在冻结链接解析出两个以上当前技能时；把全场所需的
+        # (version_id, point) 收集起来按版本一次查询，代替逐点查询。
+        current_point_sk: dict[tuple[str, str], set[str]] = {}
+        if active_sk and active_release_id:
+            needed_points: dict[str, set[str]] = defaultdict(set)
+            for item in items.values():
+                frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
+                for step in item.steps:
+                    for pid in step.get("evidence_point_ids") or ():
+                        pid = str(pid)
+                        if len(_resolved_skill_keys(frozen, pid)) >= 2:
+                            version_id = str(
+                                frozen.get("source_evidence_version_id") or ""
+                            )
+                            if version_id:
+                                needed_points[version_id].add(pid)
+            for version_id, point_ids in needed_points.items():
+                marks = ",".join("?" for _ in point_ids)
+                for row in bank.execute(
+                    "SELECT evidence_point_id, stable_key "
+                    "FROM evidence_point_knowledge_links "
+                    f"WHERE evidence_version_id = ? "
+                    f"AND evidence_point_id IN ({marks}) "
+                    "AND graph_release_id = ? AND role = 'direct' "
+                    "AND resolution_status = 'resolved' "
+                    "AND stable_key LIKE 'sk_%'",
+                    (version_id, *sorted(point_ids), active_release_id),
+                ):
+                    current_point_sk.setdefault(
+                        (version_id, str(row[0])), set()
+                    ).add(str(row[1]))
+
+        def _point_keys(frozen: dict[str, Any], pid: str) -> list[str]:
+            resolved = _resolved_skill_keys(frozen, str(pid))
+            if not active_sk:
+                return resolved
             if len(resolved) >= 2:
                 version_id = str(frozen.get("source_evidence_version_id") or "")
-                current = _current_point_sk(version_id, str(pid))
+                current = current_point_sk.get((version_id, str(pid)), set())
                 picked = [key for key in resolved if key in current]
                 picked += [
                     c for c in current

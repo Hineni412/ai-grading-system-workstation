@@ -100,7 +100,7 @@ from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
 from integration.display_refresh import json_bytes, serve_with_refresh
 from integration.mastery_overview import build_mastery_overview, overview_payload
-from integration.result_cache import ResultCache
+from integration.result_cache import ResultCache, get_or_compute_versioned
 from integration.training_prewarm import _background_replay, record_request
 from question_bank.services.question_read_service import QuestionBankSnapshotError
 from question_bank.personalized_papers import (
@@ -695,6 +695,36 @@ def _parent_question_label(question_id: str) -> str:
     return question_id.rsplit("(P", 1)[0] if "(P" in question_id else question_id
 
 
+_KEY_STEP_STATS_CACHE = ResultCache(16, max_bytes=8 * 1024 * 1024)
+
+
+def _key_step_stats_token(
+    service: DiagnosisProfileService,
+    scope_dump: Mapping[str, Any],
+    exam_scope_dump: Mapping[str, Any],
+):
+    """Exactness token for the key-step-stats payload; None disables caching.
+
+    Keys on every non-deleted session — a superset of what the profile uses —
+    so the expensive profile build stays out of the token path.
+    """
+    from backend.step_diagnosis import session_step_diagnosis_token
+
+    parts = [
+        service.tag_profile_cache_key(scope=scope_dump, exam_scope=exam_scope_dump)
+    ]
+    for session in service.db.sessions.list_grading_sessions():
+        if session.get("is_deleted"):
+            continue
+        part = session_step_diagnosis_token(
+            service.db, int(session["id"]), service.question_bank_db_path
+        )
+        if part is None:
+            return None
+        parts.append(part)
+    return tuple(parts)
+
+
 @router.post(
     "/key-step-type-stats",
     response_model=TrainingKeyStepTypeStatsResponse,
@@ -705,10 +735,13 @@ def build_key_step_type_stats(
     service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
 ) -> TrainingKeyStepTypeStatsResponse:
     """Read-only semester key-step concentration by current primary question type."""
-    try:
+    scope_dump = body.scope.model_dump(exclude_none=True)
+    exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
+
+    def _payload() -> TrainingKeyStepTypeStatsResponse:
         profile = service.build_profiles(
-            scope=body.scope.model_dump(exclude_none=True),
-            exam_scope=body.exam_scope.model_dump(exclude_none=True),
+            scope=scope_dump,
+            exam_scope=exam_scope_dump,
         )
         student_ids = [int(student["student_id"]) for student in profile.get("students") or []]
         sessions = profile.get("exam_scope", {}).get("sessions") or []
@@ -828,6 +861,22 @@ def build_key_step_type_stats(
                 for key, values in steps.items() if values["observed"]),
                 key=lambda item: (-item["rate"], -item["independent"], item["name"]))
         return TrainingKeyStepTypeStatsResponse(types=result)
+
+    try:
+        return get_or_compute_versioned(
+            _KEY_STEP_STATS_CACHE,
+            (
+                "key-step-type-stats",
+                json.dumps(
+                    {"scope": scope_dump, "exam_scope": exam_scope_dump},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                ),
+            ),
+            lambda: _key_step_stats_token(service, scope_dump, exam_scope_dump),
+            _payload,
+        )
     except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError, ValueError) as exc:
         raise ApiError(503, "training_database_unavailable", "Training data is temporarily unavailable") from exc
 

@@ -97,6 +97,53 @@ class ResultCache:
             self._bytes = 0
 
 
+def get_or_compute_versioned(
+    cache: ResultCache,
+    key: Any,
+    token: Callable[[], Any],
+    compute: Callable[[], Any],
+) -> Any:
+    """Versioned read cache on top of ``ResultCache.get_or_compute``.
+
+    ``token`` is read before the lookup, and the flight owner reads it again
+    before and after computing; the value is only stored when both owner
+    readings agree and is only served to a caller whose own reading matches
+    the token under which it was stored.  A ``None`` token (or any token
+    failure) bypasses the cache entirely.  Token changes create a fresh
+    entry under the extended key rather than mutating the old one.
+    """
+    try:
+        current = token()
+    except Exception:
+        return compute()
+    if current is None:
+        return compute()
+    entry_key = (key, current)
+    try:
+        hash(entry_key)
+    except Exception:
+        return compute()
+
+    def run() -> tuple:
+        try:
+            before = token()
+        except Exception:
+            return compute(), None
+        if before is None:
+            return compute(), None
+        value = compute()
+        try:
+            after = token()
+        except Exception:
+            return value, None
+        return value, after if after == before else None
+
+    value, stored = cache.get_or_compute(entry_key, run)
+    if stored != current:
+        return compute()
+    return value
+
+
 def cache_values(value: object, *, _memo: dict | None = None) -> tuple | object:
     """Build an in-memory key from the requested values, without hashing content.
 

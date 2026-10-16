@@ -34,6 +34,13 @@ from backend.scan_grading.grading_completeness import (
     resolve_grading_completeness,
 )
 from path_manager import resolve_stored_file_path
+from integration.data_generation import (
+    directory_file_state,
+    file_state,
+    grading_read_token,
+    question_bank_read_token,
+)
+from integration.result_cache import ResultCache, get_or_compute_versioned
 from backend.question_id_contract import (
     QuestionIdContractError,
     canonicalize_question_document,
@@ -199,7 +206,111 @@ class SessionAnalysisData:
     session_kind: str = "scan"
 
 
+_SESSION_ANALYSIS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
+_PERSONAL_SOURCE_CACHE = ResultCache(8, max_bytes=64 * 1024 * 1024)
+
+
 def assemble_session_analysis(
+    db: GradingRepositoryAccess | Any,
+    session_id: int,
+    *,
+    data_root: Path | None = None,
+    page_only: bool = False,
+    include_answer_evidence: bool = False,
+    include_knowledge: bool = False,
+) -> SessionAnalysisData:
+    """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
+    repositories = as_grading_repositories(db)
+    resolved_data_root = data_root or infer_data_root(repositories.db_path)
+    qb_path = (
+        None
+        if page_only and not include_knowledge
+        else question_bank_db_path(repositories.db_path)
+    )
+    key = (
+        "session-analysis",
+        str(Path(repositories.db_path).resolve(strict=False)),
+        int(session_id),
+        str(resolved_data_root) if resolved_data_root is not None else "",
+        bool(page_only),
+        bool(include_answer_evidence),
+        bool(include_knowledge),
+        str(qb_path) if qb_path is not None else "",
+    )
+    return get_or_compute_versioned(
+        _SESSION_ANALYSIS_CACHE,
+        key,
+        lambda: _session_analysis_token(
+            repositories, int(session_id), resolved_data_root, qb_path
+        ),
+        lambda: _assemble_session_analysis_uncached(
+            repositories,
+            int(session_id),
+            data_root=data_root,
+            page_only=page_only,
+            include_answer_evidence=include_answer_evidence,
+            include_knowledge=include_knowledge,
+        ),
+    )
+
+
+def _stored_file_state(path_value: object, data_root: Path | None) -> tuple:
+    """file_state for a stored path; an unset value is a fixed marker."""
+    if not str(path_value or "").strip():
+        return ("stored-path", "unset")
+    return file_state(
+        resolve_stored_file_path(path_value, data_root=data_root)
+    )
+
+
+def _session_analysis_token(
+    repositories: GradingRepositoryAccess,
+    session_id: int,
+    data_root: Path | None,
+    question_bank_path: Path | None,
+) -> tuple | None:
+    """Version/file inputs for assemble_session_analysis; None disables cache."""
+    grading = grading_read_token(repositories)
+    if grading is None:
+        return None
+    session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
+    parts: list[Any] = [
+        grading,
+        _stored_file_state(session_row.get("rubric_path"), data_root),
+        _stored_file_state(session_row.get("answer_key_path"), data_root),
+        file_state(
+            Path(data_root)
+            / "templates"
+            / f"session_{int(session_id)}"
+            / "import_context.json"
+        )
+        if data_root is not None
+        else ("import_context", "no-data-root"),
+    ]
+    qb_path = question_bank_path
+    if qb_path is not None:
+        qb = question_bank_read_token(qb_path)
+        if qb is None:
+            return None
+        qb_root = Path(qb_path).parent.parent
+        parts.extend(
+            (
+                qb,
+                file_state(
+                    qb_root
+                    / "config"
+                    / "uploaded"
+                    / f"evidence_snapshot-{int(session_id)}.json"
+                ),
+                # get_session_report_snapshot resolves the rubric again under
+                # the question-bank root when loading part context.
+                _stored_file_state(session_row.get("rubric_path"), qb_root),
+            )
+        )
+    return tuple(parts)
+
+
+def _assemble_session_analysis_uncached(
     db: GradingRepositoryAccess | Any,
     session_id: int,
     *,
@@ -1212,7 +1323,6 @@ def enrich_personal_questions(
     include_markup: bool = True,
 ) -> None:
     """读取本场评分依据和已绑定原题；考试错因整理仅复用文字投影。"""
-    from backend.config_workspace.sources import ConfigSourceService
     from backend.document_parsing.question_blocks import rich_text_for_model
 
     session = repositories.sessions.get_grading_session(data.session_id) or {}
@@ -1248,9 +1358,7 @@ def enrich_personal_questions(
     bound_source = str(session.get("source_paper_sha256") or "").strip()
     if bound_source and root is not None:
         try:
-            candidate = ConfigSourceService(root / "config" / "uploaded").load_active_record(
-                session_id=data.session_id,
-            )
+            candidate = _active_source_record(root, data.session_id)
             if candidate.sha256 == bound_source:
                 source = candidate
         except (OSError, ValueError, RuntimeError):
@@ -1260,10 +1368,16 @@ def enrich_personal_questions(
         for item in (source.private_blocks if source is not None else [])
         if isinstance(item, dict)
     }
-    source_figures = _docx_question_figures(source) if source is not None and include_images else {}
-    # Use the native formula alongside the exact importer's HTML projection.
-    # This preserves root indices and mixed fractions that plain text loses.
-    source_formulas = _source_formula_markup(source) if source is not None and include_markup else {}
+    source_figures: dict[str, list[bytes]] = {}
+    source_formulas: dict[str, str] = {}
+    if source is not None and (include_images or include_markup):
+        source_figures, source_formulas = _source_derived_maps(
+            root,
+            data.session_id,
+            source,
+            include_images=include_images,
+            include_markup=include_markup,
+        )
     formula_pattern = re.compile('|'.join(re.escape(key) for key in sorted(source_formulas, key=len, reverse=True))) if source_formulas else None
 
     def texts(item: dict[str, Any], fields: tuple[str, ...]) -> str:
@@ -1311,6 +1425,77 @@ def enrich_personal_questions(
                         continue
             if not any(role == "question" for role, _blob in info.reference_images):
                 info.reference_images.extend(("question", blob) for blob in source_figures.get(parent, []))
+
+
+def _source_session_dir(root: Path, session_id: int) -> Path:
+    return (
+        Path(root)
+        / "config"
+        / "uploaded"
+        / "config_sources"
+        / f"session-{int(session_id)}"
+    )
+
+
+def _active_source_record(root: Path, session_id: int) -> Any:
+    """Active config-source record, cached by the session directory state.
+
+    Every security and inventory check inside ``load_active_record`` still
+    runs on a miss; the directory covers the active pointer, the manifest,
+    the source bytes and all owned assets.
+    """
+    from backend.config_workspace.sources import ConfigSourceService
+
+    upload_config_dir = Path(root) / "config" / "uploaded"
+    session_dir = _source_session_dir(root, session_id)
+    return get_or_compute_versioned(
+        _PERSONAL_SOURCE_CACHE,
+        (
+            "config-source-record",
+            str(session_dir.resolve(strict=False)),
+            int(session_id),
+        ),
+        lambda: directory_file_state(session_dir),
+        lambda: ConfigSourceService(upload_config_dir).load_active_record(
+            session_id=int(session_id)
+        ),
+    )
+
+
+def _source_derived_maps(
+    root: Path,
+    session_id: int,
+    source: Any,
+    *,
+    include_images: bool,
+    include_markup: bool,
+) -> tuple[dict[str, list[bytes]], dict[str, str]]:
+    """DOCX figure/markup maps for the sha-matched source record.
+
+    Cached on the same directory token as the record; errors from the DOCX
+    parsing propagate to the caller, matching the pre-cache behavior.
+    """
+    session_dir = _source_session_dir(root, session_id)
+
+    def compute() -> tuple[dict[str, list[bytes]], dict[str, str]]:
+        figures = _docx_question_figures(source) if include_images else {}
+        # Use the native formula alongside the exact importer's HTML projection.
+        # This preserves root indices and mixed fractions that plain text loses.
+        formulas = _source_formula_markup(source) if include_markup else {}
+        return figures, formulas
+
+    return get_or_compute_versioned(
+        _PERSONAL_SOURCE_CACHE,
+        (
+            "config-source-derived",
+            str(session_dir.resolve(strict=False)),
+            int(session_id),
+            bool(include_images),
+            bool(include_markup),
+        ),
+        lambda: directory_file_state(session_dir),
+        compute,
+    )
 
 
 def _source_formula_markup(source: Any) -> dict[str, str]:
