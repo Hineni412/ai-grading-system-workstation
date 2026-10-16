@@ -7,7 +7,7 @@ import type { GraphQueryInput } from '../api/graph'
 import { fetchStudents, type StudentSummary } from '../api/students'
 import {
   trainingApi,
-  type TrainingDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent,
+  type TrainingDiagnosis, type TrainingPaperDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent,
   type TrainingGroup,
   type TrainingGroupingRequest,
   type TrainingExamScopeRequest,
@@ -96,7 +96,7 @@ const arrangements = ref<AdoptedChapterGroup[]>(savedPaperSelection?.arrangement
 const groupMessage = ref('')
 const groupChecking = ref(false)
 type PaperSource = { kind: 'idle' } | { kind: 'loading'; key: string }
-  | { kind: 'ready'; key: string; basis: TrainingReadDiagnosis; diagnosis: TrainingDiagnosis } | { kind: 'error'; key: string }
+  | { kind: 'ready'; key: string; basis: TrainingReadDiagnosis; diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis } | { kind: 'error'; key: string }
 const paperSource = shallowRef<PaperSource>({ kind: 'idle' })
 let paperSourceController: AbortController | null = null
 const draftContext = ref<{ mode: 'individual' | 'shared'; studentCount: number; questionCount: number; difficultyMax: number; purpose: 'training' | 'handout' } | null>(null)
@@ -135,14 +135,17 @@ const selectionDiagnosis = computed<TrainingReadDiagnosis | null>(() => {
   return { ...diagnosis, scope: { mode: 'selected', student_ids: [...ids] },
     students: diagnosis.students.filter(student => selected.has(student.student_id)) }
 })
-const paperDiagnosis = computed<TrainingDiagnosis | null>(() => {
+const paperDiagnosis = computed<TrainingDiagnosis | TrainingPaperDiagnosis | null>(() => {
   const source = paperSource.value
   if (source.kind !== 'ready' || source.key !== paperSourceKey.value || source.basis !== training.diagnosis
     || !training.hasCurrentDiagnosis) return null
   const ids = paperMode.value === 'shared' && adoptedGroup.value ? adoptedGroup.value.memberIds : selectedStudentIds.value
   const selected = new Set(ids)
-  return { ...source.diagnosis, scope: { mode: 'selected', student_ids: [...ids] },
-    students: source.diagnosis.students.filter(student => selected.has(student.student_id)) }
+  const diagnosis = source.diagnosis
+  if ('response_mode' in diagnosis) return { ...diagnosis, scope: { mode: 'selected', student_ids: [...ids] },
+    students: diagnosis.students.filter(student => selected.has(student.student_id)) }
+  return { ...diagnosis, scope: { mode: 'selected', student_ids: [...ids] },
+    students: diagnosis.students.filter(student => selected.has(student.student_id)) }
 })
 const panelStudentIds = computed(() => selectedStudentIds.value)
 const classes = computed(() => [...new Set(students.value.map(student => student.class_name).filter((name): name is string => Boolean(name)))].sort((a,b) => a.localeCompare(b, 'zh-CN', { numeric: true })))
@@ -231,7 +234,7 @@ async function loadPaperDiagnosis(): Promise<void> {
   paperSourceController = controller
   paperSource.value = { kind: 'loading', key }
   try {
-    const diagnosis = await trainingApi.diagnose({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value }, controller.signal)
+    const diagnosis = await trainingApi.diagnosePaper({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value }, controller.signal)
     if (controller.signal.aborted || key !== paperSourceKey.value || basis !== training.diagnosis || !training.hasCurrentDiagnosis) return
     paperSource.value = { kind: 'ready', key, basis, diagnosis }
   } catch {

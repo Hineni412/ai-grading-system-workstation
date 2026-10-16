@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -18,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from integration.data_generation import data_version_token
-from integration.result_cache import ResultCache
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.part_assessments import reading
 
@@ -68,18 +68,98 @@ def load_point_links(
     ]
     if not ids:
         return {}
+    token = _point_links_token(db_path, connection)
+    if token is None:
+        return _load_point_links(db_path, ids, graph_release_id, connection=connection)
+    map_key = (
+        "point-link-map",
+        token,
+        str(graph_release_id or "").strip(),
+    )
+    with _POINT_LINK_MAPS_LOCK:
+        loaded = _POINT_LINK_MAPS.get(map_key)
+        if loaded is None:
+            loaded = {}
+            _POINT_LINK_MAPS[map_key] = loaded
+        else:
+            _POINT_LINK_MAPS.move_to_end(map_key)
+        missing = [identifier for identifier in ids if identifier not in loaded]
+        if not missing:
+            return {
+                identifier: dict(loaded[identifier])
+                for identifier in ids
+                if loaded.get(identifier)
+            }
+        fresh = _load_point_links(
+            db_path, missing, graph_release_id, connection=connection
+        )
+        if _point_links_token(db_path, connection) != token:
+            # The snapshot moved mid-read; reload for one consistent view.
+            return _load_point_links(
+                db_path, ids, graph_release_id, connection=connection
+            )
+        for identifier in missing:
+            loaded[identifier] = fresh.get(identifier, {})
+        _POINT_LINK_MAPS.move_to_end(map_key)
+        while len(_POINT_LINK_MAPS) > _POINT_LINK_MAPS_LIMIT:
+            _POINT_LINK_MAPS.popitem(last=False)
+        return {
+            identifier: dict(loaded[identifier])
+            for identifier in ids
+            if loaded.get(identifier)
+        }
+
+
+def _point_links_token(
+    db_path: Path, connection: sqlite3.Connection | None
+) -> tuple | None:
+    """Materials-domain token for load_point_links; None disables caching.
+
+    Every table ``_load_point_links`` reads is tracked under ``materials``
+    (dv_* triggers on evidence_point_knowledge_links,
+    question_solution_evidence_versions and knowledge_graph_releases).  A
+    borrowed connection reads the same version row through that connection,
+    so the token names exactly the snapshot it sees; an open read-write
+    transaction bypasses caching entirely.
+    """
     if connection is None:
-        # Rows live only in materials-domain tables, so the version token
-        # fully covers this read; callers get unpickled copies on each hit.
-        token = data_version_token(db_path, "materials")
-        if token is not None:
-            return _POINT_LINKS_CACHE.get_or_compute(
-                ("point-links", token, str(graph_release_id or "").strip(), tuple(ids)),
-                lambda: _load_point_links(db_path, ids, graph_release_id))
-    return _load_point_links(db_path, ids, graph_release_id, connection=connection)
+        return data_version_token(db_path, "materials")
+    if connection.in_transaction:
+        try:
+            query_only = bool(
+                connection.execute("PRAGMA query_only").fetchone()[0]
+            )
+        except (sqlite3.Error, TypeError, IndexError):
+            return None
+        if not query_only:
+            return None
+    from integration.data_generation import data_versions
+
+    if data_versions(db_path) is None:
+        return None
+    try:
+        row = connection.execute(
+            "SELECT version FROM data_versions WHERE domain='materials'"
+        ).fetchone()
+    except (sqlite3.Error, TypeError):
+        return None
+    if row is None:
+        return None
+    # Same shape as data_version_token so borrowed-connection callers share
+    # the map with connection-less ones.
+    return (
+        str(Path(db_path).resolve(strict=False)),
+        f"materials:{int(row[0])}",
+    )
 
 
-_POINT_LINKS_CACHE = ResultCache(4)
+# Per-(db, materials version, release) live maps filled incrementally;
+# callers always receive fresh dicts whose immutable leaf tuples they may
+# keep.  Live objects avoid re-(un)pickling the whole accumulated map per
+# call the way ResultCache would.
+_POINT_LINK_MAPS_LIMIT = 4
+_POINT_LINK_MAPS: OrderedDict[tuple, dict[str, dict]] = OrderedDict()
+_POINT_LINK_MAPS_LOCK = threading.Lock()
 
 
 def _load_point_links(

@@ -119,7 +119,7 @@ class TrainingDiagnosisRequest(_TrainingModel):
     exam_scope: TrainingExamScopeRequest
     grouping: TrainingGroupingRequest | None = None
     include_student_detail: bool = True
-    response_mode: Literal["full", "display", "display_shared"] = "full"
+    response_mode: Literal["full", "display", "display_shared", "paper"] = "full"
 
 
 class TrainingOverviewRequest(_TrainingModel):
@@ -630,6 +630,41 @@ class TrainingDisplayDiagnosisResponse(TrainingDiagnosisResponse):
     students: list[TrainingDisplayStudent]
     group_weak_points: list[TrainingDisplayWeakPoint] = Field(default_factory=list)
     knowledge_catalog: list[TrainingDisplayCatalogNode] = Field(default_factory=list)
+
+
+class TrainingPaperEvidenceReference(_TrainingModel):
+    session_id: int
+    session_name: str
+    question_id: str
+    bank_question_id: int
+    score_awarded: float
+    full_score: float
+    source_kind: Literal["current_exam", "historical_exam"] = "current_exam"
+
+
+class TrainingPaperWeakPoint(_TrainingModel):
+    knowledge_key: str
+    knowledge_point: str
+    source_question_refs: list[TrainingPaperEvidenceReference]
+
+
+class TrainingPaperStudent(_TrainingModel):
+    student_id: str
+    weak_points: list[TrainingPaperWeakPoint]
+
+
+class TrainingPaperCatalogNode(_TrainingModel):
+    knowledge_key: str
+    knowledge_point: str
+    node_kind: Literal["chapter", "section", "topic", "skill", "type"] | None = None
+
+
+class TrainingPaperDiagnosisResponse(TrainingDiagnosisResponse):
+    """出卷页只读字段：训练目标标签、学生弱项键名与原题失分引用。"""
+    response_mode: Literal["paper"] = "paper"
+    students: list[TrainingPaperStudent]
+    group_weak_points: list[TrainingPaperWeakPoint] = Field(default_factory=list)
+    knowledge_catalog: list[TrainingPaperCatalogNode] = Field(default_factory=list)
 
 
 class TrainingDisplayPointMetadata(_TrainingModel):

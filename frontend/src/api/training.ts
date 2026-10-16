@@ -616,6 +616,35 @@ type TrainingDisplaySharedDiagnosis = Omit<TrainingDisplayDiagnosis,
   weak_point_catalog: TrainingDisplayPointMetadata[]
 }
 
+// 出卷页只使用的字段：训练目标类型、学生弱项的键名与原题失分引用。
+export type TrainingPaperEvidenceReference = Pick<TrainingEvidenceReference,
+  'session_id' | 'session_name' | 'question_id' | 'bank_question_id'
+  | 'score_awarded' | 'full_score' | 'source_kind'>
+
+export interface TrainingPaperWeakPoint {
+  knowledge_key: string
+  knowledge_point: string
+  source_question_refs: TrainingPaperEvidenceReference[]
+}
+
+export interface TrainingPaperStudent {
+  student_id: string
+  weak_points: TrainingPaperWeakPoint[]
+}
+
+export type TrainingPaperCatalogNode = Pick<
+  NonNullable<TrainingDiagnosis['knowledge_catalog']>[number],
+  'knowledge_key' | 'knowledge_point' | 'node_kind'>
+
+export type TrainingPaperDiagnosis = Omit<TrainingDiagnosis,
+  'include_student_detail' | 'students' | 'group_weak_points' | 'knowledge_catalog' | 'knowledge_associations'
+> & {
+  response_mode: 'paper'
+  students: TrainingPaperStudent[]
+  group_weak_points: TrainingPaperWeakPoint[]
+  knowledge_catalog: TrainingPaperCatalogNode[]
+}
+
 export type TrainingReadDiagnosis = TrainingDiagnosis | TrainingDisplayDiagnosis
 export type TrainingReadStudent = TrainingStudentProfile | TrainingDisplayStudent
 
@@ -1079,6 +1108,73 @@ export function decodeTrainingDisplayDiagnosis(value: unknown): TrainingDisplayD
     students: diagnosis.students.map(student => ({ ...student, weak_points: student.weak_points.map(pointAt) })),
     group_weak_points: diagnosis.group_weak_points.map(pointAt),
   }
+}
+
+function isPaperEvidenceReference(value: unknown): value is TrainingPaperEvidenceReference {
+  return (
+    isRecord(value)
+    && isInteger(value.session_id, 1)
+    && typeof value.session_name === 'string'
+    && isNonEmptyString(value.question_id)
+    && isInteger(value.bank_question_id, 1)
+    && isFiniteNumber(value.score_awarded)
+    && isFiniteNumber(value.full_score)
+    && value.full_score >= 0
+    && (value.source_kind === undefined
+      || value.source_kind === 'current_exam'
+      || value.source_kind === 'historical_exam')
+  )
+}
+
+function isPaperWeakPoint(value: unknown): value is TrainingPaperWeakPoint {
+  return isRecord(value)
+    && isNonEmptyString(value.knowledge_key)
+    && isNonEmptyString(value.knowledge_point)
+    && Array.isArray(value.source_question_refs)
+    && value.source_question_refs.every(isPaperEvidenceReference)
+}
+
+function isPaperStudent(value: unknown): value is TrainingPaperStudent {
+  return isRecord(value)
+    && isNonEmptyString(value.student_id)
+    && Array.isArray(value.weak_points)
+    && value.weak_points.every(isPaperWeakPoint)
+}
+
+function isPaperCatalogNode(value: unknown): value is TrainingPaperCatalogNode {
+  return isRecord(value)
+    && Object.keys(value).every(key => ['knowledge_key', 'knowledge_point', 'node_kind'].includes(key))
+    && isNonEmptyString(value.knowledge_key)
+    && isNonEmptyString(value.knowledge_point)
+    && (value.node_kind === undefined || value.node_kind === 'chapter' || value.node_kind === 'section'
+      || value.node_kind === 'topic' || value.node_kind === 'skill' || value.node_kind === 'type')
+}
+
+export function decodeTrainingPaperDiagnosis(value: unknown): TrainingPaperDiagnosis {
+  if (
+    !isRecord(value)
+    || value.response_mode !== 'paper'
+    || value.include_student_detail !== undefined
+    || value.diagnosis_identity !== 'question_tag'
+    || !isNormalizedScope(value.scope)
+    || !isNormalizedExamScope(value.exam_scope)
+    || !Array.isArray(value.students)
+    || !value.students.every(isPaperStudent)
+    || !Array.isArray(value.group_weak_points)
+    || !value.group_weak_points.every(isPaperWeakPoint)
+    || !Array.isArray(value.knowledge_catalog)
+    || !value.knowledge_catalog.every(isPaperCatalogNode)
+    || (value.grouping !== undefined && value.grouping !== null && !isTrainingGrouping(value.grouping))
+    || !isCoverage(value.coverage)
+    || !isPositiveIntegerArray(value.confirmed_concept_ids)
+    || !isStringArray(value.suggested_terms)
+    || !isStringArray(value.unmapped_terms)
+    || !isStringArray(value.warnings)
+    || (value.target_kind !== undefined && !['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
+  ) {
+    throw new Error('Invalid training paper diagnosis')
+  }
+  return value as unknown as TrainingPaperDiagnosis
 }
 
 function isOverviewDistribution(
@@ -1867,6 +1963,18 @@ export const trainingApi = {
     return apiClient.request('/api/training/diagnosis', {
       method: 'POST', body: { ...request, response_mode: 'display_shared' },
       decode: decodeTrainingDisplayDiagnosis, signal, timeoutMs: body.grouping ? 120_000 : 30_000,
+      onResponseHeaders: refreshHeaderHandler(onRefreshing),
+    })
+  },
+
+  diagnosePaper(body: TrainingDiagnosisRequest, signal?: AbortSignal,
+      onRefreshing?: (refreshing: boolean) => void): Promise<TrainingPaperDiagnosis> {
+    const request = { ...body }
+    delete request.include_student_detail
+    delete request.grouping
+    return apiClient.request('/api/training/diagnosis', {
+      method: 'POST', body: { ...request, response_mode: 'paper' },
+      decode: decodeTrainingPaperDiagnosis, signal, timeoutMs: 30_000,
       onResponseHeaders: refreshHeaderHandler(onRefreshing),
     })
   },

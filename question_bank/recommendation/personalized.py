@@ -1916,8 +1916,12 @@ class PersonalizedRecommendationModule:
         governed = {node.stable_key for node in self.current_knowledge.nodes}
         if not leaves or not set(leaves) <= governed:
             raise ValueError("grouping requires a current chapter or section")
+        # Request-wide converted values; seeded here so the group-matching
+        # signature reuses this diagnosis conversion instead of walking again.
+        value_memo: dict = {}
         mastery = (self._mastery_snapshot(normalized, diagnosis_identity=diagnosis_identity)
-                   if diagnosis_identity is not None else self._mastery_snapshot(normalized))
+                   if diagnosis_identity is not None else
+                   self._mastery_snapshot(normalized, _value_memo=value_memo))
         mastery_by_student: dict[str, dict[str, Any]] = {}
         for (sid, key), point in mastery.items():
             mastery_by_student.setdefault(sid, {})[key] = point
@@ -1943,7 +1947,8 @@ class PersonalizedRecommendationModule:
             for student in normalized["students"])
         # All borrowed inputs below are read-only for this grouping call.
         # Cached input values retain their objects only within this request.
-        evaluation_memo: dict = {"group_input_values": {}}
+        evaluation_memo: dict = {"group_input_values": {},
+                                 "cache_values_memo": value_memo}
         # Read question bodies whenever any member need could be served; a
         # coarse-only diagnosis needs no question pool.
         if need_sids or member_ids:
@@ -2042,11 +2047,22 @@ class PersonalizedRecommendationModule:
         )
         # Compare values, not pickle's object-alias layout: a snapshot restored
         # from its own cache must match an equal freshly constructed snapshot.
-        signature = _cache_values((
-            source_identity, diagnosis, constraints, candidates,
-            [(owner, key, value) for (owner, key), value in sorted(mastery.items())],
-            source_metadata, {sid: sorted(ids) for sid, ids in recent.items()}, sorted(excluded),
-        ))
+        # Convert each large input once per request: the memo keeps the
+        # converted value of each top-level object, so a diagnosis that was
+        # already converted for the mastery snapshot is not walked again.
+        # tuple(per-part conversion) is value-identical to converting the
+        # whole tuple (a tuple converts to the tuple of converted children).
+        value_memo = evaluation_memo.setdefault("cache_values_memo", {})
+        signature = tuple(
+            _cache_values(part, _memo=value_memo)
+            for part in (
+                source_identity, diagnosis, constraints, candidates,
+                [(owner, key, value) for (owner, key), value in sorted(mastery.items())],
+                source_metadata,
+                {sid: sorted(ids) for sid, ids in recent.items()},
+                sorted(excluded),
+            )
+        )
         # The signature already contains each complete profile value. Borrow
         # those values only for this immutable grouping request, so matching
         # and cards do not traverse the same student again.
@@ -3125,8 +3141,19 @@ class PersonalizedRecommendationModule:
             candidates = tuple(candidate for candidate in candidates
                                if selected.intersection(candidate["stable_keys"]))
         if mastery is None:
-            mastery = (self._mastery_snapshot(dict(diagnosis), diagnosis_identity=diagnosis_identity)
-                       if diagnosis_identity is not None else self._mastery_snapshot(dict(diagnosis)))
+            if diagnosis_identity is not None:
+                mastery = self._mastery_snapshot(
+                    dict(diagnosis), diagnosis_identity=diagnosis_identity)
+            else:
+                # Convert the caller's diagnosis once per request; dict() makes
+                # a new top object each call, so the copy cannot memo-hit, but
+                # its converted value equals the caller object's.
+                value_memo = (
+                    evaluation_memo if evaluation_memo is not None else {}
+                ).setdefault("cache_values_memo", {})
+                mastery = self._mastery_snapshot(
+                    dict(diagnosis),
+                    _diagnosis_values=_cache_values(diagnosis, _memo=value_memo))
         if recent is None:
             recent = self._recent_question_ids(tuple(str(p["student_id"]) for p in diagnosis["students"]), diagnosis=diagnosis, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose)
         excluded = set(excluded or ())
@@ -3983,6 +4010,8 @@ class PersonalizedRecommendationModule:
         diagnosis: dict[str, Any],
         *,
         diagnosis_identity: object = None,
+        _value_memo: dict | None = None,
+        _diagnosis_values: object = None,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         generation = (
             data_version_token(
@@ -4008,9 +4037,13 @@ class PersonalizedRecommendationModule:
                    generation, diagnosis_identity, str(week_of(self.clock())),
                    CURRENT_MASTERY_PARAMETERS.version, tuple(calculated.items()))
         else:
+            diagnosis_values = (
+                _diagnosis_values if _diagnosis_values is not None
+                else _cache_values(diagnosis, _memo=_value_memo)
+            )
             key = ("recommendation-mastery-v1", str(self.db_path.resolve()),
                    str(self.data_root.resolve()), self.current_knowledge.release_id,
-                   generation, _cache_values(diagnosis), tuple(calculated.items()))
+                   generation, diagnosis_values, tuple(calculated.items()))
         return _MASTERY_SNAPSHOT_CACHE.get_or_compute(key, lambda: self._prepare_mastery_snapshot(
             diagnosis, calculated, calculator))
 

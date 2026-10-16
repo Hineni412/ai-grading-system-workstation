@@ -19,6 +19,13 @@ def text_similarity(left: object, right: object) -> float:
 
 
 def normalize_question_text(value: object) -> str:
+    if isinstance(value, str):
+        return _normalized_question_text(value)
+    return TEXT_CLEAN_PATTERN.sub("", _text(value)).casefold()
+
+
+@lru_cache(maxsize=65536)
+def _normalized_question_text(value: str) -> str:
     return TEXT_CLEAN_PATTERN.sub("", _text(value)).casefold()
 
 

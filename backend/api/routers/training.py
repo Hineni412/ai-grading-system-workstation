@@ -56,6 +56,11 @@ from backend.api.schemas.training import (
     TrainingDiagnosisSummaryResponse,
     TrainingDraftKeyStepMatchesResponse,
     TrainingKeyStepTypeStatsResponse,
+    TrainingPaperDiagnosisResponse,
+    TrainingPaperCatalogNode,
+    TrainingPaperEvidenceReference,
+    TrainingPaperStudent,
+    TrainingPaperWeakPoint,
     TrainingWeakPointSummary,
     TrainingDisplayDiagnosisResponse,
     TrainingDisplaySharedDiagnosisResponse,
@@ -213,6 +218,35 @@ def _diagnosis_display_shared(model: TrainingDisplayDiagnosisResponse) -> Traini
     })
 
 
+def _diagnosis_paper(public):
+    """出卷页字段：在公开数据整理前只保留页面实际使用的键。"""
+    ref_fields = TrainingPaperEvidenceReference.model_fields
+    point_fields = TrainingPaperWeakPoint.model_fields
+    student_fields = TrainingPaperStudent.model_fields
+    node_fields = TrainingPaperCatalogNode.model_fields
+
+    def refs(values):
+        return [{key: value for key, value in ref.items() if key in ref_fields}
+                for ref in values]
+
+    def points(values):
+        return [{**{key: value for key, value in point.items()
+                    if key in point_fields},
+                 'source_question_refs': refs(point['source_question_refs'])}
+                for point in values]
+
+    return {**public, 'response_mode': 'paper',
+            'students': [{**{key: value for key, value in student.items()
+                             if key in student_fields},
+                          'weak_points': points(student['weak_points'])}
+                         for student in public['students']],
+            'group_weak_points': points(public.get('group_weak_points', [])),
+            'knowledge_catalog': [{key: value for key, value in node.items()
+                                   if key in node_fields}
+                                  for node in public.get('knowledge_catalog', [])],
+            'knowledge_associations': []}
+
+
 def _reject_nonfinite_diagnosis_model(model: BaseModel) -> None:
     # Typed fields can convert numeric strings after the public-data walk.
     pending = [model]
@@ -235,9 +269,13 @@ def _validated_diagnosis_json(public, *, include_student_detail=True, response_m
         # view never returns. The retained fields still use the same cleanup
         # and numeric validation as the complete response.
         public = _diagnosis_display(public)
+    elif response_mode == 'paper':
+        public = _diagnosis_paper(public)
     public = _public_training_mapping(public, reject_nonfinite=True)
     if response_mode in {'display', 'display_shared'}:
         model = TrainingDisplayDiagnosisResponse.model_validate(public)
+    elif response_mode == 'paper':
+        model = TrainingPaperDiagnosisResponse.model_validate(public)
     else:
         model = (TrainingDiagnosisResponse.model_validate(public) if include_student_detail
                  else TrainingDiagnosisSummaryResponse.model_validate(_diagnosis_summary(public)))
@@ -270,7 +308,8 @@ def _diagnosis_response_bytes(service: DiagnosisProfileService, *, scope, exam_s
     """Reuse a validated, complete response under the existing source contract."""
     key = (*service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope),
            'api-diagnosis-json', grouping_cache_key,
-           True if response_mode == 'display_shared' else include_student_detail, response_mode)
+           True if response_mode in {'display_shared', 'paper'} else include_student_detail,
+           response_mode)
 
     def compute():
         entry = service._read_local_profile(key)
@@ -528,7 +567,7 @@ def _grouping_module(body: TrainingDiagnosisRequest) -> Callable[[], Personalize
 
 @router.post(
     "/diagnosis",
-    response_model=TrainingDiagnosisResponse | TrainingDiagnosisSummaryResponse | TrainingDisplayDiagnosisResponse | TrainingDisplaySharedDiagnosisResponse,
+    response_model=TrainingDiagnosisResponse | TrainingDiagnosisSummaryResponse | TrainingDisplayDiagnosisResponse | TrainingDisplaySharedDiagnosisResponse | TrainingPaperDiagnosisResponse,
     response_model_exclude_none=True,
     responses=TRAINING_DATABASE_RESPONSES,
 )
@@ -538,7 +577,7 @@ def build_training_diagnosis(
         get_request_diagnosis_profile_service
     ),
     grouping_module: PersonalizedRecommendationModule | Callable[[], PersonalizedRecommendationModule] | None = Depends(_grouping_module),
-) -> TrainingDiagnosisResponse | TrainingDiagnosisSummaryResponse | TrainingDisplayDiagnosisResponse | TrainingDisplaySharedDiagnosisResponse | Response:
+) -> TrainingDiagnosisResponse | TrainingDiagnosisSummaryResponse | TrainingDisplayDiagnosisResponse | TrainingDisplaySharedDiagnosisResponse | TrainingPaperDiagnosisResponse | Response:
     try:
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
@@ -609,6 +648,8 @@ def build_training_diagnosis(
         )
     if body.response_mode == 'display':
         return TrainingDisplayDiagnosisResponse.model_validate(_diagnosis_display(public))
+    if body.response_mode == 'paper':
+        return TrainingPaperDiagnosisResponse.model_validate(_diagnosis_paper(public))
     if not body.include_student_detail:
         return TrainingDiagnosisSummaryResponse.model_validate(_diagnosis_summary(public))
     return TrainingDiagnosisResponse.model_validate(public)

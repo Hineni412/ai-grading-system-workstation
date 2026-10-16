@@ -723,6 +723,8 @@ def get_paper_review(
     reports_dir: Path = Depends(get_reports_dir),
 ) -> PaperReviewResponse:
     from backend.reporting.paper_review import build_paper_review
+    from integration.training_prewarm import record_paper_review_session
 
     _require_session(db.sessions, session_id)
+    record_paper_review_session(int(session_id))
     return PaperReviewResponse(**build_paper_review(db, session_id, reports_dir))

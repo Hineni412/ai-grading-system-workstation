@@ -44,6 +44,11 @@ _RECENT_LOCK = threading.Lock()
 _RECENT: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 _RECENT_GENERATION = 0
 _RECENT_TARGET_LIMIT = 60
+# Recently viewed paper-review sessions, most recent first. They only feed
+# the existing change-driven batches, so recording never bumps the recent
+# generation (same rule as record_target).
+_PAPER_REVIEW_SESSIONS: list[dict[str, Any]] = []
+_PAPER_REVIEW_LIMIT = 3
 _RECENTS_FILE_NAME = "recent_requests.json"
 _RECENTS_MAX_AGE = timedelta(days=14)
 _REPLAY_STATE = threading.local()
@@ -158,6 +163,36 @@ def record_target(
             _RECENT.popitem(last=False)
 
 
+def record_paper_review_session(session_id: int) -> None:
+    """Remember a paper-review visit; the worker warms these after a batch."""
+
+    if getattr(_REPLAY_STATE, "active", False):
+        return
+    with _RECENT_LOCK:
+        _PAPER_REVIEW_SESSIONS[:] = [
+            entry
+            for entry in _PAPER_REVIEW_SESSIONS
+            if int(entry["session_id"]) != int(session_id)
+        ]
+        _PAPER_REVIEW_SESSIONS.insert(
+            0,
+            {
+                "session_id": int(session_id),
+                "saved_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        del _PAPER_REVIEW_SESSIONS[_PAPER_REVIEW_LIMIT:]
+
+
+def recent_paper_review_sessions() -> list[int]:
+    """Most recent paper-review session ids for the worker and tests."""
+
+    with _RECENT_LOCK:
+        return [
+            int(entry["session_id"]) for entry in _PAPER_REVIEW_SESSIONS
+        ]
+
+
 def _recent_row(entry: Mapping[str, Any], saved_at: str) -> dict[str, Any]:
     targets = {
         str(kind): [None if item is None else list(item) for item in items]
@@ -190,6 +225,7 @@ def clear_recent_requests() -> None:
     global _RECENT_GENERATION
     with _RECENT_LOCK:
         _RECENT.clear()
+        _PAPER_REVIEW_SESSIONS.clear()
         _RECENT_GENERATION += 1
 
 
@@ -479,7 +515,35 @@ class TrainingPrewarmWorker:
                     "saved_at": raw.get("saved_at"),
                     "touched": time.monotonic(),
                 })
+            paper_sessions: list[dict[str, Any]] = []
+            for raw in payload.get("paper_review_sessions") or []:
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    session_id = int(raw.get("session_id"))
+                    saved_at = datetime.fromisoformat(
+                        str(raw.get("saved_at") or "")
+                    )
+                except (TypeError, ValueError):
+                    continue
+                if saved_at.tzinfo is None:
+                    saved_at = saved_at.replace(tzinfo=timezone.utc)
+                if saved_at < cutoff:
+                    continue
+                paper_sessions.append(
+                    {
+                        "session_id": session_id,
+                        "saved_at": str(raw.get("saved_at") or ""),
+                    }
+                )
             with _RECENT_LOCK:
+                live_ids = [
+                    int(item["session_id"]) for item in _PAPER_REVIEW_SESSIONS
+                ]
+                for entry in paper_sessions:
+                    if entry["session_id"] not in live_ids:
+                        _PAPER_REVIEW_SESSIONS.append(entry)
+                del _PAPER_REVIEW_SESSIONS[_PAPER_REVIEW_LIMIT:]
                 # Foreground reads may arrive during the startup delay. Disk
                 # entries are older; keep live duplicates and live LRU order.
                 restored: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
@@ -507,7 +571,10 @@ class TrainingPrewarmWorker:
                 snapshot = list(_RECENT.values())
                 text = json.dumps(
                     {
-                     "entries": [_recent_row(entry, now) for entry in snapshot]},
+                     "entries": [_recent_row(entry, now) for entry in snapshot],
+                     "paper_review_sessions": [
+                         dict(item) for item in _PAPER_REVIEW_SESSIONS
+                     ]},
                     ensure_ascii=False, sort_keys=True, default=str)
             if text == self._persisted_recents:
                 return
@@ -562,6 +629,12 @@ class TrainingPrewarmWorker:
                 tasks.append(browse_task)
         if not self._startup_done:
             tasks.extend(self._startup_tasks(seen))
+        # Warm the last few viewed paper-review pages after the training
+        # items so the 教研提升 first open hits the shared caches.
+        tasks.extend(
+            lambda session_id=session_id: self._warm_paper_review(session_id)
+            for session_id in recent_paper_review_sessions()
+        )
         return tasks
 
     def _tasks_for(
@@ -762,6 +835,25 @@ class TrainingPrewarmWorker:
             return None
         return str(row[0]).strip() if row else None
 
+    def _warm_paper_review(self, session_id: int) -> None:
+        """Rebuild the paper-review view for one recently viewed session."""
+
+        from backend.reporting.paper_review import build_paper_review
+        from backend.repositories.grading_database import open_grading_repositories
+
+        db_path = Path(self._paths.db_path)
+        reports_dir = getattr(self._paths, "reports_dir", None)
+        if reports_dir is None:
+            data_root = getattr(self._paths, "data_root", None)
+            reports_dir = (Path(data_root) if data_root is not None
+                           else db_path.parent.parent) / "reports"
+        with _background_replay():
+            build_paper_review(
+                open_grading_repositories(db_path),
+                int(session_id),
+                Path(reports_dir),
+            )
+
     def _warm_question_bank(self, generation: object) -> None:
         """Warm the tag browser's unfiltered first page and facet caches."""
 
@@ -959,7 +1051,9 @@ __all__ = [
     "clear_recent_requests",
     "foreground_request",
     "prewarm_enabled",
+    "recent_paper_review_sessions",
     "recent_requests",
+    "record_paper_review_session",
     "record_request",
     "record_target",
     "start_prewarm",

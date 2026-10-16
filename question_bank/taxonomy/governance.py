@@ -1124,6 +1124,29 @@ def _bigrams(value: object) -> set[str]:
     return {text[index : index + 2] for index in range(len(text) - 1)}
 
 
+def _term_phrase_features(
+    term: Mapping[str, Any],
+) -> tuple[tuple[str, set[str], int, int], ...]:
+    """Precomputed (normalized phrase, bigrams, weights) for one term.
+
+    Question-independent half of the prompt-contract scoring; the
+    (exact_weight, overlap_weight) pairs are ordered as name, aliases,
+    retrieval hints, legacy names, then joined source paths.
+    """
+    phrases = (
+        [(term["name"], 1000, 20)]
+        + [(alias, 850, 16) for alias in term.get("aliases", [])]
+        + [(hint, 550, 10) for hint in term.get("retrieval_hints", [])]
+        + [(legacy, 700, 12) for legacy in term.get("legacy_names", [])]
+        + [(" ".join(path), 240, 4) for path in term.get("source_paths", [])]
+    )
+    return tuple(
+        (normalized, _bigrams(normalized), exact_weight, overlap_weight)
+        for phrase, exact_weight, overlap_weight in phrases
+        for normalized in [_normalized_name(phrase)]
+    )
+
+
 def _knowledge_release_prompt_contract(
     db_path: Path,
     *,
@@ -1761,6 +1784,14 @@ class TaxonomyGovernance:
             ]
             for dimension in ALLOWED_DIMENSIONS
         }
+        # Term phrase features are question-independent; compute them once per
+        # snapshot so every context only scores against its own queries.
+        term_features = {
+            dimension: [
+                _term_phrase_features(term) for term in terms_list
+            ]
+            for dimension, terms_list in active_by_dimension.items()
+        }
         knowledge_release = _knowledge_release_prompt_contract(
             self.knowledge_graph_db_path,
             taxonomy_revision=int(catalog["revision"]),
@@ -1770,6 +1801,7 @@ class TaxonomyGovernance:
                 context,
                 revision=state["revision"],
                 active_by_dimension=active_by_dimension,
+                term_features=term_features,
                 knowledge_release=knowledge_release,
             )
             for key, context in contexts.items()
@@ -1784,6 +1816,7 @@ class TaxonomyGovernance:
         *,
         revision: int,
         active_by_dimension: Mapping[str, list[dict[str, Any]]],
+        term_features: Mapping[str, list[tuple]],
         knowledge_release: Mapping[str, Any],
     ) -> dict[str, Any]:
         values = _context_mapping(context)
@@ -1840,15 +1873,14 @@ class TaxonomyGovernance:
         }
 
         def phrase_score(
-            phrase: object,
+            normalized: str,
+            pairs: set[str],
             *,
             exact_weight: int,
             overlap_weight: int,
         ) -> int:
-            normalized = _normalized_name(phrase)
             if not normalized:
                 return 0
-            pairs = _bigrams(normalized)
             score_value = 0
             for query, field_weight, query_pairs in weighted_queries:
                 if not query:
@@ -1865,49 +1897,19 @@ class TaxonomyGovernance:
                 )
             return score_value
 
-        def term_score(term: Mapping[str, Any]) -> int:
-            score_value = phrase_score(
-                term["name"],
-                exact_weight=1000,
-                overlap_weight=20,
+        def term_score(features: Sequence[tuple[str, set[str], int, int]]) -> int:
+            return max(
+                (
+                    phrase_score(
+                        normalized,
+                        pairs,
+                        exact_weight=exact_weight,
+                        overlap_weight=overlap_weight,
+                    )
+                    for normalized, pairs, exact_weight, overlap_weight in features
+                ),
+                default=0,
             )
-            for alias in term.get("aliases", []):
-                score_value = max(
-                    score_value,
-                    phrase_score(
-                        alias,
-                        exact_weight=850,
-                        overlap_weight=16,
-                    ),
-                )
-            for hint in term.get("retrieval_hints", []):
-                score_value = max(
-                    score_value,
-                    phrase_score(
-                        hint,
-                        exact_weight=550,
-                        overlap_weight=10,
-                    ),
-                )
-            for legacy_name in term.get("legacy_names", []):
-                score_value = max(
-                    score_value,
-                    phrase_score(
-                        legacy_name,
-                        exact_weight=700,
-                        overlap_weight=12,
-                    ),
-                )
-            for path in term.get("source_paths", []):
-                score_value = max(
-                    score_value,
-                    phrase_score(
-                        " ".join(path),
-                        exact_weight=240,
-                        overlap_weight=4,
-                    ),
-                )
-            return score_value
 
         candidates: dict[str, list[dict[str, Any]]] = {}
         allowed_term_ids: dict[str, list[str]] = {}
@@ -1915,8 +1917,11 @@ class TaxonomyGovernance:
         for dimension in ALLOWED_DIMENSIONS:
             ranked = sorted(
                 (
-                    (term_score(term), term)
-                    for term in active_by_dimension[dimension]
+                    (term_score(features), term)
+                    for features, term in zip(
+                        term_features[dimension],
+                        active_by_dimension[dimension],
+                    )
                 ),
                 key=lambda item: (-item[0], item[1]["name"], item[1]["id"]),
             )

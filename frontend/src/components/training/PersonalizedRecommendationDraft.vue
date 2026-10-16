@@ -11,6 +11,7 @@ import {
   type PersonalizedRecommendationDraft,
   type PersonalizedRecommendationItem,
   type TrainingDiagnosis,
+  type TrainingPaperDiagnosis,
   type TrainingDraftKeyStepMatchesResponse,
   type TrainingEvidenceReference,
   type TrainingExamScopeRequest,
@@ -36,7 +37,7 @@ import {
 const props = defineProps<{
   initialDraftId?: string
   initialFocus?: InitialFocus
-  diagnosis: TrainingDiagnosis | null
+  diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis | null
   scope: TrainingStudentScopeRequest
   examScope: TrainingExamScopeRequest
   purpose?: 'training' | 'handout'
