@@ -26,7 +26,8 @@ export type QuestionBankTagType = (typeof QUESTION_BANK_TAG_TYPES)[number]
 
 export type QuestionRepairKind = 'skills' | 'analysis' | 'all'
 export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points'
-export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending'
+export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match'
+export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills'
 export interface QuestionRepairPreview {
   curriculum_volume_id: string
   kind: QuestionRepairKind
@@ -37,7 +38,7 @@ export interface QuestionRepairPreview {
   model_calls: number
   skills_required: boolean
   counts: Record<QuestionRepairPart, number>
-  items: { id: number; question_number: string; paper_title: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; revision: string }[]
+  items: { id: number; question_number: string; paper_title: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; revision: string }[]
 }
 
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
@@ -49,7 +50,10 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
       || !value.items.every(item => isRecord(item) && Number.isSafeInteger(item.id) && Number(item.id) > 0
         && typeof item.question_number === 'string' && typeof item.paper_title === 'string' && typeof item.blocked_reason === 'string'
         && (item.type_pending_reason === undefined || typeof item.type_pending_reason === 'string')
-        && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending'].includes(String(item.blocked_kind)))
+        && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending', 'no_match'].includes(String(item.blocked_kind)))
+        && (item.no_match === undefined || (isRecord(item.no_match)
+          && Object.entries(item.no_match).every(([key, text]) => ['types', 'knowledge_points', 'skills'].includes(key) && typeof text === 'string')))
+        && (item.legacy_unclassified === undefined || typeof item.legacy_unclassified === 'boolean')
         && Array.isArray(item.missing) && item.missing.every(part => ['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].includes(String(part))))) {
     throw new Error('Invalid repair preview')
   }

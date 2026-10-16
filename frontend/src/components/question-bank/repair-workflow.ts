@@ -11,7 +11,7 @@ export const repairPartLabels: Record<QuestionRepairPart, string> = {
 // 共用清单展示口径；是否允许发起请求仍以后台 blocked_reason 为准。
 export function repairStage(item: RepairItem): RepairStage {
   if (item.blocked_reason) {
-    if (item.blocked_kind === 'standard' || item.blocked_kind === 'type_pending') return 'organize'
+    if (item.blocked_kind === 'standard' || item.blocked_kind === 'type_pending' || item.blocked_kind === 'no_match') return 'organize'
     // 兼容旧服务／缓存：只有阻断原因就是待归类原因时才归入整理。
     if (!item.blocked_kind && (item.blocked_reason === '当前知识标准不可用'
       || (!!item.type_pending_reason && item.blocked_reason === item.type_pending_reason))) return 'organize'
@@ -20,21 +20,51 @@ export function repairStage(item: RepairItem): RepairStage {
   return item.missing.some(part => analysisParts.includes(part)) ? 'analysis' : 'matching'
 }
 
+export function noMatchReason(item: RepairItem, part: QuestionRepairPart): string {
+  const saved = part === 'types' || part === 'knowledge_points' || part === 'skills' ? item.no_match?.[part] : undefined
+  return saved ?? (part === 'types' ? item.type_pending_reason ?? '' : '')
+}
+
+export type RepairPartState = 'done' | 'ai' | 'no_match' | 'review'
+export const repairPartStateLabels: Record<RepairPartState, string> = {
+  done: '已完成', ai: '待 AI 补', no_match: '无合适项', review: '待核对',
+}
+
+export function partState(item: RepairItem, part: QuestionRepairPart): RepairPartState {
+  if (!item.missing.includes(part)) return 'done'
+  if (noMatchReason(item, part)) return 'no_match'
+  if (repairStage(item) === 'review') return 'review'
+  return 'ai'
+}
+
 export function repairReason(item: RepairItem): string {
-  if (item.blocked_reason) return item.blocked_reason
-  if (repairStage(item) === 'analysis') return '基础分析尚未完整，先补齐缺少的分析资料，再检查标准匹配结果。'
-  if (item.type_pending_reason) return `可补其他缺失关联；${item.type_pending_reason}。`
-  if (item.missing.length === 1 && item.missing[0] === 'types') {
-    return '已有基础分析，但尚无当前可用的题型归属，也没有可核验的无匹配结论。可补一次已有题型匹配。'
+  const stage = repairStage(item)
+  if (stage === 'review') return item.blocked_reason
+  if (stage === 'organize') {
+    return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
   }
-  return '基础分析已经完成，仍缺少题型或判定点到标准的关联。缺少关联本身不代表词表没有对应条目。'
+  if (stage === 'analysis') return '基础分析尚未完整，先补齐缺少的分析资料，再匹配题型与知识点。'
+  if (item.legacy_unclassified) return '此前的题型标注把本题标为“未归类”，但没有记下理由，系统无法确认 AI 已核对过当前题型。'
+  const reasons = item.missing.map(part => noMatchReason(item, part)).filter(Boolean)
+  if (reasons.length) return `可补其他缺失；${reasons.join('；')}。`
+  if (item.missing.length === 1 && item.missing[0] === 'types') {
+    return '基础分析已完成，还没有题型。常见原因是本章题型表在首次分析之后才建立，或首次分析没有给出题型。'
+  }
+  return '基础分析已完成，仍缺少题型或知识点关联。缺少关联本身不代表标准里没有对应条目。'
 }
 
 export function repairNext(item: RepairItem): string {
   switch (repairStage(item)) {
-    case 'analysis': return '补基础分析，再检查缺失关联'
-    case 'matching': return '补缺失匹配，保留已有分析'
-    case 'organize': return item.type_pending_reason ? '按章整理题型后再归类' : '先核对或整理当前标准'
+    case 'analysis': return '交给 AI 补基础分析，再匹配题型与知识点'
+    case 'matching': return item.legacy_unclassified ? '交给 AI 确认一次题型' : '交给 AI 补缺失的匹配，保留已有分析'
+    case 'organize': {
+      const steps: string[] = []
+      if (item.blocked_kind === 'standard') steps.push('先恢复当前知识标准')
+      if (item.missing.includes('types')) steps.push('选已有题型，或保留未归类')
+      if (item.missing.includes('knowledge_points')) steps.push('先保留，或在知识标准修订中补词条')
+      if (item.missing.includes('skills')) steps.push('整理成关键步骤候选并审核')
+      return steps.join('；') || item.blocked_reason
+    }
     case 'review': return item.blocked_kind === 'source' ? '先核对原题内容与图片' : '先核对题面、判定点或教师确认的关联'
   }
 }

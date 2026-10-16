@@ -174,10 +174,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert legacy_preview['repairable_count'] == 1
     assert legacy_preview['items'][0]['type_pending_reason'] == ''
     assert legacy_preview['items'][0]['blocked_reason'] == ''
+    assert legacy_preview['items'][0]['legacy_unclassified'] is True
+    assert legacy_preview['items'][0]['no_match'] == {}
     with connect(service.db_path) as conn:
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all')
     assert '暂无合适题型' in preview['items'][0]['type_pending_reason']
+    assert 'TEST-当前候选不覆盖本题核心任务' in preview['items'][0]['no_match']['types']
+    assert preview['items'][0]['legacy_unclassified'] is False
     # Missing analysis remains eligible while the type keeps its manual-review reason.
     assert preview['repairable_count'] == 1
     assert not preview['items'][0]['blocked_reason']
@@ -303,6 +307,101 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         conn.execute("DELETE FROM evidence_point_knowledge_links WHERE stable_key='sk_TEST' AND role='direct'")
         refresh_question_scope_summary(conn, qid)
         assert tuple(conn.execute(scope_fields, (qid,)).fetchone()) == scope_row
+
+    # 无合适项记忆：模型已核对并返回空结果的知识点补挂不再重复提交；
+    # 判定点版本、活动标准或词表修订任一变化后重新可补。
+    from backend.jobs.knowledge_link_job import run_knowledge_link_job
+    from backend.jobs.manager import JobContext
+    from backend.jobs.question_bank_repair import run_question_bank_repair_job
+    from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
+
+    def _seed_link_question(question_id: int, number: str, *, typed: bool) -> str:
+        """完整标签、判定资料与一条 sk_ 链接齐备；唯一缺口是知识点关联。"""
+        evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
+            {'evidence_point_id': f'{number}p1', 'target': 'TEST-待补知识点判定点'}]}]}
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) VALUES (?, 1, ?, 'TEST-补挂记忆题', 5)", (question_id, number))
+            conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'ability', '运算能力', 1.0, 'ai')", (question_id,))
+            conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'curriculum_section', 'TEST-章节', 1.0, 'ai')", (question_id,))
+            conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'knowledge_point', ?, 1.0, 'ai')",
+                (question_id, types[0] if typed else 'TEST-知识点'))
+        loaded = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([question_id])[0]
+        version_id = f'{question_id:064x}'
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved','combined_model','TEST-link-memory','test',?)",
+                (version_id, question_id, solution_evidence_source_content_hash(loaded), version_id, json.dumps(evidence), release_id))
+            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',1.0,'link_job')", (version_id, question_id, f'{number}p1', release_id))
+        return version_id
+
+    store = SimpleNamespace(update_progress=lambda *args, **kwargs: None,
+                            is_cancel_requested=lambda job_id: False)
+    version4 = _seed_link_question(4, '4', typed=True)
+    version5 = _seed_link_question(5, '5', typed=False)
+    calls = {'gateway': 0, 'tagging': 0, 'link': 0}
+
+    def empty_gateway(request):
+        calls['gateway'] += 1
+        return {int(entry['question_id']): [
+            {'evidence_point_id': point['evidence_point_id'], 'links': []}
+            for part in entry['parts'] for point in part['points']]
+            for entry in request['questions']}
+
+    summary = run_knowledge_link_job(
+        context=JobContext(job_id=901, job_type='knowledge_link',
+                           payload={'mode': 'missing_knowledge', 'question_ids': [4, 5]}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=empty_gateway, taxonomy_governance=governance)
+    assert calls['gateway'] == 1
+    assert sorted(summary['no_match_question_ids']) == [4, 5]
+    with connect(service.db_path) as conn:
+        records = {int(row[0]): json.loads(row[1]) for row in conn.execute(
+            "SELECT question_id,tag_value FROM question_tags WHERE question_id IN (4,5) AND tag_type='tag_status'")}
+    for question_id, version_id in ((4, version4), (5, version5)):
+        record = records[question_id]
+        assert record['status'] == 'link_unmatched' and record['part'] == 'knowledge_points'
+        assert record['review_source'] == 'model_result' and record['point_ids'] == [f'{question_id}p1']
+        assert record['evidence_version_id'] == version_id and record['graph_release_id'] == release_id
+        assert record['taxonomy_revision'] == governance.snapshot()['revision']
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4, 5])
+    item4 = next(item for item in preview['items'] if item['id'] == 4)
+    item5 = next(item for item in preview['items'] if item['id'] == 5)
+    assert item4['missing'] == ['knowledge_points'] and 'knowledge_points' in item4['no_match']
+    assert item4['blocked_kind'] == 'no_match' and item4['blocked_reason']
+    assert 'knowledge_points' in item5['no_match'] and not item5['blocked_reason']
+    assert [item['id'] for item in preview['items'] if not item['blocked_reason']] == [5]
+    assert preview['repairable_count'] == 1
+    # 补齐任务仍复核预览：已核对部分不提交，未核对部分（如题型）照常走原流程。
+    result = run_question_bank_repair_job(
+        context=JobContext(job_id=902, job_type='question_bank_repair',
+                           payload={'question_ids': [4, 5], 'curriculum_volume_id': volume['id'], 'kind': 'all',
+                                    'revisions': {str(item['id']): item['revision'] for item in preview['items']}},
+                           store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        tagging_runner=lambda **kwargs: calls.__setitem__('tagging', calls['tagging'] + 1),
+        link_runner=lambda **kwargs: calls.__setitem__('link', calls['link'] + 1),
+        ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
+        taxonomy_governance=governance)
+    assert calls['link'] == 0 and calls['gateway'] == 1
+    assert 'AI 已核对当前知识细项' in next(item['reason'] for item in result['remaining'] if item['id'] == 4)
+    # 请求失败不保存结论：同一题下次仍可重试。
+    def failing_gateway(request):
+        calls['gateway'] += 1
+        raise RuntimeError('TEST-网关失败')
+    _seed_link_question(6, '6', typed=True)
+    summary = run_knowledge_link_job(
+        context=JobContext(job_id=903, job_type='knowledge_link',
+                           payload={'mode': 'missing_knowledge', 'question_ids': [6]}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=failing_gateway, taxonomy_governance=governance)
+    assert calls['gateway'] == 2 and summary['no_match_question_ids'] == []
+    with connect(service.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=6 AND tag_type='tag_status'").fetchone()[0] == 0
+    # 判定点版本变化后，保存的结论不再阻断，该题重新可由 AI 处理。
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) SELECT ?,question_id,source_content_hash,schema_version,content_hash,evidence_json,'approved',source_kind,'TEST-version-bump',created_by,graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?",
+            ('9' * 64, version4))
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4])
+    assert preview['items'][0]['blocked_reason'] == '' and preview['repairable_count'] == 1
 
 
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {

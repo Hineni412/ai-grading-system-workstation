@@ -304,6 +304,7 @@ def _run_knowledge_link_job(
         "dropped_links": [],
         "downgraded_links": [],
         "vocabulary_gap_points": [],
+        "no_match_question_ids": [],
         "audit": [{'question_id': qid, 'action': 'input_failed', 'reason_code': code}
                   for qid, code in load_failures.items()],
     }
@@ -440,6 +441,55 @@ def _run_knowledge_link_job(
         for section in chapter["sections"]
     }
 
+    link_part = 'knowledge_points' if mode == 'missing_knowledge' else 'skills'
+
+    def _record_link_no_match(item: dict[str, Any], review_source: str) -> None:
+        """模型确认无合适项时保存结论，输入未变时不再重复提交该部分。"""
+        revision = (contracts.get(item['question_id']) or {}).get('taxonomy_revision')
+        if type(revision) is not int:
+            # 缺少词表修订号无法判断“标准未变”，不保存结论，保持可重试。
+            return
+        point_ids = sorted(
+            str(point['evidence_point_id'])
+            for part in item['parts'] for point in part['points']
+        )
+        record = {
+            'status': 'link_unmatched',
+            'review_source': review_source,
+            'part': link_part,
+            'evidence_version_id': item['evidence_version_id'],
+            'graph_release_id': release_id,
+            'taxonomy_revision': revision,
+            'point_ids': point_ids,
+        }
+        try:
+            with connect(db_path) as connection:
+                connection.execute('BEGIN IMMEDIATE')
+                current_profile = load_profiles(
+                    db_path, [item['question_id']], connection=connection,
+                    data_root=data_root, verify_source=True).get(item['question_id'], {})
+                active_now = load_active_release(db_path)
+                if (not current_profile.get('available')
+                        or current_profile['evidence_version_id'] != item['evidence_version_id']
+                        or active_now is None or active_now.release_id != release_id
+                        or connection.execute(
+                            "SELECT 1 FROM evidence_point_knowledge_links "
+                            "WHERE evidence_version_id=? AND source_kind='teacher'",
+                            (item['evidence_version_id'],)).fetchone()):
+                    return
+                connection.execute(
+                    "DELETE FROM question_tags WHERE question_id=? AND tag_type='tag_status' "
+                    "AND CASE WHEN json_valid(tag_value) THEN json_extract(tag_value,'$.status') END='link_unmatched' "
+                    "AND CASE WHEN json_valid(tag_value) THEN json_extract(tag_value,'$.part') END=?",
+                    (item['question_id'], link_part))
+                connection.execute(
+                    "INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+                    "VALUES(?,'tag_status',?,'taxonomy','')",
+                    (item['question_id'], json.dumps(record, ensure_ascii=False, sort_keys=True)))
+        except sqlite3.Error:
+            return
+        summary['no_match_question_ids'].append(item['question_id'])  # type: ignore[union-attr]
+
     def _section_fallback(question_id: int, allowed: Mapping[str, Any]) -> str:
         """Deterministic section fallback: the question's own section tag."""
         with connect(db_path) as connection:
@@ -477,6 +527,7 @@ def _run_knowledge_link_job(
                     return under[0]
         return ""
 
+    no_match_attempts: list[dict[str, Any]] = []
     for start in range(0, len(work_items), batch_size):
         batch = work_items[start:start + batch_size]
         allowed_by_question = {
@@ -531,6 +582,22 @@ def _run_knowledge_link_job(
             if not batch:
                 continue
             request['questions'] = [q for q in request['questions'] if q['question_id'] in {item['question_id'] for item in batch}]
+            # 本题没有该模式可用候选时不提交模型，直接保存“无合适项”结论。
+            no_candidates = [
+                item for item in batch
+                if not any(
+                    key.startswith('sk_') if mode == 'missing_skills' else _is_fine_knowledge_key(key)
+                    for key in allowed_by_question[item['question_id']]
+                )
+            ]
+            for item in no_candidates:
+                _record_link_no_match(item, 'no_candidates')
+            if no_candidates:
+                skipped_ids = {item['question_id'] for item in no_candidates}
+                batch = [item for item in batch if item['question_id'] not in skipped_ids]
+                request['questions'] = [q for q in request['questions'] if q['question_id'] not in skipped_ids]
+                if not batch:
+                    continue
         try:
             response = link_gateway(request) or {}
         except Exception:
@@ -559,6 +626,7 @@ def _run_knowledge_link_job(
                 or []
             )
             by_point: dict[str, list[dict[str, str]]] = {}
+            rejected_candidate = False
             entries = (
                 raw_links
                 if isinstance(raw_links, Sequence)
@@ -585,6 +653,7 @@ def _run_knowledge_link_job(
                         continue
                     seen_links.add((role, term_id))
                     if role not in _VALID_ROLES or term_id not in allowed:
+                        rejected_candidate = True
                         summary["unresolved_links"].append(  # type: ignore[union-attr]
                             {
                                 "question_id": question_id,
@@ -737,7 +806,16 @@ def _run_knowledge_link_job(
                     summary["audit"].append(  # type: ignore[union-attr]
                         {**entry, "action": "drop_later_chapter_supporting"}
                     )
+            # 响应完整覆盖全部待补判定点且无候选外/非法角色拒绝时，
+            # “没有写出可用关联”才是可保存的无合适项结论。
+            response_clean = (
+                mode in {'missing_skills', 'missing_knowledge'}
+                and not rejected_candidate
+                and set(by_point) == set(valid_points)
+            )
             if not points_to_write and mode != "regenerate":
+                if response_clean:
+                    no_match_attempts.append(item)
                 continue
             try:
                 with connect(db_path) as connection:
@@ -763,6 +841,8 @@ def _run_knowledge_link_job(
                             selected_points.append({**point, 'links': added, 'source_kind': kind})
                         points_to_write = selected_points
                         if not points_to_write:
+                            if response_clean:
+                                no_match_attempts.append(item)
                             continue
                         carry_forward_effective_links(connection, db_path=db_path, question_id=question_id,
                             evidence_version_id=item['evidence_version_id'], graph_release_id=release_id,
@@ -780,6 +860,8 @@ def _run_knowledge_link_job(
                         points_to_write = [point for point in points_to_write if point['evidence_point_id'] not in covered_now
                                            and any(link['role'] == 'direct' and link['stable_key'].startswith('sk_') for link in point['links'])]
                         if not points_to_write:
+                            if response_clean:
+                                no_match_attempts.append(item)
                             continue
                         summary["links_carried_forward"] = int(summary["links_carried_forward"]) + carry_forward_effective_links(
                             connection,
@@ -818,11 +900,17 @@ def _run_knowledge_link_job(
                             replace=(mode == "regenerate"),
                             data_root=data_root,
                         )
+                    if mode in {'missing_skills', 'missing_knowledge'} and not inserted and response_clean:
+                        no_match_attempts.append(item)
             except (sqlite3.Error, ValueError):
                 summary["questions_failed"] = int(summary["questions_failed"]) + 1
                 continue
             summary["questions_linked"] = int(summary["questions_linked"]) + 1
             summary["links_written"] = int(summary["links_written"]) + inserted
+        # 记录写在各题写事务之外：复用同一组复核，任一状态漂移则放弃结论。
+        for no_match_item in no_match_attempts:
+            _record_link_no_match(no_match_item, 'model_result')
+        no_match_attempts.clear()
         context.report(
             0.05 + 0.85 * min(start + batch_size, len(work_items)) / len(work_items),
             "knowledge_link",

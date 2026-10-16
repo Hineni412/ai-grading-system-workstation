@@ -7,7 +7,7 @@ import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { useJobStore } from '../../stores/jobs'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
-import { repairPartLabels as labels, repairStage } from './repair-workflow'
+import { noMatchReason, repairPartLabels as labels, repairStage } from './repair-workflow'
 
 const props = defineProps<{ open: boolean; volumeId: string; volumeLabel: string; kind: QuestionRepairKind }>()
 const emit = defineEmits<{ close: []; refreshed: []; openQuestion: [ref: { questionId: number; paperId: number | null }] }>()
@@ -25,8 +25,11 @@ const organizeCount = computed(() => preview.value?.items.filter(item => repairS
 const reviewCount = computed(() => preview.value?.items.filter(item => repairStage(item) === 'review').length ?? 0)
 const repairSteps = computed(() => (['tags', 'evidence', 'criteria', 'types', 'knowledge_points', 'skills'] as const)
   .map(part => ({ part, count: preview.value?.items.filter(item => targetIds.value.includes(item.id)
-    && item.missing.includes(part) && (part !== 'types' || !item.type_pending_reason)).length ?? 0 }))
+    && item.missing.includes(part) && !noMatchReason(item, part)).length ?? 0 }))
   .filter(step => step.count > 0))
+function itemNoMatchReasons(item: QuestionRepairPreview['items'][number]): string {
+  return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；')
+}
 const remaining = computed(() => (job.value?.result.remaining ?? []) as { id: number; question_number: string; missing: QuestionRepairPart[]; reason: string }[])
 let controller: AbortController | undefined
 let returnTarget: HTMLElement | null = null
@@ -168,12 +171,12 @@ onBeforeUnmount(() => controller?.abort())
         </template>
         <template v-else-if="preview">
           <p v-if="revalidating" class="qb-repair-check" role="status">正在核对最新状态…</p>
-          <p class="qb-repair-summary">待处理 <strong>{{ preview.question_count }}</strong> 题；可由 AI 补齐 <strong>{{ preview.repairable_count }}</strong> 题，待题型／标准整理 <strong>{{ organizeCount }}</strong> 题，需核对资料 <strong>{{ reviewCount }}</strong> 题。</p>
-          <p>先补基础分析，再检查缺失匹配。题型、知识点和关键步骤可能在同次分析中完成，也可能需要后续补充；本清单不启动章节题型整理。</p>
+          <p class="qb-repair-summary">待处理 <strong>{{ preview.question_count }}</strong> 题；可由 AI 补齐 <strong>{{ preview.repairable_count }}</strong> 题，标准里没有合适项 <strong>{{ organizeCount }}</strong> 题，需核对资料 <strong>{{ reviewCount }}</strong> 题。</p>
+          <p>先补基础分析，再匹配题型与知识点。AI 仍找不到合适项时，会记下理由，之后不再重发；本清单不启动章节题型整理。</p>
           <p v-if="preview.repairable_count > 500">每次最多处理 500 道，剩余题目可在本次结束后继续补齐。</p>
-          <div v-if="repairSteps.length" class="qb-repair-steps"><div v-for="{ part, count } in repairSteps" :key="part"><strong>{{ labels[part] }} · 本次补齐 {{ count }} 题</strong><span>{{ part === 'tags' ? '只为缺失或过期标签的题补标签' : part === 'evidence' || part === 'criteria' ? '进入判定点分析流程，保留已有可用结果' : part === 'types' ? '从当前候选中选择主题型；已确认无匹配的题型不单独重试' : '只补缺失关联，保留判定点正文' }}</span></div></div>
-          <details class="qb-repair-list" open><summary>查看逐题清单 · {{ preview.items.length }} 题</summary><table class="app-table app-table--sticky"><thead><tr><th>题目</th><th>缺失部分</th><th>处理方式</th></tr></thead><tbody><tr v-for="item in preview.items" :key="item.id"><td><strong>第 {{ item.question_number }} 题</strong><small>{{ item.paper_title }}</small></td><td>{{ item.missing.map(part => labels[part]).join('、') }}</td><td><template v-if="item.blocked_reason"><strong>{{ repairStage(item) === 'organize' ? '待题型／标准整理' : '需核对资料' }}</strong><small>{{ item.blocked_reason }}</small><AppButton variant="ghost" size="small" @click="emit('openQuestion', { questionId: item.id, paperId: null })">{{ repairStage(item) === 'organize' ? '查看题目' : '打开题目核对' }}</AppButton></template><template v-else>{{ targetIds.includes(item.id) ? item.type_pending_reason ? `AI 可补其他缺失；${item.type_pending_reason}` : 'AI 补齐所列缺失部分' : '下一批 AI 补齐' }}</template></td></tr></tbody></table></details>
-          <p v-if="targetIds.length" class="qb-repair-cost">确认后将使用配置的 AI 模型，按服务商计费，金额取决于题目长度和模型。待整理与需核对资料的题目不提交；失败或结果不确定时不自动追加请求。</p>
+          <div v-if="repairSteps.length" class="qb-repair-steps"><div v-for="{ part, count } in repairSteps" :key="part"><strong>{{ labels[part] }} · 本次补齐 {{ count }} 题</strong><span>{{ part === 'tags' ? '只为缺失或过期标签的题补标签' : part === 'evidence' || part === 'criteria' ? '进入判定点分析流程，保留已有可用结果' : part === 'types' ? '从当前候选中选择主题型；AI 已判无合适题型的题不再重试' : '只补缺失关联，保留判定点正文' }}</span></div></div>
+          <details class="qb-repair-list" open><summary>查看逐题清单 · {{ preview.items.length }} 题</summary><table class="app-table app-table--sticky"><thead><tr><th>题目</th><th>缺失部分</th><th>处理方式</th></tr></thead><tbody><tr v-for="item in preview.items" :key="item.id"><td><strong>第 {{ item.question_number }} 题</strong><small>{{ item.paper_title }}</small></td><td>{{ item.missing.map(part => labels[part]).join('、') }}</td><td><template v-if="item.blocked_reason"><strong>{{ repairStage(item) === 'organize' ? '标准里没有合适项' : '需核对资料' }}</strong><small>{{ item.blocked_reason }}</small><AppButton variant="ghost" size="small" @click="emit('openQuestion', { questionId: item.id, paperId: null })">{{ repairStage(item) === 'organize' ? '查看题目' : '打开题目核对' }}</AppButton></template><template v-else>{{ targetIds.includes(item.id) ? itemNoMatchReasons(item) ? `AI 可补其他缺失；${itemNoMatchReasons(item)}` : item.legacy_unclassified ? 'AI 确认一次题型（旧未归类没有理由）' : 'AI 补齐所列缺失部分' : '下一批 AI 补齐' }}</template></td></tr></tbody></table></details>
+          <p v-if="targetIds.length" class="qb-repair-cost">确认后将使用配置的 AI 模型，按服务商计费，金额取决于题目长度和模型。标准里没有合适项与需核对资料的题目不提交；失败或结果不确定时不自动追加请求。</p>
           <p v-else>当前没有可由 AI 补齐的题目。请按具体原因整理题型或标准，或打开题目核对资料。</p>
         </template>
         <AppButton v-if="state === 'error' || refreshFailed" variant="secondary" @click="load">重新统计</AppButton>

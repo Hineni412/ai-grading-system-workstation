@@ -104,17 +104,30 @@ def _with_type_contracts(questions, db_path: Path, governance=None):
             for question in questions]
 
 
-def _current_type_review(value: str, question) -> bool:
+def _current_type_review(value: str, question) -> dict[str, Any] | None:
     from question_bank.training_criteria.analysis import compatible_source_content_hashes
     try:
         review = json.loads(value)
     except (TypeError, ValueError):
-        return False
-    return bool(isinstance(review, dict) and review.get('status') == 'type_unclassified'
-                and review.get('review_source') == 'model_result'
-                and isinstance(review.get('reason'), str) and review['reason'].strip()
-                and review.get('source_hash') in compatible_source_content_hashes(question, kind='tag')
-                and review.get('type_candidate_fingerprint') == type_candidate_fingerprint(question.taxonomy_contract))
+        return None
+    if (isinstance(review, dict) and review.get('status') == 'type_unclassified'
+            and review.get('review_source') == 'model_result'
+            and isinstance(review.get('reason'), str) and review['reason'].strip()
+            and review.get('source_hash') in compatible_source_content_hashes(question, kind='tag')
+            and review.get('type_candidate_fingerprint') == type_candidate_fingerprint(question.taxonomy_contract)):
+        return review
+    return None
+
+
+def _status_marker(value: str, status: str) -> dict[str, Any] | None:
+    """Parse a tag_status value; return it only when its status matches."""
+    try:
+        marker = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(marker, dict) and marker.get('status') == status:
+        return marker
+    return None
 
 
 def _skill_candidate_state_token() -> tuple[object, ...]:
@@ -274,6 +287,39 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
         # Contracts and inputs are shared across the whole preview; batching
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
+            taxonomy_revision_state: dict[str, Any] = {}
+
+            def _taxonomy_revision() -> int | None:
+                # 只在确有 link_unmatched 记录候选时才读治理快照。
+                if 'value' not in taxonomy_revision_state:
+                    try:
+                        taxonomy_revision_state['value'] = TaxonomyGovernance(
+                            state_path=get_taxonomy_governance().state_path,
+                            knowledge_graph_db_path=db).snapshot()['revision']
+                    except Exception:
+                        taxonomy_revision_state['value'] = None
+                return taxonomy_revision_state['value']
+
+            def _link_no_match_text(values, part: str, evidence_version_id: str,
+                                    release_id: str) -> str:
+                record = next((marker for value in values
+                               if (marker := _status_marker(value, 'link_unmatched')) is not None
+                               and marker.get('part') == part
+                               and str(marker.get('evidence_version_id') or '') == evidence_version_id
+                               and str(marker.get('graph_release_id') or '') == release_id), None)
+                if record is None:
+                    return ''
+                revision = _taxonomy_revision()
+                if revision is None or record.get('taxonomy_revision') != revision:
+                    return ''
+                if record.get('review_source') == 'model_result':
+                    return ('AI 已核对当前知识细项，没有合适条目' if part == 'knowledge_points'
+                            else 'AI 已核对当前关键步骤，没有合适条目')
+                if record.get('review_source') == 'no_candidates':
+                    return ('当前知识细项表没有本题可用的候选' if part == 'knowledge_points'
+                            else '当前关键步骤表没有本题可用的候选')
+                return ''
+
             load_failures: dict[int, str] = {}
             inputs = {q.question_id: q for q in loader.load(sorted(pending),
                 curriculum_volume_id=volume_id, load_failures=load_failures)}
@@ -302,16 +348,43 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                     blocked = '训练判定已拒绝，请先核对题面或人工修正'
                     blocked_kind = 'review'
                 type_pending = '本章尚无候选题型，需在基础分析完成后按章整理题型' if 'types' in missing and qid in inputs and inputs[qid].taxonomy_contract.get('question_type_mode') is not True else ''
-                if 'types' in missing and qid in inputs and any(
-                        _current_type_review(value, inputs[qid])
-                        for value in type_reviews.get(qid, ())):
+                type_review = None
+                if 'types' in missing and qid in inputs:
+                    for value in type_reviews.get(qid, ()):
+                        type_review = _current_type_review(value, inputs[qid])
+                        if type_review is not None:
+                            break
+                if type_review is not None:
                     type_pending = '已核对当前候选，暂无合适题型；保留待归类，整理题型或调整候选范围后再匹配'
-                if type_pending and missing == ['types'] and not blocked:
-                    blocked = type_pending
-                    blocked_kind = 'type_pending'
+                no_match: dict[str, str] = {}
+                if type_review is not None:
+                    no_match['types'] = f"AI 已核对当前候选题型：{type_review['reason'].strip()}"
+                elif type_pending:
+                    no_match['types'] = type_pending
+                for part in ('knowledge_points', 'skills'):
+                    if part not in missing:
+                        continue
+                    text = _link_no_match_text(
+                        type_reviews.get(qid, ()), part,
+                        str(profile.get('evidence_version_id') or ''),
+                        str(snapshot.get('release') or ''))
+                    if text:
+                        no_match[part] = text
+                legacy_unclassified = bool(
+                    'types' in missing and 'types' not in no_match
+                    and any(_status_marker(value, 'type_unclassified') is not None
+                            for value in type_reviews.get(qid, ())))
+                if not blocked:
+                    if type_pending and missing == ['types']:
+                        blocked = type_pending
+                        blocked_kind = 'type_pending'
+                    elif all(part in no_match for part in missing):
+                        blocked = '；'.join(no_match[part] for part in missing)
+                        blocked_kind = 'no_match'
                 item = {'id': qid, 'question_number': str(row['question_number']), 'paper_title': row['paper_title'],
                         'missing': missing, 'blocked_reason': blocked, 'blocked_kind': blocked_kind,
-                        'type_pending_reason': type_pending}
+                        'type_pending_reason': type_pending, 'no_match': no_match,
+                        'legacy_unclassified': legacy_unclassified}
                 if qid in load_failures:
                     item['blocked_reason_code'] = load_failures[qid]
                 # Internal revision has no question body and is never returned in job diagnostics.
@@ -374,9 +447,11 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
                            [item['id'] for item in candidates]) if candidates else {'items': []}
     # A failed earlier stage never adds a second paid request to the same question.
     link_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
-                and 'skills' in item['missing'] and not set(item['missing']) & {'tags', 'evidence', 'criteria'}]
+                and 'skills' in item['missing'] and 'skills' not in item.get('no_match', {})
+                and not set(item['missing']) & {'tags', 'evidence', 'criteria'}]
     knowledge_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
-                     and 'knowledge_points' in item['missing'] and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
+                     and 'knowledge_points' in item['missing'] and 'knowledge_points' not in item.get('no_match', {})
+                     and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
                      and item['id'] not in analysis_ids and item['id'] not in link_ids]
     result['skill_count'] = len(link_ids)
     if link_ids:
@@ -392,7 +467,8 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
     context.raise_if_cancelled()
     final = repair_preview(service, payload['curriculum_volume_id'], 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
-        'missing': item['missing'], 'reason': item['blocked_reason'] or item.get('type_pending_reason') or
+        'missing': item['missing'], 'reason': item['blocked_reason'] or '；'.join(item.get('no_match', {}).values())
+        or item.get('type_pending_reason') or
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}
          else '本次未补齐，请打开题目核对；再次请求需要重新确认')}
         for item in final['items']]
