@@ -1,4 +1,5 @@
 from __future__ import annotations
+import gzip
 import sqlite3
 from pathlib import Path
 import pytest
@@ -740,11 +741,37 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
             paper_id=paper_id,
             question_id=question_id,
         )
+    with connect(writer.db_path) as conn:
+        other_question_id = int(
+            conn.execute(
+                "SELECT id FROM questions WHERE paper_id = ? AND id <> ? "
+                "ORDER BY id LIMIT 1",
+                (paper_id, question_id),
+            ).fetchone()[0]
+        )
     rich_content_path = (
         writer.data_root / "question_bank" / "rich_content" / "question_1.json"
     )
     rich_content_path.parent.mkdir(parents=True, exist_ok=True)
     rich_content_path.write_text('{"type":"doc"}', encoding="utf-8")
+    other_sidecar_json = rich_content_path.with_name(
+        f"question_{other_question_id}.json"
+    )
+    other_sidecar_gz = rich_content_path.with_name(
+        f"question_{other_question_id}.json.gz"
+    )
+    other_sidecar_json.write_text('{"type":"doc"}', encoding="utf-8")
+    other_sidecar_gz.write_bytes(
+        gzip.compress(
+            (
+                f'{{"version":3,"question_id":{other_question_id},'
+                '"question_blocks":[{"text":"第二题富文本"}],"answer_blocks":[]}'
+            ).encode(),
+            mtime=0,
+        )
+    )
+    gz_item = _reader.get_question(other_question_id)
+    assert gz_item["rich_content"]["question_blocks"][0]["text"] == "第二题富文本"
     publication_asset_path = rich_content_path.with_suffix(".png")
     publication_asset_path.write_bytes(b"published-asset")
 
@@ -762,7 +789,7 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     assert impact.tag_count == 1
     assert impact.training_link_count == 2
     assert impact.knowledge_graph_link_count == 1
-    assert impact.owned_file_count == 1
+    assert impact.owned_file_count == 3
     assert impact.shared_file_count == 1
     assert result.deleted_paper_ids == (paper_id,)
     assert result.deleted_question_count == impact.question_count
@@ -775,6 +802,8 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     assert result.deleted_file_count == impact.owned_file_count
     assert result.skipped_shared_file_count == impact.shared_file_count
     assert not source_path.exists()
+    assert not other_sidecar_json.exists()
+    assert not other_sidecar_gz.exists()
     assert rich_content_path.read_text(encoding="utf-8") == '{"type":"doc"}'
     assert publication_asset_path.read_bytes() == b"published-asset"
     with connect(writer.db_path) as conn:

@@ -1105,7 +1105,7 @@ def _read_result_cache_put(key: tuple[object, ...], value: object) -> None:
 
 
 def _rich_content_cache_get(
-    key: tuple[str, int, int, int],
+    key: tuple[str, int, str, int, int],
 ) -> dict[str, Any] | None:
     with _RICH_CONTENT_CACHE_LOCK:
         payload = _RICH_CONTENT_CACHE.get(key)
@@ -1116,7 +1116,7 @@ def _rich_content_cache_get(
 
 
 def _rich_content_cache_put(
-    key: tuple[str, int, int, int],
+    key: tuple[str, int, str, int, int],
     payload: dict[str, Any],
 ) -> None:
     with _RICH_CONTENT_CACHE_LOCK:
@@ -3572,16 +3572,24 @@ class QuestionBankReadService:
             rich_root.relative_to(data_root)
             if rich_root != expected_root:
                 return None
-            sidecar = (rich_root / f"question_{int(question_id)}.json").resolve(
-                strict=True
-            )
-            sidecar.relative_to(rich_root)
-            if not sidecar.is_file():
+            sidecar = None
+            for suffix in (".json.gz", ".json"):
+                candidate = rich_root / f"question_{int(question_id)}{suffix}"
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except FileNotFoundError:
+                    continue
+                resolved.relative_to(rich_root)
+                if resolved.is_file():
+                    sidecar = resolved
+                    break
+            if sidecar is None:
                 return None
             info = sidecar.stat()
             cache_key = (
                 str(rich_root),
                 int(question_id),
+                sidecar.name,
                 int(info.st_mtime_ns),
                 int(info.st_size),
             )

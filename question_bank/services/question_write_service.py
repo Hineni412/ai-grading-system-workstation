@@ -2382,11 +2382,13 @@ def _paper_delete_file_candidates(
         if (path := _controlled_paper_asset(data_root, value)) is not None
     }
     for question_id in question_ids:
-        sidecar = (
-            data_root / "question_bank" / "rich_content" / f"question_{question_id}.json"
-        ).resolve(strict=False)
-        if sidecar.is_file():
-            selected.add(sidecar)
+        rich_root = data_root / "question_bank" / "rich_content"
+        for suffix in (".json.gz", ".json"):
+            sidecar = (rich_root / f"question_{question_id}{suffix}").resolve(
+                strict=False
+            )
+            if sidecar.is_file():
+                selected.add(sidecar)
 
     selected_paper_ids = tuple(int(row["id"]) for row in paper_rows)
     paper_placeholders = ",".join("?" for _ in selected_paper_ids)

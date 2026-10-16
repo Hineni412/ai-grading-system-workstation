@@ -3,7 +3,8 @@
 errors --sessions 3 4 5：把仍匹配当前答卷的既有整理成果回挂题库。
 standard --release PATH [--links PATH]：沿用未变化关联；变化部分须提供已整理的关联。
 source-scores：只读预览题干分值的显示差异，不支持 --apply。
-默认只预演；--apply 仅供已获得本次真实数据操作授权后使用。
+compress-rich-content：把 question_*.json 富文本压缩为 question_*.json.gz。
+默认只预演；--apply 仅供已获得本次真实数据操作授权后使用，执行前须关闭应用。
 """
 from __future__ import annotations
 
@@ -198,6 +199,9 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
 
 def preview_source_scores(bank: Path, data_root: Path) -> dict:
     """Read original data in place; emit counts and score-only differences."""
+    import gzip
+    import zlib
+
     from docx.oxml import parse_xml
     from docx.oxml.ns import qn
     from lxml.etree import XMLSyntaxError
@@ -227,12 +231,21 @@ def preview_source_scores(bank: Path, data_root: Path) -> dict:
             match = re.search(r"[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]", original)
             if match:
                 variants[match.group(0)] += 1
-            path = data_root / "question_bank" / "rich_content" / f"question_{row['id']}.json"
+            rich_root = data_root / "question_bank" / "rich_content"
+            path = rich_root / f"question_{row['id']}.json.gz"
+            if not path.is_file():
+                path = rich_root / f"question_{row['id']}.json"
             if not path.is_file():
                 missing += 1
                 continue
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                raw = path.read_bytes()
+                if path.suffix == ".gz":
+                    try:
+                        raw = gzip.decompress(raw)
+                    except (OSError, EOFError, zlib.error) as exc:
+                        raise ValueError("gz 解压失败") from exc
+                payload = json.loads(raw.decode("utf-8"))
                 if not isinstance(payload, dict):
                     raise ValueError("富内容不是对象")
                 blocks = payload.get("question_blocks") or []
@@ -277,9 +290,127 @@ def preview_source_scores(bank: Path, data_root: Path) -> dict:
     }
 
 
+def compress_rich_content(data_root: Path, *, apply: bool = False) -> dict:
+    """One-time gzip conversion of ``question_<id>.json`` rich-content files.
+
+    Preview by default: counts and bytes before/estimated after, no writes.
+    With ``apply`` each source file is verified twice (parsed before and
+    reloaded from the written gz) before the original is removed.
+    """
+    import gzip
+
+    from question_bank.atomic_files import write_bytes_atomic
+    from question_bank.services.rich_content_service import (
+        _parse_rich_content,
+        load_question_rich_content,
+    )
+
+    rich_root = data_root / "question_bank" / "rich_content"
+    bank = data_root / "databases" / "question_bank.db"
+    published: set[str] = set()
+    if bank.is_file():
+        try:
+            with closing(readonly(bank)) as conn:
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type='table' AND name='question_document_items'"
+                ).fetchone():
+                    published = {
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT rich_content_path FROM question_document_items"
+                        )
+                    }
+        except sqlite3.Error:
+            published = set()
+    files = []
+    if rich_root.is_dir():
+        files = sorted(
+            path for path in rich_root.iterdir()
+            if path.is_file()
+            and re.fullmatch(r"question_(\d+)\.json", path.name)
+        )
+    converted = skipped = 0
+    failed: list[dict] = []
+    bytes_before = bytes_after = 0
+    for path in files:
+        size = path.stat().st_size
+        bytes_before += size
+        relative = path.relative_to(data_root).as_posix()
+        gz_path = path.with_name(path.name + ".gz")
+        question_id = int(re.fullmatch(r"question_(\d+)\.json", path.name)[1])
+        if relative in published:
+            skipped += 1
+            bytes_after += size
+            continue
+        try:
+            source_bytes = path.read_bytes()
+            payload_a = _parse_rich_content(path)
+        except (OSError, ValueError) as exc:
+            failed.append({"file": relative, "reason": str(exc)})
+            bytes_after += size
+            continue
+        if gz_path.is_file():
+            try:
+                payload_b = _parse_rich_content(gz_path)
+            except (OSError, ValueError) as exc:
+                skipped += 1
+                failed.append({"file": relative, "reason": f"existing_gz:{exc}"})
+                bytes_after += size + gz_path.stat().st_size
+                continue
+            if payload_b != payload_a:
+                skipped += 1
+                bytes_after += size + gz_path.stat().st_size
+                continue
+            if apply:
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    failed.append({"file": relative, "reason": str(exc)})
+                    bytes_after += size + gz_path.stat().st_size
+                    continue
+            converted += 1
+            bytes_after += gz_path.stat().st_size
+            continue
+        gz_bytes = gzip.compress(source_bytes, compresslevel=6, mtime=0)
+        if apply:
+            try:
+                write_bytes_atomic(gz_path, gz_bytes)
+                payload_b = load_question_rich_content(question_id, rich_root)
+            except (OSError, ValueError) as exc:
+                payload_b = None
+                failed.append({"file": relative, "reason": str(exc)})
+            if payload_b != payload_a:
+                if not failed or failed[-1]["file"] != relative:
+                    failed.append({"file": relative, "reason": "payload_mismatch"})
+                gz_path.unlink(missing_ok=True)
+                bytes_after += size
+                continue
+            try:
+                path.unlink()
+            except OSError as exc:
+                failed.append({"file": relative, "reason": str(exc)})
+                bytes_after += size + gz_path.stat().st_size
+                continue
+        converted += 1
+        bytes_after += len(gz_bytes)
+    return {
+        "mode": "apply" if apply else "preview",
+        "applied": apply,
+        "files": len(files),
+        "published_sidecars_kept": len(published),
+        "converted": converted,
+        "skipped": skipped,
+        "failed": failed,
+        "bytes_before": bytes_before,
+        "bytes_after": bytes_after,
+        "model_calls": 0,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("errors", "standard", "source-scores"))
+    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content"))
     parser.add_argument("--data-root", type=Path, default=ROOT / "user_data")
     parser.add_argument("--sessions", type=int, nargs="+", default=[])
     parser.add_argument("--release", type=Path)
@@ -288,6 +419,9 @@ def main() -> int:
     args = parser.parse_args()
     root = args.data_root.resolve()
     bank, grading = root / "databases/question_bank.db", root / "databases/grading_system.db"
+    if args.operation == "compress-rich-content":
+        print(json.dumps(compress_rich_content(root, apply=args.apply), ensure_ascii=False, indent=2))
+        return 0
     if args.operation == "source-scores":
         if args.apply:
             parser.error("source-scores 只提供只读预览，不支持 --apply")

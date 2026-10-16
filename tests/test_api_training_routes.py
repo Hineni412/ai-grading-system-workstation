@@ -511,13 +511,39 @@ def part_assessment_mastery_refined_training_source(tmp_path):
         conn.execute(
             "INSERT INTO grading_question_links(grading_session_id,source_question_id,bank_question_id,link_method,status) VALUES('1','Q1',1,'manual','confirmed')"
         )
-    from question_bank.services.rich_content_service import save_question_rich_content
+    from question_bank.services.rich_content_service import (
+        load_question_rich_content,
+        save_question_rich_content,
+    )
 
-    save_question_rich_content(
+    rich_dir = root / "question_bank" / "rich_content"
+    rich_dir.mkdir(parents=True, exist_ok=True)
+    (rich_dir / "question_1.json").write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "question_id": 1,
+                "question_blocks": [{"text": "旧格式富文本"}],
+                "answer_blocks": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert load_question_rich_content(1, rich_dir)["question_blocks"][0][
+        "text"
+    ] == "旧格式富文本"
+    saved_sidecar = save_question_rich_content(
         1,
-        root=root / "question_bank" / "rich_content",
+        root=rich_dir,
         question_blocks=[{"type": "text", "text": "合成题目的完整排版正文"}],
     )
+    assert saved_sidecar.name == "question_1.json.gz"
+    assert saved_sidecar.is_file()
+    assert not (rich_dir / "question_1.json").exists()
+    assert load_question_rich_content(1, rich_dir)["question_blocks"][0][
+        "text"
+    ] == "合成题目的完整排版正文"
     question = QuestionAnalysisInputLoader(db_path=path, data_root=root).load((1,))[0]
 
     class Resolver:

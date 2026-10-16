@@ -34,7 +34,7 @@
 | 类别 | 默认位置 | 当前用途 | 默认处理 |
 |---|---|---|---|
 | 核心数据库 | `user_data/databases/` | 考试、批改、题库等正式状态 | 始终保留，不参与自动归档或去重 |
-| 原始业务文件 | `user_data/exams/`、`user_data/templates/`、`user_data/question_bank/` | 试卷、样卷、模板、题库原件及衍生素材 | 原件默认保留；只有明确可再生成的副本才进入维护候选 |
+| 原始业务文件 | `user_data/exams/`、`user_data/templates/`、`user_data/question_bank/` | 试卷、样卷、模板、题库原件及衍生素材 | 原件默认保留；只有明确可再生成的副本才进入维护候选。题目富文本 sidecar 以 gzip 保存为 `question_bank/rich_content/question_<编号>.json.gz`，解压即原 JSON 文本；旧版 `question_<编号>.json` 作为兼容输入仍可读取，文档发布流程写入的 sidecar 保持 `.json` 不变 |
 | 题库导入暂存 | `user_data/question_bank/import_staging/` | 上传副本、上传说明和重试请求 | 完整导入或匹配已有试卷后，上传说明改为引用 `raw_papers/` 内已核对的正式原件，再回收上传副本；保留小型说明和请求记录；失败、取消、待 OCR 或不完整导入保留上传副本 |
 | 知识标准与标签任务资料 | `user_data/question_bank/` 下的 `knowledge_releases/`、`chapter_type_runs/` | 配对发布文件、整理请求正文、刷新对照、回执与只读摘要；活动库内同时保存不可变标准和词表 | 业务资料，普通备份及恢复包含；不由代码更新覆盖，不按缓存淘汰 |
 | 批注残留与导出 | `user_data/cache/annotated_pages/`、`user_data/annotated/`、`user_data/reports/` | 旧版本生成的批注图残留、成绩表和报告 | 批注图已不再生成，两处旧图由教师在设置页明确清理；导出保留门槛见下 |
@@ -122,7 +122,8 @@
 
 - 普通备份由 `update_tools/backup_core.py` 实现，范围为 grading（阅卷及题库）；排除模型密钥、诊断日志、SQLite 临时文件，以及可免费重算的 `reports/.training_diagnosis/` 学情缓存和 `question_bank/personalized_papers/image_cache/` 排版图片缓存；已保存的个人报告正文、教师修改、题库原件与冻结训练资料继续包含。完整安装包包含数据与密钥，不能当作普通备份分发，见 `docs/maintenance/packaging.md`；单条数据删除不会追溯删除已有备份副本。
 - 词表状态虽可位于账户配置目录，普通备份仍明确包含状态主文件、其 `.bak`、审核回执、建议记录及技能候选记录，归档成员固定为 `config/taxonomy-governance/` 下的五个文件；离线恢复与恢复前安全备份均把这些成员映射到本机 `taxonomy_state_path` 及配套文件，不复制相邻的模型密钥；兼容输入：旧备份没有这些成员时不改变现有词表状态。
-- `tools/maintain_question_bank.py` 统一题库定期维护：`errors --sessions 3 4 5` 在副本上预演既有考试错因回挂，只接纳与当前证据匹配的成果，重复执行不重复记录；`standard --release <发布文件>` 预演标准变化和受影响题目。
+- `tools/maintain_question_bank.py` 统一题库定期维护：`errors --sessions 3 4 5` 在副本上预演既有考试错因回挂，只接纳与当前证据匹配的成果，重复执行不重复记录；`standard --release <发布文件>` 预演标准变化和受影响题目；`compress-rich-content` 把题目富文本 `question_*.json` 压缩为 `question_*.json.gz`，默认只读预览文件数与压缩前后字节数。
+- `compress-rich-content` 添加 `--apply` 才执行：逐题压缩后重新读取并核对内容一致再删除原 `.json`，不一致或出错时保留原文件并报告；文档发布记录引用的 `.json` 保留原样；该操作不写数据库、不调用模型，正式执行同样须先关闭应用并取得本次操作授权。
 - `tools/maintain_question_bank.py source-scores` 在真实题库原位置只读预览题干开头分值的显示差异，复用显示与导出规则；只输出题目计数、分值标记差异、格式结构核对、按原文保留作答空间的数量及已有分析记录数量，不保存题干正文、不调用模型、不复制数据库。该操作不支持 `--apply`，不修改历史题目、答案、富内容或分析版本。
 - 标准修订的 `--links <关联文件>` 是数组，每项含 `question_id`、`evidence_version_id` 和完整 `points`；各点含 `part_id`、`evidence_point_id`、`links`，每个链接含 `term_id`、`stable_key`、`role` 和可选 `weight`；必须覆盖全部受影响题及其当前判定点，未变化题不能夹带进来；生成或人工整理这些关联仍沿用既有版本工具。
 - 上述错因和标准维护默认只读取真实数据库，在临时副本上预演，不调用模型；正式执行需先关闭应用并取得本次批量操作授权，添加 `--apply` 后先在 `user_data/backups/question_bank_before_maintenance_<时间>.zip` 创建题库快照，再执行、检查数据库完整性和引用；考试库、原答卷、分数及场次分析文件不改写。

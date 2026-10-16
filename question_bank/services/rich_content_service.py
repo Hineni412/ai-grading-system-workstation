@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import gzip
 import json
 import re
+import zlib
 from pathlib import Path
 
 from docx.oxml import parse_xml
@@ -140,6 +142,10 @@ def rich_content_root(root: str | Path | None = None) -> Path:
 
 
 def rich_content_path(question_id: int, root: str | Path | None = None) -> Path:
+    return rich_content_root(root) / f"question_{int(question_id)}.json.gz"
+
+
+def _legacy_rich_content_path(question_id: int, root: str | Path | None = None) -> Path:
     return rich_content_root(root) / f"question_{int(question_id)}.json"
 
 
@@ -152,15 +158,19 @@ def save_question_rich_content(
 ) -> Path | None:
     if not question_blocks and not answer_blocks:
         return None
+    from question_bank.atomic_files import write_bytes_atomic
+
     output_path = rich_content_path(question_id, root)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": RICH_CONTENT_VERSION,
         "question_id": int(question_id),
         "question_blocks": clean_question_blocks(question_blocks),
         "answer_blocks": answer_blocks or [],
     }
-    output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    compressed = gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
+    write_bytes_atomic(output_path, compressed)
+    _legacy_rich_content_path(question_id, root).unlink(missing_ok=True)
     return output_path
 
 
@@ -174,9 +184,13 @@ class RichContentReadError(ValueError):
 
 def _parse_rich_content(path: Path) -> dict[str, object]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    except OSError as exc:
+        raw = path.read_bytes()
+        if path.suffix == ".gz":
+            raw = gzip.decompress(raw)
+    except (OSError, EOFError, zlib.error) as exc:
         raise RichContentReadError("rich_content_unreadable") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise RichContentReadError("rich_content_invalid_json") from exc
     if not isinstance(payload, dict) or not any(
@@ -226,7 +240,9 @@ def load_question_rich_content(
     path = rich_content_path(question_id, root)
     try:
         if not file_is_file(path):
-            return None
+            path = _legacy_rich_content_path(question_id, root)
+            if not file_is_file(path):
+                return None
         # Format metadata does not decide whether the supported blocks can be read.
         payload = cached_parsed_file(path, _parse_rich_content)
         stored_id = payload.get("question_id")
