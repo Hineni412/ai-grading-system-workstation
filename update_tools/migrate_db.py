@@ -97,6 +97,14 @@ _APPROVED_TABLE_REBUILDS = {
     "049_deduplicate_recommendation_drafts": frozenset(
         {"personalized_recommendation_drafts", "personalized_recommendation_events"}
     ),
+    "051_compressed_training_snapshots": frozenset(
+        {
+            "personalized_recommendation_drafts",
+            "personalized_recommendation_revisions",
+            "personalized_paper_instances",
+            "personalized_paper_items",
+        }
+    ),
     "036_allow_training_evidence_without_time_estimate": frozenset({"training_evidence_records"}),
     "005_add_status_constraints": frozenset(
         {"grading_sessions", "exam_papers", "answer_regions"}

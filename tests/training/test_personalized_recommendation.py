@@ -9,6 +9,7 @@ from question_bank.database.schema import connect
 from question_bank.knowledge_graph_release import bootstrap_release, load_release_for_taxonomy_revision
 from question_bank.knowledge_graph_release.contracts import KnowledgeGraphRelease
 from question_bank.recommendation.personalized import PersonalizedRecommendationConfig, PersonalizedRecommendationModule, RecommendationEditCommand, RecommendationEditInvalid, RecommendationRevisionConflict
+from question_bank.stored_json import load_stored_json
 from question_bank.training_criteria import QuestionAnalysisInputLoader
 
 
@@ -963,6 +964,21 @@ def test_semester_group_of_seventeen_creates_one_shared_paper_through_api(
             ).fetchone()[0]
             == 1
         )
+        stored = conn.execute(
+            """SELECT typeof(d.request_json), typeof(r.draft_json)
+               FROM personalized_recommendation_drafts d
+               JOIN personalized_recommendation_revisions r
+                 USING (draft_id, revision)"""
+        ).fetchone()
+        assert tuple(stored) == ("blob", "blob")
+        saved = conn.execute(
+            """SELECT d.request_json, r.draft_json
+               FROM personalized_recommendation_drafts d
+               JOIN personalized_recommendation_revisions r
+                 USING (draft_id, revision)"""
+        ).fetchone()
+        assert load_stored_json(saved["draft_json"])["draft_id"] == draft["draft_id"]
+        assert isinstance(load_stored_json(saved["request_json"]), dict)
 
 
 def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
@@ -1057,11 +1073,19 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
                WHERE e.draft_id = ? ORDER BY e.event_id""",
             (draft["draft_id"],),
         ).fetchall()
-    assert [json.loads(row["draft_json"]) for row in saved_history] == [
+    assert [load_stored_json(row["draft_json"]) for row in saved_history] == [
         draft, locked, unlocked, replaced, removed, updated,
     ]
     assert json.loads(saved_history[1]["before_json"])["locked"] is False
     assert json.loads(saved_history[1]["after_json"])["locked"] is True
+    with connect(direct_module.db_path) as connection:
+        assert {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT DISTINCT typeof(draft_json) "
+                "FROM personalized_recommendation_revisions"
+            )
+        } == {"blob"}
 
     measured_correct = _direct_diagnosis()
     measured_correct["students"][0]["weak_points"][0]["source_question_refs"][0]["score_awarded"] = 5
@@ -1364,8 +1388,35 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
               ON r.draft_id=e.draft_id AND r.revision=e.resulting_revision
             ORDER BY e.event_id""").fetchall()
         assert [row['request_token'] for row in receipts] == ['1'*32, '2'*32]
-        assert [json.loads(row['draft_json']) for row in receipts] == [first, first]
+        assert [load_stored_json(row['draft_json']) for row in receipts] == [first, first]
         assert json.loads(receipts[1]['after_json']) == snapshot
+        stored = conn.execute("""SELECT typeof(d.request_json), typeof(r.draft_json),
+            d.assembly_revision, d.assembly_class_ids
+            FROM personalized_recommendation_drafts d
+            JOIN personalized_recommendation_revisions r USING (draft_id, revision)""").fetchone()
+        assert tuple(stored) == ('blob', 'blob', snapshot['revision'], json.dumps(snapshot['class_ids'], ensure_ascii=False, separators=(',', ':')))
+    # A migrated legacy row keeps TEXT bodies and its backfilled lookup columns.
+    legacy_id = 'e' * 64
+    legacy_snapshot = {'source': '班级组卷 · 全班', 'revision': 'b' * 64, 'class_ids': ['旧班'],
+                       'session_ids': [], 'question_ids': order, 'title': 'TEST-旧卷'}
+    legacy_request = json.dumps({'assembly_snapshot': legacy_snapshot}, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    legacy_draft = json.dumps({'draft_id': legacy_id, 'revision': 1, 'students': [],
+                               'config': {'assembly_source': legacy_snapshot}}, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    with connect(direct_module.db_path) as conn:
+        conn.execute("""INSERT INTO personalized_recommendation_drafts
+            (draft_id, request_token, input_fingerprint, result_version, engine_version,
+             source_version, request_json, assembly_revision, assembly_class_ids,
+             status, revision, created_by)
+            VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, 'draft', 1, 'TEST')""",
+            (legacy_id, '5' * 32, '0' * 64, legacy_id, legacy_id, legacy_request,
+             'b' * 64, '["旧班"]'))
+        conn.execute('INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, 1, ?)',
+            (legacy_id, legacy_draft))
+    reused = direct_module.create(request_token='6' * 32, diagnosis=diagnosis,
+        config=config, actor_ref='test', assembly_snapshot=legacy_snapshot, graded_activities=[])
+    assert reused == json.loads(legacy_draft)
+    with connect(direct_module.db_path) as conn:
+        assert conn.execute("SELECT typeof(request_json) FROM personalized_recommendation_drafts WHERE draft_id=?", (legacy_id,)).fetchone()[0] == 'text'
     from fastapi.testclient import TestClient
     from types import SimpleNamespace
     from backend.api.app import create_app

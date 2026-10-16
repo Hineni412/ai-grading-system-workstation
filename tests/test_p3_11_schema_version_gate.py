@@ -1,4 +1,5 @@
 from __future__ import annotations
+import gzip
 import json
 import os
 import sqlite3
@@ -389,12 +390,15 @@ def test_historical_database_requires_conversion_manifest_and_keeps_its_records(
         edited = {**original, "revision": 2, "locked": True}
         first_json, second_json = json.dumps(original), json.dumps(edited)
         assembly = json.dumps({"source": "TEST-assembly", "revision": "s" * 64})
+        legacy_request = json.dumps(
+            {"assembly_snapshot": {"revision": "rev-legacy", "class_ids": ["c9"]}}
+        )
         with sqlite3.connect(database) as connection:
             connection.execute("""INSERT INTO personalized_recommendation_drafts
                 (draft_id, request_token, input_fingerprint, result_version, engine_version,
                  source_version, request_json, draft_json, revision, created_by)
-                VALUES (?, ?, ?, ?, '', ?, '{}', ?, 2, 'TEST')""",
-                (draft_id, "a" * 32, "b" * 64, "c" * 64, "d" * 64, second_json))
+                VALUES (?, ?, ?, ?, '', ?, ?, ?, 2, 'TEST')""",
+                (draft_id, "a" * 32, "b" * 64, "c" * 64, "d" * 64, legacy_request, second_json))
             connection.executemany("""INSERT INTO personalized_recommendation_events
                 (draft_id, request_token, command_hash, action, actor_ref, reason,
                  expected_revision, resulting_revision, before_json, after_json, resulting_draft_json)
@@ -454,6 +458,28 @@ def test_historical_database_requires_conversion_manifest_and_keeps_its_records(
             assert connection.execute("SELECT draft_id,draft_revision FROM personalized_paper_batches").fetchone() == (draft_id, 2)
             with pytest.raises(sqlite3.IntegrityError, match="immutable"):
                 connection.execute("UPDATE personalized_recommendation_revisions SET draft_json='{}'")
+            # 051 keeps pre-existing TEXT bodies byte-identical (compat input)
+            # and backfills the assembly lookup columns it can no longer compute.
+            assert connection.execute(
+                """SELECT typeof(d.request_json), typeof(r.draft_json),
+                          typeof(i.snapshot_json),
+                          d.assembly_revision, d.assembly_class_ids
+                   FROM personalized_recommendation_drafts d
+                   JOIN personalized_recommendation_revisions r USING (draft_id, revision)
+                   JOIN personalized_paper_instances i ON i.draft_id = d.draft_id"""
+            ).fetchall() == [("text", "text", "text", "rev-legacy", '["c9"]')]
+            connection.execute(
+                "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, 3, ?)",
+                (draft_id, gzip.compress(b'{"n":1}', compresslevel=6, mtime=0)),
+            )
+            assert connection.execute(
+                "SELECT typeof(draft_json) FROM personalized_recommendation_revisions WHERE revision=3"
+            ).fetchone() == ("blob",)
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, 4, ?)",
+                    (draft_id, b"not-a-gzip-body"),
+                )
         conflict_report = run_migrations(target, db_path=conflict_database,
             migrations_dir=manifest_root / target, backup_dir_override=tmp_path / "TEST-conflict-backups")
         assert conflict_report.error is not None

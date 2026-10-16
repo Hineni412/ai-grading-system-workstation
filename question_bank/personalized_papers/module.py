@@ -35,6 +35,7 @@ from question_bank.recommendation.personalized import (
     RecommendationDraftNotFound,
     RecommendationSourceChanged,
 )
+from question_bank.stored_json import encode_stored_json, load_stored_json
 from question_bank.training_criteria import (
     CriterionVersionNotFound,
     QuestionAnalysisInput,
@@ -339,7 +340,7 @@ class PersonalizedPaperModule:
                 raise PaperInvalid(
                     "only a review-pending paper can be frozen"
                 )
-            snapshot = json.loads(str(row["snapshot_json"]))
+            snapshot = load_stored_json(row["snapshot_json"])
             items = _snapshot_items(snapshot)
             self.artifact_root.mkdir(parents=True, exist_ok=True)
             temp_root = self.artifact_root / ".tmp"
@@ -438,7 +439,7 @@ class PersonalizedPaperModule:
     ) -> dict[str, Any]:
         converter = pdf_converter or self.pdf_converter
         clean_id = str(row["paper_instance_id"])
-        snapshot = json.loads(str(row["snapshot_json"]))
+        snapshot = load_stored_json(row["snapshot_json"])
         items = _snapshot_items(snapshot)
         self.artifact_root.mkdir(parents=True, exist_ok=True)
         temp_root = self.artifact_root / ".tmp"
@@ -746,7 +747,7 @@ class PersonalizedPaperModule:
                                 raise
                             instance = self._resume_review_document(
                                 row,
-                                snapshot=json.loads(str(row["snapshot_json"])),
+                                snapshot=load_stored_json(row["snapshot_json"]),
                                 command=per_student_command,
                                 record_event=False,
                             )
@@ -1809,7 +1810,7 @@ class PersonalizedPaperModule:
         *,
         command: CreatePaperCommand,
     ) -> dict[str, Any]:
-        snapshot = json.loads(str(row["snapshot_json"]))
+        snapshot = load_stored_json(row["snapshot_json"])
         if _mappings(snapshot.get("items")):
             return snapshot
         recommendation = PersonalizedRecommendationModule(
@@ -1880,7 +1881,7 @@ class PersonalizedPaperModule:
                   AND status IN ('creating', 'failed')
                 """,
                 (
-                    _json(snapshot),
+                    encode_stored_json(_json(snapshot)),
                     _json(snapshot["budget"]),
                     paper_instance_id,
                 ),
@@ -1913,11 +1914,11 @@ class PersonalizedPaperModule:
                         item["item_order"],
                         prepared["question_id"],
                         prepared["question_content_hash"],
-                        _json(prepared["question_snapshot"]),
+                        encode_stored_json(_json(prepared["question_snapshot"])),
                         prepared["criterion_version_id"],
                         prepared["criterion_hash"],
-                        _json(prepared["criterion_snapshot"]),
-                        _json(prepared["recommendation_snapshot"]),
+                        encode_stored_json(_json(prepared["criterion_snapshot"])),
+                        encode_stored_json(_json(prepared["recommendation_snapshot"])),
                     ),
                 )
 
@@ -1971,7 +1972,7 @@ class PersonalizedPaperModule:
                     (
                         relative,
                         review_hash,
-                        _json(rendered_snapshot),
+                        encode_stored_json(_json(rendered_snapshot)),
                         paper_instance_id,
                     ),
                 )
@@ -2046,7 +2047,7 @@ class PersonalizedPaperModule:
         next_revision = int(row["revision"]) + 1
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            current_snapshot = json.loads(str(row["snapshot_json"]))
+            current_snapshot = load_stored_json(row["snapshot_json"])
             current_snapshot["budget"] = dict(budget)
             if render_info is not None:
                 current_snapshot["render_info"] = dict(render_info)
@@ -2068,7 +2069,7 @@ class PersonalizedPaperModule:
                 (
                     next_revision,
                     _json(budget),
-                    _json(current_snapshot),
+                    encode_stored_json(_json(current_snapshot)),
                     reviewed_relative,
                     reviewed_hash,
                     pdf_relative,
@@ -2211,7 +2212,7 @@ class PersonalizedPaperModule:
             """,
             (paper_instance_id,),
         ).fetchall()
-        snapshot = json.loads(str(row["snapshot_json"]))
+        snapshot = load_stored_json(row["snapshot_json"])
         return {
             "paper_instance_id": str(row["paper_instance_id"]),
             "paper_batch_id": str(row["paper_batch_id"]),
@@ -2230,8 +2231,8 @@ class PersonalizedPaperModule:
             "criterion_point_count": sum(
                 int(
                     _mapping(
-                        json.loads(
-                            str(item["recommendation_snapshot_json"])
+                        load_stored_json(
+                            item["recommendation_snapshot_json"]
                         )
                     ).get("criterion_point_count")
                     or 0

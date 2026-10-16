@@ -53,6 +53,11 @@ from question_bank.services.question_identity import (
     stored_exact_keys,
 )
 from question_bank.services.similarity_service import strip_leading_score
+from question_bank.stored_json import (
+    encode_stored_json,
+    load_stored_json,
+    stored_json_text,
+)
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_volume,
     eligible_curriculum_knowledge_nodes,
@@ -2194,10 +2199,10 @@ class PersonalizedRecommendationModule:
                 return repeated
             with connect(self.db_path) as connection:
                 connection.execute('BEGIN IMMEDIATE')
-                same = connection.execute("SELECT r.draft_json FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE json_extract(request_json, '$.assembly_snapshot.revision')=? AND json_extract(request_json, '$.assembly_snapshot.class_ids')=?",
+                same = connection.execute("SELECT r.draft_json FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE d.assembly_revision=? AND d.assembly_class_ids=?",
                     (assembly_snapshot['revision'], _json(assembly_snapshot['class_ids']))).fetchone()
                 if same is not None:
-                    return self._assembly_reuse_receipt(connection, token, actor, assembly_snapshot, same['draft_json'])
+                    return self._assembly_reuse_receipt(connection, token, actor, assembly_snapshot, stored_json_text(same['draft_json']))
         normalized_diagnosis = _normalize_diagnosis(diagnosis)
         if graded_activities is None:
             graded_activities = diagnosis.get("_graded_activities")
@@ -2284,10 +2289,10 @@ class PersonalizedRecommendationModule:
             ).fetchone()[0]
             write_connection.execute("BEGIN IMMEDIATE")
             if assembly_snapshot is not None:
-                same = write_connection.execute("SELECT r.draft_json FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE json_extract(request_json, '$.assembly_snapshot.revision')=? AND json_extract(request_json, '$.assembly_snapshot.class_ids')=?",
+                same = write_connection.execute("SELECT r.draft_json FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE d.assembly_revision=? AND d.assembly_class_ids=?",
                     (assembly_snapshot['revision'], _json(assembly_snapshot['class_ids']))).fetchone()
                 if same is not None:
-                    return self._assembly_reuse_receipt(write_connection, token, actor, assembly_snapshot, same['draft_json'])
+                    return self._assembly_reuse_receipt(write_connection, token, actor, assembly_snapshot, stored_json_text(same['draft_json']))
             row = write_connection.execute(
                 """
                 SELECT d.request_json, r.draft_json
@@ -2298,19 +2303,20 @@ class PersonalizedRecommendationModule:
                 (token,),
             ).fetchone()
             if row is not None:
-                saved = json.loads(str(row["request_json"]))
+                saved = load_stored_json(row["request_json"])
                 if any(saved.get(key) != value for key, value in request.items() if key != "recent_question_ids"):
                     raise RecommendationRequestConflict(
                         "recommendation request token was reused"
                     )
-                return json.loads(str(row["draft_json"]))
+                return load_stored_json(row["draft_json"])
             write_connection.execute(
                 """
                 INSERT INTO personalized_recommendation_drafts (
                     draft_id, request_token, input_fingerprint,
                     result_version, engine_version, source_version,
-                    request_json, status, revision, created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?)
+                    request_json, assembly_revision, assembly_class_ids,
+                    status, revision, created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?)
                 """,
                 (
                     draft_id,
@@ -2319,13 +2325,23 @@ class PersonalizedRecommendationModule:
                     draft_id,
                     "",
                     draft_id,
-                    encoded_request,
+                    encode_stored_json(encoded_request),
+                    (
+                        None
+                        if assembly_snapshot is None
+                        else assembly_snapshot["revision"]
+                    ),
+                    (
+                        None
+                        if assembly_snapshot is None
+                        else _json(assembly_snapshot["class_ids"])
+                    ),
                     actor,
                 ),
             )
             write_connection.execute(
                 "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, 1, ?)",
-                (draft_id, encoded_draft),
+                (draft_id, encode_stored_json(encoded_draft)),
             )
             write_connection.execute(
                 """
@@ -2402,7 +2418,7 @@ class PersonalizedRecommendationModule:
             ).fetchone()
             if row is None:
                 raise RecommendationDraftNotFound(clean_id)
-            result = json.loads(str(row["draft_json"]))
+            result = load_stored_json(row["draft_json"])
             changed = bool(result.get("needs_update"))
             related = sorted({int(item["question_id"])
                               for student in result.get("students", ())
@@ -2440,7 +2456,7 @@ class PersonalizedRecommendationModule:
             ).fetchone()
         if source_row is None:
             raise RecommendationDraftNotFound(clean_id)
-        source_request = json.loads(str(source_row["request_json"]))
+        source_request = load_stored_json(source_row["request_json"])
         if (
             source_request.get("config", {}).get("paper_mode") == "shared"
         ):
@@ -2476,8 +2492,8 @@ class PersonalizedRecommendationModule:
                 raise RecommendationEditInvalid(
                     "reviewed recommendation cannot be changed"
                 )
-            request = json.loads(str(row["request_json"]))
-            draft = json.loads(str(row["draft_json"]))
+            request = load_stored_json(row["request_json"])
+            draft = load_stored_json(row["draft_json"])
             before, after = self._apply_edit(
                 draft,
                 draft_id=clean_id,
@@ -2504,7 +2520,7 @@ class PersonalizedRecommendationModule:
             encoded = _json(draft)
             connection.execute(
                 "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, ?, ?)",
-                (clean_id, next_revision, encoded),
+                (clean_id, next_revision, encode_stored_json(encoded)),
             )
             cursor = connection.execute(
                 """
@@ -4180,7 +4196,7 @@ class PersonalizedRecommendationModule:
         used = connection.execute("""SELECT r.draft_json FROM personalized_recommendation_events e
             JOIN personalized_recommendation_revisions r ON r.draft_id=e.draft_id AND r.revision=e.resulting_revision
             WHERE e.request_token=? AND e.action='created'""", (token,)).fetchone()
-        if used is not None and json.loads(used['draft_json']).get('config', {}).get('assembly_source') != dict(snapshot):
+        if used is not None and load_stored_json(used['draft_json']).get('config', {}).get('assembly_source') != dict(snapshot):
             raise RecommendationRequestConflict('assembly request token was reused')
         connection.execute("""INSERT OR IGNORE INTO personalized_recommendation_events
             (draft_id,request_token,command_hash,action,actor_ref,reason,expected_revision,resulting_revision,before_json,after_json)
@@ -4207,8 +4223,8 @@ class PersonalizedRecommendationModule:
             ).fetchone()
         if row is None:
             return None
-        result = json.loads(str(row["draft_json"]))
-        result["_request"] = json.loads(str(row["request_json"]))
+        result = load_stored_json(row["draft_json"])
+        result["_request"] = load_stored_json(row["request_json"])
         return result
 
     def _apply_edit(

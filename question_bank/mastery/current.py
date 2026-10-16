@@ -15,6 +15,7 @@ from question_bank.question_types import is_training_target, question_type_key, 
 from question_bank.mastery.model import (
     MasteryModel, MasteryParameters, build_exam_observations, lineage, week_of,
 )
+from question_bank.stored_json import load_stored_json
 
 _CHINA_TIMEZONE = timezone(timedelta(hours=8))
 CURRENT_MASTERY_PARAMETERS = MasteryParameters()
@@ -324,7 +325,7 @@ class CurrentMasteryCalculator:
                             "SELECT request_json FROM personalized_recommendation_drafts WHERE draft_id=?",
                             (draft_id,),
                         ).fetchone() if draft_id else None
-                        request = json.loads(draft["request_json"]) if draft else {}
+                        request = load_stored_json(draft["request_json"]) if draft else {}
                         frozen_scope = request.get("diagnosis", {}).get("exam_scope", {})
                         volumes_by_draft[draft_id] = str(
                             frozen_scope.get("curriculum_volume_id")
@@ -424,8 +425,8 @@ def _saved_training_material(connection, row, source, tables):
             (source["paper_instance_id"], row["task_item_code"]),
         ).fetchone()
         if item and item["criterion_version_id"] == row["criterion_version_id"]:
-            snapshot = json.loads(item["criterion_snapshot_json"])
-            recommendation = json.loads(item["recommendation_snapshot_json"]) if "recommendation_snapshot_json" in item.keys() else {}
+            snapshot = load_stored_json(item["criterion_snapshot_json"])
+            recommendation = load_stored_json(item["recommendation_snapshot_json"]) if "recommendation_snapshot_json" in item.keys() else {}
             return snapshot.get("criteria", {}), recommendation.get("part_assessment") or {}
     if "training_criterion_versions" in tables:
         criterion = connection.execute(

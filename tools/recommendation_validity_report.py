@@ -25,6 +25,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from question_bank.stored_json import load_stored_json
+
 
 def _connect_ro(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(
@@ -98,7 +100,7 @@ def build_report(question_bank_db: Path, *, days: int) -> dict[str, Any]:
         target_names: dict[str, str] = {}
         if draft_raw:
             try:
-                draft = json.loads(draft_raw)
+                draft = load_stored_json(draft_raw)
             except ValueError:
                 draft = {}
             for student in draft.get("students") or []:

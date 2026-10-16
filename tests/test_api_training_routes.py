@@ -956,6 +956,29 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
 ) -> None:
     paper, draft, db_path, data_root = personalized_papers_paper_workspace
     instance = training_submissions__freeze(paper, draft, token="d")
+    with connect(db_path) as connection:
+        assert [
+            tuple(row) for row in connection.execute(
+                """
+                SELECT DISTINCT typeof(snapshot_json)
+                FROM personalized_paper_instances
+                WHERE paper_instance_id = ?
+                """,
+                (str(instance["paper_instance_id"]),),
+            ).fetchall()
+        ] == [("blob",)]
+        assert [
+            tuple(row) for row in connection.execute(
+                """
+                SELECT DISTINCT typeof(question_snapshot_json),
+                       typeof(criterion_snapshot_json),
+                       typeof(recommendation_snapshot_json)
+                FROM personalized_paper_items
+                WHERE paper_instance_id = ?
+                """,
+                (str(instance["paper_instance_id"]),),
+            ).fetchall()
+        ] == [("blob", "blob", "blob")]
     frozen_path, _ = paper.artifact_path(
         str(instance["paper_instance_id"]),
         "frozen-pdf",

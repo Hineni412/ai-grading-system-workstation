@@ -30,6 +30,7 @@ from backend.training_assessment.contracts import (
     stable_hash,
 )
 from question_bank.database.schema import connect, initialize_database
+from question_bank.stored_json import load_stored_json, stored_json_text
 
 MAX_PAGE_BYTES = 20 * 1024 * 1024
 MAX_SUBMISSION_BYTES = 80 * 1024 * 1024
@@ -940,11 +941,11 @@ class TrainingAssessmentModule:
     @staticmethod
     def _load_item(row: Mapping[str, Any]) -> AssessmentItem:
         try:
-            question_snapshot = json.loads(
-                str(row["question_snapshot_json"])
+            question_snapshot = load_stored_json(
+                row["question_snapshot_json"]
             )
-            criterion_snapshot = json.loads(
-                str(row["criterion_snapshot_json"])
+            criterion_snapshot = load_stored_json(
+                row["criterion_snapshot_json"]
             )
         except (TypeError, json.JSONDecodeError):
             raise AssessmentInputInvalid(
@@ -1490,7 +1491,7 @@ class TrainingAssessmentModule:
                 "题目不属于该答卷的冻结版本"
             )
         try:
-            payload = json.loads(str(row["criterion_snapshot_json"]))
+            payload = load_stored_json(row["criterion_snapshot_json"])
             points = payload["criteria"]["points"]
         except (TypeError, KeyError, json.JSONDecodeError):
             raise AssessmentInputInvalid(
@@ -1753,7 +1754,7 @@ class TrainingAssessmentModule:
         for item_row in item_rows:
             task_item_code = str(item_row["task_item_code"])
             expected_points = _criterion_points(
-                str(item_row["criterion_snapshot_json"])
+                stored_json_text(item_row["criterion_snapshot_json"])
             )
             review_points: list[dict[str, Any]] = []
             effective_counts: Counter[str] = Counter()

@@ -24,6 +24,7 @@ from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
 )
+from question_bank.stored_json import stored_json_text
 
 
 class TrainingEvidenceError(RuntimeError):
@@ -1251,11 +1252,13 @@ class TrainingEvidencePublisher:
             raise EvidenceSourceInvalid(
                 "训练证据来源不存在"
             )
-        request = _mapping_json(row["request_json"], "原推荐请求")
+        request = _mapping_json(
+            stored_json_text(row["request_json"]), "原推荐请求"
+        )
         items = []
         for item_row in item_rows:
             recommendation = _mapping_json(
-                item_row["recommendation_snapshot_json"],
+                stored_json_text(item_row["recommendation_snapshot_json"]),
                 "冻结推荐快照",
             )
             items.append(
