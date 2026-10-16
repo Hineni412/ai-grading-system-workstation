@@ -10,8 +10,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
-
 _SHEET_NAME_IDENTITY = {"姓名"}
 _EXAM_NO_HEADERS = {"准考证号", "考号", "考生号", "学籍号"}
 _SUMMARY_HEADERS = {
@@ -232,6 +230,8 @@ def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]]) -> ParsedSheet
 
 
 def parse_upload(upload_id: str, filename: str, path: Path) -> ParsedUpload:
+    from openpyxl import load_workbook
+
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         sheets: list[ParsedSheet] = []

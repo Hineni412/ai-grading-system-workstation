@@ -320,9 +320,8 @@ def _inspect_schema_version_uncached(
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             if full_check:
-                quick = connection.execute("PRAGMA quick_check").fetchall()
                 integrity = connection.execute("PRAGMA integrity_check").fetchall()
-                if quick != [("ok",)] or integrity != [("ok",)]:
+                if integrity != [("ok",)]:
                     raise SchemaVersionError("database integrity check failed")
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise SchemaVersionError("database foreign key check failed")

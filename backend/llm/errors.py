@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from enum import Enum
 
-import openai
-
 
 class LLMErrorCategory(str, Enum):
     TIMEOUT = "timeout"
@@ -46,6 +44,8 @@ def _status_code(error: BaseException) -> int | None:
 
 
 def classify_llm_error(error: BaseException) -> LLMErrorCategory:
+    import openai
+
     if isinstance(error, (openai.APITimeoutError, TimeoutError)):
         return LLMErrorCategory.TIMEOUT
     if isinstance(error, (openai.APIConnectionError, ConnectionError)):
@@ -77,6 +77,8 @@ def is_retryable_error(error: BaseException) -> bool:
 
 def classify_transport_error(error: BaseException) -> LLMErrorCategory | None:
     """Classify model-transport failures; return ``None`` for local errors."""
+    import openai
+
     if not isinstance(error, (openai.APIError, TimeoutError, ConnectionError)):
         if _status_code(error) is None:
             return None

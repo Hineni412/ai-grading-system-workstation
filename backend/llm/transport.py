@@ -4,8 +4,6 @@ import hashlib
 from collections.abc import Mapping
 from urllib.parse import urlparse
 
-from openai import OpenAI
-
 import backend.llm.usage_logger as usage_logger
 
 from .diagnostics import JsonlDiagnosticJournal
@@ -48,8 +46,12 @@ def create_openai_client(
     api_key: str,
     base_url: str,
     *,
-    client_factory=OpenAI,
+    client_factory=None,
 ) -> object:
+    if client_factory is None:
+        from openai import OpenAI
+
+        client_factory = OpenAI
     normalized_base_url = normalize_openai_base_url(base_url)
     kwargs: dict[str, object] = {
         "api_key": str(api_key or "").strip(),

@@ -9,15 +9,17 @@ import statistics
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-from openpyxl.utils.dataframe import dataframe_to_rows
-from openpyxl.worksheet.pagebreak import Break
-from openpyxl.worksheet.worksheet import Worksheet
+
+if TYPE_CHECKING:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.dataframe import dataframe_to_rows
+    from openpyxl.worksheet.pagebreak import Break
+    from openpyxl.worksheet.worksheet import Worksheet
 
 from backend.error_causes import display_error_category
 from backend.repositories.access import (
@@ -33,6 +35,20 @@ from backend.scan_grading.grading_completeness import (
 )
 from path_manager import resolve_stored_file_path
 from backend.question_id_contract import resolve_known_question_id
+
+
+def _ensure_openpyxl() -> None:
+    """Bind openpyxl names into module globals on the first export call."""
+    global Workbook, Worksheet, Alignment, Border, Font, PatternFill
+    global Side, Break, dataframe_to_rows, get_column_letter
+    if "Workbook" in globals():
+        return
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.dataframe import dataframe_to_rows
+    from openpyxl.worksheet.pagebreak import Break
+    from openpyxl.worksheet.worksheet import Worksheet
 
 
 class ReportGenerator:
@@ -95,6 +111,7 @@ class ReportGenerator:
         *,
         score_excel_options: dict[str, object] | None = None,
     ) -> Path:
+        _ensure_openpyxl()
         self.reports_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 

@@ -12,10 +12,12 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import count
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openai import OpenAI
 from PIL import Image, ImageOps
+
+if TYPE_CHECKING:
+    from openai import OpenAI
 
 from backend.llm import (
     JsonlCallTraceSink,

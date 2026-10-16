@@ -4,7 +4,7 @@
 
 ## 运行与前端开发
 
-系统使用 FastAPI + Vue，在本机单进程运行。FastAPI 挂载 `frontend/dist`，页面与 `/api` 同源；API 文档为 `/api/docs`，健康检查为 `/api/healthz`。应用创建时准备路由、接口校验与 OpenAPI 信息，首次页面请求不再承担这项初始化；此过程不读取或预计算业务结果。启动方式见根目录 README。
+系统使用 FastAPI + Vue，在本机单进程运行。FastAPI 挂载 `frontend/dist`，页面与 `/api` 同源；API 文档为 `/api/docs`，健康检查为 `/api/healthz`。应用创建时准备路由与接口校验，不读取或预计算业务结果；OpenAPI 信息在首次打开接口文档时生成并缓存，启动不再等待这一步。模型客户端和 Excel 组件在首次调用模型或导出成绩表时才加载。启动方式见根目录 README。
 
 前端依赖要求和完整命令以 `frontend/package.json` 为准。在 frontend 目录安装依赖后，`npm run dev` 启动开发页面；`npm run build` 执行类型检查和构建，`npm run build-only` 仅构建及检查包体积。针对性验证入口见测试文档。共享构建产物和运行服务会影响其他任务，修改前先协调。
 
