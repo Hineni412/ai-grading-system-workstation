@@ -477,6 +477,16 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     from tests.test_api_review_routes import analysis_report__patch_configured as _patch_configured
     from backend.api.dependencies import get_reports_dir
 
+    from datetime import datetime, timedelta
+
+    from backend.api.dependencies import get_scan_grading_workspace
+    from backend.files.session_originals import (
+        originals_state,
+        release_stale_reviewed_session_scans,
+    )
+    from backend.jobs.manager import JobManager
+    from backend.jobs.store import JobStore
+
     client, db, session_id, result_id, detail_id = _seed_review_db(tmp_path)
     manager, submitted = _pipeline_job_recorder(client)
     reports_dir = tmp_path / "reports"
@@ -484,6 +494,60 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     client.app.dependency_overrides[get_reports_dir] = lambda: reports_dir
     _patch_configured(monkeypatch, True)
     launched = _sync_pipeline_trigger(monkeypatch)
+
+    # 自动释放扫描文件与手动操作共用同一份放行条件；复核未完成时不释放。
+    data_root = tmp_path / "data"
+    files_dir = (
+        data_root / "exams" / f"session_{session_id}"
+        / "scan_batches" / "batch_1" / "files"
+    )
+    pages_dir = files_dir / "_pdf_pages" / "scan"
+    pages_dir.mkdir(parents=True)
+    scan_pdf = files_dir / "scan.pdf"
+    scan_pdf.write_bytes(b"%PDF-1.4 fake scan")
+    page_image = pages_dir / "page_001.jpg"
+    page_image.write_bytes(b"page")
+    (pages_dir / "source_manifest.json").write_text(
+        '{"page_count": 1}', encoding="utf-8"
+    )
+    workspace = get_scan_grading_workspace(
+        db=db,
+        manager=JobManager(JobStore(tmp_path / "jobs-housekeeping.db"), max_workers=1),
+        exams_dir=data_root / "exams",
+        templates_dir=data_root / "templates",
+        data_root=data_root,
+        question_bank_db_path=tmp_path / "qb.db",
+    )
+    review_service = ReviewApplicationService(db, ManualReviewService(db))
+    now = datetime(2026, 10, 17)
+    activity_columns = (
+        ("exam_papers", "session_id", "created_at"),
+        ("session_results", "session_id", "graded_at"),
+        ("teacher_score_locks", "session_id", "updated_at"),
+        ("annotated_results", "session_id", "updated_at"),
+        ("grading_runs", "session_id", "updated_at"),
+        ("grading_runs", "session_id", "finished_at"),
+        ("answer_regions", "session_id", "updated_at"),
+        ("session_templates", "session_id", "updated_at"),
+        ("grading_sessions", "id", "updated_at"),
+    )
+
+    def set_last_activity(stamp: str) -> None:
+        with sqlite3.connect(db.db_path) as conn:
+            for table, key_column, column in activity_columns:
+                conn.execute(
+                    f"UPDATE {table} SET {column}=? WHERE {key_column}=?",
+                    (stamp, session_id),
+                )
+
+    stale_stamp = (now - timedelta(days=8)).isoformat(sep=" ", timespec="seconds")
+    fresh_stamp = (now - timedelta(days=6)).isoformat(sep=" ", timespec="seconds")
+    set_last_activity(stale_stamp)
+    assert release_stale_reviewed_session_scans(
+        db, data_root, workspace, review_service, now=now
+    ) == []
+    assert scan_pdf.exists()
+
     with sqlite3.connect(db.db_path) as conn:
         conn.execute(
             "UPDATE session_results SET raw_json=?",
@@ -510,6 +574,22 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     manager.wait(jobs[0].id, timeout=5)
     assert submitted and submitted[0]["kind"] == "pipeline"
     assert submitted[0]["mode"] == "auto"
+
+    # 复核完成后末次活动未满 7 天仍不释放；满 7 天按手动路径释放。
+    set_last_activity(fresh_stamp)
+    assert release_stale_reviewed_session_scans(
+        db, data_root, workspace, review_service, now=now
+    ) == []
+    assert scan_pdf.exists()
+    set_last_activity(stale_stamp)
+    released = release_stale_reviewed_session_scans(
+        db, data_root, workspace, review_service, now=now
+    )
+    assert [item["session_id"] for item in released] == [session_id]
+    assert released[0]["freed_bytes"] > 0
+    assert not scan_pdf.exists()
+    assert page_image.exists()
+    assert originals_state(data_root, session_id) == "scans_released"
 
 
 def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(

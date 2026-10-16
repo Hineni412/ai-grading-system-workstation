@@ -7,7 +7,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from contextlib import closing
 from datetime import datetime
 
 from backend.api.app import ApiError
@@ -97,33 +96,13 @@ class OriginalsActionRequest(BaseModel):
 
 
 def _originals_snapshot(session_id, db, data_root, workspace, review_service, backup_service=None, *, shared_refs=None, check_review=True):
-    from backend.files.session_originals import measure_session_originals, originals_state, _receipt
-    from backend.review.manual_context import current_manual_context
+    from backend.files.session_originals import measure_session_originals, originals_blocked_reason, originals_state, _receipt
     try:
-        impact = db.sessions.session_deletion_impact(session_id)
+        impact, reason, latest_paper = originals_blocked_reason(
+            db, data_root, session_id, workspace, review_service, check_review=check_review)
     except ValueError as exc:
         raise ApiError(404, "session_not_found", "未找到这场考试。") from exc
-    session = impact["session"]
-    if session.get("is_deleted"):
-        raise ApiError(404, "session_not_found", "未找到这场考试。")
     state = originals_state(data_root, session_id)
-    with closing(db._connect()) as conn:
-        unmatched = conn.execute("SELECT COUNT(*) FROM exam_papers WHERE session_id = ? AND COALESCE(match_status, '') != 'matched'", (session_id,)).fetchone()[0]
-        latest_paper = conn.execute("SELECT MAX(created_at) FROM exam_papers WHERE session_id = ?", (session_id,)).fetchone()[0]
-    reason = None
-    if impact["active_jobs"] or impact["active_grading_runs"]:
-        reason = "这场考试还有正在运行的任务"
-    # get_workspace creates upload manifests; this read must only inspect existing state.
-    elif workspace._replacement_manifest_path(session_id).exists() or workspace._replacement_commit_path(session_id).exists():
-        reason = "正在替换答卷，完成后再清理"
-    elif not impact["permanent_counts"]["grading_results"]:
-        reason = "还没有批改结果"
-    elif unmatched:
-        reason = "还有答卷没有对应到学生"
-    elif check_review:
-        questions = review_service.list_questions(session_id, session, scope=None, manual_context=current_manual_context(session_id, workspace, read_only=True) if workspace._manifest_path(session_id).exists() else None)
-        if any(q.needs_review_count + q.ungraded_count + q.failed_count for q in questions):
-            reason = "复核完成后可清理"
     latest_backup = None
     backup_path = None
     covered = False

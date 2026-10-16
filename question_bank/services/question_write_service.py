@@ -1608,6 +1608,74 @@ class QuestionBankWriteService:
                 except OSError:
                     pass
 
+    def recycle_stale_import_uploads(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Delete source files of unarchived uploads idle over 30 days.
+
+        Keeps ``upload.json`` (marked with ``payload_recycled_at``) and every
+        record under ``import_staging/requests/``; a later retry then fails
+        through the normal ``QuestionImportUploadNotFound`` path. The caller
+        must skip this entirely while question-bank import jobs are active.
+        """
+        uploads_root = self._controlled_staging_path("uploads")
+        current = now or datetime.now()
+        recycled: list[dict[str, Any]] = []
+        if not uploads_root.is_dir():
+            return recycled
+        for entry in sorted(uploads_root.iterdir()):
+            if not entry.is_dir():
+                continue
+            manifest_path = entry / "upload.json"
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if (not isinstance(manifest, dict)
+                    or manifest.get("archived_source")
+                    or str(manifest.get("upload_id") or "") != entry.name
+                    or str(manifest.get("suffix") or "") not in {".docx", ".pdf"}):
+                continue
+            source_path = entry / f"source{manifest['suffix']}"
+            try:
+                source_stat = source_path.stat()
+            except OSError:
+                continue
+            if current - datetime.fromtimestamp(source_stat.st_mtime) <= timedelta(days=30):
+                continue
+            with _shared_request_lock(manifest_path):
+                temporary = entry / f".upload.{uuid.uuid4().hex}.tmp"
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if (not isinstance(manifest, dict)
+                            or manifest.get("archived_source")
+                            or str(manifest.get("upload_id") or "") != entry.name
+                            or str(manifest.get("suffix") or "") not in {".docx", ".pdf"}):
+                        continue
+                    manifest["payload_recycled_at"] = datetime.now().isoformat()
+                    temporary.write_text(
+                        json.dumps(manifest, ensure_ascii=False, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                    # The recycle record must survive a restart before the copy is removed.
+                    os.replace(temporary, manifest_path)
+                    source_path.unlink(missing_ok=True)
+                    recycled.append(
+                        {"upload_id": entry.name, "freed_bytes": source_stat.st_size}
+                    )
+                except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                    LOGGER.warning(
+                        "Question import upload recycle skipped for %s", entry.name
+                    )
+                finally:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return recycled
+
     def _import_archive_path(self, stored_path: str) -> Path:
         raw_root = (self.data_root / "question_bank" / "raw_papers").resolve()
         raw_root.relative_to(self.data_root.resolve())

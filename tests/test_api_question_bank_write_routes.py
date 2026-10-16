@@ -1277,3 +1277,62 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     assert replay["outcome"] == "complete"
     assert replay["imported_papers"] == 0
     extraction.assert_not_called()
+
+    # 超过 30 天未归档的上传副本由后台回收；上传说明与请求记录保留，
+    # 之后的重试走既有的“未找到”路径而不是 500。
+    import json
+    import os
+    import time
+
+    from question_bank.services.question_write_service import (
+        QuestionImportUploadNotFound,
+    )
+
+    uploads_root = data_root / "question_bank" / "import_staging" / "uploads"
+    stale_upload = service.stage_upload(filename="stale.docx", content=b"stale-paper")
+    stale_request = service.create_import_request(upload_id=stale_upload.upload_id)
+    stale_dir = uploads_root / stale_upload.upload_id
+    stale_source = stale_dir / "source.docx"
+    old_stamp = time.time() - 31 * 24 * 60 * 60
+    os.utime(stale_source, (old_stamp, old_stamp))
+    fresh_upload = service.stage_upload(filename="fresh.docx", content=b"fresh-paper")
+    fresh_source = uploads_root / fresh_upload.upload_id / "source.docx"
+    recent_stamp = time.time() - 29 * 24 * 60 * 60
+    os.utime(fresh_source, (recent_stamp, recent_stamp))
+
+    recycled = service.recycle_stale_import_uploads()
+    assert [item["upload_id"] for item in recycled] == [stale_upload.upload_id]
+    assert recycled[0]["freed_bytes"] == len(b"stale-paper")
+    assert not stale_source.exists()
+    stale_manifest = json.loads((stale_dir / "upload.json").read_text(encoding="utf-8"))
+    assert stale_manifest["upload_id"] == stale_upload.upload_id
+    assert stale_manifest["payload_recycled_at"]
+    assert (stale_dir.parent.parent / "requests" / f"{stale_request.request_id}.json").exists()
+    assert fresh_source.read_bytes() == b"fresh-paper"
+    assert "payload_recycled_at" not in json.loads(
+        (uploads_root / fresh_upload.upload_id / "upload.json").read_text(encoding="utf-8")
+    )
+    # 已归档上传不含待回收副本，说明保持原样。
+    archived_manifest = json.loads(
+        (uploads_root / upload.upload_id / "upload.json").read_text(encoding="utf-8")
+    )
+    assert archived_manifest["archived_source"]
+    assert "payload_recycled_at" not in archived_manifest
+
+    with pytest.raises(QuestionImportUploadNotFound):
+        service.load_import_resource(stale_request.request_id)
+    recycle_retry_job = store.create_job(
+        "question_import", {"request_id": stale_request.request_id}
+    )
+    with pytest.raises(ValueError, match="question import request is unavailable"):
+        run_question_import_job(
+            context=JobContext(
+                recycle_retry_job.id,
+                "question_import",
+                {"request_id": stale_request.request_id},
+                store,
+            ),
+            question_bank_db_path=db_path,
+            data_root=data_root,
+            write_service=service,
+        )

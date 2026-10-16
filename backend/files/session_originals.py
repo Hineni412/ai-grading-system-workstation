@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
 import zipfile
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,7 +18,22 @@ from backend.answer_regions.answer_region_session_lock import get_answer_region_
 from backend.repositories.access import as_grading_repositories
 from backend.files.session_cleanup import _collect_other_session_references, _is_under, session_lifecycle_guard
 
+LOGGER = logging.getLogger(__name__)
 _MEDIA_SUFFIXES = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+_AUTO_SCAN_RELEASE_MIN_AGE = timedelta(days=7)
+# Columns recording when grading, review or scan work last touched a session,
+# as (table, key column, timestamp columns). Sessions with no readable
+# timestamp are never auto-released.
+_SESSION_ACTIVITY_STAMPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("exam_papers", "session_id", ("created_at",)),
+    ("session_results", "session_id", ("graded_at",)),
+    ("teacher_score_locks", "session_id", ("updated_at",)),
+    ("annotated_results", "session_id", ("updated_at",)),
+    ("grading_runs", "session_id", ("updated_at", "finished_at")),
+    ("answer_regions", "session_id", ("updated_at",)),
+    ("session_templates", "session_id", ("updated_at",)),
+    ("grading_sessions", "id", ("updated_at",)),
+)
 
 
 class OriginalPagesCleared(RuntimeError):
@@ -228,6 +245,123 @@ def release_session_scans(db: Any, data_root: Path, session_id: int) -> dict[str
         if release:
             _write_receipt(data_root, session_id, receipt)
         return {**result, "originals_state": receipt["state"], "kept_unrendered": kept}
+
+
+def originals_blocked_reason(
+    db: Any,
+    data_root: Path,
+    session_id: int,
+    workspace: Any,
+    review_service: Any,
+    *,
+    check_review: bool = True,
+) -> tuple[dict[str, Any], str | None, str | None]:
+    """Why releasing or clearing originals is currently refused, or ``None``.
+
+    Single source for the conditions enforced by the manual Settings actions
+    and the automatic scan release. Returns ``(impact, reason, latest_paper)``;
+    raises ``ValueError`` when the session is missing or deleted.
+    """
+    from backend.review.manual_context import current_manual_context
+
+    db = as_grading_repositories(db)
+    impact = db.sessions.session_deletion_impact(session_id)
+    session = impact["session"]
+    if session.get("is_deleted"):
+        raise ValueError(f"grading session not found: {int(session_id)}")
+    with closing(db._connect()) as conn:
+        unmatched = conn.execute("SELECT COUNT(*) FROM exam_papers WHERE session_id = ? AND COALESCE(match_status, '') != 'matched'", (session_id,)).fetchone()[0]
+        latest_paper = conn.execute("SELECT MAX(created_at) FROM exam_papers WHERE session_id = ?", (session_id,)).fetchone()[0]
+    reason = None
+    if impact["active_jobs"] or impact["active_grading_runs"]:
+        reason = "这场考试还有正在运行的任务"
+    # get_workspace creates upload manifests; this read must only inspect existing state.
+    elif workspace._replacement_manifest_path(session_id).exists() or workspace._replacement_commit_path(session_id).exists():
+        reason = "正在替换答卷，完成后再清理"
+    elif not impact["permanent_counts"]["grading_results"]:
+        reason = "还没有批改结果"
+    elif unmatched:
+        reason = "还有答卷没有对应到学生"
+    elif check_review:
+        questions = review_service.list_questions(session_id, session, scope=None, manual_context=current_manual_context(session_id, workspace, read_only=True) if workspace._manifest_path(session_id).exists() else None)
+        if any(q.needs_review_count + q.ungraded_count + q.failed_count for q in questions):
+            reason = "复核完成后可清理"
+    return impact, reason, latest_paper
+
+
+def _session_last_activity(db: Any, session_id: int) -> datetime | None:
+    """Newest recorded grading or review timestamp for the session.
+
+    ``None`` when no timestamp exists or one cannot be parsed — callers must
+    treat the session's age as unproven and keep its scans.
+    """
+    db = as_grading_repositories(db)
+    stamps: list[datetime] = []
+    with closing(db._connect()) as conn:
+        for table, key_column, columns in _SESSION_ACTIVITY_STAMPS:
+            names = ", ".join(columns)
+            for row in conn.execute(
+                f"SELECT {names} FROM {table} WHERE {key_column} = ?",
+                (int(session_id),),
+            ):
+                for value in row:
+                    if value is None:
+                        continue
+                    try:
+                        stamp = datetime.fromisoformat(str(value))
+                    except ValueError:
+                        return None
+                    if stamp.tzinfo is not None:
+                        stamp = stamp.astimezone().replace(tzinfo=None)
+                    stamps.append(stamp)
+    return max(stamps) if stamps else None
+
+
+def release_stale_reviewed_session_scans(
+    db: Any,
+    data_root: Path,
+    workspace: Any,
+    review_service: Any,
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Release scan PDFs for fully-reviewed sessions idle at least 7 days.
+
+    Applies exactly the manual release's conditions (no active work, no
+    answer replacement, graded results, all papers matched, review complete)
+    plus the releasable-state check; a session is additionally kept while its
+    last recorded activity is less than 7 days old or cannot be determined.
+    One failing session never blocks the rest.
+    """
+    db = as_grading_repositories(db)
+    data_root = Path(data_root)
+    current = now or datetime.now()
+    released: list[dict[str, Any]] = []
+    for session in db.sessions.list_grading_sessions(include_deleted=False):
+        session_id = int(session["id"])
+        try:
+            with session_lifecycle_guard(session_id):
+                measured = measure_session_originals(db, data_root, session_id)
+                if (measured["release_bytes"] <= 0
+                        or originals_state(data_root, session_id) in {"clearing", "cleared"}):
+                    continue
+                last_activity = _session_last_activity(db, session_id)
+                if last_activity is None or current - last_activity < _AUTO_SCAN_RELEASE_MIN_AGE:
+                    continue
+                _impact, reason, _latest_paper = originals_blocked_reason(
+                    db, data_root, session_id, workspace, review_service,
+                )
+                if reason is not None:
+                    continue
+                result = release_session_scans(db, data_root, session_id)
+        except Exception:
+            LOGGER.warning(
+                "session_scan_auto_release_skipped session_id=%s",
+                session_id, exc_info=True,
+            )
+            continue
+        released.append({"session_id": session_id, **result})
+    return released
 
 
 def _remove_empty_dirs(directory: Path, data_root: Path) -> None:

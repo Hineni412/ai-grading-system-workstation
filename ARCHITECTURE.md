@@ -12,7 +12,7 @@
 
 | 位置 | 职责 |
 |---|---|
-| `backend/api/app.py` | 应用生命周期、API 装配、错误处理、静态页面；启动与停止临时导出回收任务 |
+| `backend/api/app.py` | 应用生命周期、API 装配、错误处理、静态页面；启动与停止存储维护任务（回收过期导出、自动释放扫描文件、回收过期导入副本） |
 | `frontend/src/router/index.ts`、`frontend/src/navigation.ts` | 页面路由与核心导航 |
 | `frontend/src/api/`、`frontend/src/stores/` | 请求契约与页面状态 |
 | `frontend/src/stores/review-queue.ts` | 复核队列、地址参数与选中状态同步；页面离开或考试切换后忽略旧加载结果 |

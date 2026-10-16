@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext, suppress
@@ -76,10 +77,65 @@ def _validation_error_details(exc: RequestValidationError) -> dict[str, Any]:
     return {"errors": errors}
 
 
-def _reclaim_temporary_exports(paths: PathManager, store: Any) -> None:
+# Job types that stage or consume question-bank import uploads; stale upload
+# recycling pauses while any of them is active.
+_QUESTION_IMPORT_JOB_TYPES = frozenset({"question_import", "question_bank_sync"})
+
+
+def _storage_housekeeping_enabled() -> bool:
+    """Default ON in the app, OFF under pytest; env var overrides."""
+    value = os.getenv("AI_GRADING_STORAGE_HOUSEKEEPING", "").strip().casefold()
+    if value in {"0", "false", "off", "no"}:
+        return False
+    if value in {"1", "true", "on", "yes"}:
+        return True
+    return "pytest" not in sys.modules
+
+
+def _release_stale_session_scans(paths: PathManager, manager: Any) -> None:
+    from backend.api.dependencies import get_scan_grading_workspace
+    from backend.files.session_originals import release_stale_reviewed_session_scans
+    from backend.repositories.grading_database import open_grading_repositories
+    from backend.review.manual_review_service import ManualReviewService
+    from backend.review.service import ReviewApplicationService
+
+    db = open_grading_repositories(paths.db_path)
+    review_service = ReviewApplicationService(db, ManualReviewService(db))
+    workspace = get_scan_grading_workspace(
+        db=db,
+        manager=manager,
+        exams_dir=paths.exams_dir,
+        templates_dir=paths.templates_dir,
+        data_root=paths.data_root,
+        question_bank_db_path=paths.qb_db_path,
+    )
+    for item in release_stale_reviewed_session_scans(
+        db, paths.data_root, workspace, review_service
+    ):
+        LOGGER.info(
+            "session_scans_auto_released session_id=%s freed_bytes=%s",
+            item["session_id"], item["freed_bytes"],
+        )
+
+
+def _recycle_stale_import_uploads(paths: PathManager, store: Any) -> None:
+    from question_bank.services.question_write_service import QuestionBankWriteService
+
+    if store.has_active_job_types(_QUESTION_IMPORT_JOB_TYPES):
+        return
+    service = QuestionBankWriteService(paths.qb_db_path, data_root=paths.data_root)
+    for item in service.recycle_stale_import_uploads():
+        LOGGER.info(
+            "import_upload_recycled upload_id=%s freed_bytes=%s",
+            item["upload_id"], item["freed_bytes"],
+        )
+
+
+def _reclaim_storage(paths: PathManager, manager: Any) -> None:
     from backend.files.service import JobFileService
     from question_bank.personalized_papers import PersonalizedPaperModule
 
+    store = manager.store
     cutoff = time.time() - 7 * 24 * 60 * 60
     try:
         JobFileService(paths.reports_dir).reclaim_expired_files(store, cutoff=cutoff)
@@ -91,11 +147,21 @@ def _reclaim_temporary_exports(paths: PathManager, store: Any) -> None:
         ).reclaim_expired_batch_bundles(cutoff=cutoff)
     except Exception:
         LOGGER.warning("temporary_training_bundle_cleanup_failed")
+    if not _storage_housekeeping_enabled():
+        return
+    try:
+        _release_stale_session_scans(paths, manager)
+    except Exception:
+        LOGGER.warning("session_scan_auto_release_failed")
+    try:
+        _recycle_stale_import_uploads(paths, store)
+    except Exception:
+        LOGGER.warning("import_upload_recycle_failed")
 
 
-async def _maintain_temporary_exports(paths: PathManager, store: Any) -> None:
+async def _maintain_storage_housekeeping(paths: PathManager, manager: Any) -> None:
     while True:
-        worker = asyncio.create_task(asyncio.to_thread(_reclaim_temporary_exports, paths, store))
+        worker = asyncio.create_task(asyncio.to_thread(_reclaim_storage, paths, manager))
         try:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
@@ -117,7 +183,7 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
     manager = None
     ops_service = None
     prewarm_worker = None
-    export_cleanup_task = None
+    housekeeping_task = None
     try:
         owns_manager = get_job_manager not in api.dependency_overrides
         owns_ops_service = get_ops_write_service not in api.dependency_overrides
@@ -140,17 +206,17 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             prewarm_worker = start_prewarm(paths, manager)
             if prewarm_worker is not None:
                 api.state.training_prewarm = prewarm_worker
-            export_cleanup_task = asyncio.create_task(
-                _maintain_temporary_exports(paths, manager.store)
+            housekeeping_task = asyncio.create_task(
+                _maintain_storage_housekeeping(paths, manager)
             )
         if ops_service is not None:
             api.state.ops_write_service = ops_service
         yield
     finally:
-        if export_cleanup_task is not None:
-            export_cleanup_task.cancel()
+        if housekeeping_task is not None:
+            housekeeping_task.cancel()
             with suppress(asyncio.CancelledError):
-                await export_cleanup_task
+                await housekeeping_task
         if prewarm_worker is not None:
             prewarm_worker.stop()
             if hasattr(api.state, "training_prewarm"):
