@@ -19,6 +19,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
+from contextlib import closing
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,10 +32,7 @@ from question_bank.services.question_skill_index import (
     skill_anchor_ids,
     volume_uses_key_steps,
 )
-from question_bank.services.skill_gaps import (
-    gap_items,
-    teacher_protected_versions,
-)
+from question_bank.services.skill_gaps import gap_items
 from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 
 _STATE_LOCK = threading.RLock()
@@ -121,8 +119,9 @@ class SkillCandidateService:
         snapshot: Mapping[str, Any],
         volume: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
-        with sqlite3.connect(self.db_path) as conn:
-            protected = teacher_protected_versions(conn)
+        from question_bank.services.question_projection import teacher_versions
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            protected = teacher_versions(conn, self.db_path, self.read_service.data_root)
         return gap_items(snapshot, volume_id, protected, volume)
 
     def _classify(

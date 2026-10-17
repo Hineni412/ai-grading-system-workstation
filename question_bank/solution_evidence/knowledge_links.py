@@ -169,36 +169,50 @@ def _load_point_links(
     *,
     connection: sqlite3.Connection | None = None,
 ) -> dict[str, dict[str, tuple[KnowledgeLink, ...]]]:
-    marks = ",".join("?" for _ in ids)
     with reading(Path(db_path), connection) as conn:
         active_release = _active_release_id(conn)
         wanted = str(graph_release_id or active_release or "").strip()
-        # Select one release before materializing link objects. Old releases
-        # remain available for fallback without loading all of their rows.
-        rows = _rows_as_dicts(conn.execute(
-            f"""WITH releases AS (
-                SELECT evidence_version_id, graph_release_id,
-                       MAX(created_at) AS newest, COUNT(*) AS link_count,
-                       MIN(evidence_point_id) AS first_point
-                FROM evidence_point_knowledge_links
-                WHERE evidence_version_id IN ({marks})
-                GROUP BY evidence_version_id, graph_release_id
-            ), preferred AS (
-                SELECT evidence_version_id, graph_release_id,
-                       ROW_NUMBER() OVER (PARTITION BY evidence_version_id ORDER BY
-                           graph_release_id=? DESC, newest DESC, link_count DESC,
-                           first_point, graph_release_id) AS position
-                FROM releases
-            )
-            SELECT l.evidence_version_id,l.evidence_point_id,l.graph_release_id,
-                   l.role,l.term_id,l.stable_key,l.resolution_status,l.weight,
-                   l.source_kind,l.created_at
-            FROM preferred p JOIN evidence_point_knowledge_links l
-              ON l.evidence_version_id=p.evidence_version_id
-             AND l.graph_release_id=p.graph_release_id
-            WHERE p.position=1
-            ORDER BY l.evidence_version_id,l.evidence_point_id,l.graph_release_id,l.role,l.term_id""",
-            [*ids, wanted]))
+        # Versions with rows under the wanted release use them directly; the
+        # primary key serves that lookup. Only the rest rank their releases.
+        columns = ("l.evidence_version_id,l.evidence_point_id,l.graph_release_id,"
+                   "l.role,l.term_id,l.stable_key,l.resolution_status,l.weight,"
+                   "l.source_kind,l.created_at")
+        rows = []
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            rows.extend(_rows_as_dicts(conn.execute(
+                f"SELECT {columns} FROM evidence_point_knowledge_links l "
+                f"WHERE l.evidence_version_id IN ({marks}) AND l.graph_release_id=?",
+                [*batch, wanted])))
+        linked_ids = {str(row["evidence_version_id"]) for row in rows}
+        others = [identifier for identifier in ids if identifier not in linked_ids]
+        for start in range(0, len(others), 500):
+            batch = others[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            rows.extend(_rows_as_dicts(conn.execute(
+                f"""WITH releases AS (
+                    SELECT evidence_version_id, graph_release_id,
+                           MAX(created_at) AS newest, COUNT(*) AS link_count,
+                           MIN(evidence_point_id) AS first_point
+                    FROM evidence_point_knowledge_links
+                    WHERE evidence_version_id IN ({marks})
+                    GROUP BY evidence_version_id, graph_release_id
+                ), preferred AS (
+                    SELECT evidence_version_id, graph_release_id,
+                           ROW_NUMBER() OVER (PARTITION BY evidence_version_id ORDER BY
+                               newest DESC, link_count DESC,
+                               first_point, graph_release_id) AS position
+                    FROM releases
+                )
+                SELECT {columns}
+                FROM preferred p JOIN evidence_point_knowledge_links l
+                  ON l.evidence_version_id=p.evidence_version_id
+                 AND l.graph_release_id=p.graph_release_id
+                WHERE p.position=1""",
+                batch)))
+        rows.sort(key=lambda row: (row["evidence_version_id"], row["evidence_point_id"],
+                                   row["graph_release_id"], row["role"], row["term_id"]))
         linked_ids = {str(row["evidence_version_id"]) for row in rows}
         missing_ids = [identifier for identifier in ids if identifier not in linked_ids]
         if missing_ids:

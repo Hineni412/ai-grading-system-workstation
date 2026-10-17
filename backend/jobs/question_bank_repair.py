@@ -10,22 +10,15 @@ import threading
 from typing import Any, Callable
 
 from integration.data_generation import (
-    LAST_INCREMENTAL,
     commit_generation,
     data_version_token,
     question_version_state,
 )
-from integration.result_cache import ResultCache
 from question_bank.database.schema import connect
 from question_bank.question_types import type_candidate_fingerprint
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
-    _ACTIVE_READ_SCOPE,
-    _CACHE_MISS,
     _read_connection,
-    _read_result_cache_get,
-    _read_result_cache_put,
-    _source_generation_token,
     _taxonomy_generation_token,
 )
 from question_bank.solution_evidence.part_assessments import load_profiles
@@ -36,9 +29,6 @@ from question_bank.training_criteria.versioning import saved_analysis_states
 
 from .manager import JobContext
 from .tagging_sync import _failure, _load_tagging_candidates, _plan_taxonomy
-
-
-_REPAIR_PREVIEW_FLIGHTS = ResultCache(limit=1, max_bytes=0)
 
 
 _TYPE_CONTRACT_CACHE_LIMIT = 256
@@ -81,10 +71,6 @@ def _with_type_contracts(questions, db_path: Path, governance=None):
         snapshot, revision = entry
         contracts[question.question_id] = snapshot
         revisions.add(revision)
-    LAST_INCREMENTAL["type_contracts"] = {
-        "mode": "incremental" if qv_state is not None else "full",
-        "recomputed": frozenset(q.question_id for q in missing),
-    }
     if missing:
         # Contracts are planned per question from one shared snapshot, so only
         # questions whose content or taxonomy era changed are re-planned.
@@ -130,49 +116,14 @@ def _status_marker(value: str, status: str) -> dict[str, Any] | None:
     return None
 
 
-def _skill_candidate_state_token() -> tuple[object, ...]:
-    base = get_taxonomy_governance().state_path.resolve(strict=False)
-    path = base.with_name(f"{base.stem}.skill_candidates{base.suffix or '.json'}")
-    try:
-        info = path.stat()
-    except (FileNotFoundError, OSError):
-        return (str(path), None)
-    return (str(path), int(info.st_size), int(info.st_mtime_ns))
-
-
 def repair_preview(service: QuestionBankReadService, volume_id: str, kind: str,
                    question_ids: list[int] | None = None) -> dict[str, Any]:
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
-    # Whole-volume previews are read-only and expensive; reuse them until any
-    # question-bank, taxonomy or skill-candidate write shifts a generation
-    # token. Subset previews (job runs) stay uncached.
-    generation = (
-        None
-        if question_ids is not None or _ACTIVE_READ_SCOPE.get() is not None
-        else _source_generation_token(service.db_path)
-    )
-    if generation is None:
-        return _compute_repair_preview(service, volume_id, kind, question_ids)
-    asset_generation, _ = service._asset_generation()
-    if asset_generation is None:
+    if question_ids is not None:
         return _compute_repair_preview(service, volume_id, kind, question_ids)
     shared_kind = 'all' if kind == 'analysis' else kind
-    key = ('repair_preview', generation, service._cache_data_root, asset_generation,
-           _taxonomy_generation_token(), _skill_candidate_state_token(),
-           volume_id, shared_kind)
-
-    def compute():
-        cached = _read_result_cache_get(key)
-        if cached is not _CACHE_MISS:
-            return cached
-        result = _compute_repair_preview(service, volume_id, shared_kind, question_ids)
-        if (generation == _source_generation_token(service.db_path)
-                and asset_generation == service._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
-
-    return _preview_kind(_REPAIR_PREVIEW_FLIGHTS.get_or_compute(key, compute), kind)
+    return _preview_kind(_compute_repair_preview(service, volume_id, shared_kind, None), kind)
 
 
 def _preview_kind(preview: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -188,37 +139,30 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                    question_ids: list[int] | None = None) -> dict[str, Any]:
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
-    from question_bank.services.question_skill_index import (
-        build_skill_snapshot, load_skill_inventory, volume_uses_key_steps)
+    from question_bank.services.question_projection import analysis_states, load_snapshot
+    from question_bank.services.question_skill_index import load_skill_inventory, volume_uses_key_steps
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     if curriculum_volume(volume_id=volume_id) is None:
         raise ValueError('请选择有效的教学学期')
     db = service.db_path
     root = service.data_root or db.parent.parent
-    snapshot_generation = _source_generation_token(db)
-    asset_generation, asset_manifest = service._asset_generation()
-    cached = (_read_result_cache_get(('skill_snapshot', snapshot_generation,
-               service._cache_data_root, asset_generation), shared=True)
-              if snapshot_generation is not None and asset_generation is not None else _CACHE_MISS)
-    retained_snapshot = cached if isinstance(cached, dict) else None
     with _read_connection(db) as conn:
         inventory = load_skill_inventory(conn)
         skills_required = volume_uses_key_steps(conn, volume_id)
-        if (retained_snapshot is None and service.persist_skill_snapshots
-                and service._cache_data_root and snapshot_generation is not None
-                and asset_generation is not None):
-            retained_snapshot = service._read_local_skill_snapshot(
-                snapshot_generation, inventory, asset_manifest, connection=conn)
-    if kind == 'skills' and not skills_required:
-        return _preview(volume_id, kind, [], 0, skills_required=False)
-    scoped = set(inventory['volumes'].get(volume_id, ()))
-    if question_ids is not None:
-        if not set(question_ids).issubset(scoped):
-            raise ValueError('补齐题目已不在当前教学学期')
-        scoped.intersection_update(question_ids)
-    if kind == 'skills' and retained_snapshot is not None:
-        scoped.intersection_update(retained_snapshot['unlinked'])
-    ids = sorted(scoped)
+        if kind == 'skills' and not skills_required:
+            return _preview(volume_id, kind, [], 0, skills_required=False)
+        scoped = set(inventory['volumes'].get(volume_id, ()))
+        if question_ids is not None:
+            if not set(question_ids).issubset(scoped):
+                raise ValueError('补齐题目已不在当前教学学期')
+            scoped.intersection_update(question_ids)
+        # Readiness and skill links come from the stored projection; question
+        # content is loaded below only for questions that land in the gap list.
+        snapshot = load_snapshot(conn, db, service.data_root, sorted(scoped), inventory=inventory)
+        if kind == 'skills':
+            scoped.intersection_update(snapshot['unlinked'])
+        ids = sorted(scoped)
+        states = analysis_states(conn, db, service.data_root, ids)
     if not ids:
         return _preview(volume_id, kind, [], 0, skills_required=skills_required)
     loader = QuestionAnalysisInputLoader(db_path=db, data_root=root)
@@ -238,52 +182,31 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
     items = []
-    scanned_count = 0
     pending: dict[int, list[str]] = {}
-    pending_snapshots: dict[int, dict] = {}
-    pending_states: dict[int, dict] = {}
-    profiles_all: dict[int, dict] = {}
-    for start in range(0, len(ids), 64):
-        batch = ids[start:start + 64]
-        # Readiness comes from saved rows only; question content is loaded
-        # below only for the questions that actually land in the gap list.
-        retained = (retained_snapshot.get('profiles', {}) if retained_snapshot is not None
-                    and snapshot_generation == _source_generation_token(db) else {})
-        profiles = {qid: retained[qid] for qid in batch if qid in retained}
-        unchecked = [qid for qid in batch if qid not in profiles]
-        if unchecked:
-            profiles.update(load_profiles(db, unchecked, data_root=root))
-        profiles_all.update(profiles)
-        with _read_connection(db) as conn:
-            if retained_snapshot is not None and not unchecked:
-                snapshot = retained_snapshot
-            else:
-                snapshot = build_skill_snapshot(conn, db, root, inventory=inventory,
-                                                question_ids=tuple(batch), profiles=profiles)
-            states = saved_analysis_states(conn, batch, profiles)
-        selected = [qid for qid in batch if kind != 'skills' or qid in snapshot['unlinked']]
-        scanned_count += len(selected)
-        for qid in selected:
-            missing = []
-            if qid not in tags_ready:
-                missing.append('tags')
-            state = states[qid]
-            if not state['evidence_ready'] or not snapshot['point_counts'].get(qid):
-                missing.append('evidence')
-            if not state['criteria_ready']:
-                missing.append('criteria')
-            if skills_required and qid in snapshot['unlinked']:
-                missing.append('skills')
-            if qid not in snapshot.get('primary_types', {}):
-                missing.append('types')
-            if not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
-                missing.append('knowledge_points')
-            if not missing or (kind == 'skills' and 'skills' not in missing) or (kind == 'analysis' and not set(missing) & {'tags', 'evidence', 'criteria'}):
-                continue
-            pending[qid] = missing
-            pending_snapshots[qid] = snapshot
-            pending_states[qid] = states[qid]
+    profiles_all = snapshot['profiles']
+    scanned_count = len(ids)
+    for qid in ids:
+        missing = []
+        if qid not in tags_ready:
+            missing.append('tags')
+        state = states[qid]
+        if not state['evidence_ready'] or not snapshot['point_counts'].get(qid):
+            missing.append('evidence')
+        if not state['criteria_ready']:
+            missing.append('criteria')
+        if skills_required and qid in snapshot['unlinked']:
+            missing.append('skills')
+        if qid not in snapshot.get('primary_types', {}):
+            missing.append('types')
+        if not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
+            missing.append('knowledge_points')
+        if not missing or (kind == 'skills' and 'skills' not in missing) or (kind == 'analysis' and not set(missing) & {'tags', 'evidence', 'criteria'}):
+            continue
+        pending[qid] = missing
     if pending:
+        with _read_connection(db) as conn:
+            pending_states = saved_analysis_states(
+                conn, sorted(pending), load_profiles(db, sorted(pending), connection=conn, data_root=root))
         # Contracts and inputs are shared across the whole preview; batching
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
@@ -327,7 +250,6 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                 [question for qid, question in inputs.items() if 'types' in pending[qid]], db)
             inputs.update({question.question_id: question for question in type_questions})
             for qid, missing in pending.items():
-                snapshot = pending_snapshots[qid]
                 profile = profiles_all.get(qid, {})
                 row = rows[qid]
                 blocked = ''

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import pickle
 import re
 import sqlite3
 import stat
@@ -13,7 +12,7 @@ import time
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -135,6 +134,25 @@ _OWNERSHIP_READY_SQL = """
 """
 
 
+def _text_match_question_ids(
+    keyword: str,
+    *,
+    db_path: Path | None,
+    data_root: Path | None,
+) -> set[int] | None:
+    """Keyword hits from the stored trigram index; ``None`` means the index
+    cannot answer (keyword under 3 chars or no bank path) and the caller
+    keeps the LIKE scan."""
+    if db_path is None:
+        return None
+    try:
+        from question_bank.services.question_projection import text_match_ids
+        with _read_connection(db_path) as conn:
+            return text_match_ids(conn, db_path, data_root, keyword)
+    except Exception:
+        return None
+
+
 def build_question_filter_query(
     *,
     question_number: str | None = None,
@@ -152,6 +170,8 @@ def build_question_filter_query(
     tag_filters: dict[str, list[str]] | None = None,
     is_deleted: bool = False,
     tag_status: str | None = None,
+    db_path: Path | None = None,
+    data_root: Path | None = None,
 ) -> tuple[list[str], list[str], list[Any]]:
     """Build the shared read query without depending on the retired service."""
 
@@ -195,8 +215,19 @@ def build_question_filter_query(
         where.append(f"{number_column} = ?")
         params.append(clean)
     if clean := _filter_text(keyword):
-        where.append("(q.question_text LIKE ? OR COALESCE(q.answer_text, '') LIKE ?)")
-        params.extend([f"%{clean}%", f"%{clean}%"])
+        matched = _text_match_question_ids(clean, db_path=db_path, data_root=data_root)
+        if matched is None:
+            where.append(
+                "(q.question_text LIKE ? OR COALESCE(q.answer_text, '') LIKE ?)"
+            )
+            params.extend([f"%{clean}%", f"%{clean}%"])
+        elif not matched:
+            where.append("1 = 0")
+        else:
+            where.append(
+                "q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+            )
+            params.append(json.dumps(sorted(matched)))
     if clean := _filter_text(difficulty):
         # 精确难度是档位语义：数值输入匹配最近整数档（7 命中 6.5–7.4）；
         # 非数值输入沿用原文精确匹配。
@@ -439,16 +470,8 @@ _PUBLIC_TAG_TYPES = tuple(
 )
 _CURRENT_PREVIEW_ORDER_SQL = "updated_at DESC, id DESC"
 _READ_RESULT_CACHE_LIMIT = 48
-_BROWSE_CACHE_LIMITS = {"skill_snapshot": 2, "skill_inventory": 2, "skill_page": 4,
-                        "skill_index": 4, "skill_questions": 8, "facets": 4, "papers": 2,
-                        "repair_preview": 6, "analysis_materials": 2, "exam_references": 2}
+_BROWSE_CACHE_LIMITS = {"skill_questions": 8, "facets": 4, "papers": 2, "exam_references": 2}
 _READ_RESULT_CACHE_LOCK = threading.Lock()
-_SKILL_SNAPSHOT_LOCK = threading.Lock()
-_SKILL_LOCAL_CACHE_MAX_BYTES = 16 * 1024 * 1024
-_CHAPTER_PROFILE_CACHE_VERSION = 1  # 缓存格式与章节考情统计口径版本
-_CHAPTER_PROFILE_CACHE_MAX_BYTES = 16 * 1024 * 1024
-_CHAPTER_PROFILE_CACHE_LIMIT = 8
-_CHAPTER_PROFILE_CACHE_LOCK = threading.Lock()
 _READ_RESULT_CACHE: OrderedDict[tuple[object, ...], object] = OrderedDict()
 _CACHE_MISS = object()
 # An index is shared across different target questions; no database-side index
@@ -494,11 +517,9 @@ class _ActiveQuestionReadScope:
     current_knowledge: object = _CURRENT_KNOWLEDGE_NOT_LOADED
     identities: dict[str, dict[int, str]] = field(default_factory=dict)
     duplicate_groups: dict[int, list[int]] = field(default_factory=dict)
-    skill_snapshot: dict[str, Any] | None = None
     skill_inventory: dict[str, Any] | None = None
     analysis_materials: dict[str, dict[int, dict[str, bool]]] = field(default_factory=dict)
     asset_generations: dict[str, tuple[tuple | None, dict | None]] = field(default_factory=dict)
-    skill_snapshot_key: tuple | None = None
     generation: tuple[object, ...] | None = None
 
 
@@ -1080,10 +1101,9 @@ def _read_cache_group(key: tuple[object, ...]) -> object:
 
 def _read_result_cache_put(key: tuple[object, ...], value: object) -> None:
     with _READ_RESULT_CACHE_LOCK:
-        # Skill snapshots are internal, read-only projections. Public results
-        # still receive independent copies; copying the whole bank per filter
-        # request would defeat the shared projection.
-        _READ_RESULT_CACHE[key] = value if key[0] in {"skill_snapshot", "skill_inventory", "skill_page", "exam_references"} else deepcopy(value)
+        # Exam references are an internal read-only index; public results
+        # receive independent copies.
+        _READ_RESULT_CACHE[key] = value if key[0] == "exam_references" else deepcopy(value)
         _READ_RESULT_CACHE.move_to_end(key)
         if key[0] == "collapsed_ids":
             # Group keys contain a candidate set, not just a 20-row page.
@@ -1156,11 +1176,9 @@ def _skill_asset_manifest(root: Path) -> dict[str, tuple | None] | None:
 
 
 class QuestionBankReadService:
-    def __init__(self, db_path: Path, *, data_root: Path | None = None,
-                 persist_skill_snapshots: bool = True) -> None:
+    def __init__(self, db_path: Path, *, data_root: Path | None = None) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root) if data_root is not None else None
-        self.persist_skill_snapshots = persist_skill_snapshots
         self._cache_data_root = (
             str(self.data_root.resolve(strict=False))
             if self.data_root is not None
@@ -1191,49 +1209,9 @@ class QuestionBankReadService:
     def _analysis_materials(
         self, conn: sqlite3.Connection, question_ids: Iterable[int],
     ) -> dict[int, dict[str, bool]]:
-        """Read saved evidence profiles and criterion rows; never re-hash content."""
-        from question_bank.solution_evidence.part_assessments import load_profiles
-        from question_bank.training_criteria.versioning import saved_analysis_states
-
-        ids = list(dict.fromkeys(int(qid) for qid in question_ids if int(qid) > 0))
-        scope = _ACTIVE_READ_SCOPE.get()
-        key = self._cache_data_root or str(self.db_path.parent.parent)
-        known = scope.analysis_materials.setdefault(key, {}) if scope is not None else {}
-        generation = scope.generation if scope is not None else None
-        asset_generation, _ = self._asset_generation()
-        cache_key = ("analysis_materials", generation, self._cache_data_root,
-                     asset_generation)
-        cacheable = (generation is not None and asset_generation is not None
-                     and generation == _source_generation_token(self.db_path))
-        cached = _read_result_cache_get(cache_key) if cacheable else _CACHE_MISS
-        if cached is not _CACHE_MISS:
-            known.update(cached)
-        missing = [qid for qid in ids if qid not in known]
-        snapshot = scope.skill_snapshot if scope is not None else None
-        if snapshot is None and cacheable:
-            snapshot = _read_result_cache_get(("skill_snapshot", generation,
-                self._cache_data_root, asset_generation), shared=True)
-        retained = snapshot.get("profiles", {}) if isinstance(snapshot, dict) else {}
-        for start in range(0, len(missing), 200):
-            batch = missing[start:start + 200]
-            profiles = {qid: retained[qid] for qid in batch if qid in retained}
-            unchecked = [qid for qid in batch if qid not in profiles]
-            if unchecked:
-                profiles.update(load_profiles(self.db_path, unchecked, connection=conn,
-                                              data_root=self.data_root))
-            states = saved_analysis_states(conn, batch, profiles, include_history=False)
-            for qid in batch:
-                state = states[qid]
-                known[qid] = {
-                    "evidence_ready": state["evidence_ready"],
-                    "criteria_ready": state["criteria_ready"],
-                    "criteria_needs_review": state["criteria_needs_review"],
-                }
-        if (missing and cacheable and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            latest = _read_result_cache_get(cache_key)
-            _read_result_cache_put(cache_key, {**(latest if isinstance(latest, dict) else {}), **known})
-        return {qid: known[qid] for qid in ids}
+        """Saved evidence and criterion readiness from the stored question projection."""
+        from question_bank.services.question_projection import analysis_states
+        return analysis_states(conn, self.db_path, self.data_root, question_ids)
 
     def _criteria_needs_review_ids(
         self, conn: sqlite3.Connection, question_ids: Iterable[int],
@@ -1262,502 +1240,86 @@ class QuestionBankReadService:
 
     def _skill_snapshot(self, *, volume_id: str | None = None,
                         question_ids: tuple[int, ...] | None = None) -> dict[str, Any]:
-        # A page can request papers, counts and questions concurrently. Only
-        # one caller prepares a missing projection; waiters reuse its result.
-        with _SKILL_SNAPSHOT_LOCK:
-            return self._load_skill_snapshot(volume_id=volume_id, question_ids=question_ids)
+        """Skill snapshot of one volume, some questions or the whole bank from stored rows."""
+        from question_bank.services.question_projection import load_snapshot
+        from question_bank.services.question_skill_index import load_skill_inventory
+        with _read_connection(self.db_path) as conn:
+            scope = _ACTIVE_READ_SCOPE.get()
+            if scope is not None and scope.skill_inventory is None:
+                scope.skill_inventory = load_skill_inventory(conn)
+            inventory = scope.skill_inventory if scope is not None else load_skill_inventory(conn)
+            selected = (sorted(inventory["volumes"].get(volume_id, ())) if volume_id is not None
+                        else sorted(question_ids) if question_ids is not None else None)
+            return load_snapshot(conn, self.db_path, self.data_root, selected, inventory=inventory)
 
     def _skill_inventory(self, conn, generation):
         from question_bank.services.question_skill_index import load_skill_inventory
         scope = _ACTIVE_READ_SCOPE.get()
         if scope is not None and scope.skill_inventory is not None:
             return scope.skill_inventory
-        key = ('skill_inventory', generation, self._cache_data_root)
-        inventory = _read_result_cache_get(key, shared=True) if generation is not None else _CACHE_MISS
-        if inventory is _CACHE_MISS:
-            inventory = load_skill_inventory(conn)
-            if generation is not None and generation == _source_generation_token(self.db_path):
-                _read_result_cache_put(key, inventory)
+        inventory = load_skill_inventory(conn)
         if scope is not None:
             scope.skill_inventory = inventory
         return inventory
 
     def volume_source_version(self, volume_id: str):
         from integration.data_generation import question_version_state
-        generation = _source_generation_token(self.db_path)
-        cache_key = ('volume_source_version', generation, self._cache_data_root, volume_id)
-        cached = _read_result_cache_get(cache_key, shared=True) if generation is not None else _CACHE_MISS
-        if cached is not _CACHE_MISS:
-            return cached
         state = question_version_state(self.db_path)
         if state is None:
             return self._asset_generation(refresh=True)[0]
         with _read_connection(self.db_path) as conn:
-            scope = _ACTIVE_READ_SCOPE.get()
-            generation = scope.generation if scope else _source_generation_token(self.db_path)
-            inventory = self._skill_inventory(conn, generation)
+            inventory = self._skill_inventory(conn, None)
             ids = set(inventory['volumes'].get(volume_id, ()))
             # A reused question may belong to several papers; every contributing
             # paper's metadata participates even if its canonical owner is elsewhere.
             papers = tuple(tuple(row) for row in conn.execute(
                 'SELECT id,title,exam_type,year,grade,semester,textbook_version,updated_at FROM papers ORDER BY id')
                 if ids.intersection(inventory['members'].get(int(row[0]), ())))
-        result = ('volume-materials-v1', str(self.db_path.resolve(strict=False)), state.materials_global,
-                  tuple((qid, state.versions.get(qid, 0)) for qid in sorted(ids)), papers)
-        if generation is not None and generation == _source_generation_token(self.db_path):
-            _read_result_cache_put(cache_key, result)
-        return result
-
-    def _load_skill_snapshot(self, *, volume_id: str | None = None,
-                             question_ids: tuple[int, ...] | None = None) -> dict[str, Any]:
-        from question_bank.services.question_skill_index import build_skill_snapshot
-
-        active = _ACTIVE_READ_SCOPE.get()
-        generation = active.generation if active is not None else _source_generation_token(self.db_path)
-        asset_generation, asset_manifest = self._asset_generation()
-        key = ("skill_snapshot", generation, self._cache_data_root, asset_generation)
-        if active is not None and active.skill_snapshot is not None and active.skill_snapshot_key == key:
-            return active.skill_snapshot
-        cached = _read_result_cache_get(key, shared=True) if generation is not None and asset_generation is not None and generation == _source_generation_token(self.db_path) else _CACHE_MISS
-        if cached is not _CACHE_MISS:
-            if active is not None:
-                active.skill_snapshot = cached
-                active.skill_snapshot_key = key
-            return cached
-        with _read_connection(self.db_path) as conn:
-            scope = _ACTIVE_READ_SCOPE.get()
-            inventory = self._skill_inventory(conn, generation)
-            selected = (set(inventory["volumes"].get(volume_id, ())) if volume_id is not None
-                        else set(question_ids) if question_ids is not None else set(inventory["questions"]))
-            selected.intersection_update(inventory["questions"])
-            full = selected == set(inventory["questions"])
-            ids = None if full else tuple(sorted(selected))
-            if not full:
-                key = ("skill_snapshot" if volume_id is not None else "skill_page",
-                       generation, self._cache_data_root, asset_generation, ids)
-                cached = _read_result_cache_get(key, shared=True) if generation is not None and asset_generation is not None else _CACHE_MISS
-                if cached is not _CACHE_MISS:
-                    return cached
-            # The full projection is already shared in memory. Persist only
-            # that existing projection, with its exact source dependencies.
-            versioned = (asset_manifest is None and asset_generation is not None
-                         and self.persist_skill_snapshots
-                         and self._cache_data_root and generation is not None)
-            manifest = (asset_manifest if asset_manifest is not None
-                        and (full or volume_id is not None) and self.persist_skill_snapshots and self._cache_data_root and generation is not None else None)
-            stored = (self._read_local_skill_snapshot(generation, inventory, manifest, connection=conn)
-                      if versioned or manifest is not None else None)
-            snapshot = None
-            merged_state = None
-            if stored is not None and stored["state"] is not None:
-                # 按题增量：仅重算版本变化的题，未变题投影原样合并。
-                from integration.data_generation import LAST_INCREMENTAL, question_version_state
-                state = question_version_state(self.db_path)
-                if state is not None:
-                    changed = state.changed_since(stored["state"])
-                    if changed is not None:
-                        if not changed and (full or volume_id is not None):
-                            # 分册读取也接受完整投影；版本未动时直接复用，跳过重组装。
-                            snapshot = stored["snapshot"]
-                            LAST_INCREMENTAL["skill_snapshot"] = {
-                                "mode": "incremental",
-                                "recomputed": frozenset(),
-                            }
-                        else:
-                            from question_bank.services.question_skill_index import (
-                                merge_skill_snapshot,
-                            )
-                            merged = merge_skill_snapshot(
-                                conn, self.db_path, self.data_root,
-                                previous=stored["snapshot"],
-                                contrib=stored["contrib"],
-                                inventory=inventory, changed=changed,
-                                selected=None if full else set(ids))
-                            if merged is not None and question_version_state(self.db_path) == state:
-                                snapshot = merged
-                                merged_state = state
-                                LAST_INCREMENTAL["skill_snapshot"] = {
-                                    "mode": "incremental",
-                                    "recomputed": frozenset(changed & set(inventory["questions"])),
-                                }
-            elif stored is not None:
-                # 精确命中（签名未变、无按题版本）：完整投影也可供分册读取。
-                if full or volume_id is not None:
-                    snapshot = stored["snapshot"]
-            if snapshot is None:
-                from question_bank.services.file_cache import capture_file_reads
-                with capture_file_reads() if manifest is not None else nullcontext(None) as trace:
-                    snapshot = build_skill_snapshot(conn, self.db_path, self.data_root,
-                                                    inventory=inventory, question_ids=ids)
-                from integration.data_generation import LAST_INCREMENTAL
-                LAST_INCREMENTAL["skill_snapshot"] = {
-                    "mode": "full",
-                    "recomputed": frozenset(inventory["questions"] if full else selected),
-                }
-                if manifest is not None:
-                    dependencies = trace.paths if trace.usable else {}
-                    if (trace.usable
-                            and manifest == _skill_asset_manifest(Path(self._cache_data_root))
-                            and self._skill_dependencies_current(dependencies)):
-                        self._save_local_skill_snapshot(generation, manifest, dependencies,
-                                                        snapshot, connection=conn)
-                elif versioned and full:
-                    from integration.data_generation import question_version_state
-                    from question_bank.services.question_skill_index import _profile_order_keys
-                    save_state = question_version_state(self.db_path)
-                    self._save_local_skill_snapshot(
-                        generation, None, None, snapshot, connection=conn,
-                        contrib=_profile_order_keys(conn, snapshot["profiles"].keys()),
-                        state=save_state)
-            elif merged_state is not None and full and versioned:
-                # 合并结果同样持久化：后续请求直接命中最新版本状态。
-                from question_bank.services.question_skill_index import _profile_order_keys
-                self._save_local_skill_snapshot(
-                    generation, None, None, snapshot, connection=conn,
-                    contrib=_profile_order_keys(conn, snapshot["profiles"].keys()),
-                    state=merged_state)
-            if scope is not None and full:
-                scope.skill_snapshot = snapshot
-                scope.skill_snapshot_key = key
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, snapshot)
-        return snapshot
-
-    def _local_skill_path(self) -> Path:
-        return Path(self._cache_data_root) / "cache" / "question_bank_skills.cache"
-
-    def _skill_dependencies_current(self, dependencies: dict) -> bool:
-        from question_bank.services.file_cache import _file_read_identity
-        assets = Path(self._cache_data_root) / "question_bank"
-        source_trees = tuple(assets / name for name in ("rich_content", "extracted_images", "previews"))
-        for name, expected in dependencies.items():
-            path = Path(name)
-            # Existing material outside the bank, or any reparse point, uses
-            # the full reader. Missing remapping candidates remain tracked.
-            if expected == ("reparse",) or (expected is not None and not any(path.is_relative_to(tree) for tree in source_trees)):
-                return False
-            if _file_read_identity(path) != expected:
-                return False
-        return True
-
-    def _read_local_skill_snapshot(self, generation, inventory, manifest, *, connection):
-        """Return {"snapshot", "contrib", "state"} for reuse/merge, or None.
-
-        contrib = {qid: (approved, created_at, rowid)} profile order keys;
-        state = stored QuestionVersionState (v2 entries only).
-        """
-        try:
-            path = self._local_skill_path()
-            with path.open("rb") as saved:
-                encoded = saved.read(_SKILL_LOCAL_CACHE_MAX_BYTES + 1)
-            if len(encoded) > _SKILL_LOCAL_CACHE_MAX_BYTES:
-                return None
-            entry = pickle.loads(encoded)
-            from integration.data_generation import data_versions
-            versions = data_versions(self.db_path)
-            incremental = False
-            if manifest is None and versions is not None:
-                # 版本化签名：materials 版本即完整来源凭证，跳过清单/依赖/文件戳校验。
-                # materials_global 经 dvg_ 触发器与 materials 同步变化；条目
-                # 若记录过它则一并比对。
-                same_materials = entry.get("materials_version") == int(versions["materials"])
-                same_global = (
-                    entry.get("materials_global") is None
-                    or int(entry["materials_global"]) == int(versions.get("materials_global", 0))
-                )
-                if not (same_materials and same_global):
-                    # materials 已变：仅 v2 条目（带按题版本）可增量合并。
-                    qv = entry.get("question_versions")
-                    if not isinstance(qv, dict) or entry.get("materials_global") is None:
-                        return None
-                    incremental = True
-            else:
-                if (entry["manifest"] != manifest
-                        or not self._skill_dependencies_current(entry["dependencies"])):
-                    return None
-                from integration.data_generation import database_change_stamp
-                if entry.get("database_change_stamp") != database_change_stamp(self.db_path):
-                    return None
-            snapshot = pickle.loads(entry["payload"])
-            if (not isinstance(snapshot, dict)
-                    or any(not isinstance(snapshot.get(key), dict) for key in (
-                        "nodes", "questions", "members", "volumes", "by_skill", "by_question",
-                        "point_counts", "topics", "topic_keys", "sections",
-                        "evidence_versions", "gap_points"))
-                    or any(not isinstance(snapshot.get(key), set) for key in ("no_usable", "unlinked"))):
-                return None
-            if not incremental:
-                if any(snapshot[key] != inventory[key] for key in ("release", "nodes", "questions", "members", "volumes")):
-                    return None
-                if generation != _source_generation_token(self.db_path):
-                    return None
-                if versions is None and manifest != _skill_asset_manifest(Path(self._cache_data_root)):
-                    return None
-                stored_state = None
-                if isinstance(entry.get("question_versions"), dict) and entry.get("materials_global") is not None:
-                    from integration.data_generation import QuestionVersionState
-                    stored_state = QuestionVersionState(
-                        int(entry["materials_global"]),
-                        {int(qid): int(ver) for qid, ver in entry["question_versions"].items()},
-                    )
-                return {"snapshot": snapshot,
-                        "contrib": {int(qid): key for qid, key in (entry.get("contrib") or {}).items()},
-                        "state": stored_state}
-            # 增量合并由调用方完成；inventory 差异由按题版本差异覆盖，
-            # 本层只校验快照形状并交回存储状态。
-            if snapshot["release"] != inventory["release"]:
-                return None
-            from integration.data_generation import QuestionVersionState
-            return {
-                "snapshot": snapshot,
-                "contrib": {int(qid): key for qid, key in (entry.get("contrib") or {}).items()},
-                "state": QuestionVersionState(
-                    int(entry["materials_global"]),
-                    {int(qid): int(ver) for qid, ver in entry["question_versions"].items()},
-                ),
-            }
-        except (OSError, sqlite3.Error, pickle.PickleError, EOFError, KeyError, TypeError, ValueError, AttributeError, ImportError):
-            return None
-
-    def _save_local_skill_snapshot(self, generation, manifest, dependencies, snapshot, *,
-                                   connection, contrib=None, state=None) -> None:
-        temporary = None
-        try:
-            if generation != _source_generation_token(self.db_path):
-                return
-            payload = pickle.dumps(snapshot, protocol=pickle.HIGHEST_PROTOCOL)
-            if manifest is None:
-                from integration.data_generation import data_versions
-                versions = data_versions(self.db_path)
-                if versions is None or versions.get("materials") is None:
-                    return
-                extra = {}
-                if state is not None and contrib is not None:
-                    # v2：按题版本与次序键，供跨重启的增量合并。
-                    extra = {
-                        "materials_global": int(state.materials_global),
-                        "question_versions": {
-                            int(qid): int(ver) for qid, ver in state.versions.items()
-                        },
-                        "contrib": dict(contrib),
-                    }
-                encoded = pickle.dumps({"generation": generation,
-                    "materials_version": int(versions["materials"]),
-                    "payload": payload, **extra},
-                    protocol=pickle.HIGHEST_PROTOCOL)
-            else:
-                if (manifest != _skill_asset_manifest(Path(self._cache_data_root))
-                        or not self._skill_dependencies_current(dependencies)):
-                    return
-                from integration.data_generation import database_change_stamp
-                encoded = pickle.dumps({"generation": generation,
-                    "database_change_stamp": database_change_stamp(self.db_path),
-                    "manifest": manifest, "dependencies": dependencies, "payload": payload},
-                    protocol=pickle.HIGHEST_PROTOCOL)
-            if len(encoded) > _SKILL_LOCAL_CACHE_MAX_BYTES:
-                return
-            if generation != _source_generation_token(self.db_path):
-                return
-            path = self._local_skill_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix="skill-read-", suffix=".tmp", delete=False) as saved:
-                temporary = Path(saved.name)
-                saved.write(encoded)
-            from question_bank.atomic_files import replace_with_retry
-            replace_with_retry(temporary, path)
-        except (OSError, sqlite3.Error, pickle.PickleError, TypeError, ValueError, AttributeError, ImportError):
-            pass  # A derived cache cannot fail question browsing or a save.
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        return ('volume-materials-v1', str(self.db_path.resolve(strict=False)), state.materials_global,
+                tuple((qid, state.versions.get(qid, 0)) for qid in sorted(ids)), papers)
 
     def skill_index(self, curriculum_volume_id: str) -> dict[str, Any]:
         from question_bank.services.question_skill_index import skill_index
 
-        generation = None if _ACTIVE_READ_SCOPE.get() is not None else _source_generation_token(self.db_path)
         with _read_connection(self.db_path) as conn:
-            asset_generation, _manifest = self._asset_generation()
-            source = self.volume_source_version(curriculum_volume_id)
-            key = ("skill_index", source, self._cache_data_root, curriculum_volume_id)
-            cached = _read_result_cache_get(key) if generation is not None and asset_generation is not None else _CACHE_MISS
-            if cached is not _CACHE_MISS:
-                return cached
             snapshot = self._skill_snapshot(volume_id=curriculum_volume_id)
             review_ids = self._criteria_needs_review_ids(conn, list(snapshot['volumes'].get(curriculum_volume_id, ())))
-        result = skill_index(snapshot, curriculum_volume_id, review_ids)
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
+        return skill_index(snapshot, curriculum_volume_id, review_ids)
 
     def chapter_exam_profile(self, curriculum_volume_id: str, *,
                              section_ids: Iterable[str] | None = None) -> dict[str, Any]:
         """章节考情：本册期中/期末卷的出卷统计，只读、无模型调用。"""
-        from question_bank.services.chapter_exam_profile import (
-            build_chapter_exam_profile,
-        )
+        from question_bank.services.question_projection import volume_exam_profile
         from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 
-        volume = curriculum_volume(volume_id=curriculum_volume_id)
-        if volume is None:
+        if curriculum_volume(volume_id=curriculum_volume_id) is None:
             raise ValueError("请选择有效的教学学期")
-        selected = frozenset(section_ids) if section_ids is not None else None
-
-        def select_sections(profile):
-            if selected is None:
-                return profile
-            return {**profile, 'chapters': [
-                {**chapter, 'sections': sections}
-                for chapter in profile['chapters']
-                if (sections := [section for section in chapter['sections'] if section['id'] in selected])
-            ]}
-
-        generation = None if _ACTIVE_READ_SCOPE.get() is not None else _source_generation_token(self.db_path)
         with _read_connection(self.db_path) as conn:
-            asset_generation, _manifest = self._asset_generation()
-            source = self.volume_source_version(curriculum_volume_id)
-            key = ("chapter_exam_profile", source, self._cache_data_root, curriculum_volume_id)
-            cached = _read_result_cache_get(key) if generation is not None and asset_generation is not None else _CACHE_MISS
-            if cached is _CACHE_MISS and generation is not None and asset_generation is not None:
-                cached = self._read_chapter_exam_profile(key)
-                if cached is not _CACHE_MISS:
-                    _read_result_cache_put(key, cached)
-            if cached is not _CACHE_MISS:
-                return select_sections(cached)
-            if selected is not None:
-                key = ('chapter_exam_sections', source, self._cache_data_root,
-                       tuple(sorted(selected)), curriculum_volume_id)
-                cached = _read_result_cache_get(key) if generation is not None and asset_generation is not None else _CACHE_MISS
-                if cached is not _CACHE_MISS:
-                    return cached
-            snapshot = self._skill_snapshot(volume_id=curriculum_volume_id)
-            result = build_chapter_exam_profile(conn, snapshot, volume, section_ids=selected)
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-            if selected is None:
-                self._save_chapter_exam_profile(key, result)
-        return result
-
-    def _chapter_profile_entries(self) -> dict:
-        try:
-            path = Path(self._cache_data_root) / "cache" / "chapter_exam_profiles.cache"
-            with path.open("rb") as saved:
-                encoded = saved.read(_CHAPTER_PROFILE_CACHE_MAX_BYTES + 1)
-            if len(encoded) > _CHAPTER_PROFILE_CACHE_MAX_BYTES:
-                return {}
-            entry = pickle.loads(encoded)
-            if (not isinstance(entry, dict) or entry.get("version") != _CHAPTER_PROFILE_CACHE_VERSION
-                    or not isinstance(entry.get("entries"), dict)):
-                return {}
-            return entry["entries"]
-        except (OSError, EOFError, pickle.PickleError, TypeError, ValueError, AttributeError, ImportError):
-            return {}
-
-    def _read_chapter_exam_profile(self, key: tuple[object, ...]) -> object:
-        if not self.persist_skill_snapshots or not self._cache_data_root:
-            return _CACHE_MISS
-        with _CHAPTER_PROFILE_CACHE_LOCK:
-            record = self._chapter_profile_entries().get(key[-1])
-        if not isinstance(record, dict):
-            return _CACHE_MISS
-        stored_key = record.get('key')
-        if stored_key != key:
-            # Existing whole-domain entries remain exact hits while their
-            # original source version is current. New entries use book scope.
-            if not (isinstance(stored_key, tuple) and len(stored_key) == 5
-                    and stored_key[0] == key[0] and stored_key[2] == key[2]
-                    and stored_key[-1] == key[-1]
-                    and stored_key[1] == _source_generation_token(self.db_path)
-                    and stored_key[3] == self._asset_generation()[0]):
-                return _CACHE_MISS
-        result = record.get("profile")
-        if (not isinstance(result, dict) or result.get("curriculum_volume_id") != key[-1]
-                or result.get("model_calls") != 0
-                or not isinstance(result.get("counted_question_count"), int)
-                or any(not isinstance(result.get(name), list) for name in ("chapters", "stages", "merged_groups"))):
-            return _CACHE_MISS
-        return result
-
-    def _save_chapter_exam_profile(self, key: tuple[object, ...], result: dict) -> None:
-        if not self.persist_skill_snapshots or not self._cache_data_root:
-            return
-        temporary = None
-        try:
-            with _CHAPTER_PROFILE_CACHE_LOCK:
-                entries = self._chapter_profile_entries()
-                entries.pop(key[-1], None)
-                entries[key[-1]] = {"key": key, "profile": result}
-                while len(entries) > _CHAPTER_PROFILE_CACHE_LIMIT:
-                    entries.pop(next(iter(entries)))
-                encoded = pickle.dumps({"version": _CHAPTER_PROFILE_CACHE_VERSION, "entries": entries},
-                                       protocol=pickle.HIGHEST_PROTOCOL)
-                if len(encoded) > _CHAPTER_PROFILE_CACHE_MAX_BYTES:
-                    return
-                path = Path(self._cache_data_root) / "cache" / "chapter_exam_profiles.cache"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix="chapter-exam-", suffix=".tmp", delete=False) as saved:
-                    temporary = Path(saved.name)
-                    saved.write(encoded)
-                from question_bank.atomic_files import replace_with_retry
-                replace_with_retry(temporary, path)
-        except (OSError, pickle.PickleError, TypeError, ValueError, AttributeError, ImportError):
-            pass
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            profile = volume_exam_profile(conn, self.db_path, self.data_root, curriculum_volume_id,
+                                          self._skill_inventory(conn, None))
+        if section_ids is None:
+            return profile
+        selected = frozenset(section_ids)
+        return {**profile, 'chapters': [
+            {**chapter, 'sections': sections}
+            for chapter in profile['chapters']
+            if (sections := [section for section in chapter['sections'] if section['id'] in selected])
+        ]}
 
     def exam_frequency(self) -> dict[int, tuple[float | None, float | None]]:
         """每题考频：(期中同源卷组覆盖率, 期末同源卷组覆盖率)，章节考情口径。
 
         某阶段剔除自有卷组后没有卷组时该阶段为 None，表示没有分母而不是 0%。"""
+        from question_bank.services.question_projection import exam_frequencies
 
-        from question_bank.services.chapter_exam_profile import (
-            build_exam_frequency,
-        )
-        from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
-
-        # An active read scope pins the source generation; reuse it so
-        # frequency-sorted list requests share one computed map.
-        active = _ACTIVE_READ_SCOPE.get()
-        generation = (
-            active.generation
-            if active is not None
-            else _source_generation_token(self.db_path)
-        )
-        asset_generation, _manifest = self._asset_generation()
-        key = ("exam_frequency", generation, self._cache_data_root, asset_generation)
-        cached = _read_result_cache_get(key) if generation is not None and asset_generation is not None else _CACHE_MISS
-        if cached is not _CACHE_MISS:
-            return cached  # type: ignore[return-value]
-        result: dict[int, tuple[float | None, float | None]] = {}
         with _read_connection(self.db_path) as conn:
-            for volume in load_curriculum_catalog()["volumes"]:
-                snapshot = self._skill_snapshot(volume_id=str(volume["id"]))
-                result.update(build_exam_frequency(conn, snapshot, volume))
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
+            return exam_frequencies(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
 
     def standard_summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         """Current teaching standard, release history and volume-level counts."""
         from question_bank.services.question_skill_index import skill_anchor_ids
-        from question_bank.services.skill_gaps import (
-            gap_items,
-            teacher_protected_versions,
-        )
+        from question_bank.services.question_projection import teacher_versions
+        from question_bank.services.skill_gaps import gap_items
         from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 
         volume = curriculum_volume(volume_id=curriculum_volume_id)
@@ -1776,7 +1338,7 @@ class QuestionBankReadService:
                     "WHERE event_type = 'activated'"
                 )
             }
-            protected = teacher_protected_versions(conn)
+            protected = teacher_versions(conn, self.db_path, self.data_root)
         versions = [
             {
                 "release_id": str(row["release_id"]),
@@ -2152,25 +1714,25 @@ class QuestionBankReadService:
 
     def _read_filter_parts(self, filters: QuestionReadFilters, *, taxonomy_expansions: dict[str, tuple[str, ...]] | None = None):
         across_semesters = bool(filters.curriculum_volume_ids)
-        filter_snapshot = None
         scoped_filters = replace(filters, curriculum_volume_ids=()) if across_semesters else filters
-        joins, where, params = _question_filter_parts(scoped_filters, current_knowledge=self.current_knowledge, taxonomy_expansions=taxonomy_expansions)
+        joins, where, params = _question_filter_parts(
+            scoped_filters,
+            current_knowledge=self.current_knowledge,
+            taxonomy_expansions=taxonomy_expansions,
+            db_path=self.db_path,
+            data_root=self.data_root,
+        )
         if across_semesters:
-            from question_bank.services.exam_reference import is_entrance_paper
+            from question_bank.services.question_projection import knowledge_keys
             with _read_connection(self.db_path) as conn:
-                scope = _ACTIVE_READ_SCOPE.get()
-                generation = scope.generation if scope else _source_generation_token(self.db_path)
-                inventory = self._skill_inventory(conn, generation)
-            candidates = set().union(*(inventory['volumes'].get(v, ()) for v in filters.curriculum_volume_ids))
-            candidates.update(inventory['entrance_ids'])
-            snapshot = filter_snapshot = self._skill_snapshot(question_ids=tuple(sorted(candidates)))
-            references = self.exam_references(include_details=False)
-            ids = set().union(*(snapshot["volumes"].get(v, set()) for v in filters.curriculum_volume_ids))
-            for qid, keys in snapshot["knowledge_by_question"].items():
-                canonical = references.aliases.get(qid, qid)
-                if any(is_entrance_paper(references.papers[pid]) for pid in references.sources.get(canonical, ())):
-                    if any((node := curriculum_knowledge_node(k)) and node["volume_id"] in filters.curriculum_volume_ids for k in keys):
-                        ids.add(qid)
+                inventory = self._skill_inventory(conn, None)
+                # Entrance-exam questions also count for every volume their direct
+                # knowledge points belong to.
+                entrance = knowledge_keys(conn, self.db_path, self.data_root, inventory['entrance_ids'])
+            ids = set().union(*(inventory['volumes'].get(v, ()) for v in filters.curriculum_volume_ids))
+            ids.update(qid for qid, keys in entrance.items()
+                       if any((node := curriculum_knowledge_node(k)) and node["volume_id"] in filters.curriculum_volume_ids
+                              for k in keys))
             where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             params.append(json.dumps(sorted(ids)))
             if not ids:
@@ -2200,7 +1762,7 @@ class QuestionBankReadService:
             where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             params.append(json.dumps(selected))
         if filters.type_keys or filters.missing_type or filters.missing_knowledge:
-            snapshot = filter_snapshot if filter_snapshot is not None else self._skill_snapshot()
+            snapshot = self._skill_snapshot()
             ids = set(snapshot['questions'])
             if filters.type_keys:
                 matched = set().union(*(snapshot.get('by_type', {}).get(key, set()) for key in filters.type_keys))
@@ -2217,7 +1779,7 @@ class QuestionBankReadService:
             where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             params.append(json.dumps(sorted(ids)))
         if filters.skill_keys or filters.skill_unlinked:
-            snapshot = filter_snapshot if filter_snapshot is not None else self._skill_snapshot()
+            snapshot = self._skill_snapshot()
             ids = set(snapshot["questions"])
             if filters.skill_keys:
                 ids &= set().union(*(snapshot["by_skill"].get(key, set()) for key in filters.skill_keys))
@@ -3804,6 +3366,8 @@ def _question_filter_parts(
     *,
     taxonomy_expansions: dict[str, tuple[str, ...]] | None = None,
     current_knowledge: CurrentKnowledgeResolver | None = None,
+    db_path: Path | None = None,
+    data_root: Path | None = None,
 ) -> tuple[list[str], list[str], list[Any]]:
     difficulty_range = None
     if filters.difficulty_min is not None and filters.difficulty_max is not None:
@@ -3918,6 +3482,8 @@ def _question_filter_parts(
         },
         is_deleted=False,
         tag_status=_TAG_STATUS_MAP[filters.tag_status],
+        db_path=db_path,
+        data_root=data_root,
     )
     if requested_knowledge and not expanded_knowledge:
         where.append("1 = 0")

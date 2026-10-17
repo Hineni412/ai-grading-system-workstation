@@ -1,4 +1,4 @@
-"""Skill-gap projection over the cached skill snapshot.
+"""Skill-gap projection over the skill snapshot.
 
 A 判定点 (evidence point) is a skill gap when its effective knowledge links
 carry no resolved
@@ -8,7 +8,6 @@ call a model.
 """
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
@@ -16,17 +15,6 @@ from question_bank.taxonomy.curriculum_catalog import (
     curriculum_knowledge_ancestors,
     curriculum_knowledge_node,
 )
-
-
-def teacher_protected_versions(connection: sqlite3.Connection) -> set[str]:
-    """Evidence versions a teacher touched; AI must not rewrite their links."""
-    return {
-        str(row[0])
-        for row in connection.execute(
-            "SELECT DISTINCT evidence_version_id "
-            "FROM evidence_point_knowledge_links WHERE source_kind = 'teacher'"
-        )
-    }
 
 
 def gap_items(
@@ -116,4 +104,4 @@ def _locate(
     return "", ""
 
 
-__all__ = ["gap_items", "teacher_protected_versions"]
+__all__ = ["gap_items"]
