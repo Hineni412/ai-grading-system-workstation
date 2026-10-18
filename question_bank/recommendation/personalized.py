@@ -3657,9 +3657,6 @@ class PersonalizedRecommendationModule:
         with batch_file_reads(self.data_root):
             with connect(self.db_path) as connection:
                 patterns = list_patterns(connection, candidate_ids, include_predicted=True, statuses=("candidate", "confirmed"))
-                # Indexed exact keys are reused while each question's files are
-                # unchanged; changed or unindexed questions are recomputed inside.
-                exact_keys = stored_exact_keys(connection, candidate_ids, data_root=self.data_root)
             candidates: list[dict[str, Any]] = []
             image_cache: dict[str, str] = {}
             # Drafts keep the full usable snapshot and their existing source versions.
@@ -3813,19 +3810,26 @@ class PersonalizedRecommendationModule:
             by_id = {item['question_id']: item for item in candidates}
             identity_cache = question_identity_map(self.data_root)
             source_versions = {
-                qid: (candidate_rows[qid]['question_version'], candidate_rows[qid]['updated_at'],
-                      exact_keys.get(qid)) for qid in by_id
+                qid: (candidate_rows[qid]['question_version'], candidate_rows[qid]['updated_at'])
+                for qid in by_id
             }
             selected = []
             saved_sources = identity_cache.get_many(('practice-source-v1', qid) for qid in by_id)
             updated_sources = {}
             for qid, candidate in by_id.items():
                 saved = saved_sources.get(('practice-source-v1', qid))
-                if saved is not None and saved[0] == source_versions[qid]:
+                # Owned source assets change through the writer, which advances
+                # this question's revision. Older entries also stored an exact
+                # key as the third member; their first two members are unchanged.
+                if saved is not None and saved[0][:2] == source_versions[qid]:
                     candidate.update(saved[1])
                     readable.add(qid)
                 else:
                     selected.append(qid)
+            # Deduplication identities are already part of the saved source.
+            # Compute them only for new or revised questions, not every read.
+            with connect(self.db_path) as connection:
+                exact_keys = stored_exact_keys(connection, selected, data_root=self.data_root) if selected else {}
             for start in range(0, len(selected), 64):
                 metadata: dict[int, tuple] = {}
                 loaded = loader.load(selected[start:start + 64], load_failures={}, verify_content=False,

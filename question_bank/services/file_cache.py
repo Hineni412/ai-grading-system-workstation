@@ -74,37 +74,6 @@ def _file_read_identity(path: Path) -> tuple | None:
             info.st_mtime_ns, info.st_ctime_ns)
 
 
-class _FileReadTrace:
-    def __init__(self) -> None:
-        self.paths: dict[str, tuple | None] = {}
-        self.lock = threading.Lock()
-        self.usable = True
-
-    def record(self, path: Path) -> None:
-        absolute = Path(os.path.abspath(path))
-        with self.lock:
-            key = str(absolute)
-            if key not in self.paths:
-                try:
-                    self.paths[key] = _file_read_identity(absolute)
-                except OSError:
-                    self.usable = False
-
-
-_FILE_READ_TRACE: ContextVar[_FileReadTrace | None] = ContextVar("question_bank_file_read_trace", default=None)
-
-
-@contextmanager
-def capture_file_reads():
-    """Capture positive and negative lookups for a derived local snapshot."""
-    trace = _FileReadTrace()
-    token = _FILE_READ_TRACE.set(trace)
-    try:
-        yield trace
-    finally:
-        _FILE_READ_TRACE.reset(token)
-
-
 class _BatchFileReads:
     """Fresh directory metadata shared only by one input-loading batch."""
 
@@ -162,9 +131,6 @@ def batch_file_reads(root: Path):
 
 
 def _batch_lookup(path: Path):
-    trace = _FILE_READ_TRACE.get()
-    if trace is not None:
-        trace.record(path)
     batch = _BATCH_FILE_READS.get()
     return batch.lookup(path) if batch is not None else None
 
@@ -571,14 +537,6 @@ def question_identity_map(data_root: Path) -> PersistentDigestMap:
     return cached
 
 
-def flush_identity_caches() -> None:
-    """Flush every live digest map; called at the end of a pool computation."""
-    with _lock:
-        maps = list(_DIGEST_MAPS.values())
-    for mapping in maps:
-        mapping.flush()
-
-
 def clear_file_caches() -> None:
     """Drop every cached entry (test isolation and explicit resets)."""
     global _bytes_used
@@ -599,7 +557,6 @@ __all__ = [
     "cached_parsed_file",
     "cached_processed_image_digest",
     "clear_file_caches",
-    "flush_identity_caches",
     "is_within",
     "memoized_resolve",
     "question_identity_map",

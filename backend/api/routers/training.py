@@ -189,13 +189,23 @@ def _diagnosis_display(public):
             'knowledge_associations': []}
 
 
-def _diagnosis_display_shared(model: TrainingDisplayDiagnosisResponse) -> TrainingDisplaySharedDiagnosisResponse:
+def _diagnosis_display_shared(public) -> TrainingDisplaySharedDiagnosisResponse:
     catalog: list[TrainingDisplayPointMetadata] = []
     positions: dict[tuple[str, str, str | None], int] = {}
+    point_fields = TrainingDisplayWeakPoint.model_fields
+    node_fields = TrainingDisplayCatalogNode.model_fields
 
-    def values(points: list[TrainingDisplayWeakPoint]) -> list[TrainingDisplayPointValues]:
+    def values(points) -> list[TrainingDisplayPointValues]:
         result = []
-        for point in points:
+        for source in points:
+            # Validate the same display fields once before packing. Evidence
+            # details are not copied into intermediate summary/display trees.
+            point = TrainingDisplayWeakPoint.model_validate({
+                **{key: source[key] for key in point_fields if key in source},
+                'source_reference_count': len(source['source_question_refs']),
+            })
+            if point.mastery is not None and not math.isfinite(point.mastery):
+                raise ValueError('non-finite diagnosis number')
             key = (point.knowledge_key, point.knowledge_point, point.parent_knowledge_key)
             index = positions.get(key)
             if index is None:
@@ -208,14 +218,25 @@ def _diagnosis_display_shared(model: TrainingDisplayDiagnosisResponse) -> Traini
                            point.evidence_count, point.source_reference_count))
         return result
 
-    students = [{**student.model_dump(exclude={'weak_points'}),
-                 'weak_points': values(student.weak_points)} for student in model.students]
-    group_points = values(model.group_weak_points)
-    return TrainingDisplaySharedDiagnosisResponse.model_validate({
-        **model.model_dump(exclude={'response_mode', 'students', 'group_weak_points'}),
+    students = [{**_public_training_mapping(
+                    {key: value for key, value in student.items() if key != 'weak_points'},
+                    reject_nonfinite=True),
+                 'weak_points': values(student['weak_points'])} for student in public['students']]
+    group_points = values(public.get('group_weak_points', []))
+    header = _public_training_mapping({key: value for key, value in public.items()
+        if key not in {'response_mode', 'students', 'group_weak_points', 'knowledge_catalog', 'knowledge_associations'}},
+        reject_nonfinite=True)
+    model = TrainingDisplaySharedDiagnosisResponse.model_validate({
+        **header,
+        'knowledge_catalog': [{key: value for key, value in node.items()
+                               if key in node_fields}
+                              for node in public.get('knowledge_catalog', [])],
+        'knowledge_associations': [],
         'response_mode': 'display_shared', 'students': students,
         'group_weak_points': group_points, 'weak_point_catalog': catalog,
     })
+    _reject_nonfinite_diagnosis_model(model)
+    return model
 
 
 def _diagnosis_paper(public):
@@ -264,7 +285,10 @@ def _validated_diagnosis_json(public, *, include_student_detail=True, response_m
     public = {key: value for key, value in public.items() if not str(key).startswith('_')}
     if public.get('diagnosis_identity') != 'question_tag':
         raise ValueError('unexpected diagnosis identity')
-    if response_mode in {'display', 'display_shared'}:
+    if response_mode == 'display_shared':
+        model = _diagnosis_display_shared(public)
+        return model.__pydantic_serializer__.to_json(model, exclude_none=True)
+    if response_mode == 'display':
         # Select the response fields before walking nested evidence that this
         # view never returns. The retained fields still use the same cleanup
         # and numeric validation as the complete response.
@@ -280,8 +304,6 @@ def _validated_diagnosis_json(public, *, include_student_detail=True, response_m
         model = (TrainingDiagnosisResponse.model_validate(public) if include_student_detail
                  else TrainingDiagnosisSummaryResponse.model_validate(_diagnosis_summary(public)))
     _reject_nonfinite_diagnosis_model(model)
-    if response_mode == 'display_shared':
-        model = _diagnosis_display_shared(model)
     return model.__pydantic_serializer__.to_json(model, exclude_none=True)
 
 
@@ -325,10 +347,12 @@ def _diagnosis_response_bytes(service: DiagnosisProfileService, *, scope, exam_s
                 pass
         if grouping_cache_key is not None:
             # Grouping only adds the final field to this same source snapshot.
-            # Reuse the validated base bytes rather than walking all evidence again.
-            base = _diagnosis_response_bytes(service, scope=scope, exam_scope=exam_scope,
-                                             include_student_detail=include_student_detail, response_mode=response_mode)
+            # The grouping computation already read this complete diagnosis.
+            # Reuse it for the base response rather than reading it a second time.
             source = diagnosis if diagnosis is not None else diagnosis_factory()
+            base = _diagnosis_response_bytes(service, scope=scope, exam_scope=exam_scope,
+                diagnosis={key: value for key, value in source.items() if key != 'grouping'},
+                include_student_detail=include_student_detail, response_mode=response_mode)
             public_group = _public_training_mapping({'grouping': source['grouping']}, reject_nonfinite=True)
             grouping = _GROUPING_RESPONSE_ADAPTER.validate_python(public_group.get('grouping'))
             if grouping is None:
@@ -337,8 +361,10 @@ def _diagnosis_response_bytes(service: DiagnosisProfileService, *, scope, exam_s
             tail = json.dumps(group_payload, ensure_ascii=False, allow_nan=False,
                               separators=(',', ':')).encode('utf-8')
             return gzip.compress(base[:-1] + b',"grouping":' + tail + b'}', compresslevel=1, mtime=0)
-        reader = (getattr(service, 'build_summary_profiles', service.build_profiles) if response_mode in {'display', 'display_shared'}
-                  else service.build_profiles)
+        published = (getattr(service, 'materialized_mastery', False)
+                     and exam_scope.get('mode') == 'semester' and exam_scope.get('curriculum_volume_id'))
+        reader = (getattr(service, 'build_summary_profiles', service.build_profiles)
+                  if response_mode in {'display', 'display_shared'} and not published else service.build_profiles)
         source = diagnosis if diagnosis is not None else reader(scope=scope, exam_scope=exam_scope)
         # Direct serialization avoids another full dict construction and walk.
         encoded = _validated_diagnosis_json(source, include_student_detail=include_student_detail,

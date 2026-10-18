@@ -98,8 +98,11 @@ class SemesterMasteryStore:
                 (volume_id, view_kind, ids))}
             mastery = {(str(student), str(key)): pickle.loads(blob) for student, key, blob in connection.execute(
                 "SELECT student_id,stable_key,result_blob FROM semester_mastery_values "
-                "WHERE volume_id=? AND student_id IN (SELECT value FROM json_each(?)) "
+                "WHERE volume_id=? AND observation_count>0 "
+                "AND student_id IN (SELECT value FROM json_each(?)) "
                 "ORDER BY student_id,stable_key", (volume_id, ids))}
+            # Student blobs already contain every target, including priors.
+            # Only observed values participate in aggregate_current_mastery.
             metadata["students"] = [students[student] for student in selected]
             return metadata, mastery
 

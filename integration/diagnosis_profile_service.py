@@ -364,8 +364,7 @@ class DiagnosisProfileService:
         if not any(student["weak_points"] for student in result["students"]):
             result["warnings"] = _unique([*result["warnings"], no_evidence])
         if view_kind == "overview":
-            aggregated = aggregate_current_mastery({key: value for key, value in mastery.items()
-                                                   if value.observation_count > 0})
+            aggregated = aggregate_current_mastery(mastery)
             result["group_weak_points"] = [{"knowledge_key": key, "mastery": value.value,
                 "interval_low": value.interval_low, "interval_high": value.interval_high, "tier": value.tier}
                 for key, value in aggregated.items() if value.value is not None]

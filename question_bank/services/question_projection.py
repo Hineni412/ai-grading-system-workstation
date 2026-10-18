@@ -176,19 +176,21 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
 
 
 def _candidate_filter_rows(db_path: Path, data_root: Path | None, question_ids: list[int],
-                           release_id: str) -> tuple[list[tuple], list[tuple]]:
+                           release_id: str) -> tuple[list[tuple], list[tuple], dict[int, str]]:
     """Persist only selection fields, using the original material reader in bounded batches."""
     if not release_id:
-        return [], []
+        return [], [], {}
     from question_bank.recommendation.personalized import PersonalizedRecommendationModule
     module = PersonalizedRecommendationModule(
         db_path=db_path, data_root=data_root or db_path.parent.parent)
     rows, targets = [], []
+    originals = {}
     for start in range(0, len(question_ids), 64):
         candidates, selection_keys = {}, {}
         module._load_candidate_materials(question_ids=question_ids[start:start + 64],
                                         eligible_out=candidates, selection_keys_out=selection_keys)
         for qid, candidate in candidates.items():
+            originals[qid] = candidate["practice_identity"]
             facets = candidate.get("target_facets", ())
             context = {key for part in facets for key in part.get("topic_keys", ())}
             # Source preparation checks evidence prerequisites here. Additional
@@ -201,7 +203,7 @@ def _candidate_filter_rows(db_path: Path, data_root: Path | None, question_ids: 
                          json.dumps(candidate["stable_keys"]),
                          _stored_identity(candidate["duplicate_identity"])))
             targets.extend((key, qid) for key in selection_keys.get(qid, ()))
-    return rows, targets
+    return rows, targets, originals
 
 
 def _stored_identity(value: str) -> str:
@@ -209,7 +211,8 @@ def _stored_identity(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
 
 
-def _original_identity_rows(bank: sqlite3.Connection, data_root: Path, question_ids: list[int]) -> list[tuple]:
+def _original_identity_rows(bank: sqlite3.Connection, data_root: Path, question_ids: list[int],
+                            prepared: dict[int, str]) -> list[tuple]:
     from question_bank.services.duplicate_analysis_copy_service import exam_original_key
     from question_bank.services.question_identity import text_identity_from_exact_key
     marks = ",".join("?" for _ in question_ids)
@@ -223,8 +226,11 @@ def _original_identity_rows(bank: sqlite3.Connection, data_root: Path, question_
     columns = [column[0] for column in rows.description]
     for row in rows:
         question = dict(zip(columns, row))
+        qid = int(question["id"])
         key = str(question["content_key"] or "") if question["paper_status"] != "deleted" else ""
-        result.append((int(question["id"]), _stored_identity(exam_original_key(question, data_root=data_root, image_cache=image_cache)),
+        # Candidate preparation already computed this exact printing identity.
+        original = prepared[qid] if qid in prepared else exam_original_key(question, data_root=data_root, image_cache=image_cache)
+        result.append((qid, _stored_identity(original),
                        _stored_identity(key), _stored_identity(text_identity_from_exact_key(key))))
     return result
 
@@ -278,8 +284,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
             for start in range(0, len(changed), _BATCH):
                 batch = changed[start:start + _BATCH]
                 rows, texts = _compute_rows(bank, db_path, data_root, batch, versions, release_id)
-                candidate_rows, candidate_targets = _candidate_filter_rows(db_path, data_root, batch, release_id)
-                originals = _original_identity_rows(bank, data_root or db_path.parent.parent, batch)
+                candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, batch, release_id)
+                originals = _original_identity_rows(bank, data_root or db_path.parent.parent, batch, original_keys)
                 with store:
                     marks = ",".join("?" for _ in batch)
                     store.execute(f"DELETE FROM question_projection_skill WHERE question_id IN ({marks})", batch)

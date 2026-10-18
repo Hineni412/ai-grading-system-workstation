@@ -478,15 +478,6 @@ _CACHE_MISS = object()
 # or result writes. Keep at most two prepared source generations in memory.
 _SIMILAR_INDEX_CACHE_LOCK = threading.Lock()
 _SIMILAR_INDEX_CACHE: OrderedDict[tuple[object, ...], SimilarQuestionIndex] = OrderedDict()
-# Parsed rich-content sidecars keyed by (root, question_id, mtime_ns, size);
-# a stat per hit keeps entries automatically correct when a sidecar is
-# rewritten, and avoids re-reading plus re-parsing JSON on every request.
-_RICH_CONTENT_CACHE_LIMIT = 512
-_RICH_CONTENT_CACHE_LOCK = threading.Lock()
-_RICH_CONTENT_CACHE: OrderedDict[
-    tuple[str, int, int, int],
-    dict[str, Any],
-] = OrderedDict()
 _ACTIVE_QUESTION_PREDICATE_SQL = """
     q.id = ?
     AND COALESCE(q.is_deleted, 0) = 0
@@ -1122,28 +1113,6 @@ def _read_result_cache_put(key: tuple[object, ...], value: object) -> None:
             # projection and force thousands of source checks on refresh.
             stale = next(candidate for candidate in _READ_RESULT_CACHE if _read_cache_group(candidate) not in _BROWSE_CACHE_LIMITS)
             del _READ_RESULT_CACHE[stale]
-
-
-def _rich_content_cache_get(
-    key: tuple[str, int, str, int, int],
-) -> dict[str, Any] | None:
-    with _RICH_CONTENT_CACHE_LOCK:
-        payload = _RICH_CONTENT_CACHE.get(key)
-        if payload is None:
-            return None
-        _RICH_CONTENT_CACHE.move_to_end(key)
-        return deepcopy(payload)
-
-
-def _rich_content_cache_put(
-    key: tuple[str, int, str, int, int],
-    payload: dict[str, Any],
-) -> None:
-    with _RICH_CONTENT_CACHE_LOCK:
-        _RICH_CONTENT_CACHE[key] = deepcopy(payload)
-        _RICH_CONTENT_CACHE.move_to_end(key)
-        while len(_RICH_CONTENT_CACHE) > _RICH_CONTENT_CACHE_LIMIT:
-            _RICH_CONTENT_CACHE.popitem(last=False)
 
 
 def _skill_asset_manifest(root: Path) -> dict[str, tuple | None] | None:
@@ -3152,25 +3121,15 @@ class QuestionBankReadService:
                     break
             if sidecar is None:
                 return None
-            info = sidecar.stat()
-            cache_key = (
-                str(rich_root),
-                int(question_id),
-                sidecar.name,
-                int(info.st_mtime_ns),
-                int(info.st_size),
-            )
-            cached = _rich_content_cache_get(cache_key)
-            if cached is not None:
-                return cached
             from question_bank.services.rich_content_service import load_question_rich_content
             payload = load_question_rich_content(question_id, rich_root)
         except (OSError, ValueError, json.JSONDecodeError):
             return None
         if not isinstance(payload, dict):
             return None
-        _rich_content_cache_put(cache_key, payload)
-        return payload
+        # The loader owns the sole parsed-file cache. Public preparation still
+        # receives an independent tree so it cannot mutate that shared input.
+        return deepcopy(payload)
 
 
 def _scope_mode_selection(
