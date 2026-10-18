@@ -170,7 +170,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 with store:
                     for (table,) in store.execute(
                             "SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-                        store.execute(f'DROP TABLE "{table}"')
+                        # Dropping an FTS table also removes its shadow tables.
+                        store.execute(f'DROP TABLE IF EXISTS "{table}"')
                 store.execute(f"PRAGMA user_version = {PROJECTION_RULES}")
             store.executescript(_SCHEMA)
             state = store.execute(
