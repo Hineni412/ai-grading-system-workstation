@@ -18,6 +18,7 @@ const names: Record<string, string> = {
   assembly_export: '导出组卷', wrong_question_export: '导出错题本',
   personalized_handout_export: '导出训练讲义', answer_draft: '生成答案草稿',
   ai_assembly_spec: '生成组卷要求',
+  semester_mastery_update: '更新学期掌握度',
 }
 
 export function taskName(job: JobResponse): string {

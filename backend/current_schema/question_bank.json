@@ -64,6 +64,10 @@
     "CREATE TABLE question_versions (\n    question_id INTEGER PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
     "CREATE TABLE questions (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                paper_id INTEGER,\n                question_number TEXT NOT NULL,\n                question_type TEXT,\n                question_text TEXT NOT NULL,\n                answer_text TEXT,\n                source_file TEXT,\n                page_range TEXT,\n                image_paths TEXT NOT NULL DEFAULT '[]',\n                difficulty TEXT,\n                typicality TEXT,\n                reason TEXT,\n                needs_review INTEGER NOT NULL DEFAULT 0,\n                has_images INTEGER NOT NULL DEFAULT 0,\n                needs_image_review INTEGER NOT NULL DEFAULT 0,\n                is_deleted INTEGER NOT NULL DEFAULT 0,\n                deleted_at TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), paper_delete_operation_id TEXT,\n                FOREIGN KEY(paper_id) REFERENCES papers(id)\n            )",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
+    "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n)",
+    "CREATE TABLE semester_mastery_students (\n    volume_id TEXT NOT NULL,\n    view_kind TEXT NOT NULL CHECK (view_kind IN ('diagnosis', 'overview')),\n    student_id TEXT NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, view_kind, student_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
+    "CREATE TABLE semester_mastery_updates (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    requested_at TEXT NOT NULL DEFAULT (datetime('now'))\n)",
+    "CREATE TABLE semester_mastery_values (\n    volume_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    observation_count INTEGER NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, student_id, stable_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE taxonomy_review_applications (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    operation_id TEXT NOT NULL,\n    proposal_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL,\n    question_tag_id INTEGER,\n    tag_type TEXT NOT NULL,\n    tag_value TEXT NOT NULL,\n    preexisting INTEGER NOT NULL DEFAULT 0 CHECK (preexisting IN (0, 1)),\n    before_revision TEXT,\n    after_revision TEXT,\n    write_status TEXT NOT NULL,\n    undo_status TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(operation_id, proposal_id, question_id, tag_type, tag_value),\n    FOREIGN KEY(question_id) REFERENCES questions(id),\n    FOREIGN KEY(question_tag_id) REFERENCES question_tags(id) ON DELETE SET NULL\n)",
     "CREATE TABLE training_assessment_attempts (\n    attempt_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    status TEXT NOT NULL\n        CHECK (status IN ('pending', 'running', 'succeeded', 'failed',\n                          'cancelled')),\n    request_count INTEGER NOT NULL DEFAULT 0\n        CHECK (request_count IN (0, 1)),\n    error_code TEXT,\n    model_name TEXT,\n    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),\n    completion_tokens INTEGER NOT NULL DEFAULT 0\n        CHECK (completion_tokens >= 0),\n    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),\n    latency_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),\n    started_at TEXT,\n    finished_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(attempt_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    UNIQUE(run_id, attempt_number),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE training_assessment_events (\n    event_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('review_point', 'retry', 'pause', 'resume',\n                              'cancel', 'recover')),\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    from_review_revision INTEGER NOT NULL\n        CHECK (from_review_revision >= 1),\n    to_review_revision INTEGER NOT NULL\n        CHECK (to_review_revision >= from_review_revision),\n    detail_json TEXT NOT NULL DEFAULT '{}',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(event_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    CHECK (json_valid(detail_json)),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
@@ -825,6 +829,10 @@
     [
       "051_compressed_training_snapshots",
       "d7163e347b87e3bc700a26fd7f0f90f4"
+    ],
+    [
+      "052_semester_mastery_projection",
+      "ea51a6548c20cf9950854a4e5b3425d8"
     ]
   ],
   "schema": {
@@ -9868,6 +9876,231 @@
           ]
         ],
         "unique_constraints": []
+      },
+      "semester_mastery_publications": {
+        "checks": [],
+        "columns": {
+          "natural_week": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "overview_blob": [
+            "blob",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "parameter_version": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "profile_blob": [
+            "blob",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "published_at": [
+            "text",
+            1,
+            "datetime('now')",
+            0,
+            0
+          ],
+          "source_revision": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "volume_id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "volume_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_mastery_students": {
+        "checks": [
+          "view_kind in ('diagnosis', 'overview')"
+        ],
+        "columns": {
+          "result_blob": [
+            "blob",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "student_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "view_kind": [
+            "text",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_mastery_publications",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "view_kind",
+              "student_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_mastery_updates": {
+        "checks": [],
+        "columns": {
+          "natural_week": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "parameter_version": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "requested_at": [
+            "text",
+            1,
+            "datetime('now')",
+            0,
+            0
+          ],
+          "source_revision": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "volume_id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "volume_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_mastery_values": {
+        "checks": [],
+        "columns": {
+          "observation_count": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "result_blob": [
+            "blob",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "stable_key": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "student_id": [
+            "text",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_mastery_publications",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "student_id",
+              "stable_key"
+            ],
+            0
+          ]
+        ]
       },
       "taxonomy_review_applications": {
         "checks": [

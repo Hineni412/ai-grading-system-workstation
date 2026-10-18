@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
-from dataclasses import fields
 from question_bank.mastery.model import week_of
 import os
 import pickle
@@ -161,6 +160,7 @@ class DiagnosisProfileService:
         cache_identity: tuple[str, ...] | None = None,
         data_root: Path | None = None,
         persist_snapshots: bool = False,
+        materialized_mastery: bool = False,
     ) -> None:
         self.grading_db_path = Path(grading_db_path)
         self.db = (
@@ -173,6 +173,7 @@ class DiagnosisProfileService:
         self.data_root = Path(data_root) if data_root is not None else self.question_bank_db_path.parent.parent
         self.cache_identity = cache_identity
         self.persist_snapshots = persist_snapshots
+        self.materialized_mastery = materialized_mastery
         self.latest_aggregated_mastery: dict[str, Any] = {}
 
     def build_profiles(
@@ -287,7 +288,111 @@ class DiagnosisProfileService:
         finally:
             _release_tag_profile_flight(key, error)
 
-    def semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True):
+    def semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None):
+        """Query a published current semester; retain exact fitting for rare conditions."""
+        from question_bank.mastery.model import week_of
+
+        parameters = parameters or CURRENT_MASTERY_PARAMETERS
+        as_of = as_of or datetime.now(UTC)
+        if not isinstance(as_of, datetime) or as_of.tzinfo is None:
+            raise ValueError("mastery clock must include a timezone")
+        exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
+        volume = str(exam_scope.get("curriculum_volume_id") or "")
+        common = (exam_scope.get("mode") == "semester" and volume
+                  and not exclude_training_evidence_ids and evidence_until is None
+                  and parameters == CURRENT_MASTERY_PARAMETERS
+                  and week_of(as_of) == week_of(datetime.now(UTC)))
+        if common:
+            values = self._read_semester_publication(lambda store, revision: store.read(
+                volume, revision, as_of, parameters, student_ids=allowed_student_ids,
+                include_unobserved=include_unobserved))
+            if values is not None:
+                return values
+        values = self._calculate_semester_mastery(
+            profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
+            as_of=as_of, parameters=parameters, evidence_until=evidence_until,
+            include_unobserved=include_unobserved)
+        if allowed_student_ids is not None:
+            return {identity: value for identity, value in values.items()
+                    if identity[0] in allowed_student_ids}
+        return values
+
+    def _read_semester_publication(self, read):
+        from integration.semester_mastery_store import SemesterMasteryStore, source_revision
+        from question_bank.services.question_read_service import QuestionBankSnapshotBusy
+        import time
+
+        store = SemesterMasteryStore(self.question_bank_db_path)
+        revision = source_revision(self)
+        deadline = time.monotonic() + (65 if self.materialized_mastery else 0)
+        while True:
+            result = read(store, revision)
+            if result is not None or not self.materialized_mastery:
+                return result
+            if source_revision(self, live=True) != revision or time.monotonic() >= deadline:
+                raise QuestionBankSnapshotBusy("学期掌握度正在更新，请稍后重试")
+            time.sleep(.1)
+
+    def read_semester_profile(self, *, scope, exam_scope, view_kind="diagnosis",
+                              include_source_details=True, resolver=None):
+        """Select saved students, then aggregate their already fitted results."""
+        if exam_scope.get("mode") != "semester" or not exam_scope.get("curriculum_volume_id"):
+            return None
+        from integration.evidence_scope import ResolvedEvidenceScope
+
+        scope = _normalized_profile_scope(scope, exam_scope)
+        no_evidence = "所选范围内没有已关联且带知识点标签的诊断证据。"
+
+        def select(metadata):
+            index = metadata.pop("_student_index")
+            scores = metadata["scope"]["student_score_profiles"]
+            warnings = [w for w in metadata["warnings"] if w != no_evidence]
+            students = EvidenceScopeResolver(self.db)._resolve_students(index, scope, scores, warnings)
+            resolved = ResolvedEvidenceScope(sessions=(), students=tuple(students),
+                score_profiles=scores, historical_session_ids_by_student={}, warnings=tuple(warnings),
+                revision=metadata["scope"]["scope_revision"])
+            metadata["scope"] = resolved.normalized_scope(scope)
+            metadata["warnings"] = _unique(warnings)
+            return [str(student["id"]) for student in students]
+
+        saved = self._read_semester_publication(lambda store, revision: store.read_profile(
+            str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
+            view_kind=view_kind))
+        if saved is None:
+            return None
+        result, mastery = saved
+        if not any(student["weak_points"] for student in result["students"]):
+            result["warnings"] = _unique([*result["warnings"], no_evidence])
+        if view_kind == "overview":
+            aggregated = aggregate_current_mastery({key: value for key, value in mastery.items()
+                                                   if value.observation_count > 0})
+            result["group_weak_points"] = [{"knowledge_key": key, "mastery": value.value,
+                "interval_low": value.interval_low, "interval_high": value.interval_high, "tier": value.tier}
+                for key, value in aggregated.items() if value.value is not None]
+            return result
+        resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
+                    if self.question_bank_connection is not None else resolver
+                    or CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
+        aggregated = aggregate_current_mastery(mastery)
+        self.latest_aggregated_mastery = dict(aggregated)
+        result["group_weak_points"] = self._group_mastery_payload(result["students"], aggregated, resolver=resolver)
+        for point in result["group_weak_points"]:
+            point["target_kind"] = target_kind_for_key(point["knowledge_key"], resolver,
+                                                       str(exam_scope["curriculum_volume_id"]))
+        if "_type_class_question_totals" in result:
+            needed = defaultdict(set)
+            for student in result["students"]:
+                for point in student["weak_points"]:
+                    if is_type_key(point.get("knowledge_key")):
+                        needed[student["class_id"]].update((str(ref["session_id"]), str(ref["question_id"]))
+                            for ref in point.get("source_question_refs") or () if ref.get("source_kind") != "training")
+            result["_type_class_question_totals"] = {
+                class_id: {sid: {qid: values for qid, values in questions.items() if (sid, qid) in needed[class_id]}
+                    for sid, questions in sessions.items() if any((sid, qid) in needed[class_id] for qid in questions)}
+                for class_id, sessions in result["_type_class_question_totals"].items() if needed[class_id]}
+        return result if include_source_details else self._summary_tag_profile_snapshot(result)
+
+    def _calculate_semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True):
         from datetime import UTC, datetime
         from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
         from question_bank.mastery.model import week_of
@@ -296,8 +401,7 @@ class DiagnosisProfileService:
         exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
         key = (*self.tag_profile_cache_key(scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope),
             "mastery", str(week_of(as_of)), ",".join(sorted(exclude_training_evidence_ids)),
-            tuple((item.name, getattr(parameters, item.name)) for item in fields(parameters)
-                  if "version" not in item.name),
+            parameters.version,
             evidence_until.isoformat() if evidence_until is not None else "")
         if not include_unobserved:
             key = (*key, "observed-nodes")
@@ -353,6 +457,10 @@ class DiagnosisProfileService:
         exam_scope: Mapping[str, Any],
         include_source_details: bool = True,
     ) -> DiagnosisSnapshot:
+        published = self.read_semester_profile(scope=scope, exam_scope=exam_scope,
+                                              include_source_details=include_source_details)
+        if published is not None:
+            return published
         cache_key = self.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
         full_cache_key = cache_key
         if not include_source_details:
@@ -841,7 +949,7 @@ class DiagnosisProfileService:
             mastery_profile["_mastery_population"] = (set(student_ids) == {str(s["id"]) for s in self.db.students.list_students()})
             mastery_profile["_mastery_observations"] = build_exam_observations(evidence_rows, resolver, mastery_profile["_mastery_session_times"])
             selected_students = set(student_ids)
-            per_student_mastery = {identity: item for identity, item in self.semester_mastery(mastery_profile).items() if identity[0] in selected_students}
+            per_student_mastery = self.semester_mastery(mastery_profile, allowed_student_ids=selected_students)
             self._merge_current_mastery(
                 student_profiles,
                 per_student_mastery,

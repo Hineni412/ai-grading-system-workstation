@@ -149,12 +149,13 @@ class CurrentMasteryCalculator:
         if not isinstance(as_of, datetime) or as_of.tzinfo is None:
             raise ValueError("mastery clock must include a timezone")
         if self.semester_mastery is not None:
+            selected = allowed_student_ids if allowed_student_ids is not None else frozenset(str(s["student_id"]) for s in profile.get("students", []))
             extra = {"evidence_until": evidence_until} if evidence_until is not None else {}
             if not include_unobserved:
                 extra["include_unobserved"] = False
             all_values = self.semester_mastery(profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
-                                              as_of=as_of, parameters=self.parameters, **extra)
-            selected = allowed_student_ids if allowed_student_ids is not None else frozenset(str(s["student_id"]) for s in profile.get("students", []))
+                                              as_of=as_of, parameters=self.parameters,
+                                              allowed_student_ids=selected, **extra)
             return {identity: item for identity, item in all_values.items() if identity[0] in selected}
         observations = self.model_observations(profile, exclude_training_evidence_ids=exclude_training_evidence_ids)
         if evidence_until is not None:

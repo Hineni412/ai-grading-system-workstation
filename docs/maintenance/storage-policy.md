@@ -121,7 +121,7 @@
 
 ## 备份与维护入口
 
-- 普通备份由 `update_tools/backup_core.py` 实现，范围为 grading（阅卷及题库）；排除模型密钥、诊断日志、SQLite 临时文件，以及可免费重算的 `reports/.training_diagnosis/` 学情缓存和 `question_bank/personalized_papers/image_cache/` 排版图片缓存；已保存的个人报告正文、教师修改、题库原件与冻结训练资料继续包含。完整安装包包含数据与密钥，不能当作普通备份分发，见 `docs/maintenance/packaging.md`；单条数据删除不会追溯删除已有备份副本。
+- 普通备份由 `update_tools/backup_core.py` 实现，范围为 grading（阅卷及题库）；排除模型密钥、诊断日志、SQLite 临时文件，以及可免费重算的 `reports/.training_diagnosis/` 学情缓存和 `question_bank/personalized_papers/image_cache/` 排版图片缓存；已保存的个人报告正文、教师修改、题库原件与冻结训练资料继续包含。题库内的 `semester_mastery_*` 保存每个教学学期最近一次完整掌握度、诊断、概览及待更新修订，随数据库备份；每次发布替换该学期的衍生结果，不增加历史结果副本。恢复后来源修订或数据库身份不同，由现有 Job 重算，不把旧结果标为当前。完整安装包包含数据与密钥，不能当作普通备份分发，见 `docs/maintenance/packaging.md`；单条数据删除不会追溯删除已有备份副本。
 - 词表状态虽可位于账户配置目录，普通备份仍明确包含状态主文件、其 `.bak`、审核回执、建议记录及技能候选记录，归档成员固定为 `config/taxonomy-governance/` 下的五个文件；离线恢复与恢复前安全备份均把这些成员映射到本机 `taxonomy_state_path` 及配套文件，不复制相邻的模型密钥；兼容输入：旧备份没有这些成员时不改变现有词表状态。
 - `tools/maintain_question_bank.py` 统一题库定期维护：`errors --sessions 3 4 5` 在副本上预演既有考试错因回挂，只接纳与当前证据匹配的成果，重复执行不重复记录；`standard --release <发布文件>` 预演标准变化和受影响题目；`compress-rich-content` 把题目富文本 `question_*.json` 压缩为 `question_*.json.gz`，默认只读预览文件数与压缩前后字节数。
 - `compress-rich-content` 添加 `--apply` 才执行：逐题压缩后重新读取并核对内容一致再删除原 `.json`，不一致或出错时保留原文件并报告；文档发布记录引用的 `.json` 保留原样；该操作不写数据库、不调用模型，正式执行同样须先关闭应用并取得本次操作授权。

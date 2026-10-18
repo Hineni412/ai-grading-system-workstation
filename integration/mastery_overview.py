@@ -450,8 +450,8 @@ def _semester_overview_population(service, exam_scope, resolver):
                '_mastery_population': set(student_ids) == {str(s['id']) for s in service.db.students.list_students()},
                '_mastery_observations': build_exam_observations(rows, resolver, times)}
     selected = set(student_ids)
-    mastery = {identity: value for identity, value in service.semester_mastery(
-        profile, include_unobserved=False).items() if identity[0] in selected}
+    mastery = service.semester_mastery(
+        profile, include_unobserved=False, allowed_student_ids=selected)
     parents = {r.source_key: r.target_key for r in resolver.relations if r.relation_type == 'parent'}
     nodes = {n.stable_key: n for n in resolver.nodes}
     kinds = target_index(resolver)
@@ -533,6 +533,11 @@ def _semester_overview_input(service, scope, exam_scope, resolver):
     from integration.diagnosis_profile_service import _normalized_profile_scope
     from question_bank.mastery.current import aggregate_current_mastery
 
+    published = service.read_semester_profile(scope=scope, exam_scope=exam_scope,
+                                              view_kind='overview', resolver=resolver)
+    if published is not None:
+        return published
+
     population_scope = {'mode': 'all', 'use_historical_fallback': False}
     population_key = service.tag_profile_cache_key(scope=population_scope, exam_scope=exam_scope)
     # Reuse the existing bounded overview cache for the small semester input.
@@ -554,8 +559,8 @@ def _semester_overview_input(service, scope, exam_scope, resolver):
     by_student = {s['student_id']: s for s in population['students']}
     students = [by_student[str(s['id'])] for s in resolved.students]
     selected = set(s['student_id'] for s in students)
-    mastery = {identity: value for identity, value in service.semester_mastery(
-        {'exam_scope': dict(exam_scope)}, include_unobserved=False).items() if identity[0] in selected}
+    mastery = service.semester_mastery(
+        {'exam_scope': dict(exam_scope)}, include_unobserved=False, allowed_student_ids=selected)
     no_evidence = '所选范围内没有已关联且带知识点标签的诊断证据。'
     warnings = [w for w in population['warnings'] if w != no_evidence]
     warnings.extend(resolved.warnings)
@@ -599,7 +604,9 @@ def overview_payload(
                 return payload
         resolver = None
         try:
-            resolver = CurrentKnowledgeResolver.from_active_database(service.question_bank_db_path)
+            connection = getattr(service, 'question_bank_connection', None)
+            resolver = (CurrentKnowledgeResolver.from_connection(connection) if connection is not None
+                        else CurrentKnowledgeResolver.from_active_database(service.question_bank_db_path))
         except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
             pass
         diagnosis = None

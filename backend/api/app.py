@@ -183,6 +183,7 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
     manager = None
     ops_service = None
     prewarm_worker = None
+    mastery_updates = None
     housekeeping_task = None
     try:
         owns_manager = get_job_manager not in api.dependency_overrides
@@ -201,6 +202,9 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
         )
         if manager is not None:
             api.state.job_manager = manager
+            from integration.semester_mastery_updates import start_semester_mastery_updates
+
+            mastery_updates = start_semester_mastery_updates(paths, manager)
             from integration.training_prewarm import start_prewarm
 
             prewarm_worker = start_prewarm(paths, manager)
@@ -213,6 +217,8 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             api.state.ops_write_service = ops_service
         yield
     finally:
+        if mastery_updates is not None:
+            mastery_updates.stop()
         if housekeeping_task is not None:
             housekeeping_task.cancel()
             with suppress(asyncio.CancelledError):

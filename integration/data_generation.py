@@ -51,6 +51,11 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
+        # Derived mastery publications must not invalidate their own source.
+        "semester_mastery_publications",
+        "semester_mastery_values",
+        "semester_mastery_students",
+        "semester_mastery_updates",
     }
 )
 

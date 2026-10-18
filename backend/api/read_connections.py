@@ -60,7 +60,7 @@ class RequestReadContext:
 
 
 @contextmanager
-def request_read_context(paths: _ReadPaths) -> Iterator[RequestReadContext]:
+def request_read_context(paths: _ReadPaths, *, materialized_mastery: bool | None = None) -> Iterator[RequestReadContext]:
     # Bind both captured transactions to the generations observed before
     # capture. A commit during setup must not label an old snapshot as new.
     for _attempt in range(3):
@@ -104,6 +104,8 @@ def request_read_context(paths: _ReadPaths) -> Iterator[RequestReadContext]:
                 question_bank_connection=question_bank_connection,
                 data_root=Path(paths.qb_db_path).parent.parent,
                 cache_identity=cache_identity,
+                materialized_mastery=(getattr(paths, "materialized_mastery", False)
+                                      if materialized_mastery is None else materialized_mastery),
             )
             yield RequestReadContext(
                 grading_candidate=grading_candidate,
@@ -216,8 +218,10 @@ def service_source_paths(service: DiagnosisProfileService) -> _ReadPaths:
     class _SourcePaths:
         db_path: Path
         qb_db_path: Path
+        materialized_mastery: bool
 
-    return _SourcePaths(db_path=db_path, qb_db_path=qb_db_path)
+    return _SourcePaths(db_path=db_path, qb_db_path=qb_db_path,
+                        materialized_mastery=service.materialized_mastery)
 
 
 def _database_generation(path: Path) -> tuple[str, ...]:
