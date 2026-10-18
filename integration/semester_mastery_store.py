@@ -1,14 +1,35 @@
 """Published semester results; source evidence and the fitting formula stay elsewhere."""
 from __future__ import annotations
 
+import functools
 import json
 import pickle
 import sqlite3
 from contextlib import closing
+from hashlib import blake2b
 from pathlib import Path
 
 from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
 from question_bank.mastery.model import week_of
+
+
+@functools.cache
+def _code_identity() -> str:
+    root = Path(__file__).resolve().parents[1]
+    items = []
+    for name in ("backend", "integration", "question_bank"):
+        for path in sorted((root / name).rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            if path.suffix not in {".py", ".json"}:
+                continue
+            stat = path.stat()
+            items.append((path.relative_to(root).as_posix(), stat.st_size,
+                          stat.st_mtime_ns))
+    digest = blake2b(digest_size=16)
+    for item in sorted(items):
+        digest.update(json.dumps(item).encode())
+    return digest.hexdigest()
 
 
 def source_revision(service, *, live=False) -> str:
@@ -23,7 +44,8 @@ def source_revision(service, *, live=False) -> str:
         stat = path.stat()
         files.append((stat.st_dev, stat.st_ino))
     causes = _dir_generation(service.data_root / "reports" / ".class_analysis")
-    return json.dumps(("semester-mastery-v1", identity, files, causes), separators=(",", ":"))
+    return json.dumps(("semester-mastery-v1", identity, files, causes,
+                       _code_identity()), separators=(",", ":"))
 
 
 def publication_identity(db_path, volume_id):
@@ -119,6 +141,43 @@ class SemesterMasteryStore:
             metadata["students"] = [students[student] for student in selected]
             return (metadata, mastery), stale
 
+    def read_response(self, volume_id, request_key, revision, as_of):
+        """((content, validity), stale) like read/read_profile, or None."""
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT source_revision,natural_week,parameter_version "
+                "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            stale = tuple(row) != (revision, week_of(as_of),
+                                   CURRENT_MASTERY_PARAMETERS.version)
+            saved = connection.execute(
+                "SELECT content,validity FROM semester_mastery_responses "
+                "WHERE volume_id=? AND request_key=?",
+                (volume_id, request_key)).fetchone()
+            if saved is None:
+                return None
+            return (bytes(saved[0]), saved[1]), stale
+
+    def save_responses(self, volume_id, revision, rows):
+        """Store page responses while the publication still matches revision."""
+        with closing(self._connect(writable=True)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT source_revision FROM semester_mastery_publications "
+                "WHERE volume_id=?", (volume_id,)).fetchone()
+            if row is None or row[0] != revision:
+                return False
+            connection.executemany(
+                "INSERT OR REPLACE INTO semester_mastery_responses "
+                "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
+                ((volume_id, str(key), validity, sqlite3.Binary(content))
+                 for key, validity, content in rows),
+            )
+        return True
+
     def publication_identity(self, volume_id):
         """(source_revision, natural_week, parameter_version, published_at) or None."""
         with closing(self._connect()) as connection:
@@ -156,6 +215,7 @@ class SemesterMasteryStore:
                 return False
             connection.execute("DELETE FROM semester_mastery_values WHERE volume_id=?", (volume_id,))
             connection.execute("DELETE FROM semester_mastery_students WHERE volume_id=?", (volume_id,))
+            connection.execute("DELETE FROM semester_mastery_responses WHERE volume_id=?", (volume_id,))
             metadata = []
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 students = result["students"]

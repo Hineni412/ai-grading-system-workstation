@@ -203,12 +203,25 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
         owns_ops_service = get_ops_write_service not in api.dependency_overrides
         paths = api.state.path_manager
         if hasattr(paths, "db_path") and hasattr(paths, "qb_db_path"):
+            import sqlite3
+
             ensure_application_schema(paths)
             from question_bank.current_knowledge import (
+                CurrentKnowledgeResolver,
+                CurrentKnowledgeUnavailable,
                 ensure_checked_in_current_standard,
             )
 
             ensure_checked_in_current_standard(Path(paths.qb_db_path))
+            from fastapi.routing import iter_route_contexts
+
+            for _route_context in iter_route_contexts(api.router.routes):
+                pass
+            try:
+                CurrentKnowledgeResolver.from_active_database(
+                    Path(paths.qb_db_path))
+            except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error):
+                pass
         manager = create_job_manager(paths) if owns_manager else None
         ops_service = (
             create_ops_write_service(paths) if owns_ops_service else None

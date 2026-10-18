@@ -128,6 +128,19 @@ class SemesterMasteryUpdates:
                     return {"published_semesters": completed, "superseded": True}
                 if self.store.publish(volume, revision, now, values, profile=profile, overview=overview):
                     completed += 1
+                    from backend.api.routers.training import semester_page_responses
+                    rows = []
+                    with request_read_context(self.paths) as page_read:
+                        page_service = page_read.diagnosis_service
+                        for row in semester_page_responses(page_service, volume):
+                            context.raise_if_cancelled()
+                            if (self._stop.is_set()
+                                    or page_service.stale_semester_publication
+                                    or source_revision(page_service, live=True) != revision):
+                                break
+                            rows.append(row)
+                        else:
+                            self.store.save_responses(volume, revision, rows)
         return {"published_semesters": completed}
 
 

@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
+from hashlib import blake2b
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import Any, Callable, NoReturn
@@ -49,6 +50,9 @@ from backend.api.schemas.training import (
     TrainingAssessmentReviewRequest,
     TrainingAssessmentStartRequest,
     TrainingDiagnosisRequest,
+    TrainingExamScopeRequest,
+    TrainingGroupingRequest,
+    TrainingScopeRequest,
     TrainingDiagnosisResponse,
     TrainingDiagnosisSummaryResponse,
     TrainingDraftKeyStepMatchesResponse,
@@ -495,6 +499,141 @@ def _grouping_module(body: TrainingDiagnosisRequest) -> Callable[[], Personalize
     return get_personalized_recommendation_module if body.grouping else None
 
 
+def _page_request_key(kind, scope_dump, exam_scope_dump, grouping=None, **request):
+    from integration.diagnosis_profile_service import _normalized_profile_scope
+    request["grouping"] = grouping.model_dump() if grouping else None
+    return json.dumps([kind, _normalized_profile_scope(scope_dump, exam_scope_dump),
+                       exam_scope_dump, request],
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                      default=str)
+
+
+def _page_validity(service, grouping):
+    if grouping is None:
+        return ""
+    token = data_version_token(_service_paths(service).qb_db_path, "training_ops")
+    asset_state = _grouped_asset_state(service)
+    if token is None or asset_state is None:
+        return None
+    return json.dumps([token, blake2b(json.dumps(asset_state, default=str).encode(),
+                                      digest_size=16).hexdigest()], default=str)
+
+
+def _saved_page_response(service, kind, scope_dump, exam_scope_dump, grouping=None, **request):
+    if exam_scope_dump.get("mode") != "semester":
+        return None
+    volume_id = exam_scope_dump.get("curriculum_volume_id")
+    if not volume_id:
+        return None
+    validity = _page_validity(service, grouping)
+    if validity is None:
+        return None
+    key = _page_request_key(kind, scope_dump, exam_scope_dump, grouping, **request)
+    saved = service._read_semester_publication(
+        lambda store, revision: store.read_response(
+            str(volume_id), key, revision, datetime.now(UTC)))
+    if saved is None:
+        return None
+    content, saved_validity = saved
+    return bytes(content) if saved_validity == validity else None
+
+
+def _learned_range(volume, display):
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    parents = {str(node.get("knowledge_key")): node.get("parent_knowledge_key")
+               for node in display.get("knowledge_catalog") or []}
+    catalog = display.get("weak_point_catalog") or []
+    observed = set()
+    for student in display.get("students") or []:
+        for point in student.get("weak_points") or []:
+            if not point[5] and not point[4]:
+                continue
+            node = catalog[point[0]]
+            key = node.get("knowledge_key")
+            visited = set()
+            while key and key not in visited:
+                visited.add(key)
+                observed.add(key)
+                key = parents.get(key)
+            if node.get("parent_knowledge_key"):
+                observed.add(node["parent_knowledge_key"])
+    chapters = sorted(curriculum_volume(volume_id=volume)["chapters"],
+                      key=lambda chapter: chapter["order"])
+    progress = None
+    for chapter in chapters:
+        knowledge_id = chapter["knowledge_id"]
+        if any(key == knowledge_id or key.startswith(knowledge_id + "_")
+               for key in observed):
+            progress = chapter
+    if progress is None:
+        return (), ""
+    return (tuple(chapter["knowledge_id"] for chapter in chapters
+                  if chapter["order"] <= progress["order"]), progress["id"])
+
+
+def semester_page_responses(service: DiagnosisProfileService, volume_id: str):
+    """Yield (request_key, validity, content) for the semester page bodies."""
+    exam_model = TrainingExamScopeRequest(
+        mode="semester", session_ids=[], curriculum_volume_id=volume_id)
+    exam_scope_dump = exam_model.model_dump(exclude_none=True)
+
+    def pages(scope, inherited=None):
+        scope_model = TrainingScopeRequest.model_validate(scope)
+        scope_dump = scope_model.model_dump(exclude_none=True)
+        overview_body = TrainingOverviewRequest(
+            scope=scope_model, exam_scope=exam_model)
+        yield (_page_request_key("overview", scope_dump, exam_scope_dump,
+                                 volume_id=volume_id,
+                                 include_student_detail=overview_body.include_student_detail),
+               "",
+               _overview_response_bytes(
+                   service, scope=scope_dump, exam_scope=exam_scope_dump,
+                   volume_id=volume_id,
+                   include_student_detail=overview_body.include_student_detail))
+        content = _diagnosis_response_bytes(
+            service, scope=scope_dump, exam_scope=exam_scope_dump,
+            include_student_detail=True, response_mode="display_shared")
+        yield (_page_request_key("diagnosis", scope_dump, exam_scope_dump,
+                                 response_mode="display_shared",
+                                 include_student_detail=True),
+               "", content)
+        display = json.loads(content)
+        for scope_keys, progress_id in dict.fromkeys(
+                row for row in (inherited, _learned_range(volume_id, display))
+                if row and row[0]):
+            grouping = TrainingGroupingRequest(
+                scope_keys=list(scope_keys), question_count=10, purpose="training",
+                max_questions_per_skill=1, max_written_questions=2,
+                recent_activity_count=3, difficulty_max=8,
+                exclude_current_exam_originals=True,
+                curriculum_volume_id=volume_id,
+                teaching_progress_chapter_id=progress_id)
+            validity = _page_validity(service, grouping)
+            if validity is None:
+                continue
+            content = _grouped_diagnosis_response_bytes(
+                service, get_personalized_recommendation_module,
+                scope=scope_dump, exam_scope=exam_scope_dump, grouping=grouping,
+                include_student_detail=True, response_mode="display_shared")
+            if validity != _page_validity(service, grouping):
+                continue
+            yield (_page_request_key("diagnosis", scope_dump, exam_scope_dump,
+                                     response_mode="display_shared",
+                                     include_student_detail=True,
+                                     grouping=grouping),
+                   validity, content)
+        return display
+
+    display = yield from pages(
+        {"mode": "all", "student_ids": [], "use_historical_fallback": False})
+    inherited = _learned_range(volume_id, display)
+    for class_id in sorted({str(student.get("class_id") or "")
+                            for student in display.get("students") or []} - {""}):
+        yield from pages(
+            {"mode": "class", "student_ids": [], "class_ids": [class_id],
+             "use_historical_fallback": False}, inherited)
+
+
 @router.post(
     "/diagnosis",
     response_model=TrainingDiagnosisResponse | TrainingDiagnosisSummaryResponse | TrainingDisplayDiagnosisResponse | TrainingDisplaySharedDiagnosisResponse | TrainingPaperDiagnosisResponse,
@@ -511,20 +650,24 @@ def build_training_diagnosis(
     try:
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
-        if body.grouping is None and isinstance(service, DiagnosisProfileService):
-            content = _diagnosis_response_bytes(
-                service, scope=scope_dump, exam_scope=exam_scope_dump,
-                include_student_detail=body.include_student_detail,
-                response_mode=body.response_mode)
-            return _display_response(
-                content, getattr(service, 'stale_semester_publication', False))
-        if body.grouping is not None and isinstance(service, DiagnosisProfileService):
-            assert grouping_module is not None
-            content = _grouped_diagnosis_response_bytes(
-                service, grouping_module, scope=scope_dump,
-                exam_scope=exam_scope_dump, grouping=body.grouping,
-                include_student_detail=body.include_student_detail,
-                response_mode=body.response_mode)
+        if isinstance(service, DiagnosisProfileService):
+            content = _saved_page_response(
+                service, "diagnosis", scope_dump, exam_scope_dump, body.grouping,
+                response_mode=body.response_mode,
+                include_student_detail=body.response_mode in {"display_shared", "paper"} or body.include_student_detail)
+            if content is None:
+                if body.grouping is not None:
+                    assert grouping_module is not None
+                    content = _grouped_diagnosis_response_bytes(
+                        service, grouping_module, scope=scope_dump,
+                        exam_scope=exam_scope_dump, grouping=body.grouping,
+                        include_student_detail=body.include_student_detail,
+                        response_mode=body.response_mode)
+                else:
+                    content = _diagnosis_response_bytes(
+                        service, scope=scope_dump, exam_scope=exam_scope_dump,
+                        include_student_detail=body.include_student_detail,
+                        response_mode=body.response_mode)
             return _display_response(
                 content, getattr(service, 'stale_semester_publication', False))
         resolved_module = grouping_module() if callable(grouping_module) else grouping_module
@@ -581,6 +724,13 @@ def build_training_overview(
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
         if isinstance(service, DiagnosisProfileService):
+            saved = _saved_page_response(
+                service, "overview", scope_dump, exam_scope_dump, None,
+                volume_id=body.exam_scope.curriculum_volume_id or "",
+                include_student_detail=body.include_student_detail)
+            if saved is not None:
+                return _display_response(
+                    saved, getattr(service, 'stale_semester_publication', False))
             content = _overview_response_bytes(
                 service, scope=scope_dump, exam_scope=exam_scope_dump,
                 volume_id=body.exam_scope.curriculum_volume_id or "",

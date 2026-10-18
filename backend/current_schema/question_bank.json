@@ -66,6 +66,7 @@
     "CREATE TABLE questions (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                paper_id INTEGER,\n                question_number TEXT NOT NULL,\n                question_type TEXT,\n                question_text TEXT NOT NULL,\n                answer_text TEXT,\n                source_file TEXT,\n                page_range TEXT,\n                image_paths TEXT NOT NULL DEFAULT '[]',\n                difficulty TEXT,\n                typicality TEXT,\n                reason TEXT,\n                needs_review INTEGER NOT NULL DEFAULT 0,\n                has_images INTEGER NOT NULL DEFAULT 0,\n                needs_image_review INTEGER NOT NULL DEFAULT 0,\n                is_deleted INTEGER NOT NULL DEFAULT 0,\n                deleted_at TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), paper_delete_operation_id TEXT,\n                FOREIGN KEY(paper_id) REFERENCES papers(id)\n            )",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
     "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n)",
+    "CREATE TABLE semester_mastery_responses (\n    volume_id TEXT NOT NULL,\n    request_key TEXT NOT NULL,\n    validity TEXT NOT NULL,\n    content BLOB NOT NULL,\n    PRIMARY KEY (volume_id, request_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_students (\n    volume_id TEXT NOT NULL,\n    view_kind TEXT NOT NULL CHECK (view_kind IN ('diagnosis', 'overview')),\n    student_id TEXT NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, view_kind, student_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_updates (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    requested_at TEXT NOT NULL DEFAULT (datetime('now'))\n)",
     "CREATE TABLE semester_mastery_values (\n    volume_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    observation_count INTEGER NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, student_id, stable_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
@@ -846,6 +847,10 @@
     [
       "053_inherited_release_links",
       "1617a220ef4d57f5b942f6e781951a2d"
+    ],
+    [
+      "054_semester_mastery_responses",
+      "23690764e4d987c2e3f141d857f4a95a"
     ]
   ],
   "schema": {
@@ -10087,6 +10092,57 @@
           [
             [
               "volume_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_mastery_responses": {
+        "checks": [],
+        "columns": {
+          "content": [
+            "blob",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "request_key": [
+            "text",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "validity": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_mastery_publications",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "request_key"
             ],
             0
           ]

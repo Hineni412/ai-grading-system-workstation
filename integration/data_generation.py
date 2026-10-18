@@ -56,6 +56,7 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "semester_mastery_values",
         "semester_mastery_students",
         "semester_mastery_updates",
+        "semester_mastery_responses",
     }
 )
 
