@@ -153,26 +153,8 @@ def _print_actions(dedupe_actions: list[DedupeAction], archive_actions: list[Arc
 
 
 def obsolete_derived_files(data_root: Path, *, apply: bool = False) -> dict:
-    """Only retired formats with no remaining reader; never sweep cache/."""
-    from backend.files.data_transfer_service import ensure_controlled_path
-    root = Path(data_root)
-    paths = [root / "cache" / "question_bank_skills.cache",
-             root / "cache" / "chapter_exam_profiles.cache",
-             root / "reports" / ".training_diagnosis" / "profiles.cache"]
-    pool = root / "cache" / "recommendation_pools"
-    ensure_controlled_path(pool, root)
-    if pool.is_dir():
-        paths.extend(pool.glob("*.entry"))
-    result = {"files": [], "bytes": 0, "applied": apply}
-    for path in paths:
-        ensure_controlled_path(path, root)
-        if not path.is_file():
-            continue
-        result["files"].append(path.relative_to(root).as_posix())
-        result["bytes"] += path.stat().st_size
-        if apply:
-            path.unlink()
-    return result
+    from backend.files.service import obsolete_derived_files as _impl
+    return _impl(data_root, apply=apply)
 
 
 def _pages_command(args, data_root: Path) -> dict:

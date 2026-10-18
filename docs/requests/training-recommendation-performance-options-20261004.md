@@ -141,7 +141,7 @@ CRoaring 提供压缩位图，也支持普通位图；官方指出普通位图�
 |---|---|---|
 | [question_tag_projection_service.py](../../integration/question_tag_projection_service.py) 与 [question_skill_index.py](../../question_bank/services/question_skill_index.py) | 题目关联、资料读取与只读投影 | 尽量从现有投影整理推荐计算资料，避免另走一遍题库正文与关联读取 |
 | [result_cache.py](../../integration/result_cache.py) | 有容量限制的结果缓存与同键共算 | 在现有热点内部加完整内容键；需要持久化时先评估现有快照能力 |
-| [training_prewarm.py](../../integration/training_prewarm.py) | 空闲检查、近期请求和启动范围预热 | 保留来源检查与任务避让，复用新的中间结果，依据使用范围评估预热覆盖 |
+| training_prewarm.py（已删除） | 空闲检查、近期请求和启动范围预热 | 保留来源检查与任务避让，复用新的中间结果，依据使用范围评估预热覆盖 |
 | [personalized.py](../../question_bank/recommendation/personalized.py) | 首轮逐生候选评价复用、来源与候选偏好、题目配对相似判断缓存 | 把固定资料与动态学生状态分开，减少深拷贝；确定完整输入后才跨请求保存 |
 | [target_matching.py](../../question_bank/recommendation/target_matching.py) | 目标索引、题目语境与匹配入口 | 复用现有标识与匹配等级，增加紧凑计算资料，保留匹配规则 |
 | [diagnosis_profile_service.py](../../integration/diagnosis_profile_service.py) | 全体模型输入、按学生索引、学情快照、来源核验 | 共用已准备的掌握度资料；公开诊断与来源版本独立刷新 |

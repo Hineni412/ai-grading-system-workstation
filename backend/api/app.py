@@ -132,11 +132,25 @@ def _recycle_stale_import_uploads(paths: PathManager, store: Any) -> None:
 
 
 def _reclaim_storage(paths: PathManager, manager: Any) -> None:
+    from contextlib import closing
+    import sqlite3
+
     from backend.files.service import JobFileService
     from question_bank.personalized_papers import PersonalizedPaperModule
+    from backend.files.service import obsolete_derived_files
 
     store = manager.store
     cutoff = time.time() - 7 * 24 * 60 * 60
+    for db_path in (paths.db_path, paths.qb_db_path):
+        try:
+            with closing(sqlite3.connect(str(db_path))) as connection:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except (OSError, sqlite3.Error):
+            LOGGER.warning("wal_checkpoint_failed")
+    try:
+        obsolete_derived_files(paths.data_root, apply=True)
+    except Exception:
+        LOGGER.warning("obsolete_derived_cleanup_failed")
     try:
         JobFileService(paths.reports_dir).reclaim_expired_files(store, cutoff=cutoff)
     except Exception:
@@ -182,7 +196,6 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
 
     manager = None
     ops_service = None
-    prewarm_worker = None
     mastery_updates = None
     housekeeping_task = None
     try:
@@ -205,11 +218,6 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             from integration.semester_mastery_updates import start_semester_mastery_updates
 
             mastery_updates = start_semester_mastery_updates(paths, manager)
-            from integration.training_prewarm import start_prewarm
-
-            prewarm_worker = start_prewarm(paths, manager)
-            if prewarm_worker is not None:
-                api.state.training_prewarm = prewarm_worker
             housekeeping_task = asyncio.create_task(
                 _maintain_storage_housekeeping(paths, manager)
             )
@@ -223,10 +231,6 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             housekeeping_task.cancel()
             with suppress(asyncio.CancelledError):
                 await housekeeping_task
-        if prewarm_worker is not None:
-            prewarm_worker.stop()
-            if hasattr(api.state, "training_prewarm"):
-                del api.state.training_prewarm
         if manager is not None:
             manager.shutdown()
             if hasattr(api.state, "job_manager"):

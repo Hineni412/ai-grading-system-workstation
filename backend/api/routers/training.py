@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import json
 import math
-import gzip
-import pickle
 import sqlite3
 import uuid
-import zlib
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
@@ -103,10 +100,9 @@ from backend.training_assessment import (
 )
 from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
-from integration.display_refresh import json_bytes, serve_with_refresh
 from integration.mastery_overview import build_mastery_overview, overview_payload
 from integration.result_cache import ResultCache, get_or_compute_versioned
-from integration.training_prewarm import _background_replay, record_request
+from integration.semester_mastery_store import publication_identity
 from question_bank.services.question_read_service import QuestionBankSnapshotError
 from question_bank.personalized_papers import (
     CreatePaperCommand,
@@ -307,76 +303,56 @@ def _validated_diagnosis_json(public, *, include_student_detail=True, response_m
     return model.__pydantic_serializer__.to_json(model, exclude_none=True)
 
 
-def _validate_shared_diagnosis_cache(encoded: bytes) -> None:
-    payload = json.loads(encoded)
-    if not isinstance(payload, dict) or payload.get('response_mode') != 'display_shared':
-        raise ValueError('invalid shared diagnosis cache')
-    if _public_training_mapping(payload, reject_nonfinite=True) != payload:
-        raise ValueError('non-public shared diagnosis cache')
-    points = payload.get('weak_point_catalog')
-    if not isinstance(points, list) or any(not isinstance(point, dict) for point in points):
-        raise ValueError('invalid shared diagnosis catalog')
-    model = TrainingDisplaySharedDiagnosisResponse.model_validate(payload)
-    _reject_nonfinite_diagnosis_model(model)
-    validated = model.model_dump(mode='json', exclude_none=True)
-    options = dict(ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
-    if json.dumps(validated, **options) != json.dumps(payload, **options):
-        raise ValueError('non-canonical shared diagnosis cache')
-
-
 def _diagnosis_response_bytes(service: DiagnosisProfileService, *, scope, exam_scope,
                              diagnosis=None, grouping_cache_key=None, diagnosis_factory=None,
                              include_student_detail=True, response_mode='full') -> bytes:
-    """Reuse a validated, complete response under the existing source contract."""
+    """Serialize the validated response for this request's source snapshot."""
     key = (*service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope),
            'api-diagnosis-json', grouping_cache_key,
            True if response_mode in {'display_shared', 'paper'} else include_student_detail,
-           response_mode)
+           response_mode,
+           publication_identity(
+               _service_paths(service).qb_db_path,
+               exam_scope.get('curriculum_volume_id')))
+    value = _DIAGNOSIS_RESPONSE_CACHE.get_or_compute(
+        key,
+        lambda: (_diagnosis_response_bytes_inner(
+            service, scope=scope, exam_scope=exam_scope, diagnosis=diagnosis,
+            grouping_cache_key=grouping_cache_key, diagnosis_factory=diagnosis_factory,
+            include_student_detail=include_student_detail, response_mode=response_mode),
+            service.stale_semester_publication))
+    if value[1]:
+        service.stale_semester_publication = True
+    return value[0]
 
-    def compute():
-        entry = service._read_local_profile(key)
-        if entry is not None:
-            try:
-                compressed = pickle.loads(entry[0])['json_gzip']
-                if isinstance(compressed, bytes):
-                    encoded = gzip.decompress(compressed)
-                    if response_mode == 'display_shared':
-                        _validate_shared_diagnosis_cache(encoded)
-                    return compressed
-            except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error, pickle.UnpicklingError):
-                pass
-        if grouping_cache_key is not None:
-            # Grouping only adds the final field to this same source snapshot.
-            # The grouping computation already read this complete diagnosis.
-            # Reuse it for the base response rather than reading it a second time.
-            source = diagnosis if diagnosis is not None else diagnosis_factory()
-            base = _diagnosis_response_bytes(service, scope=scope, exam_scope=exam_scope,
-                diagnosis={key: value for key, value in source.items() if key != 'grouping'},
-                include_student_detail=include_student_detail, response_mode=response_mode)
-            public_group = _public_training_mapping({'grouping': source['grouping']}, reject_nonfinite=True)
-            grouping = _GROUPING_RESPONSE_ADAPTER.validate_python(public_group.get('grouping'))
-            if grouping is None:
-                return gzip.compress(base, compresslevel=1, mtime=0)
-            group_payload = _GROUPING_RESPONSE_ADAPTER.dump_python(grouping, mode='json', exclude_none=True)
-            tail = json.dumps(group_payload, ensure_ascii=False, allow_nan=False,
-                              separators=(',', ':')).encode('utf-8')
-            return gzip.compress(base[:-1] + b',"grouping":' + tail + b'}', compresslevel=1, mtime=0)
-        published = (getattr(service, 'materialized_mastery', False)
-                     and exam_scope.get('mode') == 'semester' and exam_scope.get('curriculum_volume_id'))
-        reader = (getattr(service, 'build_summary_profiles', service.build_profiles)
-                  if response_mode in {'display', 'display_shared'} and not published else service.build_profiles)
-        source = diagnosis if diagnosis is not None else reader(scope=scope, exam_scope=exam_scope)
-        # Direct serialization avoids another full dict construction and walk.
-        encoded = _validated_diagnosis_json(source, include_student_detail=include_student_detail,
-                                           response_mode=response_mode)
-        compressed = gzip.compress(encoded, compresslevel=1, mtime=0)
-        return compressed
 
-    compressed = _DIAGNOSIS_RESPONSE_CACHE.get_or_compute(key, compute)
-    if service.persist_snapshots:
-        service._save_local_profile(key, (pickle.dumps({'json_gzip': compressed}, pickle.HIGHEST_PROTOCOL),
-                                         pickle.dumps({}, pickle.HIGHEST_PROTOCOL)))
-    return gzip.decompress(compressed)
+def _diagnosis_response_bytes_inner(service, *, scope, exam_scope, diagnosis=None,
+                                    grouping_cache_key=None, diagnosis_factory=None,
+                                    include_student_detail=True, response_mode='full') -> bytes:
+    if grouping_cache_key is not None:
+        # Grouping only adds the final field to this same source snapshot.
+        # The grouping computation already read this complete diagnosis.
+        # Reuse it for the base response rather than reading it a second time.
+        source = diagnosis if diagnosis is not None else diagnosis_factory()
+        base = _diagnosis_response_bytes(service, scope=scope, exam_scope=exam_scope,
+            diagnosis={key: value for key, value in source.items() if key != 'grouping'},
+            include_student_detail=include_student_detail, response_mode=response_mode)
+        public_group = _public_training_mapping({'grouping': source['grouping']}, reject_nonfinite=True)
+        grouping = _GROUPING_RESPONSE_ADAPTER.validate_python(public_group.get('grouping'))
+        if grouping is None:
+            return base
+        group_payload = _GROUPING_RESPONSE_ADAPTER.dump_python(grouping, mode='json', exclude_none=True)
+        tail = json.dumps(group_payload, ensure_ascii=False, allow_nan=False,
+                          separators=(',', ':')).encode('utf-8')
+        return base[:-1] + b',"grouping":' + tail + b'}'
+    published = (getattr(service, 'materialized_mastery', False)
+                 and exam_scope.get('mode') == 'semester' and exam_scope.get('curriculum_volume_id'))
+    reader = (getattr(service, 'build_summary_profiles', service.build_profiles)
+              if response_mode in {'display', 'display_shared'} and not published else service.build_profiles)
+    source = diagnosis if diagnosis is not None else reader(scope=scope, exam_scope=exam_scope)
+    # Direct serialization avoids another full dict construction and walk.
+    return _validated_diagnosis_json(source, include_student_detail=include_student_detail,
+                                    response_mode=response_mode)
 
 
 def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope_dump, grouping,
@@ -435,6 +411,10 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
                     "materials", "training_records", "training_ops",
                 ) or commit_generation(_service_paths(service).qb_db_path),
                 grouping_release,
+                # A result computed from a stale publication is replaced once
+                # the new publication lands.
+                publication_identity(
+                    _service_paths(service).qb_db_path, grouping.curriculum_volume_id),
                 # _recent_question_ids depends on the current day.
                 str(grouping_module.clock().date()),
                 asset_state,
@@ -454,20 +434,8 @@ def _grouped_asset_state(service):
     return tuple(sorted(manifest.items())) if manifest is not None else None
 
 
-def _grouped_display_source_version(service, scope, exam_scope):
-    assets = _grouped_asset_state(service)
-    if assets is None:
-        return None
-    return (service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope, live=True),
-            data_version_token(service.question_bank_db_path, 'training_ops'), assets,
-            str(datetime.now(UTC).date()))
-
-
 def _grouped_diagnosis_response_bytes(service, module, *, scope, exam_scope, grouping,
                                      include_student_detail=True, response_mode='full') -> bytes:
-    record_request('grouped_diagnosis', scope=scope, exam_scope=exam_scope,
-                   params={'grouping': grouping.model_dump(),
-                           'include_student_detail': include_student_detail, 'response_mode': response_mode})
     # Reuse the existing complete asset manifest. Database versions do not
     # detect edits to rich content, image fallbacks or preview files.
     asset_state = _grouped_asset_state(service)
@@ -494,72 +462,21 @@ def _service_paths(service: DiagnosisProfileService):
     return service_source_paths(service)
 
 
-def _display_root(service: DiagnosisProfileService) -> Path:
-    data_root = getattr(service, "data_root", None)
-    if data_root is not None:
-        return Path(data_root)
-    return Path(service.question_bank_db_path).parent.parent
-
-
 def _display_response(content: bytes, refreshing: bool) -> Response:
     headers = {"X-Data-Refreshing": "1"} if refreshing else None
     return Response(content=content, media_type="application/json", headers=headers)
 
 
-def _compute_diagnosis_bytes(
-    paths,
-    *,
-    scope: Mapping[str, Any],
-    exam_scope: Mapping[str, Any],
-    include_student_detail: bool,
-    response_mode: str,
-) -> bytes:
-    from backend.api.read_connections import request_read_context
-
-    with _background_replay(), request_read_context(paths) as ctx:
-        service = ctx.diagnosis_service
-        service.persist_snapshots = True
-        return _diagnosis_response_bytes(
-            service, scope=scope, exam_scope=exam_scope,
-            include_student_detail=include_student_detail, response_mode=response_mode)
-
-
-def _compute_grouped_diagnosis_bytes(
-    paths,
-    grouping_module,
-    *,
-    scope: Mapping[str, Any],
-    exam_scope: Mapping[str, Any],
-    grouping,
-    include_student_detail: bool,
-    response_mode: str,
-) -> bytes:
-    from backend.api.read_connections import request_read_context
-
-    with _background_replay(), request_read_context(paths) as ctx:
-        service = ctx.diagnosis_service
-        service.persist_snapshots = True
-        return _grouped_diagnosis_response_bytes(
-            service, grouping_module, scope=scope, exam_scope=exam_scope,
-            grouping=grouping, include_student_detail=include_student_detail,
-            response_mode=response_mode)
-
-
-def _compute_overview_bytes(
-    paths,
+def _overview_response_bytes(
+    service,
     *,
     scope: Mapping[str, Any],
     exam_scope: Mapping[str, Any],
     volume_id: str,
     include_student_detail: bool,
 ) -> bytes:
-    from backend.api.read_connections import request_read_context
-
-    with _background_replay(), request_read_context(paths) as ctx:
-        service = ctx.diagnosis_service
-        service.persist_snapshots = True
-        overview = overview_payload(
-            service, scope=scope, exam_scope=exam_scope, volume_id=volume_id)
+    overview = overview_payload(
+        service, scope=scope, exam_scope=exam_scope, volume_id=volume_id)
     if not include_student_detail:
         overview = {
             **overview,
@@ -571,14 +488,6 @@ def _compute_overview_bytes(
     # the entire nested result again, while retaining the finite-number check.
     return json.dumps(TrainingOverviewResponse.model_validate(overview).model_dump(mode='json'),
                       ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
-
-
-def _grouped_record(scope: Mapping[str, Any], exam_scope: Mapping[str, Any],
-                    grouping, include_student_detail: bool, response_mode: str) -> None:
-    record_request('grouped_diagnosis', scope=scope, exam_scope=exam_scope,
-                   params={'grouping': grouping.model_dump(),
-                           'include_student_detail': include_student_detail,
-                           'response_mode': response_mode})
 
 
 def _grouping_module(body: TrainingDiagnosisRequest) -> Callable[[], PersonalizedRecommendationModule] | None:
@@ -602,43 +511,22 @@ def build_training_diagnosis(
     try:
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
-        record_request("diagnosis", scope=scope_dump, exam_scope=exam_scope_dump,
-                       params={'include_student_detail': body.include_student_detail,
-                               'response_mode': body.response_mode})
         if body.grouping is None and isinstance(service, DiagnosisProfileService):
-            content, refreshing = serve_with_refresh(
-                data_root=_display_root(service),
-                endpoint='training-diagnosis',
-                source_version=lambda: service.tag_profile_cache_key(scope=scope_dump, exam_scope=exam_scope_dump, live=True),
-                request_key={'scope': scope_dump, 'exam_scope': exam_scope_dump,
-                             'include_student_detail': body.include_student_detail,
-                             'response_mode': body.response_mode},
-                compute=lambda: _compute_diagnosis_bytes(
-                    _service_paths(service), scope=scope_dump,
-                    exam_scope=exam_scope_dump,
-                    include_student_detail=body.include_student_detail,
-                    response_mode=body.response_mode),
-            )
-            return _display_response(content, refreshing)
+            content = _diagnosis_response_bytes(
+                service, scope=scope_dump, exam_scope=exam_scope_dump,
+                include_student_detail=body.include_student_detail,
+                response_mode=body.response_mode)
+            return _display_response(
+                content, getattr(service, 'stale_semester_publication', False))
         if body.grouping is not None and isinstance(service, DiagnosisProfileService):
             assert grouping_module is not None
-            _grouped_record(scope_dump, exam_scope_dump, body.grouping,
-                            body.include_student_detail, body.response_mode)
-            content, refreshing = serve_with_refresh(
-                data_root=_display_root(service),
-                endpoint='training-diagnosis',
-                source_version=lambda: _grouped_display_source_version(service, scope_dump, exam_scope_dump),
-                request_key={'scope': scope_dump, 'exam_scope': exam_scope_dump,
-                             'grouping': body.grouping.model_dump(),
-                             'include_student_detail': body.include_student_detail,
-                             'response_mode': body.response_mode},
-                compute=lambda: _compute_grouped_diagnosis_bytes(
-                    _service_paths(service), grouping_module, scope=scope_dump,
-                    exam_scope=exam_scope_dump, grouping=body.grouping,
-                    include_student_detail=body.include_student_detail,
-                    response_mode=body.response_mode),
-            )
-            return _display_response(content, refreshing)
+            content = _grouped_diagnosis_response_bytes(
+                service, grouping_module, scope=scope_dump,
+                exam_scope=exam_scope_dump, grouping=body.grouping,
+                include_student_detail=body.include_student_detail,
+                response_mode=body.response_mode)
+            return _display_response(
+                content, getattr(service, 'stale_semester_publication', False))
         resolved_module = grouping_module() if callable(grouping_module) else grouping_module
         diagnosis = _build_grouped_diagnosis(service, resolved_module, scope_dump=scope_dump,
             exam_scope_dump=exam_scope_dump, grouping=body.grouping)
@@ -692,28 +580,14 @@ def build_training_overview(
             raise ValueError("overview requires a semester exam scope")
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
-        record_request(
-            "overview",
-            scope=scope_dump,
-            exam_scope=exam_scope_dump,
-            params={"volume_id": body.exam_scope.curriculum_volume_id or ""},
-        )
-        key_fn = getattr(service, "tag_profile_cache_key", None)
         if isinstance(service, DiagnosisProfileService):
-            content, refreshing = serve_with_refresh(
-                data_root=_display_root(service),
-                endpoint='training-overview',
-                source_version=lambda: service.tag_profile_cache_key(scope=scope_dump, exam_scope=exam_scope_dump, live=True),
-                request_key={'scope': scope_dump, 'exam_scope': exam_scope_dump,
-                             'include_student_detail': body.include_student_detail},
-                compute=lambda: _compute_overview_bytes(
-                    _service_paths(service), scope=scope_dump,
-                    exam_scope=exam_scope_dump,
-                    volume_id=body.exam_scope.curriculum_volume_id or "",
-                    include_student_detail=body.include_student_detail),
-            )
-            return _display_response(content, refreshing)
-        if callable(key_fn):
+            content = _overview_response_bytes(
+                service, scope=scope_dump, exam_scope=exam_scope_dump,
+                volume_id=body.exam_scope.curriculum_volume_id or "",
+                include_student_detail=body.include_student_detail)
+            return _display_response(
+                content, getattr(service, 'stale_semester_publication', False))
+        if callable(getattr(service, "tag_profile_cache_key", None)):
             overview = overview_payload(
                 service,
                 scope=scope_dump,

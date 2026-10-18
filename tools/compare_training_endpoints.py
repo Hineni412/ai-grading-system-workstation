@@ -222,11 +222,10 @@ def run(output, *, baseline_remediation_only=False, max_unmeasured_questions=0,
             for i, (engine, profile_module) in enumerate(zip(engines, profiles)):
                 service = profile_module.DiagnosisProfileService(gp, bp,
                     grading_db=open_grading_repositories(gp, external_connection=grading),
-                    question_bank_connection=bank, data_root=data, persist_snapshots=False)
-                with patch.object(service, "_read_local_profile", return_value=None):
-                    diagnosis = engine._normalize_diagnosis(service.build_profiles(
-                        scope={"mode": "all", "use_historical_fallback": False},
-                        exam_scope={"mode": "semester", "curriculum_volume_id": VOLUME}))
+                    question_bank_connection=bank, data_root=data)
+                diagnosis = engine._normalize_diagnosis(service.build_profiles(
+                    scope={"mode": "all", "use_historical_fallback": False},
+                    exam_scope={"mode": "semester", "curriculum_volume_id": VOLUME}))
                 module = engine.PersonalizedRecommendationModule(db_path=bp, data_root=data, semester_mastery=service.semester_mastery)
                 services.append(service); diagnoses.append(diagnosis); modules.append(module)
                 masteries.append(module._mastery_snapshot(diagnosis))
@@ -316,11 +315,10 @@ def run_performance(output):
             database_changes = [database_change_stamp(path) for path in (gp, bp)]
             service = profile_module.DiagnosisProfileService(gp, bp,
                 grading_db=open_grading_repositories(gp, external_connection=grading),
-                question_bank_connection=bank, data_root=data, persist_snapshots=False)
-            with patch.object(service, "_read_local_profile", return_value=None):
-                raw, report["diagnosis_seconds"] = timed("performance_diagnosis", lambda: service.build_profiles(
-                    scope={"mode": "all", "use_historical_fallback": False},
-                    exam_scope={"mode": "semester", "curriculum_volume_id": VOLUME}))
+                question_bank_connection=bank, data_root=data)
+            raw, report["diagnosis_seconds"] = timed("performance_diagnosis", lambda: service.build_profiles(
+                scope={"mode": "all", "use_historical_fallback": False},
+                exam_scope={"mode": "semester", "curriculum_volume_id": VOLUME}))
             diagnosis = engines[1]._normalize_diagnosis(raw)
             diagnosis_before = encoded(diagnosis)
             sids = tuple(p["student_id"] for p in diagnosis["students"])

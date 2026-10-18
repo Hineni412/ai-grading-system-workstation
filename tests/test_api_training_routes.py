@@ -251,13 +251,6 @@ def test_training_diagnosis_uses_question_tag_identity(
         "missing_items": {"Q3": "missing_link"},
     }
     assert "C:/private" not in response.text
-    with monkeypatch.context() as patch:
-        patch.setattr(training_services, 'build_profiles', lambda **kwargs: pytest.fail('repeated public conversion'))
-        repeated = training_client.post('/api/training/diagnosis', json={
-            'scope': {'mode': 'student', 'student_ids': ['12']},
-            'exam_scope': {'mode': 'current', 'session_ids': [14]},
-        })
-        assert repeated.content == response.content
     from backend.api.routers.training import _grouping_module
     from datetime import datetime, UTC
     grouped_calls = []
@@ -343,13 +336,6 @@ def test_training_diagnosis_uses_question_tag_identity(
         assert _expand_shared_display(shared.json()) == displayed
         assert training_client.post('/api/training/diagnosis', json={
             **shared_body, 'include_student_detail': False}).content == shared.content
-        with monkeypatch.context() as patch:
-            patch.setattr(training_services, 'build_profiles',
-                          lambda **kwargs: pytest.fail('recomputed cached response variant'))
-            assert training_client.post('/api/training/diagnosis', json=compact_body).content == compact.content
-            assert training_client.post('/api/training/diagnosis', json=request_body).content == full_response.content
-            assert training_client.post('/api/training/diagnosis', json=display_body).content == display.content
-            assert training_client.post('/api/training/diagnosis', json=shared_body).content == shared.content
         assert training_client.post('/api/training/diagnosis', json={**display_body,
             'response_mode': 'unsupported'}).status_code == 422
     assert grouped_calls == [10]
@@ -368,79 +354,18 @@ def test_training_diagnosis_uses_question_tag_identity(
         _public_training_mapping(invalid, reject_nonfinite=True)
     assert training_client.post('/api/training/diagnosis', json=grouped_body).content == grouped.content
     assert grouped_calls == [10]
-    from backend.api.routers.training import _grouped_diagnosis_response_bytes
-    from backend.api.schemas.training import TrainingDiagnosisRequest
-    request = TrainingDiagnosisRequest.model_validate(grouped_body)
-    training_services.persist_snapshots = True
-    saved = _grouped_diagnosis_response_bytes(training_services, grouping,
-        scope=request.scope.model_dump(exclude_none=True), exam_scope=request.exam_scope.model_dump(exclude_none=True),
-        grouping=request.grouping)
-    assert saved == grouped.content
-    saved_variants = []
-    for variant in ({**grouped_body, 'include_student_detail': False},
-                    {**grouped_body, 'response_mode': 'display'},
-                    {**grouped_body, 'response_mode': 'display_shared'}):
-        variant_request = TrainingDiagnosisRequest.model_validate(variant)
-        encoded = _grouped_diagnosis_response_bytes(training_services, grouping,
-            scope=variant_request.scope.model_dump(exclude_none=True),
-            exam_scope=variant_request.exam_scope.model_dump(exclude_none=True), grouping=variant_request.grouping,
-            include_student_detail=variant_request.include_student_detail, response_mode=variant_request.response_mode)
-        saved_variants.append((variant, encoded))
-    script = '''
-import hashlib,json,sys
-from types import SimpleNamespace
-from datetime import datetime,UTC
-from backend.api.app import create_app
-from backend.api.routers import training
-from backend.api.schemas.training import TrainingDiagnosisRequest
-from integration.diagnosis_profile_service import DiagnosisProfileService
-s=DiagnosisProfileService(sys.argv[1],sys.argv[2])
-def fail(*args,**kwargs): raise AssertionError('recomputed full grouped response')
-s.build_profiles=fail
-training._build_grouped_diagnosis=fail
-r=TrainingDiagnosisRequest.model_validate_json(sys.argv[3])
-m=SimpleNamespace(current_knowledge=SimpleNamespace(release_id='TEST-release'),
-    clock=lambda:datetime(2026,10,3,tzinfo=UTC))
-result=training._grouped_diagnosis_response_bytes(s,m,scope=r.scope.model_dump(exclude_none=True),
-    exam_scope=r.exam_scope.model_dump(exclude_none=True),grouping=r.grouping,
-    include_student_detail=r.include_student_detail,response_mode=r.response_mode)
-print(hashlib.sha256(result).hexdigest())
-'''
-    restored = subprocess.run([sys.executable, '-c', script, str(training_services.grading_db_path),
-        str(training_services.question_bank_db_path), json.dumps(grouped_body)],
-        capture_output=True, text=True, timeout=30)
-    assert restored.returncode == 0, restored.stderr
-    assert restored.stdout.strip() == hashlib.sha256(saved).hexdigest()
-    for variant, encoded in saved_variants:
-        restored_variant = subprocess.run([sys.executable, '-c', script, str(training_services.grading_db_path),
-            str(training_services.question_bank_db_path), json.dumps(variant)],
-            capture_output=True, text=True, timeout=30)
-        assert restored_variant.returncode == 0, restored_variant.stderr
-        assert restored_variant.stdout.strip() == hashlib.sha256(encoded).hexdigest()
-    from backend.api.routers import training as router_module
-    with monkeypatch.context() as patch:
-        patch.setattr(router_module, 'get_personalized_recommendation_module',
-            lambda: pytest.fail('cached grouped response constructed a module'))
-        training_client.app.dependency_overrides.pop(_grouping_module)
-        assert training_client.post('/api/training/diagnosis', json=grouped_body).content == grouped.content
-    training_client.app.dependency_overrides[_grouping_module] = lambda: grouping
     grouped_body['grouping']['question_count'] = 8
     changed = training_client.post('/api/training/diagnosis', json=grouped_body)
     assert changed.status_code == 200
     assert changed.json()['grouping']['warnings'] == ['TEST-count-8']
     assert grouped_calls == [10, 8]
-    with monkeypatch.context() as patch:
-        patch.setattr(training_services, 'build_profiles', lambda **kwargs: pytest.fail('repeated grouped profile'))
-        assert training_client.post('/api/training/diagnosis', json=grouped_body).content == changed.content
     asset = training_services.data_root / 'question_bank/rich_content/TEST-input.json'
     asset.parent.mkdir(parents=True, exist_ok=True)
     asset.write_text('{}', encoding='utf-8')
+    # A new rich-content file changes the grouped cache key; the request
+    # recomputes synchronously rather than serving a saved response.
     refreshing = training_client.post('/api/training/diagnosis', json=grouped_body)
     assert refreshing.content == changed.content
-    # A fast recomputation can return fresh bytes immediately; slower work
-    # returns the saved result until the same complete result is ready.
-    from integration.display_refresh import wait_idle
-    assert wait_idle(timeout=10)
     assert grouped_calls == [10, 8, 8]
     fresh = training_client.post('/api/training/diagnosis', json=grouped_body)
     assert fresh.content == changed.content
@@ -1437,33 +1362,6 @@ def test_refined_scanned_paper_updates_each_part_and_survives_reopen(
     assert target["tier"] == first.tier
     assert target["evidence_count"] == before_counts["sk_alg_linear_equation"] + 1
     assert recommendation.get(draft["draft_id"]) == draft
-    # Persist the current full population with the existing diagnosis snapshot.
-    # A fresh process must reuse it for recommendation/graph callbacks too.
-    if not hasattr(diagnosis_service, "_save_local_profile"):
-        return
-    import subprocess
-    import sys
-    diagnosis_service.persist_snapshots = True
-    all_after = diagnosis_service.build_profiles(scope={"mode": "all"}, exam_scope=exam_scope)
-    script = """
-import json,sys
-from integration.diagnosis_profile_service import DiagnosisProfileService
-from question_bank.mastery.current import CurrentMasteryCalculator
-def fail(*args,**kwargs): raise AssertionError('recomputed saved population')
-service=DiagnosisProfileService(sys.argv[1],sys.argv[2],data_root=sys.argv[3])
-service._compute_tag_profiles=fail
-CurrentMasteryCalculator.calculate=fail
-profile=service.build_profiles(scope={'mode':'all'},exam_scope=json.loads(sys.argv[4]))
-population=service.semester_mastery(profile)
-value=population['1','sk_alg_linear_equation']
-print(json.dumps({'value':value.value,'count':value.observation_count,'tier':value.tier}))
-"""
-    process = subprocess.run([sys.executable, "-c", script, str(grading_path), str(db_path),
-        str(data_root), json.dumps(exam_scope)], capture_output=True, text=True, timeout=30)
-    assert process.returncode == 0, process.stderr
-    saved = next(point for student in all_after["students"] if str(student["student_id"]) == "1"
-                 for point in student["weak_points"] if point["knowledge_key"] == first.stable_key)
-    assert json.loads(process.stdout) == {"value": first.value, "count": first.observation_count, "tier": saved["tier"]}
     assert reopened.get_feedback(submission_id, 1) == feedback
     assert paper.get(frozen["paper_instance_id"]) == frozen
     if semester_scope:

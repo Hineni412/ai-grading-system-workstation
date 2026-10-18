@@ -26,6 +26,13 @@ def source_revision(service, *, live=False) -> str:
     return json.dumps(("semester-mastery-v1", identity, files, causes), separators=(",", ":"))
 
 
+def publication_identity(db_path, volume_id):
+    """Cheap read of the volume's publication row; None when absent."""
+    if not volume_id:
+        return None
+    return SemesterMasteryStore(db_path).publication_identity(str(volume_id))
+
+
 class SemesterMasteryStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
@@ -38,15 +45,20 @@ class SemesterMasteryStore:
 
     def read(self, volume_id, revision, as_of, parameters, *, student_ids=None,
              include_unobserved=True):
-        """None means not published. An empty dict is a published empty semester."""
+        """None means not published. An empty dict is a published empty semester.
+
+        A stale publication still answers: the caller flags the response for
+        background refresh instead of waiting for the publish job.
+        """
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
             publication = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
             ).fetchone()
-            if publication != (revision, week_of(as_of), parameters.version):
+            if publication is None:
                 return None
+            stale = publication != (revision, week_of(as_of), parameters.version)
             where = "volume_id=?"
             args = [volume_id]
             if not include_unobserved:
@@ -61,7 +73,7 @@ class SemesterMasteryStore:
             return {(str(student), str(key)): pickle.loads(blob) for student, key, blob in
                     connection.execute("SELECT student_id,stable_key,result_blob "
                                        f"FROM semester_mastery_values WHERE {where} "
-                                       "ORDER BY student_id,stable_key", args)}
+                                       "ORDER BY student_id,stable_key", args)}, stale
 
     def request(self, volumes, revision, as_of):
         with closing(self._connect(writable=True)) as connection, connection:
@@ -83,12 +95,13 @@ class SemesterMasteryStore:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
             row = connection.execute(
-                f"SELECT {column} FROM semester_mastery_publications "
-                "WHERE volume_id=? AND source_revision=? AND natural_week=? AND parameter_version=?",
-                (volume_id, revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version),
+                f"SELECT {column},source_revision,natural_week,parameter_version FROM semester_mastery_publications "
+                "WHERE volume_id=?",
+                (volume_id,),
             ).fetchone()
             if row is None or row[0] is None:
                 return None
+            stale = tuple(row[1:]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
             metadata = pickle.loads(row[0])
             selected = select_students(metadata)
             ids = json.dumps(selected)
@@ -104,7 +117,16 @@ class SemesterMasteryStore:
             # Student blobs already contain every target, including priors.
             # Only observed values participate in aggregate_current_mastery.
             metadata["students"] = [students[student] for student in selected]
-            return metadata, mastery
+            return (metadata, mastery), stale
+
+    def publication_identity(self, volume_id):
+        """(source_revision, natural_week, parameter_version, published_at) or None."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT source_revision,natural_week,parameter_version,published_at "
+                "FROM semester_mastery_publications WHERE volume_id=?", (str(volume_id),),
+            ).fetchone()
+            return tuple(row) if row is not None else None
 
     def pending(self):
         with closing(self._connect()) as connection:

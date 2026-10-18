@@ -217,10 +217,9 @@ def run_match_audit(data_root: Path, volume: str):
                              for name, conn in [('grading', grading), ('bank', bank)]}
             service = DiagnosisProfileService(grading_path, bank_path,
                 grading_db=open_grading_repositories(grading_path, external_connection=grading),
-                question_bank_connection=bank, data_root=data_root, persist_snapshots=False)
-            with patch.object(service, '_read_local_profile', return_value=None):
-                diagnosis = service.build_profiles(scope={'mode': 'all', 'use_historical_fallback': False},
-                    exam_scope={'mode': 'semester', 'curriculum_volume_id': volume})
+                question_bank_connection=bank, data_root=data_root)
+            diagnosis = service.build_profiles(scope={'mode': 'all', 'use_historical_fallback': False},
+                exam_scope={'mode': 'semester', 'curriculum_volume_id': volume})
             module = engine.PersonalizedRecommendationModule(db_path=bank_path,
                 data_root=data_root, semester_mastery=service.semester_mastery)
             normalized = engine._normalize_diagnosis(diagnosis)
@@ -487,7 +486,7 @@ def run_evidence_loss(data_root: Path, volume: str):
                       for name, conn in [('grading', grading), ('bank', bank)]}
             service = DiagnosisProfileService(grading_path, bank_path,
                 grading_db=open_grading_repositories(grading_path, external_connection=grading),
-                question_bank_connection=bank, data_root=data_root, persist_snapshots=False)
+                question_bank_connection=bank, data_root=data_root)
             resolved = EvidenceScopeResolver(service.db).resolve(
                 scope={'mode': 'all', 'use_historical_fallback': False}, exam_scope=scope)
             sessions = sorted(resolved.sessions, key=lambda s: (str(s.get('created_at') or ''), int(s['id'])))
@@ -628,11 +627,9 @@ def run(data_root: Path, volume: str, chapters: tuple[int, ...], seed: int):
                       for name, conn in [('grading', grading), ('bank', bank)]}
             service = DiagnosisProfileService(grading_path, bank_path,
                 grading_db=open_grading_repositories(grading_path, external_connection=grading),
-                question_bank_connection=bank, data_root=data_root, persist_snapshots=False)
-            # Recompute for this process rather than consume a stored profile.
-            with patch.object(service, '_read_local_profile', return_value=None):
-                diagnosis = service.build_profiles(scope={'mode': 'all', 'use_historical_fallback': False},
-                    exam_scope={'mode': 'semester', 'curriculum_volume_id': volume})
+                question_bank_connection=bank, data_root=data_root)
+            diagnosis = service.build_profiles(scope={'mode': 'all', 'use_historical_fallback': False},
+                exam_scope={'mode': 'semester', 'curriculum_volume_id': volume})
             module = engine.PersonalizedRecommendationModule(db_path=bank_path,
                 data_root=data_root, semester_mastery=service.semester_mastery)
             normalized = engine._normalize_diagnosis(diagnosis)

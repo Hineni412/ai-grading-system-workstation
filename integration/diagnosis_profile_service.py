@@ -49,8 +49,6 @@ GENERIC_ERROR_REASONS = {
 
 _TAG_PROFILE_CACHE_LOCK = threading.RLock()
 _TAG_PROFILE_CACHE_LIMIT = 12
-_LOCAL_PROFILE_MAX_ENTRIES = 240
-_LOCAL_PROFILE_MAX_BYTES = 512 * 1024 * 1024
 _SESSION_ERROR_MAX_ENTRIES = 64
 _SESSION_ERROR_MAX_BYTES = 256 * 1024 * 1024
 # Cached payloads are stored as pickle bytes: rebuilding a hit with
@@ -159,7 +157,6 @@ class DiagnosisProfileService:
         question_bank_connection: sqlite3.Connection | None = None,
         cache_identity: tuple[str, ...] | None = None,
         data_root: Path | None = None,
-        persist_snapshots: bool = False,
         materialized_mastery: bool = False,
     ) -> None:
         self.grading_db_path = Path(grading_db_path)
@@ -172,8 +169,8 @@ class DiagnosisProfileService:
         self.question_bank_connection = question_bank_connection
         self.data_root = Path(data_root) if data_root is not None else self.question_bank_db_path.parent.parent
         self.cache_identity = cache_identity
-        self.persist_snapshots = persist_snapshots
         self.materialized_mastery = materialized_mastery
+        self.stale_semester_publication = False
         self.latest_aggregated_mastery: dict[str, Any] = {}
 
     def build_profiles(
@@ -319,19 +316,21 @@ class DiagnosisProfileService:
 
     def _read_semester_publication(self, read):
         from integration.semester_mastery_store import SemesterMasteryStore, source_revision
-        from question_bank.services.question_read_service import QuestionBankSnapshotBusy
-        import time
 
         store = SemesterMasteryStore(self.question_bank_db_path)
         revision = source_revision(self)
-        deadline = time.monotonic() + (65 if self.materialized_mastery else 0)
-        while True:
-            result = read(store, revision)
-            if result is not None or not self.materialized_mastery:
-                return result
-            if source_revision(self, live=True) != revision or time.monotonic() >= deadline:
-                raise QuestionBankSnapshotBusy("学期掌握度正在更新，请稍后重试")
-            time.sleep(.1)
+        result = read(store, revision)
+        if result is None:
+            return None
+        payload, stale = result
+        if stale:
+            if not self.materialized_mastery:
+                # Without the publish job nothing refreshes it: compute live.
+                return None
+            # The publish job refreshes this volume; the response tells the
+            # client to poll for the new publication instead of waiting here.
+            self.stale_semester_publication = True
+        return payload
 
     def read_semester_profile(self, *, scope, exam_scope, view_kind="diagnosis",
                               include_source_details=True, resolver=None):
@@ -406,17 +405,9 @@ class DiagnosisProfileService:
             key = (*key, "observed-nodes")
         cached = _claim_or_wait_tag_profile(key)
         if cached is not None:
-            if getattr(self, "persist_snapshots", False) and not exclude_training_evidence_ids and evidence_until is None:
-                self._save_local_profile(key, cached)
             return pickle.loads(cached[0])
         error = None
         try:
-            local_reader = getattr(self, "_read_local_profile", None)
-            local = local_reader(key) if callable(local_reader) and evidence_until is None else None
-            if local is not None:
-                with _TAG_PROFILE_CACHE_LOCK:
-                    _TAG_PROFILE_CACHE[key] = local
-                return pickle.loads(local[0])
             source_scope = profile.get("exam_scope") or {}
             same_scope = exam_scope == source_scope or (
                 source_scope.get("mode") == "semester"
@@ -440,8 +431,6 @@ class DiagnosisProfileService:
                 _TAG_PROFILE_CACHE[key] = entry
                 while len(_TAG_PROFILE_CACHE) > _TAG_PROFILE_CACHE_LIMIT:
                     _TAG_PROFILE_CACHE.pop(next(iter(_TAG_PROFILE_CACHE)))
-            if getattr(self, "persist_snapshots", False) and not exclude_training_evidence_ids and evidence_until is None:
-                self._save_local_profile(key, entry)
             return values
         except BaseException as exc:
             error = exc
@@ -466,43 +455,29 @@ class DiagnosisProfileService:
             cache_key = (*cache_key, 'summary-without-source-details-v1')
         cached = _claim_or_wait_tag_profile(cache_key)
         if cached is not None:
-            if self.persist_snapshots:
-                self._save_local_profile(cache_key, cached)
             self.latest_aggregated_mastery = pickle.loads(cached[1])
-            result = pickle.loads(cached[0])
-            if getattr(self, "persist_snapshots", False):
-                try:
-                    self.semester_mastery(result)
-                except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
-                    pass  # Optional prewarm preserves the cached evidence-only fallback.
-            return result
+            return pickle.loads(cached[0])
         error: BaseException | None = None
         try:
-            local = self._read_local_profile(cache_key)
-            if local is None:
-                if include_source_details:
+            if include_source_details:
+                result, aggregated = self._compute_tag_profiles(
+                    scope=_normalized_profile_scope(scope, exam_scope),
+                    exam_scope=exam_scope,
+                )
+            else:
+                # Reuse an existing detailed snapshot when available;
+                # otherwise compute without source details, because a
+                # summary read must not load the private class baseline.
+                with _TAG_PROFILE_CACHE_LOCK:
+                    full_entry = _TAG_PROFILE_CACHE.get(full_cache_key)
+                if full_entry is not None:
+                    result = self._summary_tag_profile_snapshot(pickle.loads(full_entry[0]))
+                    aggregated = dict(pickle.loads(full_entry[1]))
+                else:
                     result, aggregated = self._compute_tag_profiles(
                         scope=_normalized_profile_scope(scope, exam_scope),
-                        exam_scope=exam_scope,
+                        exam_scope=exam_scope, include_source_details=False,
                     )
-                else:
-                    # Reuse an existing detailed snapshot when available;
-                    # otherwise compute without source details, because a
-                    # summary read must not load the private class baseline.
-                    with _TAG_PROFILE_CACHE_LOCK:
-                        full_entry = _TAG_PROFILE_CACHE.get(full_cache_key)
-                    if full_entry is None:
-                        full_entry = self._read_local_profile(full_cache_key)
-                    if full_entry is not None:
-                        result = self._summary_tag_profile_snapshot(pickle.loads(full_entry[0]))
-                        aggregated = dict(pickle.loads(full_entry[1]))
-                    else:
-                        result, aggregated = self._compute_tag_profiles(
-                            scope=_normalized_profile_scope(scope, exam_scope),
-                            exam_scope=exam_scope, include_source_details=False,
-                        )
-            else:
-                result, aggregated = pickle.loads(local[0]), pickle.loads(local[1])
         except BaseException as exc:
             error = exc
             raise
@@ -515,8 +490,6 @@ class DiagnosisProfileService:
                 _TAG_PROFILE_CACHE[cache_key] = entry
                 while len(_TAG_PROFILE_CACHE) > _TAG_PROFILE_CACHE_LIMIT:
                     _TAG_PROFILE_CACHE.pop(next(iter(_TAG_PROFILE_CACHE)))
-            if self.persist_snapshots:
-                self._save_local_profile(cache_key, entry)
             self.latest_aggregated_mastery = dict(aggregated)
             return result
         finally:
@@ -530,153 +503,6 @@ class DiagnosisProfileService:
             return _dir_generation(directory)
         return (str(directory), json.dumps([
             _session_error_file_state(directory / f"{sid}.json") for sid in sessions]))
-
-    def _local_profile_path(self) -> Path:
-        return self.data_root / "reports" / ".training_diagnosis" / "entries"
-
-    def _local_profile_store(self):
-        # Caps are read on each call so tests can narrow them.
-        return persistent_entry_store(
-            self._local_profile_path(),
-            max_entries=_LOCAL_PROFILE_MAX_ENTRIES,
-            max_bytes=_LOCAL_PROFILE_MAX_BYTES,
-            compact=True,
-        )
-
-    def maintain_local_profiles(self, *, can_continue=lambda: True, compact=True,
-                                dry_run=False) -> dict:
-        """Maintain only free-to-rebuild diagnosis caches, using read rules.
-
-        Last-display responses deliberately survive input changes so a page
-        can show its previous result while refreshing. They are not pruned.
-        """
-        asset_states = []
-
-        def profile_current(key, signature):
-            if (not isinstance(key, tuple) or len(key) < 5
-                    or key[0] != "tag-profile"):
-                return False
-            if len(key) > 5 and key[5] in ("overview-payload-v2", "overview-payload-v3"):
-                return False
-            try:
-                if len(key) > 6 and key[5] == "api-diagnosis-json" and key[6] is not None:
-                    grouping = key[6]
-                    if (not isinstance(grouping, tuple) or len(grouping) != 4
-                            or grouping[0] != "grouping-public-v2"
-                            or grouping[2] != str(datetime.now(UTC).date())):
-                        return False
-                    if not asset_states:
-                        from question_bank.services.question_read_service import _skill_asset_manifest
-                        manifest = _skill_asset_manifest(self.data_root)
-                        asset_states.append(tuple(sorted(manifest.items())) if manifest is not None else None)
-                    if asset_states[0] is None:
-                        return None
-                    if grouping[3] != asset_states[0]:
-                        return False
-                scope, exam_scope = json.loads(key[3]), json.loads(key[4])
-                if not isinstance(scope, dict) or not isinstance(exam_scope, dict):
-                    return False
-                base = self.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
-                if key[:5] != base[1:]:
-                    return False
-                expected = self._local_profile_signature((base[0], *key))
-                return None if expected is None else signature == expected
-            except (ValueError, TypeError, OSError, sqlite3.Error):
-                return None
-
-        def session_current(key, signature):
-            if (not isinstance(key, tuple) or len(key) != 2
-                    or key[0] != "session-error-records"):
-                return False
-            try:
-                session = self.db.sessions.get_grading_session(int(key[1]))
-                if not session or session.get("is_deleted"):
-                    return False
-                expected = self._session_error_change_stamp(int(key[1]))
-                return None if expected is None else signature == expected
-            except (ValueError, TypeError, OSError, sqlite3.Error):
-                return None
-
-        result = {"removed_files": 0, "rewritten_files": 0,
-                  "freed_bytes": 0, "completed": True}
-        for name, count, size, predicate in (
-            ("entries", _LOCAL_PROFILE_MAX_ENTRIES, _LOCAL_PROFILE_MAX_BYTES, profile_current),
-            ("sessions", _SESSION_ERROR_MAX_ENTRIES, _SESSION_ERROR_MAX_BYTES, session_current),
-        ):
-            store = persistent_entry_store(
-                self.data_root / "reports" / ".training_diagnosis" / name,
-                max_entries=count, max_bytes=size, compact=compact,
-            )
-            outcome = store.maintain(predicate, can_continue=can_continue, dry_run=dry_run)
-            for field in ("removed_files", "rewritten_files", "freed_bytes"):
-                result[field] += outcome[field]
-            if not outcome["completed"]:
-                result["completed"] = False
-                break
-        return result
-
-    def _local_profile_entry_path(self, cache_key: tuple[str, ...]) -> Path:
-        return self._local_profile_store().entry_path(cache_key[1:])
-
-    def _local_profile_signature(self, cache_key: tuple[str, ...]) -> tuple | None:
-        try:
-            # Every persisted result starts with the complete tag-profile key;
-            # its namespace and view parameters follow that shared prefix.
-            if len(cache_key) < 6 or cache_key[1] != "tag-profile" or not isinstance(cache_key[5], str):
-                return None
-            exam_scope = json.loads(cache_key[5])
-            if not isinstance(exam_scope, dict):
-                return None
-            origins = self.cache_identity[:6] if self.cache_identity else ()
-            paths = ((Path(origins[0]), Path(origins[3])) if len(origins) == 6
-                     else (self.grading_db_path, self.question_bank_db_path))
-            live = (*_path_generation(paths[0]), *_path_generation(paths[1], _QB_VERSION_DOMAINS))
-            if origins and tuple(origins) != tuple(live):
-                return None
-            causes = self._cause_changes(exam_scope)
-            expected = "\u0000".join((*live, *causes,
-                                     json.dumps(_profile_semantics(), default=str)))
-            if cache_key[0] != expected:
-                return None
-            changes = tuple(_path_change_signature(path) for path in paths)
-            if live != (*_path_generation(paths[0]), *_path_generation(paths[1], _QB_VERSION_DOMAINS)):
-                return None
-            return (changes, causes, _profile_semantics())
-        except (OSError, sqlite3.Error, AttributeError, ValueError, IndexError):
-            return None
-
-    def _read_local_profile(self, cache_key: tuple[str, ...]) -> tuple[bytes, bytes] | None:
-        try:
-            changes = self._local_profile_signature(cache_key)
-            if changes is None:
-                return None
-            entry = self._local_profile_store().get(cache_key[1:], changes)
-            if (not isinstance(entry, tuple) or len(entry) != 2
-                    or not all(isinstance(part, bytes) for part in entry)):
-                return None
-            # Bad/incompatible local bytes must fall back before entering the
-            # shared memory cache; no official model is required for rebuilding.
-            if not all(isinstance(pickle.loads(part), dict) for part in entry):
-                return None
-            return entry
-        except (OSError, pickle.PickleError, EOFError, KeyError, TypeError, ValueError,
-                AttributeError, ImportError):
-            return None
-
-    def _save_local_profile(self, cache_key: tuple[str, ...], entry: tuple[bytes, bytes]) -> None:
-        signature = self._local_profile_signature(cache_key)
-        if signature is None:
-            return
-        self._local_profile_store().put(cache_key[1:], signature, entry)
-
-    def read_persistent_result(self, cache_key: tuple) -> tuple[bytes, bytes] | None:
-        """Read a durable derived result; cache_key[0] is the source identity
-        produced by tag_profile_cache_key."""
-        return self._read_local_profile(cache_key)
-
-    def save_persistent_result(self, cache_key: tuple, entry: tuple[bytes, bytes]) -> None:
-        """Persist a derived result regardless of persist_snapshots."""
-        self._save_local_profile(cache_key, entry)
 
     def _compute_tag_profiles(
         self,

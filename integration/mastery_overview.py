@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections import defaultdict
-import pickle
 import re
 import sqlite3
 from typing import Any
 
-from integration.result_cache import ResultCache
 from question_bank.question_types import (
     chapter_target_kind, chapter_target_kinds, target_kind_for_key,
 )
 from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
 from question_bank.recommendation.target_matching import knowledge_skill_associations, load_question_facets
+from integration.result_cache import ResultCache
+from integration.semester_mastery_store import publication_identity
+
+_OVERVIEW_CACHE = ResultCache(limit=32)
 
 _TIER_FIELDS = ("weak", "unsteady", "stable", "insufficient")
 _ITEM_KINDS = ("topic", "skill")
@@ -422,9 +424,6 @@ def build_mastery_overview(
     }
 
 
-_OVERVIEW_CACHE = ResultCache(limit=32)
-
-
 def _semester_overview_population(service, exam_scope, resolver):
     """Project only overview fields; fit the same complete semester population.
 
@@ -540,9 +539,10 @@ def _semester_overview_input(service, scope, exam_scope, resolver):
 
     population_scope = {'mode': 'all', 'use_historical_fallback': False}
     population_key = service.tag_profile_cache_key(scope=population_scope, exam_scope=exam_scope)
-    # Reuse the existing bounded overview cache for the small semester input.
-    # A first class selection only selects students and recomputes group means.
-    population = _OVERVIEW_CACHE.get_or_compute(('overview-population-v1', population_key),
+    population = _OVERVIEW_CACHE.get_or_compute(
+        ('overview-population-v1', population_key,
+         publication_identity(service.question_bank_db_path,
+                              exam_scope.get('curriculum_volume_id'))),
         lambda: _semester_overview_population(service, exam_scope, resolver))
     scope = _normalized_profile_scope(scope, exam_scope)
     # The unrestricted semester request already resolved these students and
@@ -581,27 +581,9 @@ def overview_payload(
     exam_scope: Mapping[str, Any],
     volume_id: str,
 ) -> dict[str, Any]:
-    """Cached overview for one (scope, exam_scope, volume) request.
+    """Overview payload for one (scope, exam_scope, volume) request."""
 
-    Keyed on the exact diagnosis cache key so it shares invalidation with
-    the profile cache; results are stored as pickle bytes and each hit is a
-    fresh object.
-    """
-
-    profile_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
-    key = (
-        "mastery-overview-v4",
-        profile_key,
-        str(volume_id),
-    )
-    local_key = (*profile_key, 'overview-payload-v4', str(volume_id))
     def compute():
-        reader = getattr(service, '_read_local_profile', None)
-        entry = reader(local_key) if callable(reader) else None
-        if entry is not None:
-            payload = pickle.loads(entry[0]).get('overview')
-            if isinstance(payload, dict):
-                return payload
         resolver = None
         try:
             connection = getattr(service, 'question_bank_connection', None)
@@ -634,15 +616,14 @@ def overview_payload(
         payload['associations'] = [dict(link) for link in associations
                                    if link['topic_key'] in returned_keys and link['skill_key'] in returned_keys]
         return payload
-    payload = _OVERVIEW_CACHE.get_or_compute(key, compute)
-    if getattr(service, 'persist_snapshots', False):
-        service._save_local_profile(local_key, (pickle.dumps({'overview': payload}, pickle.HIGHEST_PROTOCOL),
-                                               pickle.dumps({}, pickle.HIGHEST_PROTOCOL)))
+    profile_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
+    key = ("mastery-overview-v4", profile_key, str(volume_id),
+           publication_identity(getattr(service, 'question_bank_db_path', None), volume_id))
+    payload, stale = _OVERVIEW_CACHE.get_or_compute(
+        key, lambda: (compute(), getattr(service, 'stale_semester_publication', False)))
+    if stale:
+        service.stale_semester_publication = True
     return payload
 
 
-def clear_overview_caches() -> None:
-    _OVERVIEW_CACHE.clear()
-
-
-__all__ = ["build_mastery_overview", "clear_overview_caches", "overview_payload"]
+__all__ = ["build_mastery_overview", "overview_payload"]

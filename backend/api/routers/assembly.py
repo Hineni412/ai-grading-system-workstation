@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pickle
 import re
 import sqlite3
 from pathlib import Path
@@ -41,9 +40,8 @@ from backend.api.schemas.training import RecommendationRulesRequest
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
-from integration.display_refresh import json_bytes, serve_with_refresh
 from integration.result_cache import ResultCache
-from integration.training_prewarm import _background_replay, record_request, record_target
+from integration.semester_mastery_store import publication_identity
 from question_bank.recommendation.personalized import _candidate_training_keys
 from question_bank.recommendation.personalized import PersonalizedRecommendationModule, PersonalizedRecommendationError
 from question_bank.services.assembly_assistant import shortlist_candidates
@@ -67,8 +65,6 @@ _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 # Whole-result cache: keyed on the diagnosis key + request body + exclusions +
 # question-bank commit generation, stored as pickle bytes with single-flight.
 _ASSISTANT_CACHE = ResultCache(limit=16)
-# Exam evidence cache: the source-identity element of the diagnosis key covers
-# both database generations and the .class_analysis state the report writes.
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8)
 
 
@@ -84,53 +80,17 @@ def _uploaded_generation(service) -> tuple:
     return _dir_generation(Path(data_root) / "config" / "uploaded") if data_root else ()
 
 
-def _cached_exam_questions(
-    service: DiagnosisProfileService,
-    *,
-    class_ids: list[str],
-    volume_id: str,
-) -> dict:
-    classes = sorted({str(item) for item in class_ids})
-    key_fn = getattr(service, "tag_profile_cache_key", None)
-    if not callable(key_fn):
-        return service.assembly_exam_questions(class_ids=classes, volume_id=volume_id)
-    diagnosis_key = key_fn(
-        scope={"mode": "class", "class_ids": classes, "use_historical_fallback": False},
-        exam_scope={"mode": "semester", "curriculum_volume_id": volume_id},
-    )
-    uploaded = _uploaded_generation(service)
-    pkey = (*diagnosis_key, "assembly-exam-questions", *uploaded,
-            tuple(classes), str(volume_id))
+def json_bytes(payload: Any) -> bytes:
+    """Encode a payload exactly like FastAPI's JSONResponse."""
+    from fastapi.encoders import jsonable_encoder
+    import json
 
-    def _compute() -> dict:
-        reader = getattr(service, "read_persistent_result", None)
-        if callable(reader):
-            saved = reader(pkey)
-            if saved is not None:
-                try:
-                    result = pickle.loads(saved[0])
-                except (pickle.PickleError, EOFError, TypeError, ValueError):
-                    result = None
-                if isinstance(result, dict):
-                    return result
-        result = service.assembly_exam_questions(class_ids=classes, volume_id=volume_id)
-        writer = getattr(service, "save_persistent_result", None)
-        if callable(writer):
-            writer(pkey, (pickle.dumps(result, pickle.HIGHEST_PROTOCOL),
-                          pickle.dumps({}, pickle.HIGHEST_PROTOCOL)))
-        return result
-
-    return _EXAM_QUESTIONS_CACHE.get_or_compute(
-        ("assembly-exam-questions", diagnosis_key, *uploaded, tuple(classes), str(volume_id)),
-        _compute,
-    )
-
-
-def _display_root(service) -> Path:
-    data_root = getattr(service, "data_root", None)
-    if data_root is not None:
-        return Path(data_root)
-    return Path(service.question_bank_db_path).parent.parent
+    return json.dumps(
+        jsonable_encoder(payload),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
 
 
 def _display_response(content: bytes, refreshing: bool) -> Response:
@@ -138,108 +98,30 @@ def _display_response(content: bytes, refreshing: bool) -> Response:
     return Response(content=content, media_type="application/json", headers=headers)
 
 
-def _record_assistant_request(body: AssemblyAssistantRequest) -> None:
-    # Mirror the normalization in compute_assistant_candidates so the recorded
-    # recent-request entry is identical whether or not the compute ran inline.
-    difficulty_min = float(body.difficulty_min)
-    difficulty_max = float(body.difficulty_max)
-    recent_activity_count = int(body.recent_activity_count)
-    if difficulty_min > difficulty_max:
-        raise ValueError("Difficulty range is reversed")
-    target_keys = (
-        [str(key) for key in body.target_keys]
-        if body.target_keys is not None else None
+def _candidates_response(body: AssemblyAssistantRequest, *,
+                         diagnosis_service: DiagnosisProfileService,
+                         read_service: QuestionBankReadService,
+                         recommendations: PersonalizedRecommendationModule,
+                         workspace: AssemblyWorkspaceService) -> dict:
+    return compute_assistant_candidates(
+        diagnosis_service=diagnosis_service,
+        read_service=read_service,
+        recommendations=recommendations,
+        workspace=workspace,
+        class_id=body.class_id,
+        class_ids=body.class_ids,
+        session_ids=body.session_ids,
+        curriculum_volume_id=body.curriculum_volume_id,
+        chapter_id=body.chapter_id,
+        teaching_progress_chapter_id=body.teaching_progress_chapter_id,
+        target_keys=body.target_keys,
+        question_type=body.question_type,
+        difficulty_min=body.difficulty_min,
+        difficulty_max=body.difficulty_max,
+        exclude_exam_originals=body.exclude_exam_originals,
+        exclude_recent=body.exclude_recent,
+        recent_activity_count=body.recent_activity_count, purpose=body.purpose,
     )
-    class_ids = sorted({str(item) for item in (body.class_ids or [body.class_id])})
-    session_ids = sorted({int(item) for item in (body.session_ids or [])})
-    scope = {"mode": "class", "class_ids": class_ids,
-             "use_historical_fallback": False}
-    exam_scope = {"mode": "manual" if session_ids else "semester", "session_ids": session_ids,
-                  "curriculum_volume_id": body.curriculum_volume_id}
-    record_request(
-        "assistant",
-        scope=scope,
-        exam_scope=exam_scope,
-        params={
-            "class_id": body.class_id,
-            "class_ids": class_ids,
-            "session_ids": session_ids,
-            "curriculum_volume_id": body.curriculum_volume_id,
-            "chapter_id": body.chapter_id,
-            "teaching_progress_chapter_id": body.teaching_progress_chapter_id,
-            "question_type": body.question_type,
-            "difficulty_min": difficulty_min,
-            "difficulty_max": difficulty_max,
-            "exclude_exam_originals": body.exclude_exam_originals,
-            "exclude_recent": body.exclude_recent,
-            "recent_activity_count": recent_activity_count, "purpose": body.purpose,
-        },
-    )
-    record_target(
-        "assistant",
-        scope=scope,
-        exam_scope=exam_scope,
-        target_keys=target_keys,
-    )
-
-
-def _compute_exam_questions_bytes(
-    service: DiagnosisProfileService,
-    *,
-    class_ids: list[str],
-    volume_id: str,
-) -> bytes:
-    from backend.api.read_connections import (
-        request_read_context,
-        service_source_paths,
-    )
-
-    with _background_replay(), request_read_context(service_source_paths(service)) as ctx:
-        standalone = ctx.diagnosis_service
-        standalone.persist_snapshots = True
-        result = _cached_exam_questions(
-            standalone, class_ids=class_ids, volume_id=volume_id)
-    return json_bytes(result)
-
-
-def _compute_candidates_bytes(
-    service: DiagnosisProfileService,
-    data_root: Path,
-    body: AssemblyAssistantRequest,
-) -> bytes:
-    from backend.api.read_connections import (
-        request_read_context,
-        service_source_paths,
-    )
-
-    paths = service_source_paths(service)
-    with _background_replay(), request_read_context(paths) as ctx:
-        standalone = ctx.diagnosis_service
-        standalone.persist_snapshots = True
-        result = compute_assistant_candidates(
-            diagnosis_service=standalone,
-            read_service=QuestionBankReadService(
-                paths.qb_db_path, data_root=data_root),
-            recommendations=PersonalizedRecommendationModule(
-                db_path=paths.qb_db_path, data_root=data_root,
-                semester_mastery=standalone.semester_mastery),
-            workspace=AssemblyWorkspaceService(data_root),
-            class_id=body.class_id,
-            class_ids=body.class_ids,
-            session_ids=body.session_ids,
-            curriculum_volume_id=body.curriculum_volume_id,
-            chapter_id=body.chapter_id,
-            teaching_progress_chapter_id=body.teaching_progress_chapter_id,
-            target_keys=body.target_keys,
-            question_type=body.question_type,
-            difficulty_min=body.difficulty_min,
-            difficulty_max=body.difficulty_max,
-            exclude_exam_originals=body.exclude_exam_originals,
-            exclude_recent=body.exclude_recent,
-            recent_activity_count=body.recent_activity_count, purpose=body.purpose,
-            record=False,
-        )
-    return json_bytes(AssemblyAssistantResponse.model_validate(result))
 
 
 @router.post("/assistant/candidates", response_model=AssemblyAssistantResponse)
@@ -252,22 +134,18 @@ def get_assistant_candidates(
 ) -> AssemblyAssistantResponse | Response:
     if isinstance(diagnosis_service, DiagnosisProfileService):
         try:
-            _record_assistant_request(body)
-            content, refreshing = serve_with_refresh(
-                data_root=_display_root(diagnosis_service),
-                endpoint="question-assembly-candidates",
-                request_key=body.model_dump(),
-                compute=lambda: _compute_candidates_bytes(
-                    diagnosis_service,
-                    _display_root(diagnosis_service),
-                    body,
-                ),
+            result = _candidates_response(
+                body, diagnosis_service=diagnosis_service,
+                read_service=read_service, recommendations=recommendations,
+                workspace=workspace,
             )
         except ValueError as exc:
             raise ApiError(422, "assembly_assistant_scope_invalid", "Class evidence or candidate filters changed") from exc
         except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
             raise ApiError(503, "assembly_assistant_unavailable", "Class evidence or question bank is temporarily unavailable") from exc
-        return _display_response(content, refreshing)
+        return _display_response(
+            json_bytes(AssemblyAssistantResponse.model_validate(result)),
+            getattr(diagnosis_service, 'stale_semester_publication', False))
     try:
         result = compute_assistant_candidates(
             diagnosis_service=diagnosis_service,
@@ -314,12 +192,8 @@ def compute_assistant_candidates(
     exclude_exam_originals: bool = True,
     exclude_recent: bool = True,
     recent_activity_count: int = 3, purpose: str = "training",
-    record: bool = True,
 ) -> dict:
-    """Single compute path shared by the endpoint and the prewarm worker."""
-    # Canonicalize types before both keys: JSON restores recorded params as
-    # e.g. 8.0 where a live request may carry 8, and the persisted entry file
-    # name hashes the pickled key, which is type-sensitive.
+    """Shared per-request candidate compute path."""
     difficulty_min = float(difficulty_min)
     difficulty_max = float(difficulty_max)
     recent_activity_count = int(recent_activity_count)
@@ -333,32 +207,6 @@ def compute_assistant_candidates(
              "use_historical_fallback": False}
     exam_scope = {"mode": "manual" if session_ids else "semester", "session_ids": session_ids,
                   "curriculum_volume_id": curriculum_volume_id}
-    if record:
-        record_request(
-            "assistant",
-            scope=scope,
-            exam_scope=exam_scope,
-            params={
-                "class_id": class_id,
-                "class_ids": class_ids,
-                "session_ids": session_ids,
-                "curriculum_volume_id": curriculum_volume_id,
-                "chapter_id": chapter_id,
-                "teaching_progress_chapter_id": teaching_progress_chapter_id,
-                "question_type": question_type,
-                "difficulty_min": difficulty_min,
-                "difficulty_max": difficulty_max,
-                "exclude_exam_originals": exclude_exam_originals,
-                "exclude_recent": exclude_recent,
-                "recent_activity_count": recent_activity_count, "purpose": purpose,
-            },
-        )
-        record_target(
-            "assistant",
-            scope=scope,
-            exam_scope=exam_scope,
-            target_keys=target_keys,
-        )
     key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
     diagnosis_key = (
         key_fn(scope=scope, exam_scope=exam_scope) if callable(key_fn) else None
@@ -366,34 +214,6 @@ def compute_assistant_candidates(
     uploaded = _uploaded_generation(diagnosis_service)
 
     def _compute() -> dict:
-        pkey = None
-        reader = getattr(diagnosis_service, "read_persistent_result", None)
-        writer = getattr(diagnosis_service, "save_persistent_result", None)
-        if diagnosis_key is not None:
-            pkey = (
-                *diagnosis_key,
-                "assistant-shortlist-persist",
-                data_version_token(read_service.db_path, "training_ops")
-                or commit_generation(read_service.db_path),
-                *uploaded,
-                tuple(class_ids), tuple(session_ids),
-                chapter_id,
-                teaching_progress_chapter_id,
-                None if target_keys is None else tuple(target_keys),
-                question_type,
-                difficulty_min,
-                difficulty_max,
-                recent_activity_count, purpose,
-            )
-        if pkey is not None and callable(reader):
-            saved = reader(pkey)
-            if saved is not None:
-                try:
-                    result = pickle.loads(saved[0])
-                except (pickle.PickleError, EOFError, TypeError, ValueError):
-                    result = None
-                if isinstance(result, dict):
-                    return result
         diagnosis = diagnosis_service.build_profiles(
             scope=scope, exam_scope=exam_scope,
         )
@@ -415,9 +235,6 @@ def compute_assistant_candidates(
             graded_activities=graded_activities,
             recent_activity_count=recent_activity_count, purpose=purpose,
         )
-        if pkey is not None and callable(writer):
-            writer(pkey, (pickle.dumps(result, pickle.HIGHEST_PROTOCOL),
-                          pickle.dumps({}, pickle.HIGHEST_PROTOCOL)))
         return result
 
     if not callable(key_fn):
@@ -430,6 +247,7 @@ def compute_assistant_candidates(
                 read_service.db_path,
                 "materials", "training_records", "training_ops",
             ) or commit_generation(read_service.db_path),
+            publication_identity(read_service.db_path, curriculum_volume_id),
             diagnosis_key,
             uploaded,
             tuple(class_ids), tuple(session_ids),
@@ -450,25 +268,35 @@ def get_assistant_exam_questions(
     body: AssemblyExamQuestionsRequest,
     service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
 ) -> Any:
+    classes = sorted({str(item) for item in body.class_ids})
     if isinstance(service, DiagnosisProfileService):
+        key = ("assembly-exam-questions",
+               service.tag_profile_cache_key(
+                   scope={"mode": "class", "class_ids": classes,
+                          "use_historical_fallback": False},
+                   exam_scope={"mode": "semester",
+                               "curriculum_volume_id": body.curriculum_volume_id}),
+               *_uploaded_generation(service), tuple(classes),
+               str(body.curriculum_volume_id),
+               publication_identity(service.question_bank_db_path,
+                                     body.curriculum_volume_id))
         try:
-            content, refreshing = serve_with_refresh(
-                data_root=_display_root(service),
-                endpoint="question-assembly-exam-questions",
-                request_key=body.model_dump(),
-                compute=lambda: _compute_exam_questions_bytes(
-                    service,
-                    class_ids=body.class_ids,
-                    volume_id=body.curriculum_volume_id,
-                ),
-            )
+            result, stale = _EXAM_QUESTIONS_CACHE.get_or_compute(
+                key, lambda: (service.assembly_exam_questions(
+                                  class_ids=classes,
+                                  volume_id=body.curriculum_volume_id),
+                              service.stale_semester_publication))
         except ValueError as exc:
             raise ApiError(422, "assembly_assistant_scope_invalid", "请确认班级与教学学期") from exc
         except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
             raise ApiError(503, "assembly_assistant_unavailable", "考试依据暂时无法读取") from exc
-        return _display_response(content, refreshing)
+        if stale:
+            service.stale_semester_publication = True
+        return _display_response(
+            json_bytes(result),
+            getattr(service, 'stale_semester_publication', False))
     try:
-        return _cached_exam_questions(service, class_ids=body.class_ids, volume_id=body.curriculum_volume_id)
+        return service.assembly_exam_questions(class_ids=classes, volume_id=body.curriculum_volume_id)
     except ValueError as exc:
         raise ApiError(422, "assembly_assistant_scope_invalid", "请确认班级与教学学期") from exc
     except (OSError, sqlite3.Error, QuestionBankSnapshotError) as exc:
@@ -485,7 +313,9 @@ def quick_draft(
 ) -> dict:
     rules = body.rules.model_dump()
     source_generation = commit_generation(recommendations.db_path)
-    evidence = _cached_exam_questions(diagnosis_service, class_ids=body.class_ids, volume_id=body.curriculum_volume_id)
+    evidence = diagnosis_service.assembly_exam_questions(
+        class_ids=sorted({str(item) for item in body.class_ids}),
+        volume_id=body.curriculum_volume_id)
     questions = [q for e in evidence['exams'] if not body.session_ids or e['session_id'] in body.session_ids
                  for q in e['questions'] if q['class_rate'] is not None and (body.threshold == 100 or q['class_rate'] < body.threshold / 100)]
     if body.sort == 'loss':
@@ -516,7 +346,7 @@ def quick_draft(
                 pools[keys] = compute_assistant_candidates(diagnosis_service=diagnosis_service, read_service=read_service,
                     recommendations=recommendations, workspace=workspace, class_ids=body.class_ids, session_ids=body.session_ids,
                     curriculum_volume_id=body.curriculum_volume_id, target_keys=list(keys), difficulty_max=10,
-                    recent_activity_count=body.rules.recent_activity_count, purpose=body.rules.purpose, record=False)['candidates']
+                    recent_activity_count=body.rules.recent_activity_count, purpose=body.rules.purpose)['candidates']
             except ValueError:
                 pools[keys] = []
         rejected = set()

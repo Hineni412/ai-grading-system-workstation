@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
-import pickle
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from backend.files.session_originals import originals_state
 from backend.api.app import ApiError, ErrorResponse
@@ -20,9 +19,9 @@ from backend.api.schemas.graph import (
     GraphQueryRequest,
 )
 from integration.data_generation import commit_generation, data_version_token
-from integration.diagnosis_profile_service import DiagnosisProfileService
 from integration.result_cache import ResultCache
-from integration.training_prewarm import record_request
+from integration.semester_mastery_store import publication_identity
+from integration.diagnosis_profile_service import DiagnosisProfileService
 from question_bank.current_knowledge import CurrentKnowledgeUnavailable
 from question_bank.database.paths import question_bank_db_path
 from question_bank.relations.query_service import (
@@ -42,11 +41,6 @@ _GRAPH_SERVICE_CACHE: tuple[
     tuple[str, ...],
     CurrentKnowledgeGraphQueryService,
 ] | None = None
-# Pickle-bytes payload cache keyed on the exact diagnosis cache key plus the
-# normalized query; the question-bank commit generation inside the diagnosis
-# key invalidates entries when evidence or the active release changes.
-_GRAPH_QUERY_CACHE = ResultCache(limit=24)
-
 
 def _raise_current_knowledge_unavailable(
     exc: CurrentKnowledgeUnavailable,
@@ -62,6 +56,7 @@ def _raise_current_knowledge_unavailable(
 GraphServiceProvider = CurrentKnowledgeGraphQueryService | Callable[
     [], CurrentKnowledgeGraphQueryService
 ]
+_GRAPH_QUERY_CACHE = ResultCache(limit=24)
 
 
 def get_current_graph_query_service() -> GraphServiceProvider:
@@ -113,6 +108,7 @@ def _materialize_graph_service(
 )
 def query_current_graph(
     body: CurrentGraphQueryRequest,
+    response: Response,
     diagnosis_service: DiagnosisProfileService = Depends(
         get_request_diagnosis_profile_service
     ),
@@ -134,15 +130,6 @@ def query_current_graph(
     graph_service = _materialize_graph_service(graph_service_provider)
     scope_dump = body.scope.model_dump(exclude_none=True)
     exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
-    record_request(
-        "graph",
-        scope=scope_dump,
-        exam_scope=exam_scope_dump,
-        params={
-            "knowledge_keys": list(query.knowledge_keys),
-            "prerequisite_depth": query.prerequisite_depth,
-        },
-    )
     try:
         payload = compute_graph_query_payload(
             diagnosis_service,
@@ -165,6 +152,8 @@ def query_current_graph(
             "graph_database_unavailable",
             "Graph data is temporarily unavailable",
         ) from exc
+    if getattr(diagnosis_service, 'stale_semester_publication', False):
+        response.headers["X-Data-Refreshing"] = "1"
     return CurrentGraphResponse.model_validate(payload)
 
 
@@ -343,30 +332,18 @@ def compute_graph_query_payload(
     key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
     if not callable(key_fn):
         return _compute()
-    profile_key = key_fn(scope=dict(scope), exam_scope=dict(exam_scope))
-    local_key = (*profile_key, 'graph-query-payload-v1', query.knowledge_keys, query.prerequisite_depth)
-    def compute_or_read():
-        reader = getattr(diagnosis_service, '_read_local_profile', None)
-        entry = reader(local_key) if callable(reader) else None
-        if entry is not None:
-            payload = pickle.loads(entry[0]).get('graph')
-            if isinstance(payload, dict):
-                return payload
-        return _compute()
-    payload = _GRAPH_QUERY_CACHE.get_or_compute(
-        (
-            "graph-query-v1",
-            str(Path(graph_service.db_path).resolve(strict=False)),
-            str(getattr(graph_service.resolver, "release_id", "")),
-            profile_key,
-            query.knowledge_keys,
-            query.prerequisite_depth,
-        ),
-        compute_or_read,
-    )
-    if getattr(diagnosis_service, 'persist_snapshots', False):
-        diagnosis_service._save_local_profile(local_key, (pickle.dumps({'graph': payload}, pickle.HIGHEST_PROTOCOL),
-                                                         pickle.dumps({}, pickle.HIGHEST_PROTOCOL)))
+    key = ("graph-query-v1",
+           str(Path(graph_service.db_path).resolve(strict=False)),
+           str(getattr(graph_service.resolver, "release_id", "")),
+           key_fn(scope=dict(scope), exam_scope=dict(exam_scope)),
+           query.knowledge_keys, query.prerequisite_depth,
+           publication_identity(
+               getattr(diagnosis_service, "question_bank_db_path", None),
+               exam_scope.get('curriculum_volume_id')))
+    payload, stale = _GRAPH_QUERY_CACHE.get_or_compute(
+        key, lambda: (_compute(), getattr(diagnosis_service, 'stale_semester_publication', False)))
+    if stale:
+        diagnosis_service.stale_semester_publication = True
     return payload
 
 

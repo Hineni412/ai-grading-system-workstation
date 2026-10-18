@@ -348,7 +348,6 @@ def _fake_import(context):
 
 
 def main() -> None:
-    os.environ["AI_GRADING_PREWARM"] = "0"
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8016)

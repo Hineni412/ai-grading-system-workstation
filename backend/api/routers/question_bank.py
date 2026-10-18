@@ -92,7 +92,8 @@ from backend.file_access import (
 )
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.question_bank_repair import repair_preview
-from integration.display_refresh import json_bytes, serve_with_refresh
+from integration.data_generation import data_version_token
+from integration.result_cache import ResultCache
 from backend.jobs.store import (
     JobRecord,
     SkillCandidateJobBusyError,
@@ -348,34 +349,20 @@ def get_standard_summary(
         _raise_question_snapshot_api_error(exc)
 
 
-def _read_service_data_root(service: QuestionBankReadService) -> Path:
-    if service.data_root is not None:
-        return Path(service.data_root)
-    return Path(service.db_path).parent.parent
+_REPAIR_PREVIEW_CACHE = ResultCache(limit=8)
 
 
-def _skill_index_response_bytes(
-    db_path: Path, data_root: Path | None, curriculum_volume_id: str
-) -> bytes:
-    service = QuestionBankReadService(db_path, data_root=data_root)
-    return json_bytes(service.skill_index(curriculum_volume_id))
+def json_bytes(payload: Any) -> bytes:
+    """Encode a payload exactly like FastAPI's JSONResponse."""
+    from fastapi.encoders import jsonable_encoder
+    import json
 
-
-def _chapter_exam_profile_response_bytes(
-    db_path: Path, data_root: Path | None, curriculum_volume_id: str
-) -> bytes:
-    service = QuestionBankReadService(db_path, data_root=data_root)
-    return json_bytes(service.chapter_exam_profile(curriculum_volume_id))
-
-
-def _repair_preview_response_bytes(
-    db_path: Path,
-    data_root: Path | None,
-    curriculum_volume_id: str,
-    kind: str,
-) -> bytes:
-    service = QuestionBankReadService(db_path, data_root=data_root)
-    return json_bytes(repair_preview(service, curriculum_volume_id, kind))
+    return json.dumps(
+        jsonable_encoder(payload),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
 
 
 def _display_response(content: bytes, refreshing: bool) -> Response:
@@ -389,20 +376,12 @@ def get_skill_index(
     service: QuestionBankReadService = Depends(get_question_bank_read_service),
 ) -> Response:
     try:
-        content, refreshing = serve_with_refresh(
-            data_root=_read_service_data_root(service),
-            endpoint="question-bank-skill-index",
-            source_version=lambda: service.volume_source_version(curriculum_volume_id),
-            request_key={"curriculum_volume_id": curriculum_volume_id},
-            compute=lambda: _skill_index_response_bytes(
-                service.db_path, service.data_root, curriculum_volume_id
-            ),
-        )
+        content = json_bytes(service.skill_index(curriculum_volume_id))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-    return _display_response(content, refreshing)
+    return _display_response(content, False)
 
 
 @router.get("/exam-reference")
@@ -438,20 +417,12 @@ def get_chapter_exam_profile(
     service: QuestionBankReadService = Depends(get_question_bank_read_service),
 ) -> Response:
     try:
-        content, refreshing = serve_with_refresh(
-            data_root=_read_service_data_root(service),
-            endpoint="question-bank-chapter-exam-profile",
-            source_version=lambda: service.volume_source_version(curriculum_volume_id),
-            request_key={"curriculum_volume_id": curriculum_volume_id},
-            compute=lambda: _chapter_exam_profile_response_bytes(
-                service.db_path, service.data_root, curriculum_volume_id
-            ),
-        )
+        content = json_bytes(service.chapter_exam_profile(curriculum_volume_id))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-    return _display_response(content, refreshing)
+    return _display_response(content, False)
 
 
 @router.get("/skill-gaps", responses=SKILL_CANDIDATE_ERROR_RESPONSES)
@@ -1690,17 +1661,15 @@ def retry_question_import_job(
 @router.get('/repair-preview', responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
 def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', 'analysis', 'all'] = 'all',
         service: QuestionBankReadService = Depends(get_question_bank_read_service)) -> Response:
+    key = ('repair-preview', str(service.db_path),
+           data_version_token(service.db_path, ('materials', 'training_records')),
+           curriculum_volume_id, kind)
     try:
-        content, refreshing = serve_with_refresh(
-            data_root=_read_service_data_root(service),
-            endpoint='question-bank-repair-preview',
-            source_version=lambda: service._asset_generation(refresh=True)[0],
-            request_key={'curriculum_volume_id': curriculum_volume_id, 'kind': kind},
-            compute=lambda: _repair_preview_response_bytes(
-                service.db_path, service.data_root, curriculum_volume_id, kind))
+        content = _REPAIR_PREVIEW_CACHE.get_or_compute(
+            key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, kind)))
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
-    return _display_response(content, refreshing)
+    return _display_response(content, False)
 
 
 @router.post('/repair-jobs', response_model=JobResponse, status_code=202, responses=QUESTION_JOB_RESPONSES)
