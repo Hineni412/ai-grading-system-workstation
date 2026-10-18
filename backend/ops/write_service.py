@@ -305,16 +305,13 @@ class OpsWriteService:
     def _preflight_transfer_import(self, request: Any) -> OpsInternalPlan:
         upload_id = str(getattr(request, "upload_id", "") or "").lower()
         archive = self._upload_path(upload_id)
-        inspection = inspect_zip(
-            archive,
-            policy=self.archive_policy,
-            allowed_roots={"user_data", "config"},
-        )
-        validate_archive_databases(
-            archive,
-            inspection,
-            migration_dirs=self._database_migration_dirs(),
-        )
+        with materialized_backup(archive, backups_dir=Path(self.paths.backups_dir)) as complete:
+            inspection = inspect_zip(
+                complete, policy=self.archive_policy, allowed_roots={"user_data", "config"},
+            )
+            validate_archive_databases(
+                complete, inspection, migration_dirs=self._database_migration_dirs(),
+            )
         summary = {
             "file_count": inspection.file_count,
             "total_expanded_bytes": inspection.total_expanded_bytes,

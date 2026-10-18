@@ -216,7 +216,7 @@ def _revalidate_and_stage(*, paths: Any, manifest: OpsOperationManifest) -> None
         raise ValueError("prepared source changed")
     if staging.exists():
         shutil.rmtree(staging)
-    with materialized_backup(source) as complete:
+    with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
         extract_validated_zip(
             complete, staging, policy=OpsArchivePolicy(), allowed_roots=allowed_roots
         )
@@ -232,17 +232,14 @@ def _validate_safety_backup(
     paths: Any,
     required_members: tuple[str, ...] = (),
 ) -> None:
-    inspection = inspect_zip(
-        path,
-        policy=OpsArchivePolicy(),
-        allowed_roots={"user_data", "config", "logs"},
-    )
-    validate_archive_databases(
-        path,
-        inspection,
-        required_members=required_members,
-        migration_dirs=migration_directories(paths),
-    )
+    with materialized_backup(path, backups_dir=Path(paths.backups_dir)) as complete:
+        inspection = inspect_zip(
+            complete, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"},
+        )
+        validate_archive_databases(
+            complete, inspection, required_members=required_members,
+            migration_dirs=migration_directories(paths),
+        )
 
 
 def _apply_overlay(*, paths: Any, manifest: OpsOperationManifest, journal: OpsOperationJournal) -> None:
@@ -434,7 +431,7 @@ def _rollback(*, paths: Any, state: dict[str, Any]) -> None:
     replacements = state.get("replacements")
     if not isinstance(replacements, list):
         raise ValueError("replacement journal is invalid")
-    with zipfile.ZipFile(backup, "r") as archive:
+    with materialized_backup(backup, backups_dir=Path(paths.backups_dir)) as complete, zipfile.ZipFile(complete, "r") as archive:
         for item in reversed(replacements):
             if not isinstance(item, dict):
                 raise ValueError("replacement journal is invalid")

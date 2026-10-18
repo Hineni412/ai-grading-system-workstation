@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import sqlite3
 import tempfile
@@ -18,7 +19,7 @@ from backend.files.data_transfer_service import (
     ExportEntry,
     build_export_manifest,
     default_export_sources,
-    write_export_zip,
+    ensure_controlled_path,
 )
 from update_tools.backup_core import preview_backup
 
@@ -35,7 +36,10 @@ from .journal import (
     OpsOperationManifest,
 )
 from .lock import OpsOperationLock
-from .incremental import BackupDependencyError, backup_dependents, materialized_backup, write_incremental_backup
+from .incremental import (
+    BackupDependencyError, backup_dependents, materialized_backup, prepare_page_archive_entries,
+    write_complete_backup, write_incremental_backup,
+)
 from .models import OpsOperation
 from .plan_store import OpsPlanStore
 from .write_service import _RESOURCE_BOUND_OPERATIONS, OpsWriteService
@@ -222,7 +226,7 @@ def run_ops_transfer_export_job(
                 staging_root,
                 scope=scope,
             )
-            write_export_zip(entries, archive_path)
+            write_complete_backup(entries, archive_path, backups_dir=Path(paths.backups_dir))
             _validate_zip(archive_path, paths=paths)
             context.report(0.9, "ops_transfer_export", "ready_to_publish")
             context.raise_if_cancelled()
@@ -271,7 +275,7 @@ def create_safety_backup(
                 reused = _reusable_automatic_backup(output_root, entries)
                 if reused is not None:
                     return reused
-            write_export_zip(entries, archive_path)
+            write_complete_backup(entries, archive_path, backups_dir=output_root)
             _validate_zip(
                 archive_path,
                 paths=paths,
@@ -306,11 +310,17 @@ def _reusable_automatic_backup(
 
 def _automatic_backup_matches(candidate: Path, entries: list[ExportEntry]) -> bool:
     sources = {str(entry.arc_name): Path(entry.source_path) for entry in entries}
+    originals = set()
+    for name, source in sources.items():
+        if name.endswith("/page_archive_receipt.json"):
+            receipt = json.loads(source.read_text(encoding="utf-8"))
+            if receipt.get("state") != "restored":
+                originals.update("user_data/archives/answer_page_originals/" + item["path"] for item in receipt["files"])
     with zipfile.ZipFile(candidate, "r") as archive:
         infos = archive.infolist()
-        if {info.filename for info in infos} != set(sources):
+        if {info.filename for info in infos} != set(sources) | originals:
             return False
-        by_name = {info.filename: info for info in infos}
+        by_name = {name: archive.getinfo(name) for name in sources}
         for arc_name, info in by_name.items():
             if int(info.file_size) != sources[arc_name].stat().st_size:
                 return False
@@ -320,6 +330,9 @@ def _automatic_backup_matches(candidate: Path, entries: list[ExportEntry]) -> bo
         for arc_name, info in by_name.items():
             if not _member_bytes_equal(archive, info, sources[arc_name]):
                 return False
+    with materialized_backup(candidate) as complete:
+        if complete != candidate:
+            return False
     return True
 
 
@@ -426,12 +439,12 @@ def _run_offline_prepare(
                     / "uploads"
                     / f"{parameters['upload_id']}.zip"
                 )
-                extract_validated_zip(
-                    source,
-                    staging_root,
-                    policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
-                    allowed_roots={"user_data", "config"},
-                )
+                with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
+                    extract_validated_zip(
+                        complete, staging_root,
+                        policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
+                        allowed_roots={"user_data", "config"},
+                    )
                 validate_staged_databases(
                     staging_root,
                     migration_dirs=migration_directories(paths),
@@ -595,6 +608,27 @@ def _safety_backup_entries(
                 _backup_source_root(paths, name),
             )
         )
+    # A partial replacement may name a page without naming its live receipt.
+    # Save the associated page group so this safety ZIP is independently usable.
+    sessions = {tuple(Path(entry.arc_name).parts[:3]) for entry in entries
+                if Path(entry.arc_name).parts[:2] == ("user_data", "exams")}
+    for parts in sorted(sessions):
+        receipt_name = "/".join(parts) + "/page_archive_receipt.json"
+        receipt_path = _backup_source_path(paths, receipt_name)
+        if not receipt_path.is_file():
+            continue
+        ensure_root = Path(paths.data_root)
+        ensure_controlled_path(receipt_path, ensure_root)
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        names = ["user_data/" + item["path"] for item in receipt["files"]]
+        if receipt_name not in seen and not seen.intersection(names):
+            continue
+        for name in [receipt_name, *names]:
+            if name not in seen:
+                source = _backup_source_path(paths, name)
+                ensure_controlled_path(source, ensure_root)
+                entries.append(ExportEntry(source, name, source.stat().st_size, ensure_root))
+                seen.add(name)
     return entries
 
 
@@ -653,7 +687,7 @@ def _transfer_export_entries(
                 staging_root,
             )
         )
-    return prepared
+    return prepare_page_archive_entries(prepared, staging_root)
 
 
 def _backup_source_path(paths: Any, arc_name: str) -> Path:

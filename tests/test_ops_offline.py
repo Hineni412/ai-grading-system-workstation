@@ -60,6 +60,21 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert "user_data/reports/report.pdf" not in arc_names
     assert "user_data/backups/backup.zip" not in arc_names
     assert "user_data/outputs/comparison/image.jpg" not in arc_names
+    import json
+    from backend.ops.incremental import prepare_page_archive_entries
+    data_transfer_service__write(data_root / "exams/session_1/page.jpg")
+    data_transfer_service__write(data_root / "exams/session_1/_pdf_pages/source/page_001.jpg")
+    data_transfer_service__write(data_root / "exams/session_2/_pdf_pages/source/page_001.jpg")
+    data_transfer_service__write(data_root / "exams/session_1/page_archive_receipt.json", json.dumps({
+        "version": 1, "state": "archived", "files": [
+            {"path": "exams/session_1/page.jpg"}, {"path": "exams/session_1/_pdf_pages/source/page_001.jpg"}]}))
+    data_transfer_service__write(data_root / "exams/session_2/page_archive_receipt.json", json.dumps({
+        "version": 1, "state": "archived", "files": [{"path": "exams/session_2/_pdf_pages/source/page_001.jpg"}]}))
+    entries = prepare_page_archive_entries(build_export_manifest(default_export_sources(project_root, data_root), scope="lean"), tmp_path / "staging")
+    by_name = {entry.arc_name: entry for entry in entries}
+    kept = by_name["user_data/exams/session_1/page_archive_receipt.json"]
+    assert json.loads(kept.source_path.read_text(encoding="utf-8"))["files"] == [{"path": "exams/session_1/page.jpg"}]
+    assert "user_data/exams/session_2/page_archive_receipt.json" not in by_name
 
 
 OPERATION_ID = "11111111-1111-4111-8111-111111111111"
@@ -337,6 +352,62 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     assert public["status"] == "applied"
     assert str(public["recovery"]["backup_filename"]).endswith(".zip")
     assert "apply" in str(public["recovery"]["backup_filename"])
+
+    # A historical safety restore point must retain originals after the live
+    # receipt is restored and its former backup is deleted.
+    import hashlib
+    import json
+    from backend.files.page_archive import restore_archived_pages
+    from backend.ops.archive import OpsArchivePolicy, extract_validated_zip
+    page = data_transfer_service__write(paths.exams_dir / "session_2" / "page.jpg", "TEST exact original")
+    member = "user_data/exams/session_2/page.jpg"
+    original_bytes = page.read_bytes()
+    base = _write_zip(paths.backups_dir / "backup_20261018_000000_manual.zip", {member: original_bytes})
+    page.write_bytes(b"TEST compressed")
+    receipt = page.parent / "page_archive_receipt.json"
+    receipt.write_text(json.dumps({"version": 1, "session_id": 2, "state": "archived", "files": [{
+        "path": "exams/session_2/page.jpg", "backup": base.name, "backup_member": member,
+        "original_bytes": len(original_bytes), "original_sha256": hashlib.sha256(original_bytes).hexdigest(),
+        "archive_sha256": hashlib.sha256(page.read_bytes()).hexdigest(),
+    }]}), encoding="utf-8")
+    receipt_member = "user_data/exams/session_2/page_archive_receipt.json"
+    legacy = _write_zip(paths.backups_dir / "backup_20261018_000001_before_import.zip",
+                        {member: page.read_bytes(), receipt_member: receipt.read_bytes()})
+    safety = create_safety_backup(paths=paths, reason="before_restore", operation_id=older_id,
+                                  archive_names=(member,))
+    assert create_safety_backup(paths=paths, reason="before_apply", operation_id=OPERATION_ID,
+                                archive_names=(member,)) == safety
+    from backend.ops.incremental import BackupDependencyError, backup_dependents, materialized_backup, write_complete_backup
+    from backend.ops.jobs import _transfer_export_entries
+    export_staging = tmp_path / "TEST-export-staging"
+    export_entries = _transfer_export_entries(paths, export_staging, scope="lean")
+    exported = write_complete_backup(export_entries, tmp_path / "TEST-export.zip", backups_dir=paths.backups_dir)
+    imported = tmp_path / "TEST-export-restored"
+    extract_validated_zip(exported, imported, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config"})
+    assert restore_archived_pages(imported / "user_data", 2) == 1
+    assert (imported / member).read_bytes() == original_bytes
+    assert restore_archived_pages(paths.data_root, 2) == 1
+    assert legacy.name in backup_dependents(paths.backups_dir, base.name)
+    with pytest.raises(BackupDependencyError):
+        delete_backup(paths, base.name)
+    missing = base.with_suffix(".missing")
+    base.rename(missing)
+    from backend.ops.write_service import OpsWriteService
+    from backend.ops.plan_store import OpsPlanStore
+    with pytest.raises(FileNotFoundError):
+        OpsWriteService(paths, plan_store=OpsPlanStore()).preflight(
+            SimpleNamespace(operation="restore", backup_filename=legacy.name))
+    assert page.read_bytes() == original_bytes
+    missing.rename(base)
+    with materialized_backup(legacy) as complete:
+        with zipfile.ZipFile(complete) as saved:
+            assert saved.read("user_data/archives/answer_page_originals/exams/session_2/page.jpg") == original_bytes
+    delete_backup(paths, legacy.name)
+    delete_backup(paths, base.name)
+    fresh = tmp_path / "TEST-safety-restored"
+    extract_validated_zip(safety, fresh, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"})
+    assert restore_archived_pages(fresh / "user_data", 2) == 1
+    assert (fresh / member).read_bytes() == original_bytes
 
 
 def test_restore_rejects_corrupt_database_before_replacing_target(

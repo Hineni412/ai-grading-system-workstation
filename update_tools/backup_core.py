@@ -9,6 +9,7 @@ import logging
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -434,6 +435,10 @@ def create_backup(
                         logger.warning("跳过文件 %s: %s", arcname, exc)
                         result["skipped"].append(f"{arcname} (写入失败: {exc})")
 
+        from backend.ops.incremental import materialized_backup
+        with materialized_backup(zip_path, backups_dir=backup_dir) as complete:
+            if complete != zip_path:
+                shutil.copyfile(complete, zip_path)
         result["zip_path"] = str(zip_path)
         zip_size = zip_path.stat().st_size
         logger.info(

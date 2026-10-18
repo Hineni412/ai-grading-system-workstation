@@ -177,7 +177,8 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
         for qid in plan["reusable_question_ids"]:
             vid = plan["versions"][qid]
             inherit_release_links(conn, db_path=bank, question_id=qid, evidence_version_id=vid,
-                                  graph_release_id=release.release_id, effective_only=False)
+                                  graph_release_id=release.release_id, effective_only=False,
+                                  source_release_id=plan["preview"]["current_release_id"])
         for qid, item in by_id.items():
             replace_point_links(conn, evidence_version_id=item["evidence_version_id"], question_id=qid,
                                 graph_release_id=release.release_id, points=item["points"],

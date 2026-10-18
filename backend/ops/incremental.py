@@ -10,13 +10,14 @@ import copy
 import hashlib
 import json
 import re
+import shutil
 import tempfile
 import zipfile
 from datetime import datetime
 from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 
-from backend.files.data_transfer_service import ensure_controlled_path
+from backend.files.data_transfer_service import ExportEntry, ensure_controlled_path, write_export_zip
 
 MANIFEST = "backup_manifest.json"
 _NAME = re.compile(r"backup_\d{8}_\d{6}_[a-z_]+(?:_[0-9a-f]{8})?\.zip")
@@ -52,6 +53,66 @@ def _digest(stream) -> str:
     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
         digest.update(chunk)
     return digest.hexdigest()
+
+
+def _original_dependency(item: dict, backups_dir: Path):
+    name = "user_data/archives/answer_page_originals/" + item["path"]
+    fallback = Path(backups_dir).parent / "archives" / "answer_page_originals" / item["path"]
+    ensure_controlled_path(fallback, Path(backups_dir).parent)
+    if fallback.is_file():
+        with fallback.open("rb") as source:
+            if _digest(source) == item["original_sha256"]:
+                return name, {"size": fallback.stat().st_size, "sha256": item["original_sha256"]}, fallback
+    owner = str(item["backup"])
+    if _NAME.fullmatch(owner) is None:
+        raise BackupDependencyError("答卷原图备份名称无效")
+    path = Path(backups_dir) / owner
+    ensure_controlled_path(path, backups_dir)
+    member = item.get("backup_member", "user_data/" + item["path"])
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(member)
+    if item.get("original_bytes", info.file_size) != info.file_size:
+        raise BackupDependencyError("答卷原图备份大小不一致")
+    return name, {"owner": owner, "member": member, "size": info.file_size,
+                  "sha256": item["original_sha256"]}, None
+
+
+def _archive_receipts(archive):
+    for name in archive.namelist():
+        if re.fullmatch(r"user_data/exams/session_\d+/page_archive_receipt.json", name):
+            receipt = json.loads(archive.read(name))
+            if receipt.get("state") != "restored":
+                yield name, receipt["files"]
+
+
+def prepare_page_archive_entries(entries, staging_root: Path):
+    """Keep receipts only for pages actually included in this export."""
+    names = {entry.arc_name for entry in entries}
+    result = []
+    for entry in entries:
+        if Path(entry.source_path).name == "page_archive_receipt.json":
+            receipt = json.loads(Path(entry.source_path).read_text(encoding="utf-8"))
+            selected = [item for item in receipt["files"] if "user_data/" + item["path"] in names]
+            if not selected:
+                continue
+            if selected != receipt["files"]:
+                receipt["files"] = selected
+                source = Path(staging_root) / entry.arc_name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                entry = ExportEntry(source, entry.arc_name, source.stat().st_size, staging_root)
+        result.append(entry)
+    return result
+
+
+def write_complete_backup(entries, destination: Path, *, backups_dir: Path) -> Path:
+    """Use the same original dependency expansion for safety and transfer ZIPs."""
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".complete-") as raw:
+        source = Path(raw) / "source.zip"
+        write_export_zip(entries, source)
+        with materialized_backup(source, backups_dir=backups_dir) as complete:
+            shutil.copyfile(complete, destination)
+    return destination
 
 
 def write_incremental_backup(entries, destination: Path, *, filename: str, backups_dir: Path) -> dict:
@@ -112,16 +173,10 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
             if receipt.get("state") == "restored":
                 continue
             for item in receipt["files"]:
-                name = "user_data/archives/answer_page_originals/" + item["path"]
-                fallback = Path(backups_dir).parent / "archives" / "answer_page_originals" / item["path"]
-                if fallback.is_file():
-                    ensure_controlled_path(fallback, Path(backups_dir).parent)
-                    with fallback.open("rb") as stream:
-                        digest = _digest(stream)
-                else:
-                    digest = None
-                if digest == item["original_sha256"]:
-                    existing = contents.get((item["original_bytes"], digest))
+                name, original, fallback = _original_dependency(item, backups_dir)
+                if fallback is not None:
+                    digest, size = original["sha256"], original["size"]
+                    existing = contents.get((size, digest))
                     if existing:
                         owner, member = existing
                         reused += 1
@@ -129,11 +184,10 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
                         owner, member = filename, name
                         archive.write(fallback, name)
                         stored_count += 1
-                        contents[(item["original_bytes"], digest)] = (owner, member)
-                    files[name] = {"owner": owner, "member": member, "size": item["original_bytes"], "sha256": digest}
+                        contents[(size, digest)] = (owner, member)
+                    files[name] = {**original, "owner": owner, "member": member}
                 else:
-                    files[name] = {"owner": item["backup"], "member": item.get("backup_member", "user_data/" + item["path"]),
-                                   "size": item["original_bytes"], "sha256": item["original_sha256"]}
+                    files[name] = original
                     reused += 1
         manifest = {"version": 1, "filename": filename, "files": files}
         archive.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
@@ -141,27 +195,87 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
             "file_count": len(files)}
 
 
+def _full_backup_manifest(path: Path, root: Path, working: Path):
+    with zipfile.ZipFile(path) as archive:
+        receipts = list(_archive_receipts(archive))
+        if not receipts:
+            return None
+        needs_expansion = False
+        files = {info.filename: {"owner": path.name, "size": info.file_size, "sha256": None}
+                 for info in archive.infolist() if not info.is_dir()}
+        if any("user_data/archives/answer_page_originals/" + item["path"] not in files
+               for _receipt, items in receipts for item in items):
+            from .archive import OpsArchivePolicy, inspect_zip
+            inspect_zip(path, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"})
+        for _receipt, items in receipts:
+            for item in items:
+                if "user_data/" + item["path"] not in files:
+                    raise BackupDependencyError("存档回执缺少对应答卷页面")
+                name = "user_data/archives/answer_page_originals/" + item["path"]
+                if name in files:
+                    files[name]["sha256"] = item["original_sha256"]
+                    continue
+                needs_expansion = True
+                embedded = "user_data/backups/" + item["backup"]
+                if embedded in files:
+                    # Older full transfers may carry the owning ZIP inside them.
+                    saved = working / "embedded.zip"
+                    with archive.open(embedded) as source, saved.open("wb") as target:
+                        shutil.copyfileobj(source, target)
+                    source_path = working / f"original-{len(files)}"
+                    member = item.get("backup_member", "user_data/" + item["path"])
+                    with zipfile.ZipFile(saved) as nested:
+                        from .archive import OpsArchivePolicy
+                        if nested.getinfo(member).file_size > OpsArchivePolicy().max_member_bytes:
+                            raise BackupDependencyError("答卷原图超过现有恢复上限")
+                        with nested.open(member) as source, source_path.open("wb") as target:
+                            shutil.copyfileobj(source, target)
+                    size = source_path.stat().st_size
+                    if item.get("original_bytes", size) != size:
+                        raise BackupDependencyError("答卷原图备份大小不一致")
+                    files[name] = {"size": size, "sha256": item["original_sha256"], "file_source": source_path}
+                else:
+                    name, original, fallback = _original_dependency(item, root)
+                    files[name] = {**original, "file_source": fallback} if fallback else original
+        if needs_expansion:
+            return {"filename": path.name, "files": files}
+        for name, item in files.items():
+            if item["sha256"] is not None:
+                with archive.open(name) as original:
+                    if _digest(original) != item["sha256"]:
+                        raise BackupDependencyError("备份的答卷原图内容不一致")
+    return None
+
+
 @contextmanager
 def materialized_backup(path: Path, *, backups_dir: Path | None = None):
     """Verify all owners, then present an ordinary ZIP to existing validators."""
     path = Path(path)
     manifest = backup_manifest(path)
-    if manifest is None:
-        yield path
-        return
     root = Path(backups_dir or path.parent)
     from .archive import OpsArchivePolicy
     policy = OpsArchivePolicy()
-    items = manifest["files"].values()
-    if (len(manifest["files"]) > policy.max_members
-            or sum(item["size"] for item in items) > policy.max_expanded_bytes
-            or any(item["size"] > policy.max_member_bytes for item in items)):
-        raise BackupDependencyError("备份展开大小超过现有恢复上限")
     with tempfile.TemporaryDirectory(prefix="TEST-backup-materialize-") as raw, ExitStack() as stack:
+        if manifest is None:
+            manifest = _full_backup_manifest(path, root, Path(raw))
+            if manifest is None:
+                yield path
+                return
+        items = manifest["files"].values()
+        if (len(manifest["files"]) > policy.max_members
+                or sum(item["size"] for item in items) > policy.max_expanded_bytes
+                or any(item["size"] > policy.max_member_bytes for item in items)):
+            raise BackupDependencyError("备份展开大小超过现有恢复上限")
         output = Path(raw) / "full.zip"
         owners = {}
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as full:
             for name, item in manifest["files"].items():
+                if item.get("file_source") is not None:
+                    with Path(item["file_source"]).open("rb") as source:
+                        if _digest(source) != item["sha256"]:
+                            raise BackupDependencyError("答卷原图恢复资料已变化")
+                    full.write(item["file_source"], name)
+                    continue
                 owner = item["owner"]
                 if owner not in owners:
                     source = path if owner == manifest.get("filename", path.name) else root / owner
@@ -186,7 +300,7 @@ def materialized_backup(path: Path, *, backups_dir: Path | None = None):
                     for chunk in iter(lambda: source.read(1024 * 1024), b""):
                         digest.update(chunk)
                         target.write(chunk)
-                if digest.hexdigest() != item["sha256"]:
+                if item["sha256"] is not None and digest.hexdigest() != item["sha256"]:
                     raise BackupDependencyError(f"备份成员内容不一致：{name}")
         yield output
 
@@ -198,7 +312,20 @@ def backup_dependents(directory: Path, filename: str) -> list[str]:
             continue
         try:
             manifest = backup_manifest(path)
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            if manifest is None:
+                with zipfile.ZipFile(path) as archive:
+                    for _receipt, items in _archive_receipts(archive):
+                        for item in items:
+                            if item["backup"] != filename:
+                                continue
+                            original = "user_data/archives/answer_page_originals/" + item["path"]
+                            if original not in archive.namelist():
+                                result.append(path.name)
+                            else:
+                                with archive.open(original) as source:
+                                    if _digest(source) != item["original_sha256"]:
+                                        raise BackupDependencyError("历史备份的答卷原图内容不一致")
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             # Unknown manifests cannot prove that deletion is safe.
             raise BackupDependencyError(f"无法核对备份依赖：{path.name}") from exc
         if manifest and any(item["owner"] == filename for item in manifest["files"].values()):
@@ -211,14 +338,14 @@ def backup_dependents(directory: Path, filename: str) -> list[str]:
                 result.append(path.parent.name + "/page_archive_receipt.json")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise BackupDependencyError("无法核对答卷原图恢复依赖") from exc
-    return sorted(result)
+    return sorted(set(result))
 
 
 def backup_member_infos(path: Path) -> dict[str, zipfile.ZipInfo]:
     """Logical members for the existing original-page coverage preview."""
     manifest = backup_manifest(path)
     if manifest is None:
-        with zipfile.ZipFile(path) as archive:
+        with materialized_backup(path) as complete, zipfile.ZipFile(complete) as archive:
             return {info.filename: info for info in archive.infolist() if not info.is_dir()}
     infos = {}
     with ExitStack() as stack:

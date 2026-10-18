@@ -1041,11 +1041,12 @@ def materialize_release_links(connection: sqlite3.Connection, version: str, rele
 
 
 def inherit_release_links(connection: sqlite3.Connection, *, db_path: Path, question_id: int,
-                          evidence_version_id: str, graph_release_id: str, effective_only: bool = True) -> int:
+                          evidence_version_id: str, graph_release_id: str, effective_only: bool = True,
+                          source_release_id: str | None = None) -> int:
     """Bind a new publication to an existing physical group, without chains."""
     version, release = str(evidence_version_id), str(graph_release_id)
     carrying = effective_only
-    links = load_point_links(db_path, [version], release, connection=connection).get(version, {})
+    links = load_point_links(db_path, [version], source_release_id or release, connection=connection).get(version, {})
     source = next((link.graph_release_id for group in links.values() for link in group), "")
     if not source or source == release:
         return 0
