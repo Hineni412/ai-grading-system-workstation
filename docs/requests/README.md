@@ -4,7 +4,7 @@
 
 | 主题 | 保留入口 | 用途与未完成范围 |
 |---|---|---|
-| 后端阶段 2–5 | [实施约束](backend-stages2-5-execution-20261018.md)、[阶段 2 验收](backend-stage2-coordinator-acceptance-20261018.md)、[阶段 3 验收](backend-stage3-coordinator-acceptance-20261018.md)、[阶段 4 交接](backend-stage4-handoff-20261018.md)、[阶段 4 验收](backend-stage4-coordinator-acceptance-20261018.md)、[阶段 5 交接](backend-stage5-handoff-20261018.md) | 阶段 5 代码与合成验证完成，待协调独立验收；旧标准迁出仅提供引用清单，真实数据操作未授权；完整学情、推荐联动及首次重建仍有未达性能目标 |
+| 后端五阶段 | [效果页](backend-five-stages-results-20261018.html)、[效果文字](backend-five-stages-results-20261018.md)、[实施约束](backend-stages2-5-execution-20261018.md)、[阶段 2 验收](backend-stage2-coordinator-acceptance-20261018.md)、[阶段 3 验收](backend-stage3-coordinator-acceptance-20261018.md)、[阶段 4 验收](backend-stage4-coordinator-acceptance-20261018.md)、[阶段 5 交接](backend-stage5-handoff-20261018.md)、[阶段 5 复验](backend-stage5-coordinator-acceptance-20261018.md) | 代码与本轮合成正确性、恢复验收结束；全部速度目标未通过；真实库升级、真实答卷压缩和历史清理未执行；旧标准迁出仅提供引用清单 |
 | 待办 | [未完成事项](open-items.md) | 汇总仍未完成或待核实的候选，不充当已实现功能说明 |
 | 题库待处理分流 | [三版交互原型](question-bank-todo-prototype-20261015/README.md) | 已选择 B 的流程结构并实现题库待处理页；原型保留三种布局供对照，使用合成题目，当前规则见题库产品文档 |
 | 后端读取与存储 | [只读调查](backend-storage-readonly-investigation-20261015.md)、[优化验证](backend-storage-optimization-20261015.md) | 缓存定位、已授权存储整理与旧指纹精简；记录正常权限读取对照、历史兼容边界及未达成的 1 秒目标 |
