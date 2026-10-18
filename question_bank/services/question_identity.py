@@ -13,7 +13,6 @@ from question_bank.services.duplicate_analysis_copy_service import (
     canonical_question_ranks,
     content_index_lookup,
     exam_original_key,
-    exam_original_text_key,
     exact_identity_map,
     exact_question_key,
     reusable_analysis,
@@ -191,38 +190,24 @@ def same_question(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return bool(text_identity) and text_identity == b.get("text_identity")
 
 
-def same_question_ids(conn, question_ids, *, data_root) -> dict[int, frozenset[int]]:
+def same_question_ids(conn, question_ids, *, data_root, db_path) -> dict[int, frozenset[int]]:
     """All active bank ids that are the same question as each given id."""
     wanted = {int(qid) for qid in question_ids}
     if not wanted:
         return {}
-    buckets: dict[tuple[str, str], set[int]] = {}
-    questions = conn.execute("SELECT * FROM questions WHERE is_deleted=0").fetchall()
-    texts = {
-        exam_original_text_key(dict(row))
-        for row in questions
-        if int(row["id"]) in wanted
-    }
-    image_cache: dict[str, str] = {}
-    for row in questions:
-        if exam_original_text_key(dict(row)) not in texts:
-            continue
-        key = exam_original_key(dict(row), data_root=Path(data_root), image_cache=image_cache)
-        if key:
-            buckets.setdefault(("original", key), set()).add(int(row["id"]))
-    if _content_index_present(conn):
-        for row in conn.execute(_ACTIVE_INDEX_SQL):
-            qid = int(row["question_id"])
-            key = str(row["content_key"] or "")
-            if key:
-                buckets.setdefault(("exact", key), set()).add(qid)
-            identity = text_identity_from_exact_key(key)
-            if identity:
-                buckets.setdefault(("text", identity), set()).add(qid)
+    from question_bank.services.question_projection import attach_projection
+    attach_projection(conn, Path(db_path), Path(data_root))
+    parameters = (json.dumps(sorted(wanted)),)
+    # Match the three existing identity buckets without loading question bodies.
+    # Each join uses its corresponding index; no transitive closure is added.
+    queries = [f"SELECT a.question_id,b.question_id FROM requested a "
+               f"JOIN proj.question_original_identity b ON b.{field}=a.{field} "
+               f"WHERE a.{field}<>''" for field in ("original_key", "content_key", "text_key")]
+    sql = ("WITH requested AS (SELECT * FROM proj.question_original_identity "
+           "WHERE question_id IN (SELECT value FROM json_each(?))) " + " UNION ".join(queries))
     result: dict[int, set[int]] = {qid: {qid} for qid in wanted}
-    for bucket in buckets.values():
-        for qid in bucket & wanted:
-            result[qid] |= bucket
+    for qid, same in conn.execute(sql, parameters):
+        result[int(qid)].add(int(same))
     return {qid: frozenset(ids) for qid, ids in result.items()}
 
 

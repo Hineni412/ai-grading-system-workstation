@@ -341,7 +341,8 @@ def run_performance(output):
                                  for config in configs]
                 grouped = []
                 for label, engine, module, config in zip(("baseline", "latest"), engines, modules, group_configs):
-                    engine._SOURCE_SNAPSHOT_CACHE.clear()
+                    if (cache := getattr(engine, "_SOURCE_SNAPSHOT_CACHE", None)) is not None:
+                        cache.clear()
                     operation = lambda: module.chapter_groups(diagnosis=diagnosis, config=config,
                                                               graded_activities=activities)
                     cold, cold_seconds = timed("performance_group_cold_" + label, operation)

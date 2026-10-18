@@ -79,9 +79,6 @@ TOO_EASY_SUCCESS = 0.85
 STARTER_SUCCESS = 0.80
 TARGET_SUCCESS = 0.70
 TOO_HARD_SUCCESS = 0.60
-# Read-only _source_snapshot results, keyed on the question-bank commit
-# generation + release + effective read constraints; pickle bytes with single-flight.
-_SOURCE_SNAPSHOT_CACHE = ResultCache(limit=8)
 _MASTERY_SNAPSHOT_CACHE = ResultCache(limit=2)
 # Only the broad, per-student matching pass is reusable across paper quotas.
 # Retain at most one serialized frame; selected papers and cards stay fresh.
@@ -89,6 +86,13 @@ _GROUP_MATCHING_CACHE = ResultCache(limit=1, max_bytes=64 * 1024 * 1024)
 Stage = Literal["direct", "prerequisite", "transfer"]
 Action = Literal["lock", "unlock", "exclude", "replace"]
 _PRACTICE_TAG_KINDS = ("method", "model", "thought", "ability", "special_type")
+
+
+def _recent_material_exclusions(recent: Mapping[str, set[int]], *, shared: bool) -> set[int]:
+    if not recent:
+        return set()
+    values = list(recent.values())
+    return set().union(*values) if shared else set(values[0]).intersection(*values[1:])
 
 
 @dataclass(frozen=True, slots=True)
@@ -1952,10 +1956,11 @@ class PersonalizedRecommendationModule:
         # Read question bodies whenever any member need could be served; a
         # coarse-only diagnosis needs no question pool.
         if need_sids or member_ids:
+            recent = self._recent_question_ids(tuple(str(student["student_id"]) for student in students), diagnosis=normalized, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose)
             candidates, relations, _ = self._source_snapshot(
                 excluded_question_ids=excluded, knowledge_keys=leaves, candidate_config=config,
+                deferred_question_ids=_recent_material_exclusions(recent, shared=False),
             )
-            recent = self._recent_question_ids(tuple(str(student["student_id"]) for student in students), diagnosis=normalized, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose)
         pools: dict[str, list[dict[str, Any]]] = {}
         if need_sids and not _selection_only:
             need_set = set(need_sids)
@@ -2249,23 +2254,23 @@ class PersonalizedRecommendationModule:
                 raise ValueError("selected group no longer has compatible common targets")
 
         excluded = set()
-        snapshot_generation = commit_generation(self.db_path)
+        recent = self._recent_question_ids(
+            tuple(str(item["student_id"]) for item in normalized_diagnosis["students"]),
+            diagnosis=normalized_diagnosis, graded_activities=graded_activities,
+            recent_activity_count=config.recent_activity_count, purpose=config.purpose,
+            completed_paper_instance_id=completed_paper_instance_id,
+        )
         candidate_scope = self._candidate_scope(normalized_diagnosis, config)
         snapshot = self._source_snapshot(
             question_ids=assembly_snapshot['question_ids'] if assembly_snapshot is not None else (),
             excluded_question_ids=excluded,
             knowledge_keys=candidate_scope,
             candidate_config=config,
+            deferred_question_ids=(_recent_material_exclusions(recent, shared=config.paper_mode == "shared")
+                                   if assembly_snapshot is None else set()),
         )
         candidates, relations, _ = snapshot
         mastery = self._mastery_snapshot(normalized_diagnosis)
-        recent = self._recent_question_ids(
-            tuple(
-                str(item["student_id"])
-                for item in normalized_diagnosis["students"]
-            ), diagnosis=normalized_diagnosis, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose,
-            completed_paper_instance_id=completed_paper_instance_id,
-        )
         request["recent_question_ids"] = {sid: sorted(ids) for sid, ids in recent.items()}
         if assembly_snapshot is not None:
             self.validate_paper_questions(assembly_snapshot['question_ids'], request['config'])
@@ -2296,13 +2301,7 @@ class PersonalizedRecommendationModule:
         }
         encoded_request = _json(request)
         encoded_draft = _json(stored)
-        # g0 is the generation the snapshot key was computed under; any
-        # foreign commit before or during the draft write invalidates it.
-        g0 = commit_generation(self.db_path)
         with connect(self.db_path) as write_connection:
-            data_version_before = write_connection.execute(
-                "PRAGMA data_version"
-            ).fetchone()[0]
             write_connection.execute("BEGIN IMMEDIATE")
             if assembly_snapshot is not None:
                 same = write_connection.execute("SELECT r.draft_json FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE d.assembly_revision=? AND d.assembly_class_ids=?",
@@ -2376,29 +2375,6 @@ class PersonalizedRecommendationModule:
                 ),
             )
             write_connection.commit()
-            data_version_after = write_connection.execute(
-                "PRAGMA data_version"
-            ).fetchone()[0]
-        g1 = commit_generation(self.db_path)
-        # Re-store the snapshot under the new generation only when this call's
-        # own commit is the only change: the snapshot key was built at g0,
-        # no other writer touched the file during the transaction (our own
-        # commit does not change this connection's data_version), and the
-        # generation advanced by exactly one.
-        if (
-            snapshot_generation == g0
-            and data_version_before == data_version_after
-            and g1 == g0 + 1
-        ):
-            _SOURCE_SNAPSHOT_CACHE.put(
-                self._source_snapshot_cache_key(
-                    question_ids=assembly_snapshot['question_ids'] if assembly_snapshot is not None else (),
-                    excluded_question_ids=excluded,
-                    knowledge_keys=candidate_scope,
-                    candidate_config=config,
-                ),
-                snapshot,
-            )
         return stored
 
     def resolve_target_names(
@@ -3133,8 +3109,14 @@ class PersonalizedRecommendationModule:
         """One public read-only matching operation for all three selection flows."""
         config = resolve_practice_scope(config, diagnosis, self.current_knowledge)
         scope = self._candidate_scope(diagnosis, config)
+        if recent is None:
+            recent = self._recent_question_ids(tuple(str(p["student_id"]) for p in diagnosis["students"]), diagnosis=diagnosis, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose)
+        excluded = set(excluded or ())
+        if config.paper_mode == "shared":
+            excluded.update(q for ids in recent.values() for q in ids)
         if candidates is None:
-            candidates, _, _ = self._source_snapshot(knowledge_keys=scope, candidate_config=config)
+            candidates, _, _ = self._source_snapshot(knowledge_keys=scope, candidate_config=config,
+                deferred_question_ids=excluded | _recent_material_exclusions(recent, shared=config.paper_mode == "shared"))
         candidates = self._exam_reference_candidates(candidates)
         if direct_only:
             selected = set(config.target_keys or scope)
@@ -3154,11 +3136,6 @@ class PersonalizedRecommendationModule:
                 mastery = self._mastery_snapshot(
                     dict(diagnosis),
                     _diagnosis_values=_cache_values(diagnosis, _memo=value_memo))
-        if recent is None:
-            recent = self._recent_question_ids(tuple(str(p["student_id"]) for p in diagnosis["students"]), diagnosis=diagnosis, graded_activities=graded_activities, recent_activity_count=config.recent_activity_count, purpose=config.purpose)
-        excluded = set(excluded or ())
-        if config.paper_mode == "shared":
-            excluded.update(q for ids in recent.values() for q in ids)
         explicit = {key for key in (config.target_keys or scope)
                     if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
         limited_personal = config.remediation_only and config.paper_mode == "individual" and bool(config.scope_keys or config.target_keys)
@@ -3442,116 +3419,72 @@ class PersonalizedRecommendationModule:
                 break
         return interleaved
 
-    def _source_snapshot_cache_key(
-        self,
-        *,
-        excluded_question_ids: set[int] | None,
-        knowledge_keys: Sequence[str],
-        candidate_config: PersonalizedRecommendationConfig | None,
-        question_ids: Sequence[int] = (),
-    ) -> tuple:
-        version = data_version_token(self.db_path, 'materials')
-        if question_ids:
-            from integration.data_generation import question_version_state
-            state = question_version_state(self.db_path)
-            if state is not None:
-                version = ('question-materials', state.materials_global,
-                           tuple((int(qid), state.versions.get(int(qid), 0)) for qid in sorted(set(question_ids))))
-        return (
-            "source-snapshot",
-            str(Path(self.db_path).resolve(strict=False)),
-            str(Path(self.data_root).resolve(strict=False)),
-            str(self.current_knowledge.release_id),
-            # The snapshot reads only materials tables; the excluded ids it
-            # consumes are already explicit inputs below.
-            version or f"commits:{commit_generation(self.db_path)}",
-            tuple(sorted(int(qid) for qid in (excluded_question_ids or ()))),
-            tuple(sorted(str(item) for item in knowledge_keys)),
-            tuple(sorted(set(question_ids))),
-            # Target choice and paper settings do not affect this read when
-            # the effective progress, scope and difficulty constraints agree.
-            (
-                candidate_config.difficulty_min, candidate_config.difficulty_max,
-                tuple(sorted(candidate_config.scope_keys)),
-                # A frozenset pickles in arbitrary order; the persisted pool
-                # name would change every process. Sort for a stable key.
-                tuple(sorted(allowed))
-                if (allowed := _allowed_keys_for_config(
-                    candidate_config, self.current_knowledge)) is not None else None,
-                _progress_chapter(candidate_config, self.current_knowledge) is not None,
-            )
-            if candidate_config is not None
-            else "",
-        )
-
     def _source_snapshot(
-        self,
-        *,
-        excluded_question_ids: set[int] | None = None,
+        self, *, excluded_question_ids: set[int] | None = None,
         knowledge_keys: Sequence[str] = (),
         candidate_config: PersonalizedRecommendationConfig | None = None,
         question_ids: Sequence[int] = (),
-    ) -> tuple[
-        tuple[dict[str, Any], ...],
-        tuple[dict[str, Any], ...],
-        str,
-    ]:
-        key = self._source_snapshot_cache_key(
-            excluded_question_ids=excluded_question_ids,
-            knowledge_keys=knowledge_keys,
-            candidate_config=candidate_config,
-            question_ids=question_ids,
-        )
+        deferred_question_ids: set[int] | None = None,
+    ) -> tuple:
+        from question_bank.services.question_projection import candidate_question_ids
 
-        def compute() -> tuple:
-            return self._source_snapshot_uncached(
-                excluded_question_ids=excluded_question_ids,
-                knowledge_keys=knowledge_keys,
-                candidate_config=candidate_config,
-                question_ids=question_ids,
+        with connect(self.db_path) as connection:
+            selected = candidate_question_ids(
+                connection, self.db_path, self.data_root,
+                knowledge_keys=knowledge_keys, config=candidate_config,
+                resolver=self.current_knowledge, question_ids=question_ids,
+                excluded=excluded_question_ids or set(), deferred=deferred_question_ids or set(),
             )
+        readable = [qid for qid, deferred, _ in selected if not deferred]
+        if readable:
+            candidates, relations, _ = self._load_candidate_materials(question_ids=readable)
+        else:
+            candidates, relations = (), self._candidate_relations()
+        by_id = {item["question_id"]: item for item in candidates}
+        if candidate_config is not None:
+            for item in candidates:
+                item["training_target_keys"] = sorted(training_keys(
+                    item["stable_keys"], self.current_knowledge, candidate_config.curriculum_volume_id))
+        # Excluded originals need only their identity for the existing warning
+        # counts. They cannot enter matching, printing or per-paper selection.
+        result = tuple({"question_id": qid, "difficulty": None, "stable_keys": keys} if deferred else by_id[qid]
+                       for qid, deferred, keys in selected if deferred or qid in by_id)
+        return result, relations, ""
 
-        def compute_stored(ids: Sequence[int] = (), eligible_out: dict | None = None) -> tuple:
-            return self._source_snapshot_uncached(
-                excluded_question_ids=excluded_question_ids,
-                knowledge_keys=knowledge_keys,
-                candidate_config=candidate_config,
-                question_ids=ids,
-                eligible_out=eligible_out,
-            )
+    def _candidate_relations(self) -> tuple:
+        return tuple({"relation_id": r.relation_key, "relation_key": r.relation_key,
+                      "source_key": r.source_key, "target_key": r.target_key,
+                      "relation_type": r.relation_type, "rationale": r.rationale,
+                      "basis_kind": r.basis_kind, "strength": r.strength,
+                      "evidence_source_ids": list(r.evidence_source_ids),
+                      "source_locator": r.source_locator, "revision": 1}
+                     for r in self.current_knowledge.relations)
 
-        produce = compute if question_ids else (
-            lambda: _persistent_source_snapshot(self, key, compute, compute_stored)
-        )
-        return _SOURCE_SNAPSHOT_CACHE.get_or_compute(key, produce)
-
-    def _source_snapshot_uncached(
+    def _load_candidate_materials(
         self,
         *,
-        excluded_question_ids: set[int] | None = None,
-        knowledge_keys: Sequence[str] = (),
-        candidate_config: PersonalizedRecommendationConfig | None = None,
-        question_ids: Sequence[int] = (),
+        question_ids: Sequence[int],
         eligible_out: dict | None = None,
+        selection_keys_out: dict | None = None,
     ) -> tuple[
         tuple[dict[str, Any], ...],
         tuple[dict[str, Any], ...],
         str,
     ]:
-        excluded_ids = excluded_question_ids or set()
-        pool_keys = set(knowledge_keys)
         selected_ids = sorted(qid for qid in set(question_ids) if -(1 << 63) <= qid < (1 << 63))
+        if not selected_ids:
+            return (), self._candidate_relations(), ""
         id_batches = [selected_ids[start:start + 64]
-                      for start in range(0, len(selected_ids), 64)] if question_ids else [()]
+                      for start in range(0, len(selected_ids), 64)]
         rows, knowledge_rows, skill_rows, feature_rows = [], [], [], []
         evidence_rows, evidence_version_rows = [], []
         with connect(self.db_path) as connection:
             for ids in id_batches:
                 marks = ",".join("?" for _ in ids)
-                question_filter = f" AND q.id IN ({marks})" if ids else ""
-                tag_filter = f" AND qt.question_id IN ({marks})" if ids else ""
-                source_filter = f" AND question_id IN ({marks})" if ids else ""
-                evidence_filter = f" AND e.question_id IN ({marks})" if ids else ""
+                question_filter = f" AND q.id IN ({marks})"
+                tag_filter = f" AND qt.question_id IN ({marks})"
+                source_filter = f" AND question_id IN ({marks})"
+                evidence_filter = f" AND e.question_id IN ({marks})"
                 rows.extend(connection.execute(
                     """
                 SELECT q.id, q.question_number, q.question_text, q.answer_text, q.image_paths, q.has_images,
@@ -3589,7 +3522,7 @@ class PersonalizedRecommendationModule:
                 # Cheap identity-only preselection includes every stored criterion
                 # result. Readable saved evidence is included below; adopting
                 # selected questions checks their current basis separately.
-                if pool_keys:
+                if selection_keys_out is not None:
                     evidence_rows.extend(connection.execute(
                         "SELECT question_id, criteria_json FROM training_criterion_versions "
                         "WHERE status IN ('approved', 'proposed')" + source_filter, ids,
@@ -3665,35 +3598,24 @@ class PersonalizedRecommendationModule:
                 }
                 if item not in bucket:
                     bucket.append(item)
-        if pool_keys:
-            # Stored identities cheaply narrow the pool. Full source checking
-            # still runs for every retained question before it can be used.
+        if selection_keys_out is not None:
             evidence_keys: dict[int, set[str]] = {}
-            stored_evidence: dict[int, list[Mapping[str, Any]]] = {}
             for stored in evidence_rows:
                 try:
-                    payload = json.loads(stored["criteria_json"])
-                    evidence = payload.get("solution_evidence") or {}
+                    evidence = json.loads(stored["criteria_json"]).get("solution_evidence") or {}
                     if not isinstance(evidence, Mapping):
                         continue
-                    stored_evidence.setdefault(int(stored["question_id"]), []).append(evidence)
                     keys = _question_evidence_metadata(evidence, self.current_knowledge,
                         links=links_for_evidence(int(stored["question_id"]), evidence))["stable_keys"]
                     evidence_keys.setdefault(int(stored["question_id"]), set()).update(keys)
                 except (ValueError, TypeError, AttributeError):
                     continue
-            matching_ids = {
-                question_id for question_id in source_ids - excluded_ids
-                if pool_keys.intersection(
-                    {item["stable_key"] for item in stable_by_question.get(question_id, [])}
-                    | {key for part in profiles.get(question_id, {}).get("evidence", {}).get("parts", [])
-                       for key in direct_targets(part, point_links.get(str(profiles[question_id].get("evidence_version_id") or ""), {}))}
-                    | evidence_keys.get(question_id, set())
-                )
-            }
-            source_ids = matching_ids
-            rows = [row for row in rows if int(row["id"]) in matching_ids]
-            profiles = {qid: profile for qid, profile in profiles.items() if qid in matching_ids}
+            for qid in source_ids:
+                selection_keys_out[qid] = sorted(
+                    {item["stable_key"] for item in stable_by_question.get(qid, [])}
+                    | {key for part in profiles.get(qid, {}).get("evidence", {}).get("parts", [])
+                       for key in direct_targets(part, point_links.get(str(profiles[qid].get("evidence_version_id") or ""), {}))}
+                    | evidence_keys.get(qid, set()))
         source_tag_keys = {question_id: sorted(item["stable_key"] for item in identities)
                            for question_id, identities in stable_by_question.items()}
         facets_index = target_index(self.current_knowledge)
@@ -3725,50 +3647,7 @@ class PersonalizedRecommendationModule:
             data_root=self.data_root,
         )
         criteria = TrainingCriterionModule(self.db_path, data_root=self.data_root)
-        allowed = _allowed_keys_for_config(candidate_config, self.current_knowledge) if candidate_config else None
-
-        def may_fit_before_asset_read(row: Mapping[str, Any]) -> bool:
-            # This is a conservative read filter, never an eligibility decision.
-            # Keep every possible stored criterion/profile interpretation. The
-            # retained inputs still receive the original live source checks.
-            # Keep rows in the source-version payload even when their assets
-            # need not be opened, preserving old draft/source fingerprints.
-            if candidate_config is None or not pool_keys:
-                return True
-            qid = int(row["id"])
-            profile = profiles.get(qid, {})
-            possible_difficulties = [_difficulty(row["difficulty"]),
-                                     *(part.get("difficulty") for part in profile.get("parts", []))]
-            if not any(value is not None and candidate_config.difficulty_min <= value <= candidate_config.difficulty_max
-                       for value in possible_difficulties):
-                return False
-            whole_topics = [key for key in source_tag_keys.get(qid, [])
-                            if facets_index.get(key, {}).get("kind") == "topic"]
-            choices = list(stored_evidence.get(qid, []))
-            if isinstance(profile.get("evidence"), Mapping):
-                choices.append(profile["evidence"])
-            fallback_keys = [item["stable_key"] for item in stable_by_question.get(qid, [])]
-            fallback = {"stable_keys": fallback_keys, "required_keys": sorted(set(fallback_keys) | set(whole_topics)),
-                        "scope_complete": False}
-            if _question_scope_allowed(fallback, candidate_config, allowed, self.current_knowledge):
-                return True
-            for evidence in choices:
-                links = links_for_evidence(qid, evidence)
-                metadata = _question_evidence_metadata(evidence, self.current_knowledge, links=links)
-                metadata["target_facets"] = part_facets(evidence, links, self.current_knowledge, facets_index, whole_topics)
-                metadata["required_keys"] = sorted(set(metadata["required_keys"]) | set(whole_topics))
-                if _question_scope_allowed(metadata, candidate_config, allowed, self.current_knowledge):
-                    return True
-            return False
-
-        candidate_rows: dict[int, Any] = {}
-        for row in rows:
-            question_id = int(row["id"])
-            if question_id in excluded_ids:
-                continue
-            if not may_fit_before_asset_read(row):
-                continue
-            candidate_rows[question_id] = row
+        candidate_rows = {int(row["id"]): row for row in rows}
         candidate_ids = list(candidate_rows)
         from question_bank.services.error_pattern_service import (
             list_patterns,
@@ -3860,18 +3739,13 @@ class PersonalizedRecommendationModule:
                         })
                         identities = [{"stable_key": key, "display_name": self.current_knowledge.node(key).display_name}
                                       for key in metadata["stable_keys"] if self.current_knowledge.node(key) is not None]
-                        context_keys = {key for part in metadata["target_facets"] for key in part["topic_keys"]}
-                        if not identities or (pool_keys and not pool_keys.intersection(set(metadata["stable_keys"]) | context_keys)):
+                        if not identities:
                             continue
                         points = (
                             criterion.get("points")
                             if isinstance(criterion, Mapping)
                             else None
                         )
-                        if candidate_config is not None:
-                            if (difficulty is None or not candidate_config.difficulty_min <= difficulty <= candidate_config.difficulty_max
-                                    or not _question_scope_allowed(metadata, candidate_config, allowed, self.current_knowledge)):
-                                continue
                         stable_keys = [item["stable_key"] for item in identities]
                         skill_tags = skill_by_question.get(question_id, {})
                         method_tags = skill_tags.get("method", [])
@@ -3902,8 +3776,7 @@ class PersonalizedRecommendationModule:
                                 "difficulty": difficulty,
                                 "part_assessment": assessment,
                                 "stable_keys": stable_keys,
-                                "training_target_keys": sorted(training_keys(stable_keys, self.current_knowledge,
-                                    candidate_config.curriculum_volume_id if candidate_config else "")),
+                                "training_target_keys": sorted(training_keys(stable_keys, self.current_knowledge, "")),
                                 "target_facets": metadata["target_facets"],
                                 "required_keys": metadata["required_keys"],
                                 "supporting_keys": sorted(set(metadata.get("supporting_keys", [])) | {
@@ -3977,26 +3850,9 @@ class PersonalizedRecommendationModule:
                     readable.add(qid)
             identity_cache.put_many(updated_sources)
             candidates = [item for item in candidates if item['question_id'] in readable]
-        relations = tuple(
-            {
-                "relation_id": relation.relation_key,
-                "relation_key": relation.relation_key,
-                "source_key": relation.source_key,
-                "target_key": relation.target_key,
-                "relation_type": relation.relation_type,
-                "rationale": relation.rationale,
-                "basis_kind": relation.basis_kind,
-                "strength": relation.strength,
-                "evidence_source_ids": list(
-                    relation.evidence_source_ids
-                ),
-                "source_locator": relation.source_locator,
-                "revision": 1,
-            }
-            for relation in self.current_knowledge.relations
-        )
+        relations = self._candidate_relations()
         if eligible_out is not None:
-            # 去重前的全部合格候选按题入图，供持久化条目做按题增量合并。
+            # 筛选投影保留去重前的合格题，查询时才按范围与难度确定代表题。
             for candidate in candidates:
                 eligible_out[int(candidate["question_id"])] = candidate
         distinct: dict[str, dict[str, Any]] = {}
@@ -4209,7 +4065,7 @@ class PersonalizedRecommendationModule:
                 result[sid] = {qid for _, event in events for qid in event['ids']}
             ids = set().union(*result.values()) if result else set()
             if ids:
-                same = same_question_ids(conn, ids, data_root=self.data_root)
+                same = same_question_ids(conn, ids, data_root=self.data_root, db_path=self.db_path)
                 for sid, used in result.items():
                     merged = set(used)
                     for qid in used:
@@ -5110,197 +4966,6 @@ def _apply_diagnosis_mastery(
                     "training_tasks": _training_tasks(item),
                 }
 
-
-def maintain_source_snapshots(db_path: Path, data_root: Path, *,
-                              can_continue=lambda: True, dry_run: bool = False) -> dict:
-    """Retain incrementally reusable pools; reclaim proven obsolete sources."""
-    from integration.data_generation import question_version_state
-    from integration.persistent_entries import persistent_entry_store
-
-    root = Path(data_root).resolve(strict=False)
-    state = question_version_state(db_path)
-
-    def current(key, signature):
-        if (state is None or not isinstance(key, tuple) or len(key) != 7
-                or key[0] != "source-snapshot" or key[1] != str(root)):
-            return None
-        try:
-            source = signature[0]
-            if not isinstance(source, tuple):
-                return None
-            if source[0] == "dv":
-                return False  # The current reader requires per-question versions.
-            if source[0] == "qgv":
-                # Per-question changes can be merged. Only a global revision
-                # makes the captured pool unusable for incremental reuse.
-                return int(source[1]) == state.materials_global
-        except (IndexError, TypeError, ValueError):
-            pass
-        return None
-
-    return persistent_entry_store(root / "cache" / "recommendation_pools",
-        max_entries=16, max_bytes=512 * 1024 * 1024).maintain(
-            current, can_continue=can_continue, dry_run=dry_run)
-
-
-def _persistent_source_snapshot(module, key: tuple, compute, compute_stored=None) -> tuple:
-    """Reuse one temporary pool by its read constraints and source revisions.
-
-    持久化条目在按题版本可用时存 ``(result, eligible)``：result 是去重后的
-    三元组，eligible 是去重前全部合格候选的 {题号: 条目}。按题版本变化只重算
-    变化的题，未变题沿用存储条目，再按题号排序去重——与全量重算同序同结果。
-    """
-    from integration.data_generation import (
-        LAST_INCREMENTAL,
-        QuestionVersionState,
-        database_change_stamp,
-        data_versions,
-        question_version_state,
-    )
-    from integration.persistent_entries import persistent_entry_store
-
-    versions = data_versions(module.db_path)
-    state = question_version_state(module.db_path) if versions is not None else None
-    from question_bank.services.question_read_service import _skill_asset_manifest
-    # Application asset writes advance materials versions. Ordinary reads
-    # reuse those counters instead of walking all source directories.
-    manifest = {} if versions is not None else _skill_asset_manifest(Path(module.data_root))
-    if manifest is None:
-        return compute()
-    manifest_key = tuple(sorted(manifest.items()))
-    pkey = tuple(part for index, part in enumerate(key) if index not in (1, 4))
-    version_map = tuple(sorted((int(qid), int(ver)) for qid, ver in state.versions.items())) if state is not None else None
-    if state is not None:
-        changes = (("qgv", state.materials_global, version_map), manifest_key)
-    elif versions is not None:
-        # The snapshot reads only materials tables; excluded ids and scope are
-        # already explicit key inputs.
-        changes = (("dv", ("materials", versions.get("materials"))), manifest_key)
-    else:
-        changes = (database_change_stamp(module.db_path), manifest_key)
-    store = persistent_entry_store(Path(module.data_root) / "cache" / "recommendation_pools",
-                                   max_entries=16, max_bytes=512 * 1024 * 1024)
-    captured: dict[str, Any] = {}
-
-    def signature(stored):
-        if stored == changes:
-            return changes
-        # 旧签名仍是同一请求的条目时，先取出再按题版本差分决定是否复用。
-        if (state is not None and compute_stored is not None
-                and isinstance(stored, tuple) and len(stored) == 2
-                and isinstance(stored[0], tuple) and len(stored[0]) == 3
-                and stored[0][0] == "qgv"):
-            _, stored_global, stored_map = stored[0]
-            captured["state"] = QuestionVersionState(
-                int(stored_global), {int(qid): int(ver) for qid, ver in stored_map})
-            return stored
-        return None
-
-    payload = store.get(pkey, signature)
-    if isinstance(payload, tuple):
-        cached_result = payload[0] if len(payload) == 2 else payload
-        if isinstance(cached_result, tuple) and len(cached_result) == 3:
-            cached_items = list(cached_result[0])
-            if len(payload) == 2 and isinstance(payload[1], dict):
-                cached_items.extend(payload[1].values())
-            active_features: dict[int, list[Any]] = {}
-            cached_ids = sorted({int(item["question_id"]) for item in cached_items})
-            with connect(module.db_path) as connection:
-                for start in range(0, len(cached_ids), 500):
-                    batch = cached_ids[start:start + 500]
-                    marks = ",".join("?" for _ in batch)
-                    for row in connection.execute(
-                        f"SELECT question_id,part_id,features_json FROM question_part_difficulty_features "
-                        f"WHERE is_active=1 AND question_id IN ({marks})", batch):
-                        active_features.setdefault(int(row["question_id"]), []).append(row)
-            features = {qid: _active_difficulty_features(rows) for qid, rows in active_features.items()}
-            for item in cached_items:
-                item["difficulty_features"] = features.get(int(item["question_id"]), [])
-    if isinstance(payload, tuple) and len(payload) == 3:
-        # 旧版载荷：只有签名完全一致才能原样返回（此时不会走到这里）。
-        return payload
-    if (isinstance(payload, tuple) and len(payload) == 2
-            and isinstance(payload[0], tuple) and len(payload[0]) == 3
-            and isinstance(payload[1], dict)):
-        result, stored_eligible = payload
-        stored_state = captured.get("state")
-        if stored_state is None:
-            return result
-        changed = state.changed_since(stored_state)
-        if changed is not None:
-            # None 分支意味着共享输入已变；按题变化走合并。
-            if not changed:
-                return result
-            sub_eligible: dict[int, Any] = {}
-            sub_result = compute_stored(tuple(sorted(changed)), sub_eligible)
-            eligible = {qid: item for qid, item in stored_eligible.items()
-                        if qid not in changed}
-            eligible.update(sub_eligible)
-            distinct: dict[str, dict[str, Any]] = {}
-            for item in sorted(eligible.values(), key=lambda row: int(row["question_id"])):
-                distinct.setdefault(item["duplicate_identity"], item)
-            merged = (tuple(distinct.values()), sub_result[1], "")
-            result = merged
-            eligible_for_put = eligible
-            # 计算期间又有写入则合并结果作废，按新状态全量重算。
-            if question_version_state(module.db_path) != state:
-                eligible_for_put = {}
-                result = compute_stored((), eligible_for_put)
-                LAST_INCREMENTAL["candidate_pool"] = {
-                    "mode": "full",
-                    "recomputed": frozenset(int(item["question_id"]) for item in result[0])}
-            else:
-                LAST_INCREMENTAL["candidate_pool"] = {
-                    "mode": "incremental", "recomputed": frozenset(changed)}
-        else:
-            # 共享输入（全局版本）已变：全量重算，仍收集去重前条目以便下次增量。
-            eligible_for_put = {}
-            if compute_stored is not None:
-                result = compute_stored((), eligible_for_put)
-            else:
-                result = compute()
-            LAST_INCREMENTAL["candidate_pool"] = {
-                "mode": "full",
-                "recomputed": frozenset(int(item["question_id"]) for item in result[0])}
-        # 落盘前仍按签名校验：期间变化则不保存（与既有口径一致）。
-        after_manifest = {} if versions is not None else _skill_asset_manifest(Path(module.data_root))
-        after_state = question_version_state(module.db_path)
-        after_map = (tuple(sorted((int(qid), int(ver)) for qid, ver in after_state.versions.items()))
-                     if after_state is not None else None)
-        after = ((("qgv", after_state.materials_global, after_map),
-                  tuple(sorted((after_manifest or {}).items())))
-                 if after_state is not None else None)
-        if after is not None and after == changes:
-            store.put(pkey, changes, (result, eligible_for_put))
-        return result
-    eligible_out: dict[int, Any] = {}
-    if compute_stored is not None and state is not None:
-        result = compute_stored((), eligible_out)
-        payload_out = (result, eligible_out)
-    else:
-        result = compute()
-        payload_out = result
-    LAST_INCREMENTAL["candidate_pool"] = {
-        "mode": "full",
-        "recomputed": frozenset(int(item["question_id"]) for item in result[0])}
-    after_manifest = {} if versions is not None else _skill_asset_manifest(Path(module.data_root))
-    if state is not None:
-        after_state = question_version_state(module.db_path)
-        after_map = (tuple(sorted((int(qid), int(ver)) for qid, ver in after_state.versions.items()))
-                     if after_state is not None else None)
-        after = ((("qgv", after_state.materials_global, after_map),
-                  tuple(sorted((after_manifest or {}).items())))
-                 if after_state is not None else None)
-    elif versions is not None:
-        after_versions = data_versions(module.db_path)
-        after = (("dv", ("materials", after_versions.get("materials"))),
-                 tuple(sorted((after_manifest or {}).items()))) if after_versions is not None else None
-    else:
-        after = (database_change_stamp(module.db_path),
-                 tuple(sorted((after_manifest or {}).items())))
-    if after is not None and after == changes:
-        store.put(pkey, changes, payload_out)
-    return result
 
 
 def _day_clock(value: datetime) -> datetime:

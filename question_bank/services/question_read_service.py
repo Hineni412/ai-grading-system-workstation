@@ -2430,9 +2430,8 @@ class QuestionBankReadService:
         with _read_connection(self.db_path) as conn:
             papers = {int(row["id"]): dict(row) for row in conn.execute(
                 "SELECT * FROM papers WHERE COALESCE(import_status,'')<>'deleted'")}
-            text_column = 'q.question_text' if include_details else 'NULL AS question_text'
             rows = {int(row["id"]): dict(row) for row in conn.execute(
-                f"SELECT q.id,q.paper_id,q.question_number,{text_column},q.difficulty FROM questions q "
+                "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty FROM questions q "
                 "JOIN papers p ON p.id=q.paper_id WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
             # Reuse persisted duplicate identities. No file hashing or writes.
             parents = {qid: qid for qid in rows}
@@ -2463,6 +2462,12 @@ class QuestionBankReadService:
             if include_details and any(p.get("is_exam_reference") for p in papers.values()):
                 from question_bank.services.exam_reference import is_entrance_paper
                 relevant = set().union(*(members.get(pid, set()) for pid, p in papers.items() if is_entrance_paper(p)))
+                relevant_ids = sorted(relevant)
+                for start in range(0, len(relevant_ids), 500):
+                    batch = relevant_ids[start:start + 500]
+                    marks = ",".join("?" for _ in batch)
+                    for qid, text in conn.execute(f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
+                        rows[int(qid)]["question_text"] = text
                 selected = [rows[qid] for qid in sorted(relevant)]
                 tags = _load_page_tags(conn, sorted(relevant), current_knowledge=self.current_knowledge)
                 index = build_similar_question_index(selected, tags, self.current_knowledge,
