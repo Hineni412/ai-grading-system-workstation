@@ -101,7 +101,7 @@ def shortlist_candidates(
     volume_id: str, chapter_id: str, target_keys: list[str] | None,
     question_type: str, difficulty_min: float, difficulty_max: float,
     excluded_question_ids: set[int], limit: int | None = None,
-    cache_scope: object = None, recommendations: PersonalizedRecommendationModule | None = None,
+    recommendations: PersonalizedRecommendationModule | None = None,
     teaching_progress_chapter_id: str = '',
     graded_activities: Sequence[Mapping[str, Any]] | None = None,
     recent_activity_count: int = 3, purpose: str = 'training',
@@ -137,8 +137,7 @@ def shortlist_candidates(
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
     evaluated = module.evaluate_candidates(diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
-                                           graded_activities=graded_activities, core_only=True,
-                                           diagnosis_identity=cache_scope)
+                                           graded_activities=graded_activities, core_only=True)
     groups = defaultdict(list)
     for entries in evaluated["pools"].values():
         for entry in entries:

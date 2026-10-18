@@ -411,7 +411,7 @@ def compute_assistant_candidates(
             target_keys=target_keys, question_type=question_type,
             difficulty_min=difficulty_min, difficulty_max=difficulty_max,
             excluded_question_ids=excluded,
-            cache_scope=diagnosis_key, recommendations=recommendations,
+            recommendations=recommendations,
             graded_activities=graded_activities,
             recent_activity_count=recent_activity_count, purpose=purpose,
         )

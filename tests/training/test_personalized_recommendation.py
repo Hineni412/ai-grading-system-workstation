@@ -894,7 +894,7 @@ def test_semester_group_of_seventeen_creates_one_shared_paper_through_api(
 
     def entries_without_reuse(**kwargs):
         kwargs.update(source_part_cache=None, target_match_cache=None, source_links=None, eligibility_cache=None,
-                      target_evaluation_cache=None, preference_cache=None, _input_values=None)
+                      target_evaluation_cache=None, preference_cache=None)
         return original_entries(**kwargs)
 
     with monkeypatch.context() as uncached:

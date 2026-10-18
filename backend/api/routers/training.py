@@ -401,17 +401,12 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
         )
 
         def _grouping_compute() -> dict[str, Any]:
-            key_fn = getattr(service, "tag_profile_cache_key", None)
             return grouping_module.chapter_groups(
                 diagnosis=diagnosis,
                 config=grouping_config,
                 member_ids=grouping.member_ids,
                 target_keys=grouping.target_keys,
                 _selection_only=bool(grouping.member_ids),
-                diagnosis_identity=(
-                    key_fn(scope=scope_dump, exam_scope=exam_scope_dump)
-                    if callable(key_fn) else None
-                ),
                 graded_activities=service.graded_activities(
                     tuple(
                         str(item["student_id"])

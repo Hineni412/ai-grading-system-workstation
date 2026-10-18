@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from itertools import combinations
@@ -16,8 +16,6 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Literal
 
-from integration.data_generation import commit_generation, data_version_token
-from integration.result_cache import ResultCache, cache_values as _cache_values
 from question_bank.current_knowledge import (
     CurrentKnowledgeResolver,
     CurrentKnowledgeUnavailable,
@@ -28,7 +26,7 @@ from question_bank.mastery.current import (
     CURRENT_MASTERY_PARAMETERS,
     CurrentMasteryCalculator,
 )
-from question_bank.mastery.model import sigmoid, week_of
+from question_bank.mastery.model import sigmoid
 from question_bank.question_types import (
     is_training_target,
     is_type_key,
@@ -79,10 +77,6 @@ TOO_EASY_SUCCESS = 0.85
 STARTER_SUCCESS = 0.80
 TARGET_SUCCESS = 0.70
 TOO_HARD_SUCCESS = 0.60
-_MASTERY_SNAPSHOT_CACHE = ResultCache(limit=2)
-# Only the broad, per-student matching pass is reusable across paper quotas.
-# Retain at most one serialized frame; selected papers and cards stay fresh.
-_GROUP_MATCHING_CACHE = ResultCache(limit=1, max_bytes=64 * 1024 * 1024)
 Stage = Literal["direct", "prerequisite", "transfer"]
 Action = Literal["lock", "unlock", "exclude", "replace"]
 _PRACTICE_TAG_KINDS = ("method", "model", "thought", "ability", "special_type")
@@ -93,21 +87,6 @@ def _recent_material_exclusions(recent: Mapping[str, set[int]], *, shared: bool)
         return set()
     values = list(recent.values())
     return set().union(*values) if shared else set(values[0]).intersection(*values[1:])
-
-
-@dataclass(frozen=True, slots=True)
-class _MatchingCacheValue:
-    value: tuple
-    _value_hash: int = field(init=False, compare=False, repr=False)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "_value_hash", hash(self.value))
-
-    def __hash__(self) -> int:
-        return self._value_hash
-
-    def __reduce__(self):
-        return type(self), (self.value,)
 
 
 class PersonalizedRecommendationError(RuntimeError):
@@ -1897,7 +1876,7 @@ class PersonalizedRecommendationModule:
         self, *, diagnosis: Mapping[str, Any], config: PersonalizedRecommendationConfig,
         member_ids: Sequence[str] = (), target_keys: Sequence[str] = (),
         graded_activities: Sequence[Mapping[str, Any]] | None = None,
-        _selection_only: bool = False, diagnosis_identity: object = None,
+        _selection_only: bool = False,
     ) -> dict[str, Any]:
         """Read-only preview using the same source and eligibility rules as drafts."""
         students = diagnosis.get("students", [])
@@ -1920,12 +1899,7 @@ class PersonalizedRecommendationModule:
         governed = {node.stable_key for node in self.current_knowledge.nodes}
         if not leaves or not set(leaves) <= governed:
             raise ValueError("grouping requires a current chapter or section")
-        # Request-wide converted values; seeded here so the group-matching
-        # signature reuses this diagnosis conversion instead of walking again.
-        value_memo: dict = {}
-        mastery = (self._mastery_snapshot(normalized, diagnosis_identity=diagnosis_identity)
-                   if diagnosis_identity is not None else
-                   self._mastery_snapshot(normalized, _value_memo=value_memo))
+        mastery = self._mastery_snapshot(normalized)
         mastery_by_student: dict[str, dict[str, Any]] = {}
         for (sid, key), point in mastery.items():
             mastery_by_student.setdefault(sid, {})[key] = point
@@ -1950,9 +1924,7 @@ class PersonalizedRecommendationModule:
                                  lambda r: self._enrich_source_ref(r, metadata, links, part_cache), resolver=self.current_knowledge)
             for student in normalized["students"])
         # All borrowed inputs below are read-only for this grouping call.
-        # Cached input values retain their objects only within this request.
-        evaluation_memo: dict = {"group_input_values": {},
-                                 "cache_values_memo": value_memo}
+        evaluation_memo: dict = {"group_input_values": {}}
         # Read question bodies whenever any member need could be served; a
         # coarse-only diagnosis needs no question pool.
         if need_sids or member_ids:
@@ -1964,9 +1936,9 @@ class PersonalizedRecommendationModule:
         pools: dict[str, list[dict[str, Any]]] = {}
         if need_sids and not _selection_only:
             need_set = set(need_sids)
-            pools = self._group_matching_pools(
-                # Type priorities compare against the whole selected class,
-                # including classmates who have no remediation need here.
+            # Type priorities compare against the whole selected class,
+            # including classmates who have no remediation need here.
+            pools = self.evaluate_candidates(
                 diagnosis=(normalized if typed_scope else
                            {**normalized, "students": [profile for profile in normalized["students"]
                                                        if str(profile["student_id"]) in need_set]}),
@@ -1974,7 +1946,8 @@ class PersonalizedRecommendationModule:
                                target_keys=tuple(sorted({key for sid in need_sids for key in needs[sid]}))),
                 candidates=candidates, mastery=mastery, source_metadata=metadata,
                 recent={sid: recent.get(sid, set()) for sid in need_sids},
-                excluded=excluded, evaluation_memo=evaluation_memo)
+                excluded=excluded, evaluation_memo=evaluation_memo,
+                _borrow_inputs=True)["pools"]
         personal_coverage = None
         if typed_scope and pools:
             personal_config = replace(config, paper_mode="individual", remediation_only=True)
@@ -2027,86 +2000,6 @@ class PersonalizedRecommendationModule:
                                            if needs[student["student_id"]] else "暂无足够的直接薄弱证据；无证据、整题或多目标综合失分不按不会处理。")}
                                for student in normalized["students"] if not _selection_only and student["student_id"] not in covered],
                 "warnings": ["按同一训练目标多次作答形成的适合难度范围分组，共用卷须保留每位成员至少四分之三的个人补弱练习；无证据不推断薄弱。"]}
-
-    def _group_matching_pools(
-        self, *, diagnosis: Mapping[str, Any], config: PersonalizedRecommendationConfig,
-        candidates: Sequence[dict[str, Any]],
-        mastery: Mapping[tuple[str, str], Mapping[str, Any]],
-        source_metadata: Mapping[int, Mapping[str, Any]],
-        recent: Mapping[str, set[int]], excluded: set[int], evaluation_memo: dict,
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Reuse initial matching, never quota-sensitive selection or warnings."""
-        constraints = asdict(config)
-        for field in ("question_count", "max_questions_per_skill", "max_written_questions"):
-            constraints.pop(field)
-        # Metadata does not contain every live evidence-point link. The bank
-        # generation and knowledge release also guard those lookup inputs.
-        methods = (self.evaluate_candidates, self._candidate_entries)
-        source_identity = (
-            str(self.db_path.resolve()), str(self.data_root.resolve()),
-            self.current_knowledge.release_id,
-            data_version_token(
-                self.db_path, "materials", "training_records", "training_ops"
-            ) or commit_generation(self.db_path),
-            tuple(id(getattr(method, "__func__", method)) for method in methods),
-        )
-        # Compare values, not pickle's object-alias layout: a snapshot restored
-        # from its own cache must match an equal freshly constructed snapshot.
-        # Convert each large input once per request: the memo keeps the
-        # converted value of each top-level object, so a diagnosis that was
-        # already converted for the mastery snapshot is not walked again.
-        # tuple(per-part conversion) is value-identical to converting the
-        # whole tuple (a tuple converts to the tuple of converted children).
-        value_memo = evaluation_memo.setdefault("cache_values_memo", {})
-        signature = tuple(
-            _cache_values(part, _memo=value_memo)
-            for part in (
-                source_identity, diagnosis, constraints, candidates,
-                [(owner, key, value) for (owner, key), value in sorted(mastery.items())],
-                source_metadata,
-                {sid: sorted(ids) for sid, ids in recent.items()},
-                sorted(excluded),
-            )
-        )
-        # The signature already contains each complete profile value. Borrow
-        # those values only for this immutable grouping request, so matching
-        # and cards do not traverse the same student again.
-        profile_values = dict(signature[1])["students"]
-        input_values = evaluation_memo.setdefault("group_input_values", {})
-        for profile, value in zip(diagnosis["students"], profile_values, strict=True):
-            input_values[id(profile)] = (profile, value)
-
-        def compute():
-            # The owner also needs its request-local values for cards;
-            # only pools and target records enter the cross-request cache.
-            memo = evaluation_memo
-            memo.setdefault("group_input_values", {})
-            result = self.evaluate_candidates(
-                diagnosis=diagnosis, config=config, candidates=candidates, mastery=mastery,
-                source_metadata=source_metadata, recent=recent, excluded=excluded,
-                evaluation_memo=memo, _borrow_inputs=True,
-            )
-            return result["pools"], memo["target_evaluations"]
-
-        pools, records = _GROUP_MATCHING_CACHE.get_or_compute(_MatchingCacheValue(signature), compute)
-        # Pickle hits are independent objects. Restore this request's candidate
-        # identities for pair selection and its target-record keys for cards.
-        by_id = {candidate["question_id"]: candidate for candidate in candidates}
-        for entries in pools.values():
-            for entry in entries:
-                entry["candidate"] = by_id[entry["candidate"]["question_id"]]
-        target_cache = evaluation_memo.setdefault("target_evaluations", {})
-        if target_cache is records:
-            # A cache miss returns the owner's original memo. Candidate
-            # filtering can change its identity keys, so rebuild into a new
-            # mapping instead of extending the mapping being iterated.
-            target_cache = {}
-            evaluation_memo["target_evaluations"] = target_cache
-        for key, record in records.items():
-            for entry in record["entries"].values():
-                entry["candidate"] = by_id[entry["candidate"]["question_id"]]
-            target_cache[(id(candidates), id(source_metadata), *key[2:])] = record
-        return pools
 
     def _chapter_group_summary(
         self, *, diagnosis: Mapping[str, Any], members: Sequence[str], targets: Sequence[str],
@@ -2755,9 +2648,9 @@ class PersonalizedRecommendationModule:
         source_links: Mapping[str, Mapping[str, Sequence[Any]]] | None = None,
         eligibility_cache: dict | None = None,
         target_evaluation_cache: dict | None = None,
+        target_identities: Sequence[tuple] | None = None,
         preference_cache: dict | None = None,
         fixed_candidate_inputs: dict | None = None,
-        _input_values: dict | None = None,
         _borrow_inputs: bool = False,
         direct_only: bool = False,
         core_only: bool = False,
@@ -2782,15 +2675,16 @@ class PersonalizedRecommendationModule:
         auxiliary_plans = {}
         matched_ids, suitable_ids = set(), set()
         eligible_ids = frozenset(candidate["question_id"] for candidate in eligible)
-        profile_values = (
-            _MatchingCacheValue(_cache_values(profile, _memo=_input_values))
+        profile_key = (
+            str(profile["student_id"])
             if target_evaluation_cache is not None else None
         )
-        for target in targets:
+        for position, target in enumerate(targets):
             key = str(target.get("stable_key") or target.get("knowledge_key"))
             target_kind = target_kind_for_key(key, self.current_knowledge, config.curriculum_volume_id)
             layered_target = target_kind in {"type", "knowledge"}
-            cache_key = ((id(candidates), id(metadata), profile_values, _cache_values(target, _memo=_input_values),
+            cache_key = ((id(candidates), id(metadata), profile_key,
+                          target_identities[position] if target_identities is not None else id(target),
                           config.difficulty_max, tuple(supplement_keys), direct_only, core_only)
                          if target_evaluation_cache is not None else None)
             cached = target_evaluation_cache.get(cache_key) if target_evaluation_cache is not None else None
@@ -3104,8 +2998,7 @@ class PersonalizedRecommendationModule:
                             evaluation_memo: dict | None = None,
                             direct_only: bool = False,
                             core_only: bool = False,
-                            _borrow_inputs: bool = False,
-                            diagnosis_identity: object = None) -> dict[str, Any]:
+                            _borrow_inputs: bool = False) -> dict[str, Any]:
         """One public read-only matching operation for all three selection flows."""
         config = resolve_practice_scope(config, diagnosis, self.current_knowledge)
         scope = self._candidate_scope(diagnosis, config)
@@ -3123,19 +3016,7 @@ class PersonalizedRecommendationModule:
             candidates = tuple(candidate for candidate in candidates
                                if selected.intersection(candidate["stable_keys"]))
         if mastery is None:
-            if diagnosis_identity is not None:
-                mastery = self._mastery_snapshot(
-                    dict(diagnosis), diagnosis_identity=diagnosis_identity)
-            else:
-                # Convert the caller's diagnosis once per request; dict() makes
-                # a new top object each call, so the copy cannot memo-hit, but
-                # its converted value equals the caller object's.
-                value_memo = (
-                    evaluation_memo if evaluation_memo is not None else {}
-                ).setdefault("cache_values_memo", {})
-                mastery = self._mastery_snapshot(
-                    dict(diagnosis),
-                    _diagnosis_values=_cache_values(diagnosis, _memo=value_memo))
+            mastery = self._mastery_snapshot(diagnosis)
         explicit = {key for key in (config.target_keys or scope)
                     if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
         limited_personal = config.remediation_only and config.paper_mode == "individual" and bool(config.scope_keys or config.target_keys)
@@ -3168,6 +3049,11 @@ class PersonalizedRecommendationModule:
                 memo["group_mastery_by_student"] = (
                     mastery, self.current_knowledge, config.curriculum_volume_id, mastery_by_student,
                 )
+        # Target rows derive from request-owned mastery and class totals.
+        # Keep the source objects alive so their identities stay unique while
+        # this request's evaluation cache keys reference them.
+        target_sources = memo.setdefault("target_sources", [])
+        default_targets = memo.setdefault("default_targets", {})
         pools, targets_by_student, warnings = {}, {}, {}
         class_totals = ({class_id: _type_class_totals(diagnosis, class_id) for class_id in
                          {str(p.get("class_id") or "") for p in diagnosis["students"]}} if any(is_type_key(key)
@@ -3179,29 +3065,37 @@ class PersonalizedRecommendationModule:
                      for key, value in mastery_by_student.get(sid, {}).items()
                      if (key in explicit if limited_personal else not explicit or key in explicit)}
             for key in sorted(explicit):
-                node = self.current_knowledge.node(key)
-                known.setdefault(key, {"stable_key": key, "display_name": node.display_name if node else key,
-                                       "source_question_refs": [], "value": None, "evidence_count": 0})
-            targets = [{**known[key], "target_kind": target_kind_for_key(key, self.current_knowledge, config.curriculum_volume_id)}
-                       for key in sorted(known)]
-            if class_totals is not None:
-                targets = [
-                    ({**target, "need_stats": stats}
-                     if is_type_key(target.get("stable_key")) and (stats := _type_need_stats(
-                         target, class_totals[str(profile.get("class_id") or "")],
-                         comparison_scope="full_class" if "_type_class_question_totals" in diagnosis else "selected_group")) is not None
-                     else target)
-                    for target in targets
-                ]
+                if key not in known:
+                    node = self.current_knowledge.node(key)
+                    # One canonical row per explicit key: the request-local
+                    # evaluation cache keys targets by source object identity.
+                    known[key] = default_targets.setdefault(
+                        key, {"stable_key": key, "display_name": node.display_name if node else key,
+                              "source_question_refs": [], "value": None, "evidence_count": 0})
+            targets = []
+            target_identities = []
+            for key in sorted(known):
+                target = {**known[key], "target_kind": target_kind_for_key(
+                    key, self.current_knowledge, config.curriculum_volume_id)}
+                stats = (_type_need_stats(
+                    target, class_totals[str(profile.get("class_id") or "")],
+                    comparison_scope="full_class" if "_type_class_question_totals" in diagnosis else "selected_group")
+                    if class_totals is not None and is_type_key(target.get("stable_key")) else None)
+                if stats is not None:
+                    target = {**target, "need_stats": stats}
+                targets.append(target)
+                target_identities.append((sid, key, id(known[key]), id(stats)))
+            target_sources.extend(known.values())
+            target_sources.extend(targets)
             targets_by_student[sid] = targets
             pools[sid], warnings[sid] = self._candidate_entries(profile=profile, targets=targets, candidates=candidates,
                 metadata=metadata, config=config, supplement_keys=scope or tuple(known),
                 source_part_cache=source_part_cache, target_match_cache=target_match_cache,
                 source_links=source_links, eligibility_cache=eligibility_cache,
                 target_evaluation_cache=target_evaluation_cache,
+                target_identities=target_identities,
                 preference_cache=preference_cache,
                 fixed_candidate_inputs=fixed_candidate_inputs,
-                _input_values=input_hashes,
                 _borrow_inputs=_borrow_inputs,
                 recent=recent.get(sid, set()), excluded=excluded, direct_only=direct_only, core_only=core_only)
         return {"pools": pools, "targets": targets_by_student, "warnings": warnings, "candidates": candidates}
@@ -3868,16 +3762,7 @@ class PersonalizedRecommendationModule:
     def _mastery_snapshot(
         self,
         diagnosis: dict[str, Any],
-        *,
-        diagnosis_identity: object = None,
-        _value_memo: dict | None = None,
-        _diagnosis_values: object = None,
     ) -> dict[tuple[str, str], dict[str, Any]]:
-        generation = (
-            data_version_token(
-                self.db_path, "materials", "training_records", "training_ops"
-            ) or commit_generation(self.db_path)
-        )
         calculator = CurrentMasteryCalculator(
             self.db_path,
             self.current_knowledge,
@@ -3886,26 +3771,8 @@ class PersonalizedRecommendationModule:
             semester_mastery=self.semester_mastery,
         )
         calculated = calculator.calculate(diagnosis)
-        # Include the actual population-model output, not only the visible
-        # students: a changed population may change their shared parameters.
-        if diagnosis_identity is not None:
-            # The caller's tag-profile key already pins the diagnosis contents,
-            # replacing the deep conversion; the calculated items still pin the
-            # calculator-side inputs (week, parameters, injected mastery).
-            key = ("recommendation-mastery-v2", str(self.db_path.resolve()),
-                   str(self.data_root.resolve()), self.current_knowledge.release_id,
-                   generation, diagnosis_identity, str(week_of(self.clock())),
-                   CURRENT_MASTERY_PARAMETERS.version, tuple(calculated.items()))
-        else:
-            diagnosis_values = (
-                _diagnosis_values if _diagnosis_values is not None
-                else _cache_values(diagnosis, _memo=_value_memo)
-            )
-            key = ("recommendation-mastery-v1", str(self.db_path.resolve()),
-                   str(self.data_root.resolve()), self.current_knowledge.release_id,
-                   generation, diagnosis_values, tuple(calculated.items()))
-        return _MASTERY_SNAPSHOT_CACHE.get_or_compute(key, lambda: self._prepare_mastery_snapshot(
-            diagnosis, calculated, calculator))
+        return self._prepare_mastery_snapshot(
+            diagnosis, calculated, calculator)
 
     def _prepare_mastery_snapshot(self, diagnosis, calculated, calculator):
         snapshot = {
