@@ -126,7 +126,7 @@ def build_session_snapshot(
                 f"""
                 SELECT evidence_version_id, graph_release_id,
                        MAX(created_at) AS latest
-                FROM evidence_point_knowledge_links
+                FROM effective_evidence_point_knowledge_links
                 WHERE evidence_version_id IN (
                     SELECT value FROM json_each(?))
                 GROUP BY evidence_version_id, graph_release_id

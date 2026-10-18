@@ -128,6 +128,7 @@ QUESTION_BANK_VERSION_QUESTION_TABLES: dict[str, tuple[str, ...]] = {
     "question_tags": ("question_id",),
     "question_solution_evidence_versions": ("question_id",),
     "evidence_point_knowledge_links": ("question_id",),
+    "evidence_link_release_sources": ("question_id",),
     "training_criterion_heads": ("question_id",),
     "training_criterion_versions": ("question_id",),
     "training_criterion_events": ("question_id",),

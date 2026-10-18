@@ -37,6 +37,7 @@ from .journal import (
     OpsOperationManifest,
 )
 from .lock import OpsLockBusy, OpsOperationLock
+from .incremental import materialized_backup
 from .plan_store import OpsPlanStore
 from .write_service import OpsWriteService, _file_revision
 
@@ -215,9 +216,10 @@ def _revalidate_and_stage(*, paths: Any, manifest: OpsOperationManifest) -> None
         raise ValueError("prepared source changed")
     if staging.exists():
         shutil.rmtree(staging)
-    extract_validated_zip(
-        source, staging, policy=OpsArchivePolicy(), allowed_roots=allowed_roots
-    )
+    with materialized_backup(source) as complete:
+        extract_validated_zip(
+            complete, staging, policy=OpsArchivePolicy(), allowed_roots=allowed_roots
+        )
     validate_staged_databases(
         staging,
         migration_dirs=migration_directories(paths),

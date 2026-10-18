@@ -197,16 +197,16 @@ def measure_session_originals(db: Any, data_root: Path, session_id: int, *, shar
     covered = False
     if backup_path is not None and originals:
         try:
-            with zipfile.ZipFile(backup_path) as archive:
-                members = {item.filename: item for item in archive.infolist() if not item.is_dir()}
-                covered = all(
-                    (member := members.get("user_data/" + path.relative_to(data_root.resolve()).as_posix())) is not None
-                    and member.file_size == info.st_size
-                    # ZIP timestamps have two-second precision.
-                    and member.date_time >= tuple(datetime.fromtimestamp(info.st_mtime).timetuple()[:5]) + (int(info.st_mtime) % 60 // 2 * 2,)
-                    for path, info in originals.items()
-                )
-        except (OSError, ValueError, zipfile.BadZipFile):
+            from backend.ops.incremental import backup_member_infos
+            members = backup_member_infos(backup_path)
+            covered = all(
+                (member := members.get("user_data/" + path.relative_to(data_root.resolve()).as_posix())) is not None
+                and member.file_size == info.st_size
+                # ZIP timestamps have two-second precision.
+                and member.date_time >= tuple(datetime.fromtimestamp(info.st_mtime).timetuple()[:5]) + (int(info.st_mtime) % 60 // 2 * 2,)
+                for path, info in originals.items()
+            )
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             covered = False
     return {"scan_bytes": scans, "page_bytes": pages, "annotation_bytes": annotations,
             "release_bytes": sum(sizes[p] for p in release), "clear_bytes": scans + pages + annotations,

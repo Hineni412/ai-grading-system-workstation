@@ -366,7 +366,7 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
             return True
     for table in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
         name = str(table[0])
-        if name in {"evidence_point_knowledge_links", "question_part_assessment_profiles"}:
+        if name in {"evidence_point_knowledge_links", "evidence_link_release_sources", "question_part_assessment_profiles"}:
             continue
         quoted = '"' + name.replace('"', '""') + '"'
         for reference in connection.execute(f"PRAGMA foreign_key_list({quoted})").fetchall():
@@ -487,7 +487,7 @@ class SolutionEvidenceRepository:
                 ),
             )
             if replacement is not None:
-                for table in ("evidence_point_knowledge_links", "question_part_assessment_profiles"):
+                for table in ("evidence_link_release_sources", "evidence_point_knowledge_links", "question_part_assessment_profiles"):
                     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                         connection.execute(f'DELETE FROM "{table}" WHERE evidence_version_id=?', (replacement,))
                 connection.execute("DELETE FROM question_solution_evidence_versions WHERE evidence_version_id=?", (replacement,))

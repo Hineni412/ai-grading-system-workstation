@@ -552,23 +552,18 @@ def restore_backup(
     # 解析 zip 中的文件
     project_root = pm.project_root
     try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            for member in zf.namelist():
-                # 跳过目录
-                if member.endswith("/"):
-                    continue
-
-                dest = taxonomy_backup_target(pm, member) or _safe_restore_destination(
-                    member,
-                    project_root=project_root,
-                    data_root=pm.data_root,
-                    logs_root=pm.logs_dir,
-                )
-                if dest is None:
-                    result["skipped_files"].append(f"{member} (unsafe_or_unknown_path)")
-                    continue
-
-                result["restored_files"].append(f"{member} -> {dest}")
+        from backend.ops.incremental import backup_member_infos
+        for member in backup_member_infos(zip_path):
+            dest = taxonomy_backup_target(pm, member) or _safe_restore_destination(
+                member,
+                project_root=project_root,
+                data_root=pm.data_root,
+                logs_root=pm.logs_dir,
+            )
+            if dest is None:
+                result["skipped_files"].append(f"{member} (unsafe_or_unknown_path)")
+                continue
+            result["restored_files"].append(f"{member} -> {dest}")
 
     except Exception as exc:
         result["error"] = f"读取 zip 文件失败: {exc}"

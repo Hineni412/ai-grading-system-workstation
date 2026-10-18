@@ -503,7 +503,7 @@ def _effective_group_rows(
     """Raw link rows of the release group a reader would select (v9 rules)."""
     rows = conn.execute(
         """
-        SELECT * FROM evidence_point_knowledge_links
+        SELECT * FROM effective_evidence_point_knowledge_links
         WHERE evidence_version_id = ?
         """,
         (version,),

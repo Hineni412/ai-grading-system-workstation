@@ -341,9 +341,35 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
 
 def test_restore_rejects_corrupt_database_before_replacing_target(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths = _paths(tmp_path)
     before = paths.db_path.read_bytes()
+    from backend.files.data_transfer_service import ExportEntry
+    from backend.ops.incremental import BackupDependencyError, write_incremental_backup
+    from backend.ops.jobs import delete_backup
+    from backend.ops.plan_store import OpsPlanStore
+    from backend.ops.write_service import OpsWriteService
+    source = data_transfer_service__write(paths.config_dir / "TEST-incremental.txt", "saved")
+    entries = [ExportEntry(source, "user_data/config/TEST-incremental.txt", source.stat().st_size, paths.data_root)]
+    base = paths.backups_dir / "backup_20261018_120000_manual.zip"
+    delta = paths.backups_dir / "backup_20261018_120001_manual.zip"
+    write_incremental_backup(entries, base, filename=base.name, backups_dir=paths.backups_dir)
+    write_incremental_backup(entries, delta, filename=delta.name, backups_dir=paths.backups_dir)
+    from update_tools import backup_core
+    monkeypatch.setattr(backup_core, "_get_pm", lambda: paths)
+    legacy_preview = backup_core.restore_backup(delta, dry_run=True)
+    assert legacy_preview["error"] is None
+    assert any("TEST-incremental.txt" in name for name in legacy_preview["restored_files"])
+    with pytest.raises(BackupDependencyError):
+        delete_backup(paths, base.name)
+    hidden = base.with_suffix(".missing")
+    base.rename(hidden)
+    with pytest.raises((BackupDependencyError, FileNotFoundError)):
+        OpsWriteService(paths, plan_store=OpsPlanStore()).preflight(
+            SimpleNamespace(operation="restore", backup_filename=delta.name))
+    assert paths.db_path.read_bytes() == before
+    hidden.rename(base)
     journal = _prepare_restore(
         paths,
         {"user_data/databases/grading_system.db": b"not-sqlite"},
@@ -361,6 +387,14 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
     fail_apply: bool,
 ) -> None:
     paths = _paths(tmp_path)
+    # The untouched database may have a WAL header after a clean shutdown.
+    # Validation must not create companions there and then reject its own read.
+    untouched = sqlite3.connect(paths.qb_db_path)
+    untouched.execute("PRAGMA journal_mode=WAL")
+    untouched.close()
+    selected = sqlite3.connect(paths.db_path)
+    selected.execute("PRAGMA journal_mode=WAL")
+    selected.close()
     before_value = "grading"
     journal = _prepare_restore(
         paths,
@@ -397,6 +431,8 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
     assert apply_pending_operation(paths=paths) == 0
     assert not Path(f"{paths.db_path}-wal").exists()
     assert not Path(f"{paths.db_path}-shm").exists()
+    assert not Path(f"{paths.qb_db_path}-wal").exists()
+    assert not Path(f"{paths.qb_db_path}-shm").exists()
     with sqlite3.connect(paths.db_path) as connection:
         assert (
             connection.execute("SELECT value FROM sample").fetchone()[0] == before_value

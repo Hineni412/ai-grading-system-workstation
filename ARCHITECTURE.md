@@ -25,6 +25,8 @@
 | `backend/repositories/db_manager.py` | 考试阅卷数据库生命周期与仓储装配 |
 | `backend/question_id_contract.py` | 考试、题库与训练共用的题号标识与校验规则 |
 | `backend/files/session_originals.py` | 原卷空间统计、文件清理及回执；复用考试生命周期锁和已有评分、复核状态，不修改分数归属 |
+| `backend/files/page_archive.py` | 显式预览与压缩满 60 天的答卷 JPEG 页面；原图由备份保留，批改准备恢复原图字节，不参与评分 |
+| `backend/ops/incremental.py` | 普通 Ops 备份的文件去重与完整清单；把依赖还原为普通 ZIP 后复用已有校验、离线应用和回退 |
 | `backend/score_import/` | 智学网成绩导入：`context.py` 考试方式与受控路径，`parsing.py` 成绩表解析，`planning.py` 题目对应、学生匹配与校验，`writer.py` 确认写入；接口在 `backend/api/routers/score_import.py` |
 
 核心业务包括考试配置、学生、扫描、阅卷、复核、结果、题库、组卷、知识图谱与训练。
@@ -44,6 +46,8 @@
 | `user_data/databases/grading_system.db` | 考试、学生、阅卷、结果及共同任务元数据 |
 | `user_data/databases/question_bank.db` | 题目、标签、知识关系、组卷与训练 |
 | `user_data/exams/session_N/originals_receipt.json` | 原卷完整、扫描文件已释放、清理中或已清除状态及已释放空间；无回执表示完整 |
+| `user_data/exams/session_N/page_archive_receipt.json` | 页面压缩或原图恢复的进度、页面内容身份及原图备份来源；恢复完成前保护来源 ZIP |
+| `user_data/archives/answer_page_originals/` | 完整恢复时随存档页带回的原图；属于业务恢复资料，不是缓存 |
 | `user_data/templates/session_N/import_context.json` | 成绩导入考试标识与考试日期；文件缺失即扫描批改考试，不迁移旧数据 |
 | `user_data/exams/session_N/score_import/` | 成绩导入的上传文件（按内容哈希去重的 `uploads/`）与 `receipt.json` 导入回执 |
 | `user_data/cache/annotated_pages/session_N/` | 旧版本复核时生成的批注页残留；系统不再生成，由设置页“数据与空间”清理 |
@@ -57,6 +61,8 @@ SQLite 当前结构由 `backend/current_schema/` 定义，包含当前 DDL、稳
 题库导入复用 `raw_papers/` 正式来源归档。导入完整成功后，写服务先原子更新上传说明中的正式原件引用，再回收暂存上传副本；重试请求及预览继续读取已归档原件。临时导出回收复用 `JobFileService` 的可消费任务类型与训练模块的批次 ZIP 路径，由应用生命周期在后台调度；训练 ZIP 缺失时由原批次清单和逐人文件重新打包。保留期限与备份排除范围统一见 [存储策略](docs/maintenance/storage-policy.md)。
 
 跨数据库没有原子事务。已有跨库流程用稳定身份、修订、快照、操作令牌和回执对账；不能把一个数据库提交成功等同于整个业务成功。训练证据先写来源 outbox，再投影到掌握度。
+
+知识发布共享未变化的逐点关联组。`evidence_link_release_sources` 直接引用已有物理来源组；`effective_evidence_point_knowledge_links` 视图返回发布当时的完整有效行，保留目标发布标识、来源优先级和历史回退。允许键及有效来源范围随发布冻结，不追溯扩大。编辑前在同一事务内把该组和依赖它的发布完整落为物理行，再执行原写入；材料域及按题版本继续由触发器维护。旧标准、旧关联、考试证据快照和冻结训练卷均保留，053 只新增共享结构，不迁出旧记录。
 
 付费分析与采用所需的内容标识集中在 `question_bank/training_criteria/analysis.py`；写入边界复用同批内容计算。普通读取由 `solution_evidence/part_assessments.py` 读取保存的当前证据与活动难度记录，`training_criteria/versioning.py` 转换训练判定点并保留教师覆盖，不重新计算题面内容哈希。题库去重读取直接复用 `question_content_index`，只为缺失的题目计算身份；正文写入负责清除过期索引。完整模型结果不重复写相同的训练正文；教师确认、编辑与历史兼容仍使用既有记录。题库资料状态和推荐复用上述只读能力，损坏输入按题隔离。推荐和班级组卷先查询题目派生库中的目标、前置范围、有效整题难度和去重身份，再按需读取全部合格候选的正文、判定资料与图片摘要，不截断候选数量。SQL 在范围与难度筛选后按原题号确定重复题代表；近期原题只返回计数所需身份，不读取正文，个人卷按每人记录排除，同组卷使用成员并集。筛选字段沿用题目投影的更新入口；首次建立、标准或目录变化时按批重建。逐学生匹配、任务可观察性、相似题与整卷限制沿用选题服务。实际采用或导出时才读取完整图片和 Word 正文。题面富文本只由底层文件缓存保存解析结果，读取服务返回独立副本。题目来源身份先按已有题目修订复用；仅新题或修订变化时计算精确题目身份与图片摘要。同批投影重建复用已生成的原题身份，图示缺失、精确查重、入卷结果及付费输入缓存规则保持；`personalized_papers` 继续冻结实际采用的正文、判定点和来源，读取不改写冻结卷或真实旧数据。
 

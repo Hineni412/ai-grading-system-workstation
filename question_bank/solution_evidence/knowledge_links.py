@@ -182,7 +182,7 @@ def _load_point_links(
             batch = ids[start:start + 500]
             marks = ",".join("?" for _ in batch)
             rows.extend(_rows_as_dicts(conn.execute(
-                f"SELECT {columns} FROM evidence_point_knowledge_links l "
+                f"SELECT {columns} FROM effective_evidence_point_knowledge_links l "
                 f"WHERE l.evidence_version_id IN ({marks}) AND l.graph_release_id=?",
                 [*batch, wanted])))
         linked_ids = {str(row["evidence_version_id"]) for row in rows}
@@ -195,7 +195,7 @@ def _load_point_links(
                     SELECT evidence_version_id, graph_release_id,
                            MAX(created_at) AS newest, COUNT(*) AS link_count,
                            MIN(evidence_point_id) AS first_point
-                    FROM evidence_point_knowledge_links
+                    FROM effective_evidence_point_knowledge_links
                     WHERE evidence_version_id IN ({marks})
                     GROUP BY evidence_version_id, graph_release_id
                 ), preferred AS (
@@ -206,7 +206,7 @@ def _load_point_links(
                     FROM releases
                 )
                 SELECT {columns}
-                FROM preferred p JOIN evidence_point_knowledge_links l
+                FROM preferred p JOIN effective_evidence_point_knowledge_links l
                   ON l.evidence_version_id=p.evidence_version_id
                  AND l.graph_release_id=p.graph_release_id
                 WHERE p.position=1""",
@@ -219,8 +219,8 @@ def _load_point_links(
             missing_marks = ",".join("?" for _ in missing_ids)
             metadata_rows = _rows_as_dicts(conn.execute(
                 f"""SELECT l.evidence_version_id,l.evidence_point_id,l.graph_release_id,l.role,l.term_id,
-                           l.stable_key,l.resolution_status,l.weight,l.source_kind,l.created_at,l.rowid AS link_order
-                    FROM evidence_point_knowledge_links l WHERE question_id IN (
+                           l.stable_key,l.resolution_status,l.weight,l.source_kind,l.created_at,l.link_order AS link_order
+                    FROM effective_evidence_point_knowledge_links l WHERE question_id IN (
                         SELECT question_id FROM question_solution_evidence_versions
                         WHERE evidence_version_id IN ({missing_marks}))""", missing_ids))
             # Adoption compares only the requested versions and versions that
@@ -880,6 +880,7 @@ def project_embedded_links(
                 seen_direct_skill.add(point_key)
         constrained.append(item)
     inserted = 0
+    prepared_releases: set[str] = set()
     for item in constrained:
         if not item["term_id"]:
             continue
@@ -891,6 +892,9 @@ def project_embedded_links(
         ) or fallback
         if release not in installed:
             release = fallback
+        if release not in prepared_releases:
+            materialize_release_links(connection, str(evidence_version_id), release)
+            prepared_releases.add(release)
         cursor = connection.execute(
             """
             INSERT OR IGNORE INTO evidence_point_knowledge_links (
@@ -947,6 +951,7 @@ def replace_point_links(
     release = str(graph_release_id or "").strip()
     if not release:
         raise ValueError("graph_release_id is required")
+    materialize_release_links(connection, str(evidence_version_id), release)
     if replace:
         connection.execute(
             """
@@ -1008,6 +1013,74 @@ def replace_point_links(
     return inserted
 
 
+def materialize_release_links(connection: sqlite3.Connection, version: str, release: str) -> None:
+    """Copy on edit, preserving every point and all publications using it."""
+    dependents = connection.execute(
+        "SELECT graph_release_id FROM evidence_link_release_sources "
+        "WHERE evidence_version_id=? AND source_release_id=?", (version, release)
+    ).fetchall()
+    for row in dependents:
+        materialize_release_links(connection, version, str(row[0]))
+    if not connection.execute(
+        "SELECT 1 FROM evidence_link_release_sources WHERE evidence_version_id=? AND graph_release_id=?",
+        (version, release),
+    ).fetchone():
+        return
+    columns = ("evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,"
+               "role,term_id,stable_key,resolution_status,weight,source_kind,source_reference,created_at")
+    rows = connection.execute(
+        f"SELECT {columns} FROM effective_evidence_point_knowledge_links "
+        "WHERE evidence_version_id=? AND graph_release_id=?", (version, release)
+    ).fetchall()
+    connection.executemany(
+        f"INSERT OR IGNORE INTO evidence_point_knowledge_links({columns}) VALUES({','.join('?' for _ in range(13))})",
+        [tuple(row) for row in rows],
+    )
+    connection.execute("DELETE FROM evidence_link_release_sources WHERE evidence_version_id=? AND graph_release_id=?",
+                       (version, release))
+
+
+def inherit_release_links(connection: sqlite3.Connection, *, db_path: Path, question_id: int,
+                          evidence_version_id: str, graph_release_id: str, effective_only: bool = True) -> int:
+    """Bind a new publication to an existing physical group, without chains."""
+    version, release = str(evidence_version_id), str(graph_release_id)
+    carrying = effective_only
+    links = load_point_links(db_path, [version], release, connection=connection).get(version, {})
+    source = next((link.graph_release_id for group in links.values() for link in group), "")
+    if not source or source == release:
+        return 0
+    rows = _rows_as_dicts(connection.execute(
+        "SELECT * FROM effective_evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
+        (version, source)))
+    allowed = None
+    if effective_only:
+        active = {str(row[0]) for row in connection.execute(
+            "SELECT stable_key FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'", (release,))}
+        chosen = {link.stable_key for group in links.values() for link in group if link.stable_key in active}
+        rows = [row for row in rows if row["stable_key"] in chosen]
+        allowed = json.dumps(sorted(chosen), separators=(",", ":"))
+    inherited = connection.execute(
+        "SELECT source_release_id,allowed_keys_json,effective_only,source_reference FROM evidence_link_release_sources "
+        "WHERE evidence_version_id=? AND graph_release_id=?", (version, source)).fetchone()
+    if inherited:
+        physical_source = str(inherited[0])
+        if not effective_only:
+            allowed = inherited[1]
+        effective_only = effective_only or bool(inherited[2])
+        reference = inherited[3]
+    else:
+        physical_source, reference = source, None
+    if not rows:
+        return 0
+    if carrying:
+        reference = f"carry_forward:{source}"
+    connection.execute(
+        "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,"
+        "allowed_keys_json,effective_only,source_reference) VALUES(?,?,?,?,?,?,?)",
+        (version, int(question_id), release, physical_source, allowed, int(effective_only), reference))
+    return len(rows)
+
+
 def carry_forward_effective_links(
     connection: sqlite3.Connection,
     *,
@@ -1031,6 +1104,7 @@ def carry_forward_effective_links(
     """
     release = str(graph_release_id)
     version = str(evidence_version_id)
+    materialize_release_links(connection, version, release)
     skipped = {str(point) for point in skip_points}
     grouped = load_point_links(
         Path(db_path), [version], release, connection=connection
@@ -1059,7 +1133,7 @@ def carry_forward_effective_links(
                 """
                 SELECT evidence_point_id, part_id, role, term_id, stable_key,
                        resolution_status, weight, source_kind
-                FROM evidence_point_knowledge_links
+                FROM effective_evidence_point_knowledge_links
                 WHERE evidence_version_id = ? AND graph_release_id = ?
                 """,
                 (version, group_release),
@@ -1242,7 +1316,7 @@ def skill_layer_report(
     usage_rows = connection.execute(
         f"""
         SELECT l.stable_key, l.question_id
-        FROM evidence_point_knowledge_links l
+        FROM effective_evidence_point_knowledge_links l
         JOIN ({latest}) m ON m.evidence_version_id = l.evidence_version_id
         WHERE l.graph_release_id = ? AND l.role = 'direct'
           AND l.resolution_status = 'resolved'

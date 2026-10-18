@@ -232,7 +232,7 @@ def _run_knowledge_link_job(
             covered_rows = connection.execute(
                 f"""
                 SELECT evidence_version_id, evidence_point_id, stable_key
-                FROM evidence_point_knowledge_links
+                FROM effective_evidence_point_knowledge_links
                 WHERE graph_release_id = ?
                   AND role = 'direct' AND resolution_status = 'resolved'
                   AND stable_key <> '' AND weight > 0
@@ -855,7 +855,7 @@ def _run_knowledge_link_job(
                             or connection.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'", (item['evidence_version_id'],)).fetchone()):
                             continue
                         covered_now = {str(row[0]) for row in connection.execute(
-                            "SELECT evidence_point_id FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND role='direct' AND resolution_status='resolved' AND stable_key LIKE 'sk_%' AND weight>0",
+                            "SELECT evidence_point_id FROM effective_evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND role='direct' AND resolution_status='resolved' AND stable_key LIKE 'sk_%' AND weight>0",
                             (item['evidence_version_id'], release_id))}
                         points_to_write = [point for point in points_to_write if point['evidence_point_id'] not in covered_now
                                            and any(link['role'] == 'direct' and link['stable_key'].startswith('sk_') for link in point['links'])]

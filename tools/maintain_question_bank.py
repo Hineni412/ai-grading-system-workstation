@@ -130,7 +130,7 @@ def standard_plan(bank: Path, release, *, data_root: Path | None = None) -> dict
 def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) -> None:
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import stage_release, activate_release
-    from question_bank.solution_evidence.knowledge_links import load_point_links, replace_point_links
+    from question_bank.solution_evidence.knowledge_links import inherit_release_links, replace_point_links
     from question_bank.services.question_write_service import refresh_derived_ownership_tags
 
     by_id = {int(item["question_id"]): item for item in replacements}
@@ -170,29 +170,21 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
                     raise ValueError("关联词条或角色不属于候选标准")
                 if "weight" in link and not 0 < float(link["weight"]) <= 1:
                     raise ValueError("关联权重必须大于 0 且不超过 1")
-    stage_release(bank, release, actor_ref="maintenance", source_reference="maintenance:standard")
     with connect(bank) as conn:
-        # 重复执行不会复制第二份；先写候选版本，完成后才切换活动标准。
+        conn.execute("BEGIN IMMEDIATE")
+        stage_release(bank, release, actor_ref="maintenance", source_reference="maintenance:standard", external_connection=conn)
+        # Unchanged groups share their old rows; edits materialize only that group.
         for qid in plan["reusable_question_ids"]:
             vid = plan["versions"][qid]
-            rows = load_point_links(bank, [vid], plan["preview"]["current_release_id"], connection=conn).get(vid, {})
-            releases = {row.graph_release_id for group in rows.values() for row in group}
-            for source_release in releases:
-                conn.execute("""INSERT OR IGNORE INTO evidence_point_knowledge_links
-                    (evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,
-                     term_id,stable_key,resolution_status,weight,source_kind,source_reference)
-                    SELECT evidence_version_id,question_id,part_id,evidence_point_id,?,role,
-                           term_id,stable_key,resolution_status,weight,source_kind,source_reference
-                    FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?""",
-                    (release.release_id, vid, source_release))
+            inherit_release_links(conn, db_path=bank, question_id=qid, evidence_version_id=vid,
+                                  graph_release_id=release.release_id, effective_only=False)
         for qid, item in by_id.items():
             replace_point_links(conn, evidence_version_id=item["evidence_version_id"], question_id=qid,
                                 graph_release_id=release.release_id, points=item["points"],
                                 source_reference="maintenance:standard")
-    activate_release(bank, release.release_id,
-                     expected_active_release_id=plan["preview"]["current_release_id"],
-                     actor_ref="maintenance", reason="预演及关联核对完成后启用")
-    with connect(bank) as conn:
+        activate_release(bank, release.release_id,
+                         expected_active_release_id=plan["preview"]["current_release_id"],
+                         actor_ref="maintenance", reason="预演及关联核对完成后启用", external_connection=conn)
         for qid in affected:
             refresh_derived_ownership_tags(conn, qid)
 
@@ -408,9 +400,78 @@ def compress_rich_content(data_root: Path, *, apply: bool = False) -> dict:
     }
 
 
+def standard_storage_report(bank: Path, data_root: Path) -> dict:
+    """Read-only reference inventory. Retirement never authorizes deletion."""
+    from collections import Counter
+    from question_bank.stored_json import load_stored_json
+    external = Counter()
+    evidence_ids = set()
+    def visit(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key in {"graph_release_id", "knowledge_graph_release_id"} and isinstance(child, str) and child:
+                    external[child] += 1
+                elif key == "source_evidence_version_id" and isinstance(child, str):
+                    evidence_ids.add(child)
+                elif isinstance(child, (dict, list)):
+                    visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+    exam_files = 0
+    for path in (Path(data_root) / "config" / "uploaded").glob("evidence_snapshot-*.json"):
+        visit(json.loads(path.read_text(encoding="utf-8")))
+        exam_files += 1
+    with closing(readonly(bank)) as conn:
+        frozen = 0
+        for row in conn.execute("SELECT snapshot_json FROM personalized_paper_instances WHERE status='frozen'"):
+            visit(load_stored_json(row[0]))
+            frozen += 1
+        for row in conn.execute("SELECT question_snapshot_json,criterion_snapshot_json,recommendation_snapshot_json FROM personalized_paper_items"):
+            for payload in row:
+                visit(load_stored_json(payload))
+        for identifier in evidence_ids:
+            row = conn.execute("SELECT graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?", (identifier,)).fetchone()
+            if row and row[0]:
+                external[str(row[0])] += 1
+        references = []
+        for row in conn.execute("SELECT release_id,status FROM knowledge_graph_releases ORDER BY release_id"):
+            release, status = str(row[0]), str(row[1])
+            foreign = {}
+            for table in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                quoted = '"' + str(table[0]).replace('"', '""') + '"'
+                for fk in conn.execute(f"PRAGMA foreign_key_list({quoted})").fetchall():
+                    if fk[2] == "knowledge_graph_releases":
+                        column = '"' + str(fk[3]).replace('"', '""') + '"'
+                        count = conn.execute(f"SELECT COUNT(*) FROM {quoted} WHERE {column}=?", (release,)).fetchone()[0]
+                        if count:
+                            foreign[f"{table[0]}.{fk[3]}"] = count
+            references.append({"release_id": release, "status": status, "database_references": foreign,
+                               "snapshot_reference_count": external[release],
+                               "may_remove": status == "retired" and not foreign and not external[release]})
+        # Current reads also use fallback groups when the active release has no rows.
+        from question_bank.solution_evidence.knowledge_links import load_point_links
+        active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
+        current = Counter()
+        upgraded = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='effective_evidence_point_knowledge_links'").fetchone())
+        ids = [str(row[0]) for row in conn.execute("SELECT DISTINCT evidence_version_id FROM question_scope_summary WHERE evidence_version_id<>''")]
+        for start in range(0, len(ids) if upgraded else 0, 500):
+            for groups in load_point_links(bank, ids[start:start+500], str(active[0]) if active else None, connection=conn).values():
+                for release in {link.graph_release_id for links in groups.values() for link in links}:
+                    current[release] += 1
+        for item in references:
+            item["current_effective_version_count"] = current[item["release_id"]] if upgraded else None
+            item["may_remove"] = upgraded and item["may_remove"] and not current[item["release_id"]]
+        return {"releases": references, "exam_snapshot_files": exam_files, "frozen_paper_instances": frozen,
+                "physical_link_rows": conn.execute("SELECT COUNT(*) FROM evidence_point_knowledge_links").fetchone()[0],
+                "shared_link_groups": conn.execute("SELECT COUNT(*) FROM evidence_link_release_sources").fetchone()[0] if upgraded else 0,
+                "current_read_inventory_complete": upgraded,
+                "applied": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content"))
+    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage"))
     parser.add_argument("--data-root", type=Path, default=ROOT / "user_data")
     parser.add_argument("--sessions", type=int, nargs="+", default=[])
     parser.add_argument("--release", type=Path)
@@ -419,6 +480,11 @@ def main() -> int:
     args = parser.parse_args()
     root = args.data_root.resolve()
     bank, grading = root / "databases/question_bank.db", root / "databases/grading_system.db"
+    if args.operation == "standard-storage":
+        if args.apply:
+            parser.error("standard-storage 只提供引用预览；退役不表示无引用")
+        print(json.dumps(standard_storage_report(bank, root), ensure_ascii=False, indent=2))
+        return 0
     if args.operation == "compress-rich-content":
         print(json.dumps(compress_rich_content(root, apply=args.apply), ensure_ascii=False, indent=2))
         return 0

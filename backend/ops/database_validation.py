@@ -158,7 +158,7 @@ def validate_staged_databases(
         if target is None:
             raise OpsArchiveInvalid("unexpected_database_candidate")
         try:
-            validate_database_file(
+            _validate_standalone_copy(
                 candidate,
                 target,
                 migrations_dir=(
@@ -200,10 +200,10 @@ def validate_live_databases(
     )
     if require_no_companions:
         _reject_database_companions(targets)
+    validate = _validate_standalone_copy if require_no_companions else validate_database_file
     for path, target in targets:
-        validate_database_file(
-            path,
-            target,
+        validate(
+            path, target,
             migrations_dir=(
                 Path(migration_dirs[target])
                 if migration_dirs is not None and target in migration_dirs
@@ -212,6 +212,19 @@ def validate_live_databases(
         )
     if require_no_companions:
         _reject_database_companions(targets)
+
+
+def _validate_standalone_copy(path: Path, target: str, *, migrations_dir: Path | None = None) -> None:
+    # Even mode=ro can create empty WAL/SHM files for a WAL-header database.
+    # Staged files are complete archive members; offline live files have
+    # already passed the no-companion gate. Do not add validation artifacts
+    # to either the overlay plan or an untouched live database.
+    if not path.is_file() or path.is_symlink():
+        raise OpsDatabaseInvalid("database candidate is missing")
+    with tempfile.TemporaryDirectory(prefix="ops-standalone-validation-") as raw:
+        candidate = Path(raw) / f"{target}.db"
+        shutil.copyfile(path, candidate)
+        validate_database_file(candidate, target, migrations_dir=migrations_dir)
 
 
 def _reject_database_companions(targets: tuple[tuple[Path, str], ...]) -> None:

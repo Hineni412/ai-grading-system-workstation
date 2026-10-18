@@ -331,12 +331,24 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved','combined_model','TEST-link-memory','test',?)",
                 (version_id, question_id, solution_evidence_source_content_hash(loaded), version_id, json.dumps(evidence), release_id))
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',1.0,'link_job')", (version_id, question_id, f'{number}p1', release_id))
+            shared_source = release_id + '-TEST-source'
+            conn.execute("INSERT OR IGNORE INTO knowledge_graph_releases(release_id,schema_version,taxonomy_revision,content_hash,payload_json,source_reference,created_by) "
+                "VALUES(?,'knowledge-graph-release-v1',11,?,'{}','TEST-inherited-link','test')",
+                (shared_source, '0' * 64))
+            conn.execute("UPDATE evidence_point_knowledge_links SET graph_release_id=? WHERE evidence_version_id=?", (shared_source, version_id))
+            conn.execute("INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,effective_only) VALUES(?,?,?,?,0)",
+                (version_id, question_id, release_id, shared_source))
         return version_id
 
     store = SimpleNamespace(update_progress=lambda *args, **kwargs: None,
                             is_cancel_requested=lambda job_id: False)
     version4 = _seed_link_question(4, '4', typed=True)
     version5 = _seed_link_question(5, '5', typed=False)
+    shared_summary = run_knowledge_link_job(
+        context=JobContext(job_id=900, job_type='knowledge_link', payload={'mode':'missing_only','question_ids':[4,5]}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=lambda request: pytest.fail('Shared published links must not cause another model call'), taxonomy_governance=governance)
+    assert shared_summary['questions_pending'] == 0
     calls = {'gateway': 0, 'tagging': 0, 'link': 0}
 
     def empty_gateway(request):
@@ -407,6 +419,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
+    ("evidence_link_release_sources", "questions", "question_id"),
     ("grading_question_links", "questions", "bank_question_id"),
     ("paper_question_occurrences", "papers", "paper_id"),
     ("paper_question_occurrences", "questions", "question_id"),
@@ -709,6 +722,20 @@ def question_bank_paper_trash__seed_complete_analysis_dependencies(
                   'teacher', '2026-08-09 10:00:00')
         """,
         ("2" * 64, question_id, "3" * 64, "4" * 64),
+    )
+    conn.executemany(
+        "INSERT INTO knowledge_graph_releases(release_id,schema_version,taxonomy_revision,content_hash,payload_json,source_reference,created_by) "
+        "VALUES(?,'knowledge-graph-release-v1',1,?,'{}','TEST-delete-shared-links','test')",
+        [("kgr_TEST-delete-source", "5" * 64), ("kgr_TEST-delete-target", "6" * 64)],
+    )
+    conn.execute(
+        "INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,source_kind) "
+        "VALUES(?,?,'part-1','point-1','kgr_TEST-delete-source','direct','TEST-key','TEST-key','resolved','teacher')",
+        ("2" * 64, question_id),
+    )
+    conn.execute(
+        "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,effective_only) "
+        "VALUES(?,?,'kgr_TEST-delete-target','kgr_TEST-delete-source',0)", ("2" * 64, question_id),
     )
     conn.execute(
         """

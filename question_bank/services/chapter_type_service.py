@@ -550,7 +550,7 @@ def publish_chapter_release(*, db_path: Path, data_root: Path, base_release_id: 
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import stage_release, activate_release
     from question_bank.services.question_write_service import sync_question_type_labels, refresh_derived_ownership_tags
-    from question_bank.solution_evidence.knowledge_links import carry_forward_effective_links, refresh_question_scope_summary
+    from question_bank.solution_evidence.knowledge_links import inherit_release_links, refresh_question_scope_summary
     current = load_active_release(db_path)
     if current is not None and current.release_id == candidate.release_id:
         return
@@ -590,8 +590,8 @@ def publish_chapter_release(*, db_path: Path, data_root: Path, base_release_id: 
         versions = conn.execute("SELECT v.question_id,v.evidence_version_id FROM question_solution_evidence_versions v "
             "JOIN questions q ON q.id=v.question_id WHERE q.is_deleted=0 AND v.status IN ('approved','proposed')").fetchall()
         for row in versions:
-            carry_forward_effective_links(conn, db_path=db_path, question_id=int(row[0]),
-                evidence_version_id=str(row[1]), graph_release_id=candidate.release_id, skip_points=())
+            inherit_release_links(conn, db_path=db_path, question_id=int(row[0]),
+                evidence_version_id=str(row[1]), graph_release_id=candidate.release_id)
         for qid, label in labels.items():
             sync_question_type_labels(conn, qid, label["primary_type"], label["secondary_types"], resolver,
                 expected_evidence_version_id=label["evidence_version_id"], source="taxonomy", data_root=data_root)

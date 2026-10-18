@@ -152,15 +152,77 @@ def _print_actions(dedupe_actions: list[DedupeAction], archive_actions: list[Arc
         print(f"archive: {action.source} -> {action.archive_path}")
 
 
+def obsolete_derived_files(data_root: Path, *, apply: bool = False) -> dict:
+    """Only retired formats with no remaining reader; never sweep cache/."""
+    from backend.files.data_transfer_service import ensure_controlled_path
+    root = Path(data_root)
+    paths = [root / "cache" / "question_bank_skills.cache",
+             root / "cache" / "chapter_exam_profiles.cache",
+             root / "reports" / ".training_diagnosis" / "profiles.cache"]
+    pool = root / "cache" / "recommendation_pools"
+    ensure_controlled_path(pool, root)
+    if pool.is_dir():
+        paths.extend(pool.glob("*.entry"))
+    result = {"files": [], "bytes": 0, "applied": apply}
+    for path in paths:
+        ensure_controlled_path(path, root)
+        if not path.is_file():
+            continue
+        result["files"].append(path.relative_to(root).as_posix())
+        result["bytes"] += path.stat().st_size
+        if apply:
+            path.unlink()
+    return result
+
+
+def _pages_command(args, data_root: Path) -> dict:
+    import sqlite3
+    from contextlib import closing
+    from backend.files.page_archive import archive_session_pages, restore_archived_pages
+    if args.restore_pages:
+        if not args.apply_pages:
+            return {"preview": "恢复该场存档页的完整原图字节；添加 --apply-pages 执行", "session_id": args.pages_session}
+        return {"restored_pages": restore_archived_pages(data_root, args.pages_session)}
+    if not args.backup:
+        raise ValueError("页面压缩必须指定 --backup 备份文件名，原图保留在该备份中")
+    from backend.repositories.grading_database import open_grading_repositories
+    from backend.review.manual_review_service import ManualReviewService
+    from backend.review.service import ReviewApplicationService
+    from backend.api.dependencies import get_scan_grading_workspace
+    bank = data_root / "databases" / "grading_system.db"
+    with closing(sqlite3.connect(bank.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        db = open_grading_repositories(bank, external_connection=conn)
+        review = ReviewApplicationService(db, ManualReviewService(db))
+        workspace = get_scan_grading_workspace(db=db, manager=None, exams_dir=data_root / "exams",
+            templates_dir=data_root / "templates", data_root=data_root,
+            question_bank_db_path=data_root / "databases" / "question_bank.db")
+        return archive_session_pages(db, data_root, args.pages_session, workspace, review,
+            backup_path=data_root / "backups" / args.backup,
+            ops_state_dir=args.ops_state_dir or data_root / "runtime_state" / "ops", apply=args.apply_pages)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Dry-run-first storage maintenance.")
     parser.add_argument("--root", default=".", help="Project root")
     parser.add_argument("--apply-hardlinks", action="store_true", help="Apply safe hardlink dedupe actions")
     parser.add_argument("--apply-archives", action="store_true", help="Create zip archives for retention candidates")
+    parser.add_argument("--obsolete-derived", action="store_true", help="Preview retired derived files only")
+    parser.add_argument("--apply-obsolete", action="store_true")
+    parser.add_argument("--pages-session", type=int)
+    parser.add_argument("--backup", help="Existing original-image backup filename")
+    parser.add_argument("--apply-pages", action="store_true")
+    parser.add_argument("--restore-pages", action="store_true")
+    parser.add_argument("--ops-state-dir", type=Path)
     args = parser.parse_args()
 
     project_root = Path(args.root).resolve()
     data_root = project_root / "user_data"
+    if args.obsolete_derived or args.pages_session is not None:
+        import json
+        result = (obsolete_derived_files(data_root, apply=args.apply_obsolete) if args.obsolete_derived
+                  else _pages_command(args, data_root))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     dedupe_actions = build_dedupe_actions(data_root)
     archive_actions = build_archive_actions(data_root)
     _print_actions(dedupe_actions, archive_actions)

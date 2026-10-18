@@ -250,7 +250,7 @@ def _build_session_step_diagnosis_uncached(
                 marks = ",".join("?" for _ in point_ids)
                 for row in bank.execute(
                     "SELECT evidence_point_id, stable_key "
-                    "FROM evidence_point_knowledge_links "
+                    "FROM effective_evidence_point_knowledge_links "
                     f"WHERE evidence_version_id = ? "
                     f"AND evidence_point_id IN ({marks}) "
                     "AND graph_release_id = ? AND role = 'direct' "

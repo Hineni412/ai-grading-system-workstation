@@ -293,7 +293,15 @@ def test_unadopted_model_evidence_is_one_current_result_and_save_failure_rolls_b
     from question_bank.solution_evidence.repository import SolutionEvidenceRepository
     from question_bank.solution_evidence import knowledge_links
     path = tmp_path / "TEST-one-model-evidence.db"; _seed(path, 1)
+    from tests.current_knowledge_support import install_current_knowledge
+    source_release = install_current_knowledge(path)
     _question_input, original, identifier = _current_evidence(path)
+    # A storage-only publication source is not adoption or frozen history.
+    with connect(path) as connection:
+        connection.execute("INSERT INTO knowledge_graph_releases(release_id,schema_version,taxonomy_revision,content_hash,payload_json,source_reference,created_by) "
+            "VALUES('kgr_TEST-shared','knowledge-graph-release-v1',3,?,'{}','TEST-share','test')", ('f' * 64,))
+        connection.execute("INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,effective_only) "
+            "VALUES(?,1,'kgr_TEST-shared',?,0)", (identifier, source_release))
     repository = SolutionEvidenceRepository(path, data_root=tmp_path)
     second = _next_model_evidence(original, "TEST-second-model-result")
     updated_id = repository.save(second, source_kind="combined_model", source_reference="TEST-second-model", created_by="TEST-model")
@@ -303,6 +311,7 @@ def test_unadopted_model_evidence_is_one_current_result_and_save_failure_rolls_b
         before = [dict(row) for row in connection.execute("SELECT * FROM question_solution_evidence_versions")]
         assert len(before) == 1
         assert before[0]["evidence_version_id"] == updated_id
+        assert connection.execute("SELECT COUNT(*) FROM evidence_link_release_sources").fetchone()[0] == 0
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     monkeypatch.setattr(knowledge_links, "project_embedded_links", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("TEST-projection-failure")))
     with pytest.raises(OSError, match="TEST-projection-failure"):

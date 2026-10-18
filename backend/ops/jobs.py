@@ -35,6 +35,7 @@ from .journal import (
     OpsOperationManifest,
 )
 from .lock import OpsOperationLock
+from .incremental import BackupDependencyError, backup_dependents, materialized_backup, write_incremental_backup
 from .models import OpsOperation
 from .plan_store import OpsPlanStore
 from .write_service import _RESOURCE_BOUND_OPERATIONS, OpsWriteService
@@ -84,9 +85,11 @@ def prune_automatic_backups(paths: Any) -> int:
     freed = 0
     for _stamp, _name, path in candidates[AUTOMATIC_BACKUP_KEEP:]:
         try:
+            if backup_dependents(Path(paths.backups_dir), path.name):
+                continue
             size = path.stat().st_size
             path.unlink()
-        except OSError:
+        except (OSError, BackupDependencyError):
             continue
         freed += size
     return freed
@@ -104,6 +107,9 @@ def delete_backup(paths: Any, filename: str) -> int:
         target = Path(paths.backups_dir) / name
         if target.is_symlink() or not target.is_file():
             raise FileNotFoundError(name)
+        dependents = backup_dependents(Path(paths.backups_dir), name)
+        if dependents:
+            raise BackupDependencyError("其他备份仍需要这份文件：" + "、".join(dependents))
         size = target.stat().st_size
         target.unlink()
         return size
@@ -158,8 +164,9 @@ def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
             archive_path = staging_root / "backup.zip"
             scopes = list(parameters.get("scopes") or [])
             entries = _backup_entries(paths, staging_root, scopes=scopes)
-            write_export_zip(entries, archive_path)
-            _validate_zip(archive_path, paths=paths)
+            storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
+            with materialized_backup(archive_path, backups_dir=output_root) as complete:
+                _validate_zip(complete, paths=paths)
             context.report(0.9, "ops_backup", "ready_to_publish")
             context.raise_if_cancelled()
             os.replace(archive_path, destination)
@@ -173,6 +180,7 @@ def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
             "filename": filename,
             "file_path": str(destination),
             "file_count": len(entries),
+            **storage,
         }
 
 
@@ -402,12 +410,12 @@ def _run_offline_prepare(
         try:
             if operation is OpsOperation.RESTORE:
                 source = Path(paths.backups_dir) / str(parameters["backup_filename"])
-                extract_validated_zip(
-                    source,
-                    staging_root,
-                    policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
-                    allowed_roots={"user_data", "config", "logs"},
-                )
+                with materialized_backup(source) as complete:
+                    extract_validated_zip(
+                        complete, staging_root,
+                        policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
+                        allowed_roots={"user_data", "config", "logs"},
+                    )
                 validate_staged_databases(
                     staging_root,
                     migration_dirs=migration_directories(paths),

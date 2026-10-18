@@ -135,8 +135,11 @@ def delete_ops_backup(
     service: OpsSelfCheckService = Depends(get_ops_self_check_service),
 ) -> dict[str, int]:
     from backend.ops.jobs import delete_backup
+    from backend.ops.incremental import BackupDependencyError
     try:
         freed = delete_backup(service.paths, filename)
+    except BackupDependencyError as exc:
+        raise ApiError(409, "backup_still_required", str(exc)) from exc
     except ValueError as exc:
         raise ApiError(400, "backup_filename_invalid", "备份文件名无效。") from exc
     except FileNotFoundError as exc:
@@ -225,6 +228,9 @@ def cancel_ops_operation(
 
 
 def _ops_write_api_error(exc: Exception) -> ApiError:
+    from backend.ops.incremental import BackupDependencyError
+    if isinstance(exc, BackupDependencyError):
+        return ApiError(422, "backup_dependency_unavailable", str(exc))
     if isinstance(exc, OpsResourceNotFound):
         return ApiError(404, "ops_resource_not_found", "Ops resource not found")
     if isinstance(exc, OpsConfirmationInvalid):

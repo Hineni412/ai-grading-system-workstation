@@ -1151,6 +1151,8 @@ class ScanGradingWorkspace:
         try:
             from backend.files.session_originals import receipt_path
             receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
+            from backend.files.page_archive import archive_receipt_path
+            archive_receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
             self._replacement_commit_path(session_id).unlink(missing_ok=True)
         except OSError as exc:
             raise ScanReplacementCleanupIncompleteError(
@@ -2036,6 +2038,11 @@ class ScanGradingWorkspace:
     def _require_original_pages(self, session_id: int) -> None:
         from backend.files.session_originals import require_original_pages
         require_original_pages(self.data_root or self.exams_root.parent, session_id)
+        from backend.files.page_archive import restore_archived_pages
+        try:
+            restore_archived_pages(self.data_root or self.exams_root.parent, session_id)
+        except Exception as exc:
+            raise ScanGradingWorkspaceError(f"答卷原图恢复失败，尚未开始 AI 批改：{exc}") from exc
 
     @contextmanager
     def _lock(self, session_id: int):
