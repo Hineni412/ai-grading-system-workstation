@@ -38,6 +38,13 @@ const memberIds = ref<string[]>([])
 const targetKeys = ref<string[]>([])
 const original = ref<ChapterGroupEditor | null>(null)
 const busy = ref(false)
+const busySeconds = ref(0)
+let busyTimer: ReturnType<typeof setInterval> | null = null
+watch(busy, (value) => {
+  if (busyTimer) { clearInterval(busyTimer); busyTimer = null }
+  busySeconds.value = 0
+  if (value) busyTimer = setInterval(() => { busySeconds.value += 1 }, 1000)
+})
 const stale = ref(false)
 const refreshing = ref(false)
 const refreshMessage = ref('')
@@ -311,7 +318,7 @@ watch([sourceKey, diagnosisBasis, () => props.disabled], (_value, previous) => {
   stale.value = true
   void refresh()
 }, { immediate: true })
-onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = false; refreshMessage.value = ''; if (timer) clearTimeout(timer) })
+onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = false; refreshMessage.value = ''; if (timer) clearTimeout(timer); if (busyTimer) clearInterval(busyTimer) })
 </script>
 
 <template>
@@ -324,7 +331,8 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
     <FeedbackBanner v-if="message" role="alert" tone="warning" :description="message" />
     <FeedbackBanner v-if="refreshing || refreshMessage" tone="info"
       :description="refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'" />
-    <StatePanel v-if="!result && busy" kind="loading" title="正在核对训练目标、证据和可用题目……" />
+    <StatePanel v-if="!result && busy" kind="loading" title="正在生成小组建议…"
+      :description="`已用 ${busySeconds} 秒，人数越多用时越长`" />
     <template v-if="!editing">
       <div v-if="result?.groups.length" class="training-groups__sorting">
         <label>排序

@@ -230,9 +230,8 @@ export const useTrainingStore = defineStore('training', () => {
 
   function analyze(
     api: TrainingWorkflowApi = trainingApi,
-    initialGroupBody?: TrainingDiagnosisRequest,
   ): Promise<TrainingReadDiagnosis | null> {
-    const key = JSON.stringify({ ...requestBody(), grouping: initialGroupBody?.grouping })
+    const key = JSON.stringify(requestBody())
     if (analysisRequest?.key === key && analysisRequest.generation === generation && !diagnosisController?.signal.aborted) return analysisRequest.promise
     const cached = diagnosisResults.get(key)
     if (cached) {
@@ -242,7 +241,7 @@ export const useTrainingStore = defineStore('training', () => {
       errorMessage.value = ''; refreshing.value = false; refreshMessage.value = ''
       return Promise.resolve(cached)
     }
-    const promise = performAnalyze(api, initialGroupBody, key)
+    const promise = performAnalyze(api, key)
       .finally(() => { if (analysisRequest?.promise === promise) analysisRequest = null })
     analysisRequest = { key, generation, promise }
     return promise
@@ -250,13 +249,9 @@ export const useTrainingStore = defineStore('training', () => {
 
   async function performAnalyze(
     api: TrainingWorkflowApi = trainingApi,
-    initialGroupBody?: TrainingDiagnosisRequest,
     cacheKey = '',
   ): Promise<TrainingReadDiagnosis | null> {
     const body = requestBody()
-    if (initialGroupBody?.grouping) {
-      body.grouping = initialGroupBody.grouping
-    }
     diagnosisController?.abort()
     const controller = new AbortController()
     diagnosisController = controller
@@ -282,9 +277,6 @@ export const useTrainingStore = defineStore('training', () => {
             analysisState.value = value.students.some(
               (student) => student.weak_points.length > 0,
             ) ? 'ready' : 'empty'
-            if (initialGroupBody && value.grouping) {
-              rememberGroupDiagnosis(JSON.stringify({ ...initialGroupBody, response_mode: 'display' }), value, value)
-            }
           },
           report: (value, exhausted) => {
             refreshing.value = value

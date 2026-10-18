@@ -269,25 +269,7 @@ const activeEvidenceQuery = computed<GraphQueryInput | null>(() => {
 
 async function analyze(): Promise<void> {
   try {
-    if (pickMode.value !== 'groups' || !groupingSettings.value.scope_keys.length) {
-      await training.analyze()
-      return
-    }
-    const initialGroupBody = {
-      scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value,
-      grouping: groupingSettings.value,
-    }
-    // Reuse the existing grouped endpoint for the initial full read. A
-    // grouping failure retains the original base-diagnosis recovery path.
-    await training.analyze({ diagnoseDisplay: async (body, signal) => {
-      try { return await trainingApi.diagnoseDisplay(body, signal) }
-      catch (error) {
-        if (signal?.aborted) throw error
-        const base = { ...body }
-        delete base.grouping
-        return trainingApi.diagnoseDisplay(base, signal)
-      }
-    } }, initialGroupBody)
+    await training.analyze()
   } catch {
     // The store publishes a safe user-facing recovery message.
   }
