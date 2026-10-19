@@ -172,6 +172,7 @@ class DiagnosisProfileService:
         self.materialized_mastery = materialized_mastery
         self.stale_semester_publication = False
         self.latest_aggregated_mastery: dict[str, Any] = {}
+        self.published_mastery = None
 
     def build_profiles(
         self,
@@ -304,6 +305,9 @@ class DiagnosisProfileService:
                 volume, revision, as_of, parameters, student_ids=allowed_student_ids,
                 include_unobserved=include_unobserved))
             if values is not None:
+                self.published_mastery = ((volume,
+                    None if allowed_student_ids is None else frozenset(str(s) for s in allowed_student_ids),
+                    include_unobserved), values)
                 return values
         values = self._calculate_semester_mastery(
             profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
@@ -313,6 +317,18 @@ class DiagnosisProfileService:
             return {identity: value for identity, value in values.items()
                     if identity[0] in allowed_student_ids}
         return values
+
+    def published_mastery_for(self, profile):
+        """Values read for this exact profile earlier in the request, else None."""
+        scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
+        if scope.get("mode") != "semester" or self.published_mastery is None:
+            return None
+        (key, values) = self.published_mastery
+        if key == (str(scope.get("curriculum_volume_id") or ""),
+                   frozenset(str(s["student_id"]) for s in profile.get("students", [])),
+                   True):
+            return values
+        return None
 
     def _read_semester_publication(self, read):
         from integration.semester_mastery_store import SemesterMasteryStore, source_revision

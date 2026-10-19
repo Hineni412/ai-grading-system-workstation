@@ -598,9 +598,19 @@ def semester_page_responses(service: DiagnosisProfileService, volume_id: str):
                                  include_student_detail=True),
                "", content)
         display = json.loads(content)
-        for scope_keys, progress_id in dict.fromkeys(
-                row for row in (inherited, _learned_range(volume_id, display))
-                if row and row[0]):
+        from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+        chapter_by_key = {
+            chapter["knowledge_id"]: chapter["id"]
+            for chapter in curriculum_volume(volume_id=volume_id)["chapters"]}
+        ranges = list(dict.fromkeys(
+            row for row in (inherited, _learned_range(volume_id, display))
+            if row and row[0]))
+        ranges = list(dict.fromkeys(
+            [*ranges,
+             *(((key,), chapter_by_key[key])
+               for keys, _ in ranges
+               for key in keys if key in chapter_by_key)]))
+        for scope_keys, progress_id in ranges:
             grouping = TrainingGroupingRequest(
                 scope_keys=list(scope_keys), question_count=10, purpose="training",
                 max_questions_per_skill=1, max_written_questions=2,

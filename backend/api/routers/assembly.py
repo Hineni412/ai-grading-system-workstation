@@ -224,8 +224,10 @@ def compute_assistant_candidates(
         excluded = recommendations.current_exam_question_ids(
             diagnosis, graded_activities=graded_activities, recent_activity_count=recent_activity_count, purpose=purpose,
         )
+        published = getattr(diagnosis_service, "published_mastery_for", None)
         result = shortlist_candidates(
             diagnosis=diagnosis, read_service=read_service,
+            published_mastery=published(diagnosis) if callable(published) else None,
             volume_id=curriculum_volume_id, chapter_id=chapter_id,
             teaching_progress_chapter_id=teaching_progress_chapter_id,
             target_keys=target_keys, question_type=question_type,

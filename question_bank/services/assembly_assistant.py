@@ -105,6 +105,7 @@ def shortlist_candidates(
     teaching_progress_chapter_id: str = '',
     graded_activities: Sequence[Mapping[str, Any]] | None = None,
     recent_activity_count: int = 3, purpose: str = 'training',
+    published_mastery=None,
 ) -> dict[str, Any]:
     module = recommendations or PersonalizedRecommendationModule(db_path=read_service.db_path,
         data_root=read_service.data_root or read_service.db_path.parent.parent)
@@ -136,8 +137,10 @@ def shortlist_candidates(
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
+    mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery)
+               if published_mastery is not None else None)
     evaluated = module.evaluate_candidates(diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
-                                           graded_activities=graded_activities, core_only=True)
+                                           graded_activities=graded_activities, core_only=True, mastery=mastery)
     groups = defaultdict(list)
     for entries in evaluated["pools"].values():
         for entry in entries:

@@ -3762,6 +3762,7 @@ class PersonalizedRecommendationModule:
     def _mastery_snapshot(
         self,
         diagnosis: dict[str, Any],
+        calculated=None,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         calculator = CurrentMasteryCalculator(
             self.db_path,
@@ -3770,7 +3771,7 @@ class PersonalizedRecommendationModule:
             data_root=self.data_root,
             semester_mastery=self.semester_mastery,
         )
-        calculated = calculator.calculate(diagnosis)
+        calculated = calculated if calculated is not None else calculator.calculate(diagnosis)
         return self._prepare_mastery_snapshot(
             diagnosis, calculated, calculator)
 
