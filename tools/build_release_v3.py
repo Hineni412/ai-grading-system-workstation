@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from question_bank.stored_json import load_stored_json
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -496,7 +497,7 @@ def apply_teaching_repair(db_path: Path, standard: Mapping[str, Any], payload: M
         for row in rows:
             points = []
             old = grouped.get(row['evidence_version_id'], {})
-            for part in json.loads(row['evidence_json']).get('parts', []):
+            for part in load_stored_json(row['evidence_json']).get('parts', []):
                 for point in part.get('evidence_points', []):
                     pid = point['evidence_point_id']
                     direct_old = [link.stable_key for link in old.get(pid, ()) if link.role == 'direct' and link.resolution_status == 'resolved']

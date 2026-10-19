@@ -436,7 +436,7 @@ def _saved_training_material(connection, row, source, tables):
         ).fetchone()
         question_id = source.get("bank_question_id")
         if criterion and (not question_id or int(criterion["question_id"]) == int(question_id)):
-            return json.loads(criterion["criteria_json"]), {}
+            return load_stored_json(criterion["criteria_json"]), {}
     return {}, {}
 
 

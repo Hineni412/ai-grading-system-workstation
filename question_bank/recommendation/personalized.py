@@ -3427,7 +3427,7 @@ class PersonalizedRecommendationModule:
                 evidence_version_rows.extend(connection.execute(
                     """
                 SELECT e.question_id, e.evidence_version_id,
-                       json_extract(e.evidence_json, '$.version_id') AS semantic_version_id
+                       e.evidence_semantic_version_id AS semantic_version_id
                 FROM question_solution_evidence_versions e
                 LEFT JOIN question_scope_summary s ON s.question_id=e.question_id
                 WHERE e.status IN ('approved', 'proposed')
@@ -3496,7 +3496,7 @@ class PersonalizedRecommendationModule:
             evidence_keys: dict[int, set[str]] = {}
             for stored in evidence_rows:
                 try:
-                    evidence = json.loads(stored["criteria_json"]).get("solution_evidence") or {}
+                    evidence = load_stored_json(stored["criteria_json"]).get("solution_evidence") or {}
                     if not isinstance(evidence, Mapping):
                         continue
                     keys = _question_evidence_metadata(evidence, self.current_knowledge,

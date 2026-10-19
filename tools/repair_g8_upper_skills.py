@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 from datetime import datetime
 import json
+from question_bank.stored_json import load_stored_json
 from pathlib import Path
 import re
 import sqlite3
@@ -208,7 +209,7 @@ def make_plan(db_path, payload, vocabulary, retired, manual=None):
         grouped = load_point_links(db_path, [r['evidence_version_id'] for r in rows], payload['predecessor_release_id'], connection=conn)
         plans, counts = [], Counter()
         for row in rows:
-            ev = json.loads(row['evidence_json'])
+            ev = load_stored_json(row['evidence_json'])
             points = []
             old = grouped.get(row['evidence_version_id'], {})
             changed = False

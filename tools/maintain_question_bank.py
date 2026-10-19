@@ -151,7 +151,7 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
         if any(link["stable_key"] not in targets for p in item["points"] for link in p["links"]):
             raise ValueError("关联目标不属于候选标准")
         with closing(readonly(bank)) as conn:
-            evidence = json.loads(conn.execute(
+            evidence = load_stored_json(conn.execute(
                 "SELECT evidence_json FROM question_solution_evidence_versions WHERE evidence_version_id=?",
                 (item["evidence_version_id"],)).fetchone()[0])
             expected = {(part["part_id"], point["evidence_point_id"]) for part in evidence["parts"]

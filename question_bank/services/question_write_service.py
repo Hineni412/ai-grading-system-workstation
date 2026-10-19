@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from question_bank.stored_json import load_stored_json
 import logging
 import os
 import re
@@ -3105,7 +3106,7 @@ def sync_question_type_labels(
         [(question_id, 'secondary_type', key, source) for key in secondary],
     )
     if evidence:
-        payload = json.loads(str(evidence[1]))
+        payload = load_stored_json(evidence[1])
         db_path = Path(next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main'))
         carry_forward_effective_links(conn, db_path=db_path, question_id=question_id,
             evidence_version_id=version, graph_release_id=release_id, skip_points=())

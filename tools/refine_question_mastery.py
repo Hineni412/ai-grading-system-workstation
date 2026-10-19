@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+from question_bank.stored_json import load_stored_json
 import sqlite3
 import sys
 from collections import defaultdict
@@ -143,7 +144,7 @@ def prepare(args: argparse.Namespace) -> dict[str, object]:
                 "ORDER BY created_at DESC,evidence_version_id DESC", (question["id"],),
             )]
             corpus.append({"question": question, "evidence_versions": [
-                {**{k: v for k, v in version.items() if k != "evidence_json"}, "evidence": json.loads(version["evidence_json"])} for version in versions
+                {**{k: v for k, v in version.items() if k != "evidence_json"}, "evidence": load_stored_json(version["evidence_json"])} for version in versions
             ]})
         write_new(output / "question_inputs.json", corpus)
         backup.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +189,7 @@ def prepare_bank(args: argparse.Namespace) -> dict[str, object]:
             else:
                 incompatible.append(question["id"])
             corpus.append({"question": question, "evidence_versions": [
-                {**{k: v for k, v in version.items() if k != "evidence_json"}, "evidence": json.loads(version["evidence_json"])} for version in versions]})
+                {**{k: v for k, v in version.items() if k != "evidence_json"}, "evidence": load_stored_json(version["evidence_json"])} for version in versions]})
         output.mkdir(parents=True, exist_ok=True)
         backup.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(backup) as destination:

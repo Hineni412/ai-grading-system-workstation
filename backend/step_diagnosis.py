@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import load_stored_json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -52,7 +53,7 @@ def _release_skill_key_rules(bank) -> tuple[set[str], dict[str, str], str]:
         return set(), {}, ""
     if row is None:
         return set(), {}, ""
-    payload = json.loads(row["payload_json"])
+    payload = load_stored_json(row["payload_json"])
     active = {
         str(node["stable_key"])
         for node in payload.get("core_nodes") or ()

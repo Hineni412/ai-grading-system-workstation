@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from question_bank.stored_json import load_stored_json
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -196,7 +197,7 @@ def cached_release_from_json(
             return cached
         # Persisted releases have passed validation at the write boundary.
         # Reuse their saved identity; ordinary reads do not hash the whole graph.
-        payload = json.loads(str(payload_json))
+        payload = load_stored_json(payload_json)
         if not isinstance(payload, dict):
             raise KnowledgeGraphReleaseError("release document must be an object")
         release = KnowledgeGraphRelease(payload, str(payload.get("content_hash") or "").lower())

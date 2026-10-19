@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from question_bank.stored_json import encode_stored_json, load_stored_json
 import re
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
@@ -547,7 +548,11 @@ class TrainingCriterionModule:
             projection = training_criteria_from_solution_evidence(evidence, question=question)
             if normalized.points == projection.points and normalized.auxiliary_rules == projection.auxiliary_rules:
                 embedded_evidence = evidence
-        criteria_json = _canonical_json(normalized.to_dict())
+        criteria_payload = normalized.to_dict()
+        criteria_json = _canonical_json(criteria_payload)
+        criteria_evidence_version_id = (
+            criteria_payload.get("solution_evidence") or {}
+        ).get("version_id")
         criteria_hash = _sha256(criteria_json)
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -640,11 +645,12 @@ class TrainingCriterionModule:
                     """UPDATE training_criterion_versions
                        SET source_content_hash=?,schema_version=?,status='proposed',source_kind=?,
                            source_reference=?,criteria_json=?,criteria_hash=?,quality_status=?,
-                           quality_codes_json=?,created_by=?,updated_at=datetime('now','localtime')
+                           quality_codes_json=?,created_by=?,updated_at=datetime('now','localtime'),
+                           criteria_evidence_version_id=?
                        WHERE version_id=?""",
                     (normalized.source_content_hash, normalized.schema_version, source, reference,
-                     criteria_json, criteria_hash, "passed" if quality.passed else "failed",
-                     _canonical_json(list(quality.codes)), actor, current_id),
+                     encode_stored_json(criteria_json), criteria_hash, "passed" if quality.passed else "failed",
+                     _canonical_json(list(quality.codes)), actor, criteria_evidence_version_id, current_id),
                 )
                 next_revision = current_revision + 1
                 connection.execute(
@@ -727,8 +733,9 @@ class TrainingCriterionModule:
                     criteria_hash,
                     quality_status,
                     quality_codes_json,
-                    created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?)
+                    created_by,
+                    criteria_evidence_version_id
+                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     version_id,
@@ -739,11 +746,12 @@ class TrainingCriterionModule:
                     normalized.schema_version,
                     source,
                     reference,
-                    criteria_json,
+                    encode_stored_json(criteria_json),
                     criteria_hash,
                     "passed" if quality.passed else "failed",
                     _canonical_json(list(quality.codes)),
                     actor,
+                    criteria_evidence_version_id,
                 ),
             )
             if head is None:
@@ -978,7 +986,7 @@ class TrainingCriterionModule:
                 question = current_inputs(self.db_path, [int(evidence["question_id"])], connection,
                     data_root=self.data_root)[int(evidence["question_id"])]
                 if source_content_hash_matches(question, str(evidence["source_content_hash"]), kind="solution_evidence"):
-                    profile = {**dict(evidence), "evidence": json.loads(evidence["evidence_json"]),
+                    profile = {**dict(evidence), "evidence": load_stored_json(evidence["evidence_json"]),
                         "evidence_status": evidence["status"]}
                     return _version_from_profile(question, profile)
         raise CriterionVersionNotFound(clean)
@@ -1567,12 +1575,14 @@ def _store_projection_for_decision(connection, version: Mapping[str, Any]) -> No
     connection.execute(
         """INSERT INTO training_criterion_versions
            (version_id,question_id,version_number,source_content_hash,schema_version,status,
-            source_kind,source_reference,criteria_json,criteria_hash,quality_status,quality_codes_json,created_by)
-           VALUES (?,?,?,?,?,'proposed',?,?,?,?,?,?,?)""",
+            source_kind,source_reference,criteria_json,criteria_hash,quality_status,quality_codes_json,created_by,
+            criteria_evidence_version_id)
+           VALUES (?,?,?,?,?,'proposed',?,?,?,?,?,?,?,?)""",
         (version["version_id"], version["question_id"], number, version["source_content_hash"],
          version["schema_version"], version["source_kind"], f"evidence:{version['version_id']}",
-         _canonical_json(version["criteria"]), version["criteria_hash"], version["quality_status"],
-         _canonical_json(version["quality_codes"]), version["created_by"]),
+         encode_stored_json(_canonical_json(version["criteria"])), version["criteria_hash"], version["quality_status"],
+         _canonical_json(version["quality_codes"]), version["created_by"],
+         (version["criteria"].get("solution_evidence") or {}).get("version_id")),
     )
 
 
@@ -1600,7 +1610,7 @@ def _normalize_draft(
 
 
 def _public_version(row) -> dict[str, Any]:
-    criteria = json.loads(str(row["criteria_json"]))
+    criteria = load_stored_json(row["criteria_json"])
     if not isinstance(criteria, dict) or not isinstance(criteria.get("points"), list):
         raise ValueError("criterion structure is unreadable")
     return {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from question_bank.stored_json import encode_stored_json, load_stored_json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
@@ -266,7 +267,10 @@ class CombinedAnalysisRepository:
                 """,
                 (
                     status,
-                    stored_payload,
+                    encode_stored_json(stored_payload)
+                    if payload_column == "criteria_payload_json"
+                    and stored_payload is not None
+                    else stored_payload,
                     str(error_category or ""),
                     operation_id,
                     int(question_id),
@@ -397,9 +401,7 @@ class CombinedAnalysisRepository:
                     "training_criteria": (
                         None
                         if row["criteria_payload_json"] is None
-                        else json.loads(
-                            str(row["criteria_payload_json"])
-                        )
+                        else load_stored_json(row["criteria_payload_json"])
                     ),
                     "revision": int(row["revision"]),
                 }

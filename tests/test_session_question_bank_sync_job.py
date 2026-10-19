@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib
 import json
+from question_bank.stored_json import load_stored_json
 from pathlib import Path
 from typing import Any
 import pytest
@@ -490,7 +491,7 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
         ).fetchone()
     assert criterion is not None
     assert criterion["source_kind"] == "confirmed_rubric_adapter"
-    criterion_payload = json.loads(str(criterion["criteria_json"]))
+    criterion_payload = load_stored_json(criterion["criteria_json"])
     assert criterion_payload["points"][0]["target"] == "给出正确或等价答案"
     assert criterion_payload["points"][0]["observable_evidence"] == "B"
     assert not artifact_path.exists()

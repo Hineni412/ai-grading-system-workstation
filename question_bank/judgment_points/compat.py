@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import load_stored_json
 from collections.abc import Mapping
 from typing import Any
 
@@ -57,7 +58,7 @@ def load_current_judgment_points(
             (int(question.question_id),),
         ).fetchone()
     if row is not None:
-        payload = json.loads(str(row["criteria_json"]))
+        payload = load_stored_json(row["criteria_json"])
         if isinstance(payload, Mapping):
             try:
                 return judgment_points_from_stored_criteria(

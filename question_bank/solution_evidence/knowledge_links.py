@@ -9,6 +9,7 @@ only read path.
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import load_stored_json
 import sqlite3
 import threading
 from collections import Counter, OrderedDict
@@ -290,7 +291,7 @@ def _adopted_point_metadata(ids, evidence_rows, link_rows, wanted):
         version = str(row["evidence_version_id"])
         questions[version] = int(row["question_id"])
         try:
-            payload = json.loads(row["evidence_json"])
+            payload = load_stored_json(row["evidence_json"])
             points[version] = {
                 str(point["evidence_point_id"]): {
                     "part_id": part.get("part_id"), "response_mode": part.get("response_mode"),

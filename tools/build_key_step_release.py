@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+from question_bank.stored_json import load_stored_json
 import shutil
 import sqlite3
 import tempfile
@@ -189,7 +190,7 @@ def _question_points(
             raise KeyStepReleaseError(f"evidence version {version} row mismatch")
         for row in rows:
             qid = int(row["question_id"])
-            payload = json.loads(row["evidence_json"])
+            payload = load_stored_json(row["evidence_json"])
             for part in payload.get("parts", []):
                 part_id = str(part.get("part_id") or "")
                 mode = str(part.get("response_mode") or "")
@@ -532,7 +533,7 @@ def _point_contexts(
     contexts: dict[str, dict[str, Any]] = {}
     if row is None:
         return contexts
-    payload = json.loads(row["evidence_json"])
+    payload = load_stored_json(row["evidence_json"])
     for part in payload.get("parts", []):
         part_id = str(part.get("part_id") or "")
         mode = str(part.get("response_mode") or "")

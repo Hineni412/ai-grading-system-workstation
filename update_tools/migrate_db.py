@@ -105,6 +105,14 @@ _APPROVED_TABLE_REBUILDS = {
             "personalized_paper_items",
         }
     ),
+    "055_compressed_json_bodies": frozenset(
+        {
+            "knowledge_graph_releases",
+            "training_criterion_versions",
+            "question_analysis_items",
+            "question_solution_evidence_versions",
+        }
+    ),
     "036_allow_training_evidence_without_time_estimate": frozenset({"training_evidence_records"}),
     "005_add_status_constraints": frozenset(
         {"grading_sessions", "exam_papers", "answer_regions"}
@@ -578,6 +586,16 @@ def run_migrations(
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(db_path)
     conn.execute("PRAGMA busy_timeout = 5000")
+    if target_name == "question_bank":
+        # 055 compresses JSON bodies inside INSERT...SELECT. Deterministic:
+        # same input text yields identical gzip bytes (level 6, mtime 0).
+        from question_bank.stored_json import encode_stored_json
+
+        conn.create_function(
+            "qb_gzip_text", 1,
+            lambda value: None if value is None else encode_stored_json(str(value)),
+            deterministic=True,
+        )
     try:
         try:
             _validate_migration_history(conn, migrations)

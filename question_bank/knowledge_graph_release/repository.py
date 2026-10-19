@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from question_bank.database.schema import connect
+from question_bank.stored_json import (
+    encode_stored_json,
+    load_stored_json,
+    stored_json_text,
+)
 from question_bank.knowledge_graph_release.contracts import (
     KnowledgeGraphRelease,
     KnowledgeGraphReleaseError,
@@ -212,7 +217,7 @@ def stage_release(
                 candidate.schema_version,
                 candidate.taxonomy_revision,
                 candidate.content_hash,
-                candidate.canonical_json(),
+                encode_stored_json(candidate.canonical_json()),
                 _optional(payload.get("predecessor_release_id")),
                 source,
                 actor,
@@ -289,7 +294,7 @@ def bootstrap_release(
         ).fetchone()
         if active_row is not None:
             active = KnowledgeGraphRelease.from_mapping(
-                json.loads(str(active_row["payload_json"]))
+                load_stored_json(active_row["payload_json"])
             )
             active_validation = validate_release(
                 active,
@@ -336,7 +341,7 @@ def bootstrap_release(
                     candidate.schema_version,
                     candidate.taxonomy_revision,
                     candidate.content_hash,
-                    candidate.canonical_json(),
+                    encode_stored_json(candidate.canonical_json()),
                     source,
                     actor,
                 ),
@@ -359,7 +364,7 @@ def bootstrap_release(
                     "已有同版本记录，但它不是可启用的候选版本"
                 )
             persisted = KnowledgeGraphRelease.from_mapping(
-                json.loads(str(row["payload_json"]))
+                load_stored_json(row["payload_json"])
             )
             persisted_validation = validate_release(persisted, catalog)
             if (
@@ -440,7 +445,7 @@ def load_active_release(db_path: Path) -> KnowledgeGraphRelease | None:
     if row is None:
         return None
     return cached_release_from_json(
-        str(row["payload_json"]),
+        stored_json_text(row["payload_json"]),
         release_id=str(row["release_id"]),
         content_hash=str(row["content_hash"]),
     )
@@ -476,7 +481,7 @@ def _activate(
         if str(row["status"]) not in allowed_statuses:
             raise KnowledgeGraphReleaseConflict("目标发布版本当前不能启用")
         candidate = KnowledgeGraphRelease.from_mapping(
-            json.loads(str(row["payload_json"]))
+            load_stored_json(row["payload_json"])
         )
         issues = _database_conflicts(
             connection,

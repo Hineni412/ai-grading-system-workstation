@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from question_bank.stored_json import load_stored_json
 import sqlite3
 import sys
 from datetime import datetime
@@ -105,7 +106,7 @@ def _load_criteria_hashes(db_path: Path) -> dict[int, str]:
         ).fetchall()
     for row in rows:
         try:
-            payload = json.loads(row["criteria_payload_json"])
+            payload = load_stored_json(row["criteria_payload_json"])
         except (TypeError, ValueError):
             continue
         value = str(payload.get("source_content_hash") or "") if isinstance(

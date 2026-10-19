@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from question_bank.stored_json import load_stored_json
 import re
 import sqlite3
 from collections.abc import Iterator, Mapping, MutableMapping, Sequence
@@ -249,7 +250,7 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                     "evidence": {}, "parts": [], "revision": ""}
                 continue
             try:
-                evidence = json.loads(row["evidence_json"])
+                evidence = load_stored_json(row["evidence_json"])
                 if (not isinstance(evidence, dict) or not isinstance(evidence.get("parts"), list)
                         or not evidence["parts"] or any(
                             not isinstance(part, dict)

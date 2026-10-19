@@ -7,6 +7,7 @@ describe a single part, but never assert which of several parts tests a topic.
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import load_stored_json
 import sqlite3
 import threading
 from collections.abc import Mapping, Sequence
@@ -364,7 +365,7 @@ def load_question_facets(db_path: Path, resolver: CurrentKnowledgeResolver,
         for row in rows:
             qid = int(row["id"])
             topics = topic_keys(tags.get(qid, []), resolver, index)
-            evidence = json.loads(row["evidence_json"])
+            evidence = load_stored_json(row["evidence_json"])
             facets = part_facets(evidence, links.get(str(row["evidence_version_id"]), {}), resolver, index, topics)
             practice = (_question_evidence_metadata(evidence, resolver, links=links.get(str(row["evidence_version_id"]), {}))
                         if include_practice_observations else {})

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+from question_bank.stored_json import load_stored_json
 import re
 import sqlite3
 import sys
@@ -539,7 +540,7 @@ def load_points(
 
     points: list[dict[str, Any]] = []
     for question_id, row in latest.items():
-        evidence = json.loads(str(row["evidence_json"]))
+        evidence = load_stored_json(row["evidence_json"])
         chapter_id = question_chapter(question_id)
         section_ids = tuple(
             dict.fromkeys(tags[question_id].get("curriculum_section") or [])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from question_bank.stored_json import load_stored_json
 import logging
 import re
 from collections.abc import Mapping, Sequence
@@ -958,7 +959,7 @@ def _copy_criteria(
         source_input.criterion_source_content_hash
     ):
         return False
-    criteria = json.loads(str(row["criteria_json"]))
+    criteria = load_stored_json(row["criteria_json"])
     if not isinstance(criteria, dict):
         return False
     # from_model_dict re-anchors source_content_hash to the target question;

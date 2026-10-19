@@ -10,6 +10,7 @@ this file plus the rubric's ``evidence_point_ids``.
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import load_stored_json
 import sqlite3
 from collections.abc import Mapping
 from datetime import datetime
@@ -211,7 +212,7 @@ def build_session_snapshot(
             "usable": True,
             "source_evidence_version_id": version_id,
             "graph_release_id": entry_release,
-            "evidence": json.loads(str(version["evidence_json"])),
+            "evidence": load_stored_json(version["evidence_json"]),
             "links": links,
             "parts": [
                 {

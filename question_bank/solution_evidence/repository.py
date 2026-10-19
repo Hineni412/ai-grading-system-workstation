@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from question_bank.stored_json import encode_stored_json, load_stored_json
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
@@ -342,7 +343,7 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
     from question_bank.training_criteria.versioning import _criterion_has_history_reference
     from question_bank.solution_evidence.evidence_snapshot import has_saved_exam_reference
     identifier = str(row["evidence_version_id"])
-    payload = json.loads(row["evidence_json"])
+    payload = load_stored_json(row["evidence_json"])
     identifiers = tuple(dict.fromkeys((identifier, str(payload.get("version_id") or identifier))))
     reference = str(row["source_reference"])
     if reference.startswith("deferred-linked:"):
@@ -357,7 +358,7 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
         return True
     placeholders = ",".join("?" for _ in identifiers)
     criteria = connection.execute(
-        f"SELECT * FROM training_criterion_versions WHERE json_extract(criteria_json,'$.solution_evidence.version_id') IN ({placeholders})",
+        f"SELECT * FROM training_criterion_versions WHERE criteria_evidence_version_id IN ({placeholders})",
         identifiers,
     ).fetchall()
     for criterion in criteria:
@@ -470,8 +471,8 @@ class SolutionEvidenceRepository:
                     evidence_version_id, question_id, source_content_hash,
                     schema_version, content_hash, evidence_json, status,
                     source_kind, source_reference, created_by,
-                    graph_release_id
-                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)
+                    graph_release_id, evidence_semantic_version_id
+                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)
                 """,
                 (
                     storage_version_id,
@@ -479,11 +480,12 @@ class SolutionEvidenceRepository:
                     evidence.source_content_hash,
                     evidence.schema_version,
                     evidence.content_hash,
-                    payload_json,
+                    encode_stored_json(payload_json),
                     source,
                     reference,
                     actor,
                     graph_id,
+                    json.loads(payload_json).get("version_id"),
                 ),
             )
             if replacement is not None:
@@ -538,7 +540,7 @@ class SolutionEvidenceRepository:
         if not rows:
             return None
         row = rows[0]
-        evidence_payload = json.loads(str(row["evidence_json"]))
+        evidence_payload = load_stored_json(row["evidence_json"])
         evidence_payload["whole_question_classification"] = (
             _classification_from_evidence_payload(evidence_payload)
         )
@@ -588,7 +590,7 @@ class SolutionEvidenceRepository:
             ).fetchone()
         if row is None:
             return None
-        payload = json.loads(str(row["evidence_json"]))
+        payload = load_stored_json(row["evidence_json"])
         if not isinstance(payload, dict):
             return None
         clean_payload = _model_evidence_payload(payload)
@@ -836,7 +838,7 @@ def load_evidence_parts_for_tagging(
             rows = conn.execute(query, tuple(ids)).fetchall()
     for row in rows:
         try:
-            payload = json.loads(str(row["evidence_json"] or "{}"))
+            payload = load_stored_json(row["evidence_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
             continue
         if not isinstance(payload, Mapping):

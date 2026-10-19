@@ -14,6 +14,7 @@ from question_bank.knowledge_graph_release.contracts import (
     KnowledgeGraphReleaseError,
     cached_release_from_json,
 )
+from question_bank.stored_json import stored_json_text
 from question_bank.knowledge_graph_release.loader import (
     load_release,
     load_taxonomy_catalog_for_release,
@@ -416,13 +417,13 @@ class CurrentKnowledgeResolver:
         try:
             if expected_identity is not None:
                 release = cached_release_from_json(
-                    str(raw_value),
+                    stored_json_text(raw_value),
                     release_id=expected_identity[0],
                     content_hash=expected_identity[1],
                 )
             else:
                 release = KnowledgeGraphRelease.from_mapping(
-                    json.loads(str(raw_value))
+                    json.loads(stored_json_text(raw_value))
                 )
             if expected_identity is not None and expected_identity != (
                 release.release_id,

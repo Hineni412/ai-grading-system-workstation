@@ -11,6 +11,7 @@ import argparse
 import gzip
 import hashlib
 import json
+from question_bank.stored_json import encode_stored_json, stored_json_text
 import os
 import re
 import shutil
@@ -232,6 +233,9 @@ class JsonRewriter:
         return value
 
     def __call__(self, text: object, k: int) -> object:
+        blob = isinstance(text, (bytes, memoryview))
+        if blob:
+            text = stored_json_text(text)
         if not isinstance(text, str):
             return text
         try:
@@ -241,9 +245,10 @@ class JsonRewriter:
         new = self._walk(obj, k)
         for fmt in _FORMATS:
             if fmt(obj) == text:
-                return fmt(new)
+                return encode_stored_json(fmt(new)) if blob else fmt(new)
         self.unmatched_format += 1
-        return _FORMATS[0](new)
+        out = _FORMATS[0](new)
+        return encode_stored_json(out) if blob else out
 
 
 QID = "question_id + :off"
