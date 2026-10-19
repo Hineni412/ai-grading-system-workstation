@@ -64,7 +64,7 @@ lang: zh
 
 浏览器已核对新服务学情页显示 3 场考试范围、题型清单和提分机会。
 整页绘制耗时、真实改分后的刷新，以及目标规模仍未验收。
-匿名样本：[旧服务 25 次](../../.audit/backend-real-read-baseline-20261018.json)、[最新服务 25 次](../../.audit/backend-latest-read-baseline-20261018.json)、[新条件 5 次](../../.audit/backend-latest-fresh-grouping-20261018.json)。
+匿名样本：旧服务 25 次（本机 `.audit/backend-real-read-baseline-20261018.json`，不入库）、最新服务 25 次（本机 `.audit/backend-latest-read-baseline-20261018.json`，不入库）、新条件 5 次（本机 `.audit/backend-latest-fresh-grouping-20261018.json`，不入库）。
 
 上一轮最终合成验收记录如下。本次没有重新跑这些完整请求。
 
@@ -110,7 +110,7 @@ lang: zh
 对于反复选卷，应复用稳定的题目特征和中间评分，保留个人与小组的不同限制。
 不得通过减少参与学生、任意截断候选或放松覆盖条件来换取表面提速。
 
-匿名记录：[小组计算拆分](../../.audit/backend-latest-grouping-profile-20261018.json)。
+匿名记录：小组计算拆分（本机 `.audit/backend-latest-grouping-profile-20261018.json`，不入库）。
 下面补充代码已确认、但收益仍需分别验证的读取工作。
 
 | 已确认的行为 | 具体位置 | 改进方向与判断边界 |
@@ -269,7 +269,7 @@ P1 保留学生差异和全部选题限制。
 
 测量时另有约 54.92 MB 的 SQLite 写入日志；它属于运行中的日志文件。
 不能把这部分全部算作永久增长，也不能直接删除来“释放空间”。
-匿名统计见 [最新存储分项](../../.audit/backend-latest-storage-20261018.json)。
+匿名统计见 最新存储分项（本机 `.audit/backend-latest-storage-20261018.json`，不入库）。
 
 ## F 目标规模怎样做到存储可控
 
