@@ -4,9 +4,7 @@ import io
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
-
-import pandas as pd
+from typing import TYPE_CHECKING, Any, Literal
 
 from backend.repositories import RepositoryError
 from backend.repositories.students import (
@@ -17,6 +15,9 @@ from backend.repositories.students import (
     StudentRepositoryGateway,
     StudentRosterRevisionConflict,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 FIELD_ALIASES = {
     "student_code": ("student_code", "学号", "考号", "id", "编号"),
@@ -189,6 +190,8 @@ class StudentDeleteResult:
 
 
 def _clean_text(value: Any) -> str:
+    import pandas as pd
+
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return ""
     return str(value).strip()
@@ -471,6 +474,8 @@ class StudentRosterModule:
 
     @staticmethod
     def _read_frame(filename: str, content: bytes) -> pd.DataFrame:
+        import pandas as pd
+
         suffix = Path(filename).suffix.lower()
         try:
             if suffix == ".csv":

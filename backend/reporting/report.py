@@ -11,7 +11,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import pandas as pd
+class _DeferredPandas:
+    """pandas 只在报告计算首次用到时导入，服务启动不付其导入成本。"""
+
+    def __getattr__(self, name: str) -> Any:
+        import pandas
+
+        return getattr(pandas, name)
+
+
+pd: Any = _DeferredPandas()
 
 if TYPE_CHECKING:
     from openpyxl import Workbook

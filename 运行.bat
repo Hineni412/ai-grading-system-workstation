@@ -10,11 +10,6 @@ if not exist "%PYTHON_EXE%" goto missing_runtime
 set "PROJECT_RUNNER=%~dp0tools\run_project_module.py"
 if not exist "%PROJECT_RUNNER%" goto missing_runner
 
-set "FRONTEND_DIR=%~dp0frontend"
-if not exist "%FRONTEND_DIR%\package.json" goto frontend_ready
-"%PYTHON_EXE%" "%PROJECT_RUNNER%" tools.ensure_frontend
-if errorlevel 1 goto frontend_build_error
-
 :frontend_ready
 if "%API_PORT%"=="" set "API_PORT=8035"
 if "%AI_GRADING_WORKTREE_DATA_DIR%"=="" set "AI_GRADING_WORKTREE_DATA_DIR=%~dp0user_data"
@@ -25,25 +20,19 @@ set "BROWSER_OPTION="
 if "%AI_GRADING_NO_BROWSER%"=="1" set "BROWSER_OPTION=--no-browser"
 set "PYTHONUTF8=1"
 
-"%PYTHON_EXE%" -c "import socket, sys; client = socket.socket(); client.settimeout(0.75); result = client.connect_ex(('127.0.0.1', int(sys.argv[1]))); client.close(); raise SystemExit(0 if result == 0 else 1)" "%API_PORT%" >nul 2>nul
-if not errorlevel 1 goto port_in_use
-
-"%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.startup_storage_preflight
-if errorlevel 1 goto taxonomy_storage_error
-
-"%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.api.launcher --check-frontend >nul
-if errorlevel 1 goto frontend_error
-
-"%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.ops.offline --apply-pending
-if errorlevel 1 goto offline_error
-
 echo AI Grading System
 echo Data directory: %AI_GRADING_WORKTREE_DATA_DIR%
 echo URL: http://127.0.0.1:%API_PORT%/
 echo Close this window to stop the service.
 
-"%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.api.launcher --host 127.0.0.1 --port %API_PORT% %BROWSER_OPTION%
-if errorlevel 1 goto server_error
+"%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.api.launcher --startup-checks --host 127.0.0.1 --port %API_PORT% %BROWSER_OPTION%
+set "LAUNCH_EXIT=%ERRORLEVEL%"
+if "%LAUNCH_EXIT%"=="10" goto frontend_build_error
+if "%LAUNCH_EXIT%"=="11" goto port_in_use
+if "%LAUNCH_EXIT%"=="12" goto taxonomy_storage_error
+if "%LAUNCH_EXIT%"=="13" goto frontend_error
+if "%LAUNCH_EXIT%"=="14" goto offline_error
+if not "%LAUNCH_EXIT%"=="0" goto server_error
 goto done
 
 :missing_runtime

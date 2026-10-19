@@ -31,6 +31,7 @@ import {
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { fetchReviewQuestions, type ReviewQuestionSummary } from '../api/review'
 import { ApiError, isAmbiguousWriteError } from '../api/errors'
+import { whenApiRequestsIdle } from '../api/client'
 import { useJobStore } from './jobs'
 import { useResultsCenterStore } from './results-center'
 
@@ -230,7 +231,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     return refresh
   }
 
-  async function load(id: number): Promise<void> {
+  async function load(id: number, options?: { sequential?: boolean }): Promise<void> {
     const current = ++generation
     // 同一场考试且已有完整数据时按「静默重查」处理：界面保留旧数据直到新结果到位。
     const revalidate = sessionId.value === id
@@ -256,18 +257,28 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
         jobsInitialized = true
         jobsReady = jobStore.initialize()
       }
-      const [, next, studentList, preflightResult] = await Promise.all([
-        jobsReady,
-        fetchGradingWorkspace(id),
-        fetchScanStudentOptions(id).catch(() => []),
-        (async (): Promise<{ value: ScanPreflight | null; error: unknown }> => {
-          try {
-            return { value: await fetchPreflight(id) ?? null, error: null }
-          } catch (error) {
-            return { value: null, error }
-          }
-        })(),
-      ])
+      const fetchPreflightResult = async (): Promise<{ value: ScanPreflight | null; error: unknown }> => {
+        try {
+          return { value: await fetchPreflight(id) ?? null, error: null }
+        } catch (error) {
+          return { value: null, error }
+        }
+      }
+      // 空闲预取用 sequential：逐个发出请求，不与页面请求争抢服务进程。
+      const [, next, studentList, preflightResult] = options?.sequential
+        ? await (async () => {
+            await jobsReady
+            const nextWorkspace = await fetchGradingWorkspace(id)
+            const optionList = await fetchScanStudentOptions(id).catch(() => [])
+            const preflightOutcome = await fetchPreflightResult()
+            return [undefined, nextWorkspace, optionList, preflightOutcome] as const
+          })()
+        : await Promise.all([
+            jobsReady,
+            fetchGradingWorkspace(id),
+            fetchScanStudentOptions(id).catch(() => []),
+            fetchPreflightResult(),
+          ])
       if (!isCurrent(id, current)) return
       // 静默重查在新结果到手后才清瞬时状态，避免中途把已展示内容清空。
       if (revalidate) {
@@ -327,13 +338,21 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       || (loadState.value === 'ready' && workspace.value !== null)))) {
       return
     }
-    const summary = interventionSummaryCache.has(id)
-      ? null
-      : fetchReviewQuestions(id, { scope: 'all' })
+    // 页面自己的请求结束后再开始；持续有请求时最多等 10 秒，不退化预取收益。
+    await Promise.race([
+      whenApiRequestsIdle(),
+      new Promise((resolve) => setTimeout(resolve, 10_000)),
+    ])
+    if (busyAction.value || (sessionId.value === id && (loadState.value === 'loading'
+      || (loadState.value === 'ready' && workspace.value !== null)))) {
+      return
+    }
+    await load(id, { sequential: true })
+    if (!interventionSummaryCache.has(id)) {
+      await fetchReviewQuestions(id, { scope: 'all' })
         .then((questions) => { rememberInterventionSummary(id, questions) })
         .catch(() => {})
-    await load(id)
-    await summary
+    }
     if (sessionId.value === id
       && ['completed', 'failed', 'cancelled'].includes(gradingRun.value?.state ?? '')) {
       const results = useResultsCenterStore()

@@ -384,12 +384,17 @@ def _report_pipeline_plan(
     configured = resolve_content_generation_settings() is not None
     service_name, model_name = content_generation_public_info()
 
+    from backend.class_analysis import assemble_cause_data
+
+    # 同一份成绩快照只装配一次，错因预估与个人报告状态共用。
+    cause_data = assemble_cause_data(repositories, int(session_id))
     cause_plan = plan_cause_calls(
         repositories,
         int(session_id),
         reports_dir=Path(reports_dir),
         retry_failed=retry_failed,
         regenerate_existing=regenerate_existing,
+        cause_data=cause_data,
     )
 
     # 成绩导入考试不生成个人报告。
@@ -402,7 +407,7 @@ def _report_pipeline_plan(
     )
 
     personal_states = personal_report_states(
-        repositories, int(session_id), Path(reports_dir)
+        repositories, int(session_id), Path(reports_dir), data=cause_data
     )["students"]
     personal_pending_ids = (
         set()

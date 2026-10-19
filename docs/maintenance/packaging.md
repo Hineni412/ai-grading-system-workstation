@@ -30,7 +30,7 @@
 - 空库在事务内直接建立当前结构，确认仍为空后才写入；实际签名核对成功后登记迁移记录。完整当前库核对当前定义、实际结构与记录，不读取历史 SQL。旧库前缀、未知或失败记录仍走严格历史清单，不重新盖成功标记。
 - 历史升级清单在 `migrations/<目标>/`，覆盖 grading、question_bank 两个库。已应用记录在各库的 `schema_migrations` 表，包含校验和与成功标记；校验通过的迁移不重放。旧 SQL 不能因当前库已采用基线而删除，支持的历史起点仍需逐一验证。
 - 题库迁移 `046_add_authoring_practice.sql` 建立的 authoring_works、authoring_work_versions、authoring_reviews、authoring_assets 四张表已无功能使用。当前定义和历史清单均保留这些表；物理删表需单独授权和迁移，不随普通读取发生。
-- 核心库(grading、question_bank)启动时执行 schema 闸门:已有库存在待迁移时,普通启动拒绝修改数据并停止,要求通过受保护维护入口确认迁移;受保护操作经操作日志与锁,在下次启动由 `backend.ops.offline --apply-pending` 应用。空白库按当前 schema 直接初始化。
+- 核心库(grading、question_bank)启动时执行 schema 闸门:已有库存在待迁移时,普通启动拒绝修改数据并停止,要求通过受保护维护入口确认迁移;受保护操作经操作日志与锁,在下次启动由启动器在同一进程内应用（`backend.ops.offline --apply-pending` 命令行入口仍保留）。空白库按当前 schema 直接初始化。
 - 迁移失败时由既有维护流程恢复两份核心库并记录失败，不能只把成功的一个库留在新版本。手工更新回退同时恢复配对的数据与代码备份；代码备份也恢复历史迁移和更新工具，避免代码与结构不一致。
 
 ## 当前未覆盖范围

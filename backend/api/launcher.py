@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import argparse
 import copy
+import socket
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 from backend.api.frontend import FrontendDistributionError, validate_frontend_dist
@@ -59,13 +62,83 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", choices=(LOOPBACK_HOST,), default=LOOPBACK_HOST)
     parser.add_argument("--port", type=_port, default=8000)
     parser.add_argument("--check-frontend", action="store_true")
+    parser.add_argument(
+        "--startup-checks",
+        action="store_true",
+        help="run the pre-launch checks in this process, in the original order",
+    )
     parser.add_argument("--no-browser", action="store_true")
     return parser
+
+
+# --startup-checks 各步退出码：运行.bat 依此跳到各自的报错标签。
+EXIT_FRONTEND_BUILD = 10
+EXIT_PORT_IN_USE = 11
+EXIT_TAXONOMY_STORAGE = 12
+EXIT_FRONTEND_DIST = 13
+EXIT_OFFLINE_OPS = 14
+
+
+def _run_startup_checks(args: argparse.Namespace, paths: Any) -> int | None:
+    """同一进程内按运行.bat 原顺序执行全部启动前步骤；失败返回退出码。"""
+    project_root = Path(paths.project_root)
+    frontend_dir = project_root / "frontend"
+    # 打包出的工作机没有 frontend/package.json：与运行.bat 相同，跳过构建检查。
+    if (frontend_dir / "package.json").is_file():
+        try:
+            from tools.ensure_frontend import ensure_frontend
+
+            ensure_frontend(project_root)
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f"Frontend preparation failed: {exc}", file=sys.stderr)
+            return EXIT_FRONTEND_BUILD
+    client = socket.socket()
+    try:
+        client.settimeout(0.75)
+        if client.connect_ex((args.host, int(args.port))) == 0:
+            return EXIT_PORT_IN_USE
+    finally:
+        client.close()
+    try:
+        from backend.startup_storage_preflight import (
+            TaxonomyStoragePreflightError,
+            preflight_taxonomy_storage,
+        )
+
+        preflight_taxonomy_storage(paths.taxonomy_state_path)
+    except TaxonomyStoragePreflightError as exc:
+        print(
+            "Taxonomy storage preflight failed; the service was not started.",
+            file=sys.stderr,
+        )
+        print(f"Location: {exc.state_path}", file=sys.stderr)
+        print(f"Reason: {exc.user_message}", file=sys.stderr)
+        return EXIT_TAXONOMY_STORAGE
+    try:
+        validate_frontend_dist(frontend_dir / "dist")
+    except FrontendDistributionError:
+        return EXIT_FRONTEND_DIST
+    # 受保护操作会替换数据库文件，必须在任何打开数据库的动作之前完成。
+    try:
+        from backend.ops.offline import apply_pending_operation
+
+        if apply_pending_operation(paths=paths) != 0:
+            return EXIT_OFFLINE_OPS
+    except Exception:  # noqa: BLE001 - 任何失败都按受保护操作失败处理
+        import traceback
+
+        traceback.print_exc()
+        return EXIT_OFFLINE_OPS
+    return None
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
     paths = get_path_manager()
+    if args.startup_checks:
+        check_code = _run_startup_checks(args, paths)
+        if check_code is not None:
+            return check_code
     try:
         validate_frontend_dist(paths.project_root / "frontend" / "dist")
     except FrontendDistributionError:

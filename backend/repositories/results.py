@@ -435,7 +435,24 @@ class ResultRepository:
     def get_session_completeness_source(
         self,
         session_id: int,
+        *,
+        candidates_only: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
+        # candidates_only：SQL 预筛掉已存 grading_completeness.status='complete'
+        # 的行；它们在 resolve_grading_completeness 快路径必然判 complete，
+        # 排除不影响 list_incomplete_results 的结果。
+        candidate_filter = (
+            """
+              AND CASE
+                  WHEN json_valid(sr.raw_json)
+                      AND json_type(sr.raw_json) = 'object'
+                      AND json_extract(sr.raw_json,
+                          '$.grading_completeness.status') = 'complete'
+                  THEN 0 ELSE 1
+              END = 1"""
+            if candidates_only
+            else ""
+        )
         result_rows = self.session.connection.execute(
             """
             SELECT
@@ -455,7 +472,9 @@ class ResultRepository:
             FROM session_results sr
             JOIN exam_papers ep ON ep.id = sr.paper_id
             JOIN students s ON s.id = sr.student_id
-            WHERE sr.session_id = ?
+            WHERE sr.session_id = ?"""
+            + candidate_filter
+            + """
             ORDER BY sr.id ASC
             """,
             (int(session_id),),
@@ -1179,11 +1198,15 @@ class ResultRepositoryGateway:
     def get_session_completeness_source(
         self,
         session_id: int,
+        *,
+        candidates_only: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(
                 session
-            ).get_session_completeness_source(session_id)
+            ).get_session_completeness_source(
+                session_id, candidates_only=candidates_only
+            )
 
     def get_session_combined_scores(
         self,
@@ -1308,7 +1331,7 @@ class ResultRepositoryGateway:
     def list_incomplete_results(self, session_id: int) -> list[dict[str, Any]]:
         rubric = self._load_session_rubric(session_id)
         result_rows, details_by_result = self.get_session_completeness_source(
-            session_id
+            session_id, candidates_only=True
         )
         if not result_rows:
             return []

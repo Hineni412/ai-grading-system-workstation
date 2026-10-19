@@ -3359,6 +3359,7 @@ def plan_cause_calls(
     reports_dir: Path,
     retry_failed: bool,
     regenerate_existing: bool = False,
+    cause_data: Any | None = None,
 ) -> dict[str, int]:
     """错因整理的工作量预估，与 run_cause_analysis 同口径的跳题/重试规则。
 
@@ -3387,7 +3388,8 @@ def plan_cause_calls(
     stored = (
         (store.load(int(session_id)) or {}).get("cause_analysis") or {}
     ).get("questions") or {}
-    cause_data = assemble_cause_data(repositories, int(session_id))
+    if cause_data is None:
+        cause_data = assemble_cause_data(repositories, int(session_id))
     sources = build_cause_inputs(
         cause_data,
         known_patterns=known_cause_patterns(
