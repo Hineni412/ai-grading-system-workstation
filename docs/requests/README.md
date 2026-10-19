@@ -4,7 +4,9 @@
 
 | 主题 | 保留入口 | 用途与未完成范围 |
 |---|---|---|
-| 后端五阶段 | [效果页](backend-five-stages-results-20261018.html)、[效果文字](backend-five-stages-results-20261018.md)、[实施约束](backend-stages2-5-execution-20261018.md)、[阶段 2 验收](backend-stage2-coordinator-acceptance-20261018.md)、[阶段 3 验收](backend-stage3-coordinator-acceptance-20261018.md)、[阶段 4 验收](backend-stage4-coordinator-acceptance-20261018.md)、[阶段 5 交接](backend-stage5-handoff-20261018.md)、[阶段 5 复验](backend-stage5-coordinator-acceptance-20261018.md) | 代码与本轮合成正确性、恢复验收结束；全部速度目标未通过；真实库升级、真实答卷压缩和历史清理未执行；旧标准迁出仅提供引用清单 |
+| 出训练提速 | [调研与方案](training-speed-research-20261018.md)、[实施交接](training-speed-handoff-20261018.md) | 学期发布时保存全部学生与各班的学情页面、默认已学范围及各已学单章的推荐小组；真实题库已升至 054，真实环境学情页约 0.03 秒、默认与单章小组推荐约 0.2 秒。组卷候选约 3–4.4 秒、改设置后的小组推荐约 8–18 秒未达目标；商用式快速分组只在副本对照，用户决定保留现有分组 |
+| 后端下一轮改进 | [调查方案](backend-next-performance-plan-20261018.md)、[可视化报告](backend-next-performance-plan-20261018.html) | 调查时真实库为 053（现为 054）；91 人两章的新 9 题条件首回 28.14 秒、重复约 0.23 秒；深度缓存比较已在 `78f8ee17` 删除，后续提速及实测见“出训练提速” |
+| 后端五阶段 | [效果页](backend-five-stages-results-20261018.html)、[效果文字](backend-five-stages-results-20261018.md)、[阶段 1 交接](backend-read-model-stage1-handoff-20261017.md)、[阶段 1 交接网页](backend-read-model-stage1-handoff-20261017.html)、[路线图复核](backend-roadmap-review-20261018.md)、[复核网页](backend-roadmap-review-20261018.html)、[实施约束](backend-stages2-5-execution-20261018.md)、[阶段 2 交接](backend-stage2-handoff-20261018.md)、[阶段 2 验收](backend-stage2-coordinator-acceptance-20261018.md)、[阶段 3 交接](backend-stage3-handoff-20261018.md)、[阶段 3 验收](backend-stage3-coordinator-acceptance-20261018.md)、[阶段 4 交接](backend-stage4-handoff-20261018.md)、[阶段 4 验收](backend-stage4-coordinator-acceptance-20261018.md)、[阶段 5 交接](backend-stage5-handoff-20261018.md)、[阶段 5 复验](backend-stage5-coordinator-acceptance-20261018.md) | 代码与本轮合成正确性、恢复验收结束；全部速度目标未通过；真实库此后已经受保护升级至 054；真实答卷压缩和历史清理未执行；旧标准迁出仅提供引用清单 |
 | 待办 | [未完成事项](open-items.md) | 汇总仍未完成或待核实的候选，不充当已实现功能说明 |
 | 题库待处理分流 | [三版交互原型](question-bank-todo-prototype-20261015/README.md) | 已选择 B 的流程结构并实现题库待处理页；原型保留三种布局供对照，使用合成题目，当前规则见题库产品文档 |
 | 后端读取与存储 | [只读调查](backend-storage-readonly-investigation-20261015.md)、[优化验证](backend-storage-optimization-20261015.md) | 缓存定位、已授权存储整理与旧指纹精简；记录正常权限读取对照、历史兼容边界及未达成的 1 秒目标 |
@@ -40,5 +42,8 @@
 | 八上关键步骤词表审查 | [只读审查](g8-upper-key-step-audit-20261011.md) | 已启用 111 条关键步骤逐条处理意见（保留 81／仅客观题 13／改名 6／合并 5／退役 5／拆分 1）、473 个未挂判定点归类与多挂点主技能规则；仅调查建议，未改任何数据，执行须发布新知识标准并另行授权 |
 | 任务中心改版 | [实施方案](task-center-redesign-plan-20261012.md)、本机原型 `task-center-prototype-20261012/` | 已实现方案一：右下角进度圆环、浮层列表、带倒计时条的结果卡片、开始提示、已查看任务 10 分钟后自动移出、进度弹框只留“转到后台”；合成数据原型保留作取舍依据 |
 | 关键步骤新标准 v11 | [决定与发布步骤](key-step-release-20261012.md) | 用户对八上审查的决定、七上七下关键步骤词表、逐点判定资料、代码规则与副本演练结果；真实题库尚未发布，须单独授权 |
+| 已保存数据直接读取 | [统一规则与验收](saved-data-read-retention-unified-plan-20261009.md) | 每项结果一份、有保存内容就直接读取、需要更新只提醒；读取与保存规则已实施，旧报告与整理预估的只读验收通过 |
+| 重复检验与重算删减 | [排查与删减计划](system-read-redundancy-removal-plan-20261010.md) | 2026-10-10 全系统源码审计的当前行为与删减计划；写作时计划尚未实施，后续实施情况未回填本文，当前行为以架构文档为准 |
+| 页面改版原型 | [组卷工作台](assembly-workbench-prototype-20261012/README.md)、本机原型 `exam-design-prototype-20261012/`（命题训练）、`question-card-redesign-prototype-20261012/`（题目卡片）、`settings-redesign-prototype-20261012/`（设置页）、`workbench-home-prototype-20261013/`（工作台首页） | 静态原型，只用虚构或合成数据，不接后端；保留取舍依据，是否已实现以对应产品文档为准 |
 
 已被正式页面与权威文档取代的实施方案、验收流水和原型不继续占用当前目录。需要回看时，在 Git 历史中定位原文件；实际操作入口从 [项目 README](../../README.md) 查找。
