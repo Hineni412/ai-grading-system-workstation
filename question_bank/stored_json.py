@@ -7,7 +7,18 @@ from typing import Any
 
 
 def encode_stored_json(text: str) -> bytes:
-    return gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
+    return encode_stored_blob(text.encode("utf-8"))
+
+
+def encode_stored_blob(data: bytes) -> bytes:
+    return gzip.compress(data, compresslevel=6, mtime=0)
+
+
+def stored_blob(value: bytes | memoryview) -> bytes:
+    raw = bytes(value)
+    if raw[:2] == bytes((0x1F, 0x8B)):
+        return gzip.decompress(raw)
+    return raw
 
 
 def stored_json_text(value: str | bytes) -> str:

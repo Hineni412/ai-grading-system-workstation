@@ -11,6 +11,7 @@ from pathlib import Path
 
 from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
 from question_bank.mastery.model import week_of
+from question_bank.stored_json import encode_stored_blob, stored_blob
 
 
 @functools.cache
@@ -124,10 +125,10 @@ class SemesterMasteryStore:
             if row is None or row[0] is None:
                 return None
             stale = tuple(row[1:]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
-            metadata = pickle.loads(row[0])
+            metadata = pickle.loads(stored_blob(row[0]))
             selected = select_students(metadata)
             ids = json.dumps(selected)
-            students = {str(student): pickle.loads(blob) for student, blob in connection.execute(
+            students = {str(student): pickle.loads(stored_blob(blob)) for student, blob in connection.execute(
                 "SELECT student_id,result_blob FROM semester_mastery_students "
                 "WHERE volume_id=? AND view_kind=? AND student_id IN (SELECT value FROM json_each(?))",
                 (volume_id, view_kind, ids))}
@@ -159,7 +160,7 @@ class SemesterMasteryStore:
                 (volume_id, request_key)).fetchone()
             if saved is None:
                 return None
-            return (bytes(saved[0]), saved[1]), stale
+            return (stored_blob(saved[0]), saved[1]), stale
 
     def save_responses(self, volume_id, revision, rows):
         """Store page responses while the publication still matches revision."""
@@ -173,7 +174,7 @@ class SemesterMasteryStore:
             connection.executemany(
                 "INSERT OR REPLACE INTO semester_mastery_responses "
                 "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
-                ((volume_id, str(key), validity, sqlite3.Binary(content))
+                ((volume_id, str(key), validity, sqlite3.Binary(encode_stored_blob(content)))
                  for key, validity, content in rows),
             )
         return True
@@ -222,7 +223,7 @@ class SemesterMasteryStore:
                 header = {key: value for key, value in result.items() if key != "students"}
                 header["_student_index"] = [{"id": s["student_id"], "student_code": s["student_code"],
                     "name": s["student_name"], "class_name": s["class_id"]} for s in students]
-                metadata.append(pickle.dumps(header, pickle.HIGHEST_PROTOCOL))
+                metadata.append(encode_stored_blob(pickle.dumps(header, pickle.HIGHEST_PROTOCOL)))
             connection.execute(
                 "INSERT INTO semester_mastery_publications "
                 "(volume_id,source_revision,natural_week,parameter_version,profile_blob,overview_blob) VALUES(?,?,?,?,?,?) "
@@ -234,7 +235,7 @@ class SemesterMasteryStore:
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 connection.executemany(
                     "INSERT INTO semester_mastery_students (volume_id,view_kind,student_id,result_blob) VALUES(?,?,?,?)",
-                    ((volume_id, kind, student["student_id"], pickle.dumps(student, pickle.HIGHEST_PROTOCOL))
+                    ((volume_id, kind, student["student_id"], encode_stored_blob(pickle.dumps(student, pickle.HIGHEST_PROTOCOL)))
                      for student in result["students"]),
                 )
             connection.executemany(
