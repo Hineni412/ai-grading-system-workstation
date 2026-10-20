@@ -9,7 +9,12 @@ defineEmits<{ open: [path: string]; retry: [source: string] }>()
 </script>
 <template>
   <section class="workbench-panel workbench-todo" aria-labelledby="workbench-todo-title">
-    <header class="workbench-panel-heading"><h2 id="workbench-todo-title">需要处理</h2><span>{{ need.length }} 项</span></header>
+    <header class="workbench-panel-heading">
+      <h2 id="workbench-todo-title">需要处理</h2>
+      <span v-if="loading">读取中</span>
+      <span v-else-if="failures.length">{{ need.length ? `已读取 ${need.length} 项` : '待办状态未读取' }}</span>
+      <span v-else>{{ need.length }} 项</span>
+    </header>
     <template v-if="jobs.length">
       <h3 class="workbench-group-title">正在运行</h3>
       <div v-for="job in jobs.slice(0, 3)" :key="job.id" class="workbench-todo-row workbench-running-row">
@@ -26,7 +31,7 @@ defineEmits<{ open: [path: string]; retry: [source: string] }>()
       <AppButton :variant="index === 0 ? 'primary' : 'secondary'" @click="$emit('open', row.path)">{{ row.action }}</AppButton>
     </div>
     <div v-if="loading" class="workbench-skeleton" role="status" aria-label="正在读取待处理事项" aria-busy="true"><span v-for="n in 3" :key="n" /></div>
-    <p v-else-if="!jobs.length && !need.length" class="workbench-all-clear"><span class="workbench-ok-dot" aria-hidden="true">✓</span>当前没有需要处理的事项</p>
+    <p v-else-if="!failures.length && !jobs.length && !need.length" class="workbench-all-clear"><span class="workbench-ok-dot" aria-hidden="true">✓</span>当前没有需要处理的事项</p>
     <div v-for="source in failures" :key="source" class="workbench-source-error" role="status">
       <span>{{ source }}暂时无法读取</span><AppButton variant="ghost" @click="$emit('retry', source)">重试</AppButton>
     </div>

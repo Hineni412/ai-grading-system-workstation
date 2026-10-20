@@ -83,17 +83,6 @@ export interface SessionAnomalyResponse {
 
 
 
-function isStrictSessionSummary(value: unknown): value is SessionSummary {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'id', 'name', 'status', 'curriculum_volume_id', 'is_deleted', 'deleted_at',
-      'created_at', 'updated_at', 'kind', 'exam_date',
-    ]) &&
-    isSessionSummary(value)
-  )
-}
-
 function isSessionProgress(value: unknown): value is SessionProgress {
   if (!isRecord(value)) return false
   return (
@@ -147,7 +136,7 @@ function isRecentSessionSummary(value: unknown): value is RecentSessionSummary {
   return (
     isRecord(value) &&
     hasExactKeys(value, ['session', 'progress', 'review']) &&
-    isStrictSessionSummary(value.session) &&
+    isSessionSummary(value.session) &&
     isSessionProgress(value.progress) &&
     value.review !== null &&
     isNullableSummary(value.review, ['question_count', 'item_count'])
@@ -170,7 +159,7 @@ export function decodeWorkbenchOverview(value: unknown): WorkbenchOverview {
       'current_session', 'progress', 'review', 'anomalies', 'recent_jobs',
       'recent_sessions', 'updated_at', 'personal_reports',
     ]) ||
-    !(value.current_session === null || isStrictSessionSummary(value.current_session)) ||
+    !(value.current_session === null || isSessionSummary(value.current_session)) ||
     !(value.progress === null || isSessionProgress(value.progress)) ||
     !isNullableSummary(value.review, ['question_count', 'item_count']) ||
     !isNullableSummary(value.personal_reports, ['current', 'stale', 'missing']) ||
