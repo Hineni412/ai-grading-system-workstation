@@ -2997,7 +2997,7 @@ def sync_question_type_labels(
     secondary_type_keys: Iterable[str], resolver: CurrentKnowledgeResolver, *,
     expected_evidence_version_id: str | None = None, source: str = "ai",
     expected_release_id: str | None = None, data_root: Path | None = None,
-) -> None:
+) -> tuple[str, ...]:
     from question_bank.question_types import is_type_key
     from question_bank.solution_evidence.knowledge_links import carry_forward_effective_links
     active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
@@ -3028,13 +3028,20 @@ def sync_question_type_labels(
                              if curriculum_knowledge_node(ancestor)['level'] == 1), '')
             current_key = parents.get(current_key, '')
         return ''
-    scope_row = conn.execute("SELECT primary_section_id FROM question_scope_summary WHERE question_id=?", (question_id,)).fetchone()
+    scope_row = conn.execute("SELECT primary_section_id,direct_section_ids_json FROM question_scope_summary WHERE question_id=?", (question_id,)).fetchone()
     own_chapter = chapter_of(str(scope_row[0] or '')) if scope_row else ''
+    section_keys: dict[str, str] | None = None
+
+    def section_knowledge_id(section_id: str) -> str:
+        nonlocal section_keys
+        if section_keys is None:
+            section_keys = {str(section['id']): str(section['knowledge_id']) for volume in load_curriculum_catalog()['volumes']
+                            for chapter in volume['chapters'] for section in chapter['sections']}
+        return section_keys.get(section_id, section_id)
+
     if not own_chapter:
-        section_keys = {str(section['id']): str(section['knowledge_id']) for volume in load_curriculum_catalog()['volumes']
-                        for chapter in volume['chapters'] for section in chapter['sections']}
         for row in conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='curriculum_section'", (question_id,)):
-            own_chapter = chapter_of(section_keys.get(str(row[0]), str(row[0])))
+            own_chapter = chapter_of(section_knowledge_id(str(row[0])))
             if own_chapter:
                 break
     if not own_chapter:
@@ -3063,11 +3070,38 @@ def sync_question_type_labels(
                               and chapter['volume_id'] == volume['id'])
     if new_model_type:
         own_chapter = chapter_of(primary)
-    if primary and not own_chapter:
-        raise ValueError('question chapter is unavailable; confirm its section first')
-    if own_chapter and any(
-            chapter_of(key) != own_chapter for key in ((primary,) if primary else ()) + secondary):
-        raise ValueError('question type must belong to the current chapter')
+    dropped: tuple[str, ...] = ()
+    if source == 'manual':
+        # 人工选题型可用本题关联到的任意章：主小节所属章、判定点直接小节
+        # 与教材小节标签所属章。
+        allowed_chapters = {own_chapter} if own_chapter else set()
+        try:
+            direct_sections = json.loads(str(scope_row[1] or '[]')) if scope_row else []
+        except ValueError:
+            direct_sections = []
+        if isinstance(direct_sections, list):
+            for section in direct_sections:
+                chapter = chapter_of(section_knowledge_id(str(section)))
+                if chapter:
+                    allowed_chapters.add(chapter)
+        for row in conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='curriculum_section'", (question_id,)):
+            chapter = chapter_of(section_knowledge_id(str(row[0])))
+            if chapter:
+                allowed_chapters.add(chapter)
+        if primary:
+            if chapter_of(primary) not in allowed_chapters:
+                raise ValueError('所选题型不属于本题关联的章节')
+            own_chapter = chapter_of(primary)
+        if own_chapter and any(chapter_of(key) != own_chapter for key in secondary):
+            raise ValueError('question type must belong to the current chapter')
+    else:
+        if primary and not own_chapter:
+            raise ValueError('question chapter is unavailable; confirm its section first')
+        if own_chapter:
+            if primary and chapter_of(primary) != own_chapter:
+                raise ValueError('question type must belong to the current chapter')
+            dropped = tuple(key for key in secondary if chapter_of(key) != own_chapter)
+            secondary = tuple(key for key in secondary if chapter_of(key) == own_chapter)
     if source != 'manual' and conn.execute(
         "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND source='manual'",
         (question_id,),
@@ -3075,7 +3109,7 @@ def sync_question_type_labels(
         manual = [row[0] for row in conn.execute(
             "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND source='manual'", (question_id,))]
         if any(is_type_key(target.stable_key) for value in manual for target in resolver.resolve(value)):
-            return
+            return ()
     if expected_evidence_version_id is not None:
         evidence = conn.execute(
             "SELECT evidence_version_id,evidence_json FROM question_solution_evidence_versions "
@@ -3147,3 +3181,4 @@ def sync_question_type_labels(
         refresh_question_scope_summary(conn, question_id, db_path=db_path, data_root=data_root)
         refresh_derived_ownership_tags(conn, question_id, data_root=data_root)
     _touch_question(conn, question_id)
+    return dropped

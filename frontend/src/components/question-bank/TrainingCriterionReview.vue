@@ -343,6 +343,7 @@ defineExpose({ saveDraft, cancelDraft })
         <div>
           <strong>{{ statusCopy.label }}</strong>
           <p>{{ statusCopy.detail }}</p>
+          <p v-if="current?.decision_note">{{ current.decision_note }}</p>
         </div>
         <small v-if="current">
           {{ current.updated_at.slice(0, 10) }} · {{ currentSourceLabel }}

@@ -100,3 +100,26 @@
   .qb-workflow-filters > span { width: 100%; margin: 2px 0 0; }
   .qb-workflow-organize-note { padding: 13px 14px; }
 }
+.qb-todo-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: 6px 0 14px; }
+.qb-todo-heading h2 { margin: 0; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
+.qb-todo-heading > .app-button { flex: none; }
+.qb-workflow .qb-todo-filters { padding: 0 0 14px; }
+.qb-todo-filters .qb-filter-chip.is-parked { color: var(--color-text-muted); border-style: dashed; }
+.qb-todo-columns { display: grid; grid-template-columns: 300px minmax(0, 1fr); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--card); overflow: hidden; min-width: 0; }
+.qb-todo-rows { border-right: 1px solid var(--color-border-subtle); max-height: 640px; overflow-y: auto; min-width: 0; }
+.qb-todo-row { width: 100%; display: grid; gap: 4px; padding: 13px 16px; border: 0; border-bottom: 1px solid var(--color-border-subtle); background: var(--card); color: var(--color-text-primary); text-align: left; font: inherit; cursor: pointer; }
+.qb-todo-row:hover { background: var(--color-bg-subtle); }
+.qb-todo-row.is-selected { background: var(--color-accent-subtle); box-shadow: inset 0 0 0 1px var(--color-accent); }
+.qb-todo-row__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.qb-todo-row__head strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
+.qb-todo-row__head small { flex: none; font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.qb-todo-row__paper { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.qb-todo-row__problem { font-size: var(--font-size-caption); line-height: 1.6; color: var(--color-text-secondary); }
+.qb-todo-pane { min-width: 0; padding: 16px 20px 20px; }
+.qb-todo-pane__tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.qb-todo-pane__paper { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.qb-todo-row:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+@media (max-width: 900px) {
+  .qb-todo-columns { grid-template-columns: minmax(0, 1fr); }
+  .qb-todo-rows { max-height: 235px; border-right: 0; border-bottom: 1px solid var(--color-border-default); }
+}

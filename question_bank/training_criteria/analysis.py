@@ -1646,6 +1646,26 @@ class CombinedQuestionAnalysisModule:
             )
             notes[key] = text
 
+    def _record_dropped_type_note(
+        self,
+        operation_id: str,
+        question: QuestionAnalysisInput,
+        dropped: tuple[str, ...],
+    ) -> None:
+        if not dropped:
+            return
+        names = {
+            str(item.get("id") or ""): str(item.get("name") or "")
+            for item in question.taxonomy_contract.get("candidates", {}).get("knowledge", [])
+            if isinstance(item, Mapping)
+        }
+        self._record_projection_note(
+            operation_id,
+            question.question_id,
+            "type_note",
+            "已舍弃跨章次题型：" + "、".join(names.get(key) or key for key in dropped),
+        )
+
     def _summary_with_annotations(
         self,
         operation_id: str,
@@ -1700,8 +1720,11 @@ class CombinedQuestionAnalysisModule:
                 if question.taxonomy_contract.get("question_type_mode") is not True:
                     raise ProjectionValidationError("question type catalog is unavailable")
                 labels = validate_question_type_labels(raw.get("question_type_labels"), question.taxonomy_contract)
-                self.tag_writer.write_question_type_labels(
-                    question, labels, model_name=model_name, operation_id=operation_id,
+                self._record_dropped_type_note(
+                    operation_id, question,
+                    self.tag_writer.write_question_type_labels(
+                        question, labels, model_name=model_name, operation_id=operation_id,
+                    ),
                 )
             except Exception as exc:
                 detail = _projection_error_detail(exc)
@@ -1744,8 +1767,11 @@ class CombinedQuestionAnalysisModule:
                 operation_id=operation_id,
             )
             if question.taxonomy_contract.get("question_type_mode") is True and not isinstance(evidence_payload, Mapping):
-                self.tag_writer.write_question_type_labels(
-                    question, raw["question_type_labels"], model_name=model_name, operation_id=operation_id,
+                self._record_dropped_type_note(
+                    operation_id, question,
+                    self.tag_writer.write_question_type_labels(
+                        question, raw["question_type_labels"], model_name=model_name, operation_id=operation_id,
+                    ),
                 )
         except Exception as exc:
             detail = _projection_error_detail(exc)
@@ -1873,9 +1899,12 @@ class CombinedQuestionAnalysisModule:
                     question_type_group=effective_group,
                 )
                 if question.taxonomy_contract.get("question_type_mode") is True:
-                    self.tag_writer.write_question_type_labels(
-                        question, raw["question_type_labels"],
-                        model_name=model_name, operation_id=operation_id,
+                    self._record_dropped_type_note(
+                        operation_id, question,
+                        self.tag_writer.write_question_type_labels(
+                            question, raw["question_type_labels"],
+                            model_name=model_name, operation_id=operation_id,
+                        ),
                     )
             else:
                 assert isinstance(legacy_payload, Mapping)

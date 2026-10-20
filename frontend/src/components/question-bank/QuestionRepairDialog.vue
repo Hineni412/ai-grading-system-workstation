@@ -31,6 +31,7 @@ function itemNoMatchReasons(item: QuestionRepairPreview['items'][number]): strin
   return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；')
 }
 const remaining = computed(() => (job.value?.result.remaining ?? []) as { id: number; question_number: string; missing: QuestionRepairPart[]; reason: string }[])
+const notes = computed(() => (job.value?.result.notes ?? []) as { id: number; question_number: string; message: string }[])
 let controller: AbortController | undefined
 let returnTarget: HTMLElement | null = null
 let token = ''
@@ -167,6 +168,7 @@ onBeforeUnmount(() => controller?.abort())
           <p>{{ job.detail }}</p>
           <p v-if="jobs.syncErrors[job.id]" role="alert">进度暂时无法更新，任务可能仍在进行。<AppButton variant="ghost" size="small" @click="jobs.refresh(job.id)">更新进度</AppButton></p>
           <ul v-if="remaining.length" class="qb-repair-results"><li v-for="item in remaining" :key="item.id">第 {{ item.question_number }} 题：{{ item.missing.map(part => labels[part]).join('、') }} · {{ item.reason }}</li></ul>
+          <ul v-if="notes.length" class="qb-repair-results"><li v-for="item in notes" :key="item.id">第 {{ item.question_number }} 题：{{ item.message }}</li></ul>
           <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" @click="activeJobId = null; load()">重新查看剩余缺失</AppButton>
         </template>
         <template v-else-if="preview">

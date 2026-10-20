@@ -25,7 +25,8 @@ import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import TrainingCriterionReview from './TrainingCriterionReview.vue'
 
-defineProps<{ question: QuestionBankListItem }>()
+const props = defineProps<{ question: QuestionBankListItem; task?: { kind: 'ai' | 'parked' | 'criteria' | 'source'; title: string; reason: string; missingTypes: boolean } }>()
+const emit = defineEmits<{ saved: [] }>()
 const store = useQuestionBankStore()
 const { confirm } = useConfirm()
 const evidence = ref<QuestionSolutionEvidenceResponse | null>(null)
@@ -95,9 +96,19 @@ function openPropertyEditor() {
 const showPatterns = computed(() => Boolean(
   wrongOptionRows.value.length || otherPatterns.value.length || patternEdit.value || patternError.value || patternMessage.value,
 ))
+const taskReason = computed(() => (
+  props.task?.kind === 'criteria'
+    ? (criterion.value?.current_version?.decision_note ?? '') || props.task.reason
+    : props.task?.reason ?? ''
+))
+const taskNote = computed(() => {
+  if (props.task?.kind === 'ai') return '可在上方「交给 AI 补齐」统一提交，提交前会确认费用。'
+  if (props.task?.kind === 'parked') return '本章题型更新后会重新归类，也可以现在手动选择。'
+  return ''
+})
 async function saveAnnotation() {
   const saved = await review.value?.saveDraft()
-  if (saved) { editing.value = false; await store.loadQuestions(store.appliedFilters) }
+  if (saved) { editing.value = false; emit('saved') }
 }
 function cancelAnnotation() { review.value?.cancelDraft(); editing.value = false }
 
@@ -395,6 +406,7 @@ async function save(): Promise<void> {
 
 const scope = useCurriculumScopeStore()
 const typeOptions = ref<NonNullable<QuestionSkillIndex['types']>>([])
+const typeChapters = ref<{ id: string; label: string }[]>([])
 const typeEditing = ref(false)
 const typeSaving = ref(false)
 const primaryType = ref('')
@@ -410,6 +422,15 @@ function pointKnowledge(point: typeof points.value[number]) {
 function pointPrerequisites(point: typeof points.value[number]) {
   return point.fine_term_links.filter(link => link.role === 'supporting_prerequisite').map(link => knowledgeLeafLabel(link.fine_term_name))
 }
+const typeGroups = computed(() => typeChapters.value.map(chapter => ({
+  ...chapter,
+  options: typeOptions.value.filter(type => type.value.startsWith(`${chapter.id}_`)),
+})))
+const secondaryTypeOptions = computed(() => {
+  const chapter = typeChapters.value.find(entry => primaryType.value.startsWith(`${entry.id}_`))
+  if (!chapter) return []
+  return typeOptions.value.filter(type => type.value !== primaryType.value && type.value.startsWith(`${chapter.id}_`))
+})
 async function editTypes() {
   typeError.value = ''
   const id = store.detail?.id
@@ -420,10 +441,22 @@ async function editTypes() {
   try {
     const index = await questionBankApi.skillIndex(volumeId)
     if (store.detail?.id !== id || scope.selectedVolumeId !== volumeId) return
-    const chapterKey = curriculumGroups.value.find(group => group.chapter.sections.some(section => section.id === selectedSectionId.value))?.chapter.knowledge_id
-      ?? index.chapters.find(chapter => primaryType.value.startsWith(`${chapter.id}_`))?.id
-    typeOptions.value = chapterKey ? (index.types ?? []).filter(type => type.value.startsWith(`${chapterKey}_`)) : []
-    if (!chapterKey) { typeError.value = '请先确认本题教材小节，再修改题型。'; return }
+    const linkedSections = new Set(store.tagDraft.filter(tag => tag.tag_type === 'curriculum_section').map(tag => tag.tag_value))
+    const chapterIds = new Set<string>()
+    for (const volume of curriculum.value?.volumes ?? []) {
+      if (volume.id !== volumeId) continue
+      for (const chapter of volume.chapters) {
+        if (chapter.sections.some(section => linkedSections.has(section.id))) { chapterIds.add(chapter.knowledge_id); chapterIds.add(chapter.id) }
+      }
+    }
+    const primaryChapter = index.chapters.find(chapter => primaryType.value.startsWith(`${chapter.id}_`))?.id
+    if (primaryChapter) chapterIds.add(primaryChapter)
+    typeOptions.value = index.types ?? []
+    typeChapters.value = index.chapters
+      .filter(chapter => chapterIds.has(chapter.id))
+      .map(chapter => ({ id: chapter.id, label: chapter.label }))
+      .filter(chapter => typeOptions.value.some(type => type.value.startsWith(`${chapter.id}_`)))
+    if (!typeChapters.value.length) { typeError.value = '本题关联的小节不在本册，本册暂无可选题型。'; return }
     typeEditing.value = true
   } catch { typeError.value = '题型清单暂时无法读取，请重试。' }
 }
@@ -443,10 +476,14 @@ async function saveTypes() {
     const refreshedEvidence = await questionBankApi.getSolutionEvidence(detail.id, controller.signal)
     if (store.selectedQuestionId !== detail.id) return
     evidence.value = refreshedEvidence
-    await store.loadQuestions(store.appliedFilters)
+    emit('saved')
   } catch { if (store.selectedQuestionId === detail.id) typeError.value = '题型保存或最新资料读取未完成。请重新打开核对。' }
   finally { typeSaving.value = false }
 }
+watch(primaryType, () => {
+  const allowed = new Set(secondaryTypeOptions.value.map(type => type.value))
+  secondaryTypes.value = secondaryTypes.value.filter(key => allowed.has(key))
+})
 watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeError.value = '' })
 
 </script>
@@ -456,6 +493,24 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
     <div v-else-if="store.detailState === 'error'" role="alert">{{ store.detailError }} <AppButton variant="ghost" size="small" @click="store.selectQuestion(store.selectedQuestionId)">重新打开</AppButton></div>
     <template v-else-if="store.detail">
       <div class="qb-expanded-body">
+        <div v-if="task" class="qb-task-bar" :data-kind="task.kind">
+          <div class="qb-task-bar__copy">
+            <strong>{{ task.title }}</strong>
+            <p>{{ taskReason }}</p>
+            <p v-if="taskNote" class="qb-task-bar__note">{{ taskNote }}</p>
+          </div>
+          <div class="qb-task-bar__actions">
+            <template v-if="task.kind === 'criteria'">
+              <AppButton variant="primary" size="small" @click="saveAnnotation">确认无误</AppButton>
+              <AppButton variant="secondary" size="small" @click="openPointsEditor">修改判定点</AppButton>
+            </template>
+            <AppButton v-else-if="task.kind === 'parked' || (task.kind === 'ai' && task.missingTypes)" variant="primary" size="small" :disabled="typeSaving" @click="editTypes">手动选题型</AppButton>
+            <template v-else-if="task.kind === 'source'">
+              <AppButton variant="primary" size="small" @click="openPointsEditor">修改判定点</AppButton>
+              <AppButton variant="secondary" size="small" @click="openPropertyEditor">编辑标签与小节</AppButton>
+            </template>
+          </div>
+        </div>
         <QuestionInsights :question="question" expandable />
         <div class="qb-expanded-columns">
           <div class="qb-expanded-main">
@@ -516,8 +571,8 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
               <div v-if="!selectedSectionId" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
             </div>
             <div v-if="typeEditing" class="qb-type-editor">
-              <label>主题型<select v-model="primaryType" class="app-input" aria-label="主题型"><option value="">请选择题型</option><option v-for="type in typeOptions" :key="type.value" :value="type.value">{{ type.label }}</option></select></label>
-              <fieldset><legend>次题型，最多 2 个</legend><label v-for="type in typeOptions.filter(type => type.value !== primaryType)" :key="type.value"><input v-model="secondaryTypes" type="checkbox" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</label></fieldset>
+              <label>主题型<select v-model="primaryType" class="app-input" aria-label="主题型"><option value="">请选择题型</option><optgroup v-for="group in typeGroups" :key="group.id" :label="group.label"><option v-for="type in group.options" :key="type.value" :value="type.value">{{ type.label }}</option></optgroup></select></label>
+              <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><label v-for="type in secondaryTypeOptions" :key="type.value"><input v-model="secondaryTypes" type="checkbox" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</label></fieldset>
               <p class="qb-help">保存时同时更新整题标签与当前判定点的题型副本。</p>
               <AppButton variant="primary" :disabled="!primaryType || typeSaving" @click="saveTypes">{{ typeSaving ? '正在保存…' : '保存题型' }}</AppButton><AppButton variant="ghost" :disabled="typeSaving" @click="typeEditing = false">取消</AppButton>
             </div><FeedbackBanner v-if="typeError" role="alert" tone="error" :description="typeError" />
@@ -701,4 +756,12 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
 .qb-type-editor { display: grid; gap: 10px; margin-top: 12px; }
 .qb-type-editor fieldset { max-height: 180px; overflow: auto; border: 1px solid var(--color-border-subtle); }
 .qb-type-editor fieldset label { display: block; font-size: var(--font-size-caption); }
+.qb-task-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
+.qb-task-bar[data-kind="criteria"], .qb-task-bar[data-kind="source"] { border-color: var(--color-warning); }
+.qb-task-bar[data-kind="parked"] { border-style: dashed; }
+.qb-task-bar__copy { min-width: 0; }
+.qb-task-bar__copy strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
+.qb-task-bar__copy p { margin: 4px 0 0; font-size: var(--font-size-caption); line-height: 1.7; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.qb-task-bar__note { color: var(--color-text-muted); }
+.qb-task-bar__actions { display: flex; flex: none; gap: 8px; }
 </style>

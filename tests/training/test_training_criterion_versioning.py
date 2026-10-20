@@ -216,6 +216,24 @@ def test_teacher_edits_from_current_evidence_without_losing_frozen_parent(tmp_pa
     assert module.read(question)["available"] is True
     assert module.freeze((question,))[0]["criteria"]["points"][0]["target"] == "教师修改的判定要求"
     assert module.get_version(identifier)["criteria"]["points"][0]["target"] == "正确移项"
+    # 题面变化后 head revision 与工作区不再一致；教师保存仍按读取到的修订号通过，
+    # 保存后的修订号直接用于确认。
+    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
+    with connect(database) as conn:
+        conn.execute("UPDATE questions SET question_text=? WHERE id=1", ("题干已更新，判定点不变。",))
+    changed = QuestionAnalysisInputLoader(db_path=database, data_root=database.parent).load((1,))[0]
+    drifted = module.read(changed)
+    resaved = module.edit(
+        question=changed, criteria=payload, expected_revision=drifted["revision"],
+        parent_version_id=edited["current_version"]["version_id"], request_token="b" * 32,
+        actor_ref="TEST-teacher", reason="TEST-edit-after-drift",
+    )
+    approved = module.review(
+        CriterionReviewCommand(1, resaved["current_version"]["version_id"], resaved["revision"],
+                               "approve", "TEST-teacher", "TEST-approve"),
+        question=changed,
+    )
+    assert approved["approved_version"]["version_id"] == resaved["current_version"]["version_id"]
 
 
 def _changed_saved_draft(question, label):

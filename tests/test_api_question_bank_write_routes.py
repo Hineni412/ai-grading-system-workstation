@@ -242,6 +242,25 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     with connect(service.db_path) as conn:
         assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value LIKE '%_t%'", (qid,)).fetchone()[0] == types[1]
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0] == 0
+    # 顶层 {"result": {...}} 没有 question_id 时，整体按单题结果读取。
+    outcome = analyze_type_response({'result': {'question_id': qid, 'question_type_labels': {
+        **no_match, 'primary_type_id': types[0]}}}, 'TEST-type-result-wrap')
+    assert outcome['items'][0]['tag_status'] == 'succeeded'
+    assert len(model_calls) == 6
+    # 跨章次题型被舍弃并写入说明，不再丢弃整份结果。
+    other_chapter_type = next(node.stable_key for node in resolver.nodes
+                              if is_type_key(node.stable_key)
+                              and not node.stable_key.startswith('kp_bnu24_math_g8_upper_1_'))
+    outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
+        **no_match, 'primary_type_id': types[0], 'secondary_type_ids': [other_chapter_type]}}},
+        'TEST-type-cross-chapter')
+    item = outcome['items'][0]
+    assert item['tag_status'] == 'succeeded'
+    assert '已舍弃跨章次题型' in item['type_note']
+    assert len(model_calls) == 7
+    with connect(service.db_path) as conn:
+        assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value=?", (qid, types[0])).fetchone() is not None
+        assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND (tag_type='secondary_type' OR tag_value=?)", (qid, other_chapter_type)).fetchone()[0] == 0
     revision = service.get_revision(qid)
     response = _write_client(service).put(f'/api/question-bank/questions/{qid}/question-types', json={
         'expected_revision': revision, 'primary_type_key': types[0], 'secondary_type_keys': [types[1]]})
@@ -460,6 +479,21 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             ('9' * 64, version4))
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4])
     assert preview['items'][0]['blocked_reason'] == '' and preview['repairable_count'] == 1
+
+    # 人工选题型可用判定点直接小节关联到的其他章；未关联章仍被拒。
+    all_type_keys = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)]
+    chapter2_type = next(key for key in all_type_keys if key.startswith('kp_bnu24_math_g8_upper_2_'))
+    chapter3_type = next(key for key in all_type_keys if key.startswith('kp_bnu24_math_g8_upper_3_'))
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(?,?,?) "
+                     "ON CONFLICT(question_id) DO UPDATE SET direct_section_ids_json=excluded.direct_section_ids_json",
+                     (qid, 'kp_bnu24_math_g8_upper_1_1', json.dumps(['kp_bnu24_math_g8_upper_1_1', 'kp_bnu24_math_g8_upper_2_1'])))
+    linked = _write_client(service).put(f'/api/question-bank/questions/{qid}/question-types', json={
+        'expected_revision': service.get_revision(qid), 'primary_type_key': chapter2_type, 'secondary_type_keys': []})
+    assert linked.status_code == 200, linked.text
+    unlinked = _write_client(service).put(f'/api/question-bank/questions/{qid}/question-types', json={
+        'expected_revision': linked.json()['revision'], 'primary_type_key': chapter3_type, 'secondary_type_keys': []})
+    assert unlinked.status_code == 422
 
 
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {

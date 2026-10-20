@@ -242,13 +242,13 @@ class ExistingTagProjectionWriter:
         *,
         model_name: str,
         operation_id: str,
-    ) -> None:
+    ) -> tuple[str, ...]:
         """Persist type labels or an explicit no-match result on the existing tag seam."""
         from question_bank.knowledge_graph_release.repository import active_release_id
         from question_bank.training_criteria.analysis import validate_question_type_labels
 
         if question.taxonomy_contract.get("question_type_mode") is not True:
-            return
+            return ()
         validate_question_type_labels(labels, question.taxonomy_contract)
         if active_release_id(self.write_service.db_path) != question.taxonomy_snapshot.knowledge_graph_release_id:
             raise ValueError("question type release changed before tag persistence")
@@ -261,7 +261,7 @@ class ExistingTagProjectionWriter:
             profile = load_profiles(self.write_service.db_path, [question.question_id],
                 connection=connection, data_root=self.write_service.data_root, verify_source=True).get(question.question_id, {})
             current_version = str(profile.get("evidence_version_id") or "") if profile.get("available") else ""
-            sync_question_type_labels(
+            dropped = sync_question_type_labels(
                 connection, question.question_id, str(labels["primary_type_id"]),
                 list(labels["secondary_type_ids"]), resolver,
                 expected_evidence_version_id=current_version,
@@ -288,6 +288,7 @@ class ExistingTagProjectionWriter:
                     "VALUES(?,'tag_status',?,'taxonomy',?)",
                     (question.question_id, json.dumps(review, ensure_ascii=False, sort_keys=True), model_name),
                 )
+        return dropped
 
     def audit_summary(
         self,
@@ -500,7 +501,9 @@ def parse_combined_response(output_text: str) -> Mapping[str, Any]:
         payload = parse_json_object_locally(text).payload
     if isinstance(payload, list):
         payload = {"results": payload}
-    elif isinstance(payload, Mapping) and "results" not in payload and "question_id" in payload:
+    elif isinstance(payload, Mapping) and "results" not in payload and (
+        "question_id" in payload or isinstance(payload.get("result"), Mapping)
+    ):
         payload = {"results": [payload]}
     if not isinstance(payload, Mapping) or not isinstance(payload.get("results"), list):
         raise ProjectionValidationError("模型返回缺少 results 题目结果列表")

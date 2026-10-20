@@ -357,6 +357,7 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
     result: dict[str, Any] = {'requested_count': len(ids), 'analysis_count': len(analysis_ids),
                               'skill_count': 0, 'completed_count': 0, 'remaining': []}
     analysis_failures: dict[int, str] = {}
+    analysis_result: dict[str, Any] = {}
     context.raise_if_cancelled()
     if analysis_ids:
         child = replace(context, payload={'question_ids': analysis_ids,
@@ -403,6 +404,15 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}
          else '本次未补齐，请打开题目核对；再次请求需要重新确认')}
         for item in final['items']]
+    question_numbers = {int(item['id']): str(item['question_number'])
+                        for item in [*preview['items'], *final['items']]}
+    result['notes'] = [
+        {'id': int(note['question_id']),
+         'question_number': question_numbers.get(int(note['question_id']), ''),
+         'message': str(note['message'])}
+        for note in (analysis_result or {}).get('notes', [])
+        if isinstance(note, dict) and str(note.get('message') or '').strip()
+    ]
     result['completed_count'] = len(ids) - len(final['items'])
     result['outcome'] = 'partial' if final['items'] else 'complete'
     context.report(1.0, 'question_bank_repair', f"补齐 {result['completed_count']}/{len(ids)} 题")

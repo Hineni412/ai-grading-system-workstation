@@ -815,6 +815,7 @@ def _run_unified_tagging_analysis(
     )
     failures = list(input_failures)
     tag_success = list(complete_ids)
+    notes: list[dict[str, Any]] = []
     newly_tagged: list[int] = []
     evidence_success: list[int] = []
     evidence_failed: list[int] = []
@@ -868,6 +869,9 @@ def _run_unified_tagging_analysis(
                     )
                 tag_success.append(question_id)
                 newly_tagged.append(question_id)
+                type_note = str(item.get("type_note") or "").strip()
+                if type_note:
+                    notes.append({"question_id": question_id, "message": type_note})
             else:
                 category = _combined_public_category(
                     str(item.get("tag_error_category") or "")
@@ -1053,6 +1057,7 @@ def _run_unified_tagging_analysis(
         "criteria_count": len(criterion_success),
         "criteria_needs_review_count": len(criterion_review),
         "analysis_contract": "combined-v3",
+        "notes": notes,
         "retryable": bool(
             failures or evidence_failed or criterion_failed
         ),

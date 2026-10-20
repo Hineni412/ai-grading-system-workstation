@@ -556,6 +556,13 @@ class TrainingCriterionModule:
         criteria_hash = _sha256(criteria_json)
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            head = _head(connection, question.question_id)
+            current_revision = int(head["revision"]) if head else 0
+            if (
+                expected_revision is not None
+                and int(expected_revision) != current_revision
+            ):
+                raise CriterionRevisionConflict(current_revision)
             self._sync_source(question, connection=connection)
             existing = connection.execute(
                 """
@@ -584,12 +591,6 @@ class TrainingCriterionModule:
                 )
 
             head = _head(connection, question.question_id)
-            current_revision = int(head["revision"]) if head else 0
-            if (
-                expected_revision is not None
-                and int(expected_revision) != current_revision
-            ):
-                raise CriterionRevisionConflict(current_revision)
             current_id = (
                 str(head["current_version_id"]) if head is not None else None
             )
