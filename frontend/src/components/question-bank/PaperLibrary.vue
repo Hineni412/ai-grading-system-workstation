@@ -37,6 +37,15 @@ import {
   paperLiveAnalysisLine,
   type PaperQuestionRef,
 } from './paper-analysis-status'
+import PaperTags from './PaperTags.vue'
+import {
+  PAPER_KIND_FILTERS,
+  paperExamYear,
+  paperFullTitle,
+  paperKind,
+  paperShortName,
+  type PaperKindKey,
+} from './paper-labels'
 
 withDefaults(defineProps<{
   pendingTaxonomyCount?: number
@@ -60,7 +69,7 @@ const { confirm } = useConfirm()
 const jobStore = useJobStore()
 const curriculumScope = useCurriculumScopeStore()
 const keyword = ref('')
-const category = ref('')
+const category = ref<PaperKindKey | ''>('')
 const onlyIssues = ref(false)
 async function continuePaper(paper: QuestionBankPaper) {
   const previous = selectedPaperIds.value
@@ -72,10 +81,6 @@ async function answerPaper(paper: QuestionBankPaper) {
   selectedPaperIds.value = new Set([paper.id])
   try { await requestAnswerDraft() } finally { selectedPaperIds.value = previous }
 }
-function paperCategory(paper: QuestionBankPaper) {
-  const text = `${paper.exam_type || ''} ${paper.title || ''}`
-  return /练习|训练|习题|作业/.test(text) ? '练习' : /校本|自编|自命题/.test(text) ? '校本' : '真卷'
-}
 // 搜索输入防抖：逐键全量筛选 + 分组重算在试卷多时明显卡顿。
 const debouncedKeyword = ref('')
 const flushDebouncedKeyword = useDebounceFn((value: string) => {
@@ -86,7 +91,6 @@ watch(keyword, (value) => {
   void flushDebouncedKeyword(value)
 })
 const year = ref('')
-const examType = ref('')
 const sourceType = ref('')
 const progressStatus = ref('')
 const editingPaperId = ref<number | null>(null)
@@ -145,11 +149,11 @@ const paperDraft = ref({
   textbook_version: '',
 })
 
-function paperExamYear(paper: QuestionBankPaper): string | null {
-  return paper.is_entrance_exam ? paper.exam_year?.year?.toString() ?? null : paper.year
-}
+const kindChips: { key: PaperKindKey | ''; label: string }[] = [
+  { key: '', label: '全部' },
+  ...PAPER_KIND_FILTERS,
+]
 const years = computed(() => uniqueValues(store.papers.map(paperExamYear)))
-const examTypes = computed(() => uniqueValues(store.papers.map((paper) => paper.exam_type)))
 const canConfirmPermanentDelete = computed(() => (
   permanentDeleteImpact.value !== null
   && pendingDeletePapers.value.length > 0
@@ -160,10 +164,9 @@ const filteredPapers = computed(() => {
   const search = debouncedKeyword.value.trim().toLocaleLowerCase()
   return [...store.papers]
     .filter((paper) => {
-      if (category.value && paperCategory(paper) !== category.value) return false
+      if (category.value && paperKind(paper)?.key !== category.value) return false
       if (onlyIssues.value && !paper.criteria_needs_review_count && !paper.skill_unlinked_question_count && paper.complete_analysis_count >= paper.question_count) return false
       if (year.value && paperExamYear(paper) !== year.value) return false
-      if (examType.value && paper.exam_type !== examType.value) return false
       if (sourceType.value && paper.source_type !== sourceType.value) return false
       if (
         progressStatus.value === 'complete' &&
@@ -296,7 +299,7 @@ const pageFolders = computed(() => {
     return visiblePapers.length ? [{ ...folder, visiblePapers }] : []
   })
 })
-watch([debouncedKeyword, year, examType, sourceType, progressStatus, category, onlyIssues, () => curriculumScope.selectedVolumeId], () => {
+watch([debouncedKeyword, year, sourceType, progressStatus, category, onlyIssues, () => curriculumScope.selectedVolumeId], () => {
   paperPage.value = 1
 })
 watch(paperPageCount, (count) => { paperPage.value = Math.min(paperPage.value, count) })
@@ -642,11 +645,6 @@ function newestYearValue(folder: PaperFolder): number {
   )
 }
 
-function progressFor(paper: QuestionBankPaper): number {
-  if (paper.question_count === 0) return 0
-  return Math.round((paper.complete_analysis_count / paper.question_count) * 100)
-}
-
 function sourceLabel(source: QuestionBankPaper['source_type']): string {
   if (source === 'docx') return 'Word'
   if (source === 'pdf') return 'PDF'
@@ -668,7 +666,6 @@ function formatDate(value: string): string {
 function resetFilters(): void {
   keyword.value = ''
   year.value = ''
-  examType.value = ''
   sourceType.value = ''
   progressStatus.value = ''
 }
@@ -1129,20 +1126,13 @@ async function confirmPermanentDelete(): Promise<void> {
 
     <div class="paper-library__tools">
       <label class="paper-search"><span class="sr-only">搜索试卷</span><input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材"></label>
-      <div class="paper-category-chips"><button v-for="value in ['', '真卷', '校本', '练习']" :key="value" class="qb-filter-chip" :class="{ 'is-active': category === value }" :aria-pressed="category === value" @click="category = value">{{ value || '全部' }}</button></div>
+      <div class="paper-category-chips"><button v-for="item in kindChips" :key="item.key" class="qb-filter-chip" :class="{ 'is-active': category === item.key }" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button></div>
       <div class="paper-library__tool-line"><label><input v-model="onlyIssues" type="checkbox">只看有问题</label><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
         <select class="app-input" v-model="year">
           <option value="">全部年份</option>
           <option v-for="item in years" :key="item" :value="item">{{ item }}</option>
-        </select>
-      </label>
-      <label>
-        <span>试卷类型</span>
-        <select class="app-input" v-model="examType">
-          <option value="">全部类型</option>
-          <option v-for="item in examTypes" :key="item" :value="item">{{ item }}</option>
         </select>
       </label>
       <label>
@@ -1273,16 +1263,12 @@ async function confirmPermanentDelete(): Promise<void> {
             :class="{ 'is-selected': isPaperSelected(paper.id), 'is-current': activePaperId === paper.id }"
           >
         <div class="paper-card__body">
-          <div v-if="paper.can_be_exam_reference || paper.is_exam_reference" class="paper-card__reference">
-            <AppButton variant="ghost" size="small" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :aria-label="`${paper.is_exam_reference ? '取消参照' : '设为参照'}：${paper.title}`" @click.stop="toggleReference(paper)"><Star :size="16" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" />{{ paper.is_exam_reference ? '深圳参考卷' : '设为深圳参照' }}</AppButton>
-            <span :title="paper.exam_year?.reason">{{ paper.exam_year?.year ?? '年份待核对' }}</span>
-          </div>
           <div class="paper-card__row">
             <label class="paper-card__check" @click.stop><input type="checkbox" :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="onPaperSelectChange(paper.id, $event)"></label>
-            <div class="paper-card__text"><h2><button type="button" class="paper-card__title" :title="paper.title || `未命名试卷 #${paper.id}`" @click="emit('open', paper)">{{ paper.title || `未命名试卷 #${paper.id}` }}</button></h2>
-              <div class="paper-card__compact-meta"><span>{{ paper.question_count }} 题</span><span>{{ sourceLabel(paper.source_type) }}</span><span>{{ formatDate(paper.updated_at) }}</span><span v-if="paper.analysis_loaded !== false" class="paper-card__compact-progress" role="progressbar" aria-label="联合分析完整度" :aria-valuenow="progressFor(paper)" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: `${progressFor(paper)}%` }" /></span></div>
+            <div class="paper-card__text"><h2 class="paper-card__name"><button v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :aria-label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></button><button type="button" class="paper-card__title" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
+              <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
             </div>
-            <span v-if="paper.analysis_loaded === false" class="paper-card__statuses">正在读取分析进度</span>
+            <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
             <div v-else class="paper-card__statuses"><StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 待审`" /><StatusBadge v-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 未挂`" /><span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count && !paper.skill_unlinked_question_count" class="paper-card__complete">✓ 完整</span><StatusBadge v-else-if="!paper.criteria_needs_review_count && !paper.skill_unlinked_question_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 未完成` : '暂无题'" /></div>
           </div>
           <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
@@ -1306,7 +1292,7 @@ async function confirmPermanentDelete(): Promise<void> {
                   role="menuitem"
                   variant="ghost" size="small" @click="closePaperMenu(); editPaper(paper)"
                 >编辑资料</AppButton>
-                <details class="paper-card__metadata"><summary>来源与分析资料</summary><p>{{ [paper.province, paper.city, paper.district, paper.grade, paper.semester, paper.textbook_version].filter(Boolean).join(' · ') || '来源信息待补充' }}</p><p v-if="paper.analysis_loaded !== false">标签 {{ paper.tagged_question_count }}/{{ paper.question_count }} · 判定点 {{ paper.criteria_question_count }}/{{ paper.question_count }} · 完整 {{ paper.complete_analysis_count }}/{{ paper.question_count }}</p><p v-else>正在读取分析进度。</p></details>
+                <details class="paper-card__metadata"><summary>来源与分析资料</summary><p>{{ [paper.province, paper.city, paper.district, paper.grade, paper.semester, paper.textbook_version].filter(Boolean).join(' · ') || '来源信息待补充' }}</p><p>更新于 {{ formatDate(paper.updated_at) }} · {{ sourceLabel(paper.source_type) }}</p><p v-if="paper.analysis_loaded !== false">标签 {{ paper.tagged_question_count }}/{{ paper.question_count }} · 判定点 {{ paper.criteria_question_count }}/{{ paper.question_count }} · 完整 {{ paper.complete_analysis_count }}/{{ paper.question_count }}</p><p v-else>正在读取分析进度。</p></details>
 
                 <button role="menuitem" :disabled="batchActionsDisabled && retagAllBusy" @click="closePaperMenu(); continuePaper(paper)">继续分析</button>
                 <button role="menuitem" :disabled="answerDraftBusy" @click="closePaperMenu(); answerPaper(paper)">生成答案草稿</button>
@@ -2590,8 +2576,11 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; min-width: 0; min-height: 0; padding: 0; white-space: normal; overflow: hidden; overflow-wrap: anywhere; font-weight: var(--font-weight-medium); }
 .paper-card__compact-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--color-text-muted); font-size: var(--font-size-caption); white-space: nowrap; }
 .paper-card__compact-meta > span { overflow-wrap: normal; }
-.paper-card__compact-progress { flex: none; width: 48px; height: 4px; border-radius: 2px; background: var(--color-border-subtle); overflow: hidden; }
-.paper-card__compact-progress i { display: block; height: 100%; background: var(--color-accent); }
+.paper-card h2.paper-card__name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.paper-card h2.paper-card__name .paper-card__title { flex: 1; min-width: 0; text-align: left; }
+.paper-card__star { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.paper-card__star.is-on { color: var(--color-warning); }
+.paper-card__star:disabled { cursor: default; opacity: 0.6; }
 .paper-card__statuses { flex: none; display: grid; gap: 3px; justify-items: end; }
 .paper-card__statuses :deep([data-slot='badge']) { font-size: var(--font-size-caption); padding: 1px 5px; }
 .paper-card__complete { color: var(--color-success); font-size: var(--font-size-caption); }
@@ -2604,7 +2593,6 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-library__filters { grid-template-columns: minmax(0,1fr); }
 .paper-library__tools { --app-control-height: var(--control-height-small); }
 .paper-card__compact-meta { gap: 5px; font-size: var(--font-size-caption); }
-.paper-card__compact-progress { width: 32px; }
 .paper-card__live, .paper-card__leftovers { font-size: var(--font-size-caption); margin: 2px 0 0 18px; }
 .paper-library__pagination { padding: 8px 12px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); flex-wrap: nowrap; gap: 8px; }
 .paper-library__pagination .app-button { --app-control-height: var(--control-height-small); --app-control-font: var(--font-size-caption); --app-control-padding: 10px; }

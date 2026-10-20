@@ -8,6 +8,8 @@ import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { TAG_DIMENSIONS, chapterLabel, migrateTagQuery, normalizeChapters, parseTagSelection, selectionQuery, toggleChapter, type TagDimensionKey, type TagSelection } from './question-tag-filters'
 import QuestionChapterTree from './QuestionChapterTree.vue'
+import PaperTags from './PaperTags.vue'
+import { paperExamYear, paperFullTitle, paperKind, paperShortName } from './paper-labels'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionTagBar from './QuestionTagBar.vue'
 import DifficultyRangeFilter from './DifficultyRangeFilter.vue'
@@ -48,7 +50,12 @@ const filteredSourcePapers = computed(() => {
   const needle = sourceSearch.value.trim().toLowerCase()
   return sourcePapers.value.filter(paper => !needle || (paper.title ?? '').toLowerCase().includes(needle))
 })
-const sourceSummary = computed(() => sourcePapers.value.find(paper => String(paper.id) === filters.paper)?.title ?? '指定试卷…')
+const sourcePaper = computed(() => sourcePapers.value.find(paper => String(paper.id) === filters.paper))
+const sourceSummary = computed(() => {
+  const paper = sourcePaper.value
+  if (!paper) return '指定试卷…'
+  return [paperExamYear(paper), paperKind(paper)?.label, paperShortName(paper)].filter(Boolean).join(' ')
+})
 const singleType = computed(() => selection.value.typeKeys.length === 1 ? props.index?.types?.find(type => type.value === selection.value.typeKeys[0]) : undefined)
 function tagLabel(key: TagDimensionKey, value: string): string {
   if (key === 'typeKeys') return (props.index?.types?.find(type => type.value === value)?.label ?? value).replace(/^题型[·：:]\s*/, '')
@@ -224,10 +231,10 @@ onBeforeUnmount(() => {
           <div class="qb-filter-row"><small>难度</small><DifficultyRangeFilter v-model:min="filters.difficultyMin" v-model:max="filters.difficultyMax" compact /></div>
           <div class="qb-filter-row"><small>来源</small>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper }" :aria-pressed="!filters.paper" @click="chooseSource('')">全部</button>
-            <details ref="sourcePopover" class="qb-label-popover qb-source-filter" @toggle="onSourceToggle"><summary :title="sourceSummary"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
+            <details ref="sourcePopover" class="qb-label-popover qb-source-filter" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
               <button type="button" class="qb-source-row" :class="{ 'is-active': !filters.paper }" @click="chooseSource('')">全部来源</button>
-              <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': filters.paper === String(paper.id) }" :aria-pressed="filters.paper === String(paper.id)" :title="paper.title ?? undefined" @click="chooseSource(String(paper.id))"><span>{{ paper.title }}</span><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
+              <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': filters.paper === String(paper.id) }" :aria-pressed="filters.paper === String(paper.id)" :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(String(paper.id))"><span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
             </div></details>
           </div>
         </div>
