@@ -356,14 +356,22 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
     analysis_ids = list(dict.fromkeys([*analysis_ids, *type_ids]))
     result: dict[str, Any] = {'requested_count': len(ids), 'analysis_count': len(analysis_ids),
                               'skill_count': 0, 'completed_count': 0, 'remaining': []}
+    analysis_failures: dict[int, str] = {}
     context.raise_if_cancelled()
     if analysis_ids:
         child = replace(context, payload={'question_ids': analysis_ids,
             'curriculum_volume_id': payload['curriculum_volume_id'], 'repair_missing_only': True,
             'repair_type_question_ids': type_ids})
-        tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
+        analysis_result = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
             data_root=data_root, ai_service_factory=ai_service_factory,
             taxonomy_governance=taxonomy_governance)
+        for failure in (analysis_result or {}).get('failures', []):
+            question_id = int(failure['question_id'])
+            reason = '；'.join(str(failure.get(key) or '').strip()
+                              for key in ('message', 'detail') if failure.get(key))
+            if reason:
+                previous = analysis_failures.get(question_id, '')
+                analysis_failures[question_id] = f'{previous}；{reason}' if previous else reason
     context.raise_if_cancelled()
     after = repair_preview(service, payload['curriculum_volume_id'], 'all',
                            [item['id'] for item in candidates]) if candidates else {'items': []}
@@ -389,7 +397,8 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
     context.raise_if_cancelled()
     final = repair_preview(service, payload['curriculum_volume_id'], 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
-        'missing': item['missing'], 'reason': item['blocked_reason'] or '；'.join(item.get('no_match', {}).values())
+        'missing': item['missing'], 'reason': item['blocked_reason'] or analysis_failures.get(item['id'])
+        or '；'.join(item.get('no_match', {}).values())
         or item.get('type_pending_reason') or
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}
          else '本次未补齐，请打开题目核对；再次请求需要重新确认')}

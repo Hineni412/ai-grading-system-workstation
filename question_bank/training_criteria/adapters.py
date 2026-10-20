@@ -47,6 +47,7 @@ from question_bank.training_criteria.analysis import (
     GatewayResponseParseError,
     GatewayUsage,
     PlannedAnalysisBatch,
+    ProjectionValidationError,
     QuestionAnalysisImage,
     QuestionAnalysisInput,
     QuestionTypeSuggestion,
@@ -455,18 +456,14 @@ class OpenAICombinedAnalysisGateway:
             getattr(response, "output_text", "") or ""
         ).strip()
         try:
-            parsed = parse_json_object_locally(output_text)
-            payload = parsed.payload
+            payload = parse_combined_response(output_text)
+        except ProjectionValidationError:
+            raise
         except (TypeError, ValueError) as exc:
             raise GatewayResponseParseError(
                 "combined model response JSON parsing failed",
                 raw_text=output_text,
             ) from exc
-        if not isinstance(payload, Mapping):
-            raise GatewayResponseParseError(
-                "combined model response JSON must be an object",
-                raw_text=output_text,
-            )
         normalized_usage = usage_fields(response)
         return GatewayBatchResponse(
             payload=dict(payload),
@@ -486,6 +483,56 @@ class OpenAICombinedAnalysisGateway:
                 round(max(perf_counter() - started, 0.0) * 1000)
             ),
         )
+
+
+def parse_combined_response(output_text: str) -> Mapping[str, Any]:
+    """Read observed response wrappers without guessing question ids or labels."""
+    text = output_text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.I | re.S)
+    if fenced:
+        text = fenced.group(1)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        # Do not extract just the first object from a broken result array.
+        if text.startswith("["):
+            raise
+        payload = parse_json_object_locally(text).payload
+    if isinstance(payload, list):
+        payload = {"results": payload}
+    elif isinstance(payload, Mapping) and "results" not in payload and "question_id" in payload:
+        payload = {"results": [payload]}
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("results"), list):
+        raise ProjectionValidationError("模型返回缺少 results 题目结果列表")
+    results = []
+    for raw in payload["results"]:
+        if not isinstance(raw, Mapping):
+            raise ProjectionValidationError("模型返回的逐题结果不是对象")
+        item = dict(raw)
+        if "result" in item:
+            nested = item.pop("result")
+            if not isinstance(nested, Mapping):
+                raise ProjectionValidationError("模型返回的 result 内容不是对象")
+            if any(key in item and item[key] != value for key, value in nested.items()):
+                raise ProjectionValidationError("模型返回的内外层题号或结果冲突")
+            item.update(nested)
+        tags = item.get("tag_analysis")
+        if isinstance(tags, Mapping) and "question_type_labels" in tags:
+            labels = tags["question_type_labels"]
+            if "question_type_labels" in item and item["question_type_labels"] != labels:
+                raise ProjectionValidationError("模型返回了两份冲突的题型结果")
+            item["question_type_labels"] = labels
+            item["tag_analysis"] = {key: value for key, value in tags.items()
+                                    if key != "question_type_labels"}
+        labels = item.get("question_type_labels")
+        if isinstance(labels, Mapping):
+            labels = dict(labels)
+            for key in ("primary_type_id", "proposed_type_name"):
+                if key in labels and labels[key] is None:
+                    labels[key] = ""
+            item["question_type_labels"] = labels
+        results.append(item)
+    return {**payload, "results": results}
 
 
 class QuestionAnalysisInputLoader:
@@ -951,8 +998,9 @@ def _combined_prompt(
     )
     instructions = (
         "只分析列出的初中数学题。每个列出的 question_id 必须恰好返回一条结果，"
-        "并把该整数原样写入 result，不得串题或混用候选。"
-        "一道题只返回一份 result，禁止按小问拆成多条 result。"
+        "顶层必须为 {\"results\":[...]}，每条结果直接包含 question_id，"
+        "不要再套 result 对象，不得串题或混用候选。"
+        "一道题在 results 中只返回一个对象，禁止按小问拆成多条结果。"
         "除公式、变量、选项字母、机器标识和原答案片段外，所有教师可见自由文本"
         "必须使用简体中文；返回英文说明即为失败。"
         "tag_analysis 的 method_tags、thought_tags、ability_tags、"
@@ -1092,11 +1140,13 @@ def _combined_prompt(
         instructions += (
             "候选目录 question_type_mode=true 的题采用题型规则：整道题恰好选 1 个主题型，"
             "最多 2 个不重复次题型；按整题核心数学任务选择，不按背景或关键词选择。"
-            "返回 question_type_labels.primary_type_id、secondary_type_ids、proposed_type_name、reason。"
+            "question_type_labels 与 question_id、tag_analysis 同级，不放入 tag_analysis。"
+            "question_type_labels 包含 primary_type_id、secondary_type_ids、proposed_type_name、reason。"
             "主题型和次题型只取该题知识候选中 _tNN 结尾的 id，依据定义、纳入和排除范围判别。"
+            "主题型与次题型必须属于同一教材章，不能把跨章题型作为次题型。"
             "次题型只放 secondary_type_ids，绝不挂到判定点，不参与掌握度。"
-            "无合适题型时 primary_type_id 为空，"
-            "secondary_type_ids 为空数组，proposed_type_name 留空，reason 写明待归类原因，"
+            "无合适题型时 primary_type_id 为字符串 \"\"，"
+            "secondary_type_ids 为 []，proposed_type_name 为字符串 \"\"，不能使用 null；reason 写明待归类原因，"
             "应用记为待归类，留给本章下次自动整理，不进入知识点新词待审。有主题型时 proposed_type_name 留空。"
             "其余题沿用原知识与技能规则，不要求题型标签。"
         )

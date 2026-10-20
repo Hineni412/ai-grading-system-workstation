@@ -1355,6 +1355,7 @@ class CombinedQuestionAnalysisModule:
                         projection=projection,
                         retry=retry,
                         category=category,
+                        detail=_projection_error_detail(exc),
                     )
                     if stops_batch_scheduling(category):
                         stop_scheduling = True
@@ -1375,6 +1376,7 @@ class CombinedQuestionAnalysisModule:
                         projection=projection,
                         retry=retry,
                         category=category,
+                        detail=_projection_error_detail(exc),
                     )
                     if stops_batch_scheduling(category):
                         stop_scheduling = True
@@ -1419,6 +1421,7 @@ class CombinedQuestionAnalysisModule:
                         projection=projection,
                         retry=retry,
                         category=category,
+                        detail=_projection_error_detail(exc),
                     )
                     if stops_batch_scheduling(category):
                         stop_scheduling = True
@@ -1439,6 +1442,7 @@ class CombinedQuestionAnalysisModule:
                         projection=projection,
                         retry=retry,
                         category=category,
+                        detail=_projection_error_detail(exc),
                     )
                     if stops_batch_scheduling(category):
                         stop_scheduling = True
@@ -2137,8 +2141,13 @@ class CombinedQuestionAnalysisModule:
         projection: AnalysisProjection,
         retry: bool,
         category: str,
+        detail: str = "",
     ) -> None:
         for question in batch.questions:
+            if detail:
+                for selected in _selected_projections(projection):
+                    note = "tag_error_detail" if selected == "tag" else "criteria_error_detail"
+                    self._record_projection_note(operation_id, question.question_id, note, detail)
             self._fail_question(
                 operation_id=operation_id,
                 question=question,

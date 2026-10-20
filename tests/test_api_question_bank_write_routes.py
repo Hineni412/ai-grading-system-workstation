@@ -145,21 +145,57 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from types import SimpleNamespace
     from backend.jobs.question_bank_repair import _with_type_contracts, _current_type_review, repair_preview
     from question_bank.taxonomy.governance import TaxonomyGovernance
-    from question_bank.training_criteria.adapters import ExistingTagProjectionWriter
+    from question_bank.training_criteria.adapters import ExistingTagProjectionWriter, OpenAICombinedAnalysisGateway
+    from question_bank.training_criteria import CombinedAnalysisRepository, CombinedQuestionAnalysisModule, QuestionAnalysisWorkItem
     governance = TaxonomyGovernance(knowledge_graph_db_path=service.db_path)
     scoped_question = replace(question, tagging_context=replace(question.tagging_context, curriculum_volume_id=volume['id']))
     typed_question = _with_type_contracts([scoped_question], service.db_path, governance)[0]
     tag_writer = ExistingTagProjectionWriter(write_service=service, tagging_service=SimpleNamespace())
     no_match = {'primary_type_id': '', 'secondary_type_ids': [],
                 'proposed_type_name': '', 'reason': 'TEST-当前候选不覆盖本题核心任务'}
-    tag_writer.write_question_type_labels(typed_question, no_match, model_name='TEST-model', operation_id='TEST-no-match')
+    model_calls = []
+
+    def analyze_type_response(payload, operation_id):
+        def respond(**kwargs):
+            model_calls.append(kwargs['request_id'])
+            return SimpleNamespace(output_text=json.dumps(payload), usage={})
+        module = CombinedQuestionAnalysisModule(
+            repository=CombinedAnalysisRepository(service.db_path),
+            gateway=OpenAICombinedAnalysisGateway(
+                protocol_adapter=SimpleNamespace(responses=respond), model_name='TEST-model'),
+            tag_writer=tag_writer, repair_missing_only=True)
+        return module.analyze_work_items(operation_id=operation_id, work_items=[
+            QuestionAnalysisWorkItem(question=typed_question, analyze_tag=True,
+                analyze_solution_evidence=False, tag_persistence='question_types')])
+
+    # Actual provider shape: array, result wrapper, nested labels and null blanks.
+    outcome = analyze_type_response([{'question_id': qid, 'result': {'tag_analysis': {
+        'question_type_labels': {**no_match, 'primary_type_id': None, 'proposed_type_name': None}}}}],
+        'TEST-no-match')
+    assert outcome['items'][0]['tag_status'] == 'succeeded'
+    assert len(model_calls) == 1
     with connect(service.db_path) as conn:
         saved = json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0])
         assert saved['reason'] == no_match['reason']
         assert saved['review_source'] == 'model_result'
-        assert saved['operation_id'] == 'TEST-no-match'
+        assert saved['operation_id'] == 'TEST-no-match:tag'
         saved['release_id'] = 'TEST-previous-release-with-same-types'
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
+    # Conflicting identities, out-of-catalog labels and an empty reason never overwrite saved decisions.
+    rejected = analyze_type_response({'question_id': qid, 'result': {
+        'question_id': qid + 1, 'question_type_labels': no_match}}, 'TEST-type-conflict')
+    assert rejected['items'][0]['tag_status'] == 'failed'
+    assert '内外层题号或结果冲突' in rejected['items'][0]['tag_error_detail']
+    rejected = analyze_type_response({'results': [{'question_id': qid, 'question_type_labels': {
+        **no_match, 'primary_type_id': 'kp_TEST_outside_t99'}}]}, 'TEST-type-outside')
+    assert rejected['items'][0]['tag_status'] == 'failed'
+    rejected = analyze_type_response({'results': [{'question_id': qid, 'tag_analysis': {
+        'question_type_labels': {**no_match, 'primary_type_id': None, 'reason': ''}}}]},
+        'TEST-type-no-reason')
+    assert rejected['items'][0]['tag_status'] == 'failed'
+    assert len(model_calls) == 4
+    with connect(service.db_path) as conn:
+        assert json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0]) == saved
     reopened = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([qid], curriculum_volume_id=volume['id'])[0]
     reopened = _with_type_contracts([reopened], service.db_path, governance)[0]
     assert _current_type_review(json.dumps(saved), reopened)
@@ -199,6 +235,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
         for point in ('p1', 'p2'):
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',0.75,'link_job')", ('a' * 64, qid, point, release_id))
+    outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
+        **no_match, 'primary_type_id': types[1]}}}, 'TEST-type-match')
+    assert outcome['items'][0]['tag_status'] == 'succeeded'
+    assert len(model_calls) == 5
+    with connect(service.db_path) as conn:
+        assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value LIKE '%_t%'", (qid,)).fetchone()[0] == types[1]
+        assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0] == 0
     revision = service.get_revision(qid)
     response = _write_client(service).put(f'/api/question-bank/questions/{qid}/question-types', json={
         'expected_revision': revision, 'primary_type_key': types[0], 'secondary_type_keys': [types[1]]})
@@ -349,7 +392,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         question_bank_db_path=service.db_path, data_root=service.data_root,
         link_gateway=lambda request: pytest.fail('Shared published links must not cause another model call'), taxonomy_governance=governance)
     assert shared_summary['questions_pending'] == 0
-    calls = {'gateway': 0, 'tagging': 0, 'link': 0}
+    calls = {'gateway': 0, 'link': 0}
 
     def empty_gateway(request):
         calls['gateway'] += 1
@@ -389,12 +432,15 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                                     'revisions': {str(item['id']): item['revision'] for item in preview['items']}},
                            store=store),
         question_bank_db_path=service.db_path, data_root=service.data_root,
-        tagging_runner=lambda **kwargs: calls.__setitem__('tagging', calls['tagging'] + 1),
+        tagging_runner=lambda **kwargs: {
+            'failures': [{'question_id': 5, 'message': '分析结果未通过保存检查。',
+                          'detail': 'TEST-模型返回缺少题型结果。'}]},
         link_runner=lambda **kwargs: calls.__setitem__('link', calls['link'] + 1),
         ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
         taxonomy_governance=governance)
     assert calls['link'] == 0 and calls['gateway'] == 1
     assert 'AI 已核对当前知识细项' in next(item['reason'] for item in result['remaining'] if item['id'] == 4)
+    assert next(item['reason'] for item in result['remaining'] if item['id'] == 5) == '分析结果未通过保存检查。；TEST-模型返回缺少题型结果。'
     # 请求失败不保存结论：同一题下次仍可重试。
     def failing_gateway(request):
         calls['gateway'] += 1
