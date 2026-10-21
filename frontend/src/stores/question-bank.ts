@@ -5,6 +5,7 @@ import {
   questionBankApi,
   type ChapterExamProfile,
   type ExamReferenceProfile,
+  type EntranceProfileReport,
   type QuestionSkillIndex,
   type QuestionBankDetail,
   type QuestionBankFilters,
@@ -143,6 +144,8 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const skillIndexes = ref(new Map<string, QuestionSkillIndex>())
   const chapterExamProfiles = ref(new Map<string, ChapterExamProfile>())
   const examReferenceProfiles = ref(new Map<string, ExamReferenceProfile>())
+  const entranceProfiles = ref(new Map<string, EntranceProfileReport>())
+  const entranceProfileRequests = new Map<string, Promise<EntranceProfileReport>>()
   const examReferenceRequests = new Map<string, Promise<ExamReferenceProfile>>()
   const readRevision = ref(0)
   const skillIndexRequests = new Map<string, Promise<QuestionSkillIndex>>()
@@ -173,6 +176,8 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     chapterExamProfiles.value.clear()
     examReferenceProfiles.value.clear()
     examReferenceRequests.clear()
+    entranceProfiles.value.clear()
+    entranceProfileRequests.clear()
     skillIndexRequests.clear()
     chapterExamRequests.clear()
     papers.value = papers.value.map(paper => ({ ...paper, analysis_loaded: false }))
@@ -232,6 +237,23 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         return value
       }).finally(() => { if (examReferenceRequests.get(key) === created) examReferenceRequests.delete(key) })
       examReferenceRequests.set(key, created)
+      pending = created
+    }
+    return waitForRead(pending, signal)
+  }
+
+  function loadEntranceProfile(volumeId: string, signal?: AbortSignal): Promise<EntranceProfileReport> {
+    const cached = entranceProfiles.value.get(volumeId)
+    if (cached) return waitForRead(Promise.resolve(cached), signal)
+    let pending = entranceProfileRequests.get(volumeId)
+    if (!pending) {
+      const revision = readRevision.value
+      const created = questionBankApi.entranceProfile(volumeId, signal).then(value => {
+        if (revision !== readRevision.value) throw new DOMException('Aborted', 'AbortError')
+        entranceProfiles.value.set(volumeId, value)
+        return value
+      }).finally(() => { if (entranceProfileRequests.get(volumeId) === created) entranceProfileRequests.delete(volumeId) })
+      entranceProfileRequests.set(volumeId, created)
       pending = created
     }
     return waitForRead(pending, signal)
@@ -778,6 +800,8 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     loadSkillIndex,
     loadExamReference,
     examReferenceProfiles,
+    loadEntranceProfile,
+    entranceProfiles,
     loadChapterExamProfile,
     invalidateReadSnapshots,
     cancelQuestionRead,

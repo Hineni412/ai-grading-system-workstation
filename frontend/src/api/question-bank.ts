@@ -2514,7 +2514,7 @@ export interface ExamReferenceSource {
 export interface ExamAssessment {
   status: 'ordinary' | 'matched' | 'reference' | 'unmatched' | 'pending' | 'unconfigured'
   reason: string; reference_count: number; matched_paper_count: number; recent_weight: number
-  matches: (ExamReferenceSource & { paper_title: string; reason: string; weight: number | null })[]
+  matches: (ExamReferenceSource & { paper_title: string; reason: string; weight: number | null; tier?: 'A' | 'B' | 'C' | null; position?: string })[]
 }
 export interface ExamReferenceRow {
   key?: string; name: string; type_name?: string; paper_count: number; recent_weight: number; sources: ExamReferenceSource[]
@@ -2547,7 +2547,62 @@ function decodeExamReference(value: unknown): ExamReferenceProfile {
   return value as unknown as ExamReferenceProfile
 }
 
+export interface EntranceCell {
+  question_id: number
+  number: string
+  position: string
+  points: number | null
+  difficulty: number | null
+  primary_type: { key: string; name: string } | null
+  sections: { key: string; name: string; volume_id: string }[]
+  learned: 'learned' | 'partial' | 'unlearned' | 'unknown'
+  correspondence: { A: number; B: number; C: number }
+}
+
+export interface EntranceProfileReport {
+  curriculum_volume_id: string
+  rule_version: string
+  reference: {
+    used: { id: number; title: string; year: number | null; year_status: string; is_recall: boolean; question_count: number; total_points: number }[]
+    unused: { id: number; title: string; year: number | null; year_status: string; reason: string }[]
+    pending_year_count: number
+  }
+  scope: { id: string; label: string; order: number; learned: boolean }[]
+  structure: Record<string, Record<string, { count: number; points: number }>>
+  positions: { key: string; form: string; ordinal: number; label: string; cells: Record<string, EntranceCell> }[]
+  topics: Record<string, { name: string; kind: string; type_pending: boolean; chapter: string; years: number[]; paper_count: number; 题次: number; points_by_year: Record<string, number>; question_ids: number[]; positions: string[]; status: string | null }[]>
+  volume_points_by_year: Record<string, Record<string, number>>
+  cross_volume_question_ids: number[]
+  changes: { structure: Record<string, unknown>; difficulty_shift: { position: string; oldest: number; newest: number }[]; topics: Record<string, { new: string[]; stable: string[]; dropped: string[] }> } | null
+  gaps: { missing_type: number; missing_knowledge: number; missing_difficulty: number; missing_points: number; pending_years: number }
+  used_years: number[]
+}
+
+export interface EntranceCorrespondenceItem {
+  question_id: number
+  tier: string
+  reason: string
+  paper_title: string
+  year: number | string | null
+  region: string
+  question_number: string
+}
+
 export const questionBankApi = {
+  entranceProfile(volumeId: string, signal?: AbortSignal): Promise<EntranceProfileReport> {
+    return apiClient.request(`/api/question-bank/entrance-profile?${new URLSearchParams({ curriculum_volume_id: volumeId })}`, {
+      decode: value => {
+        if (!isRecord(value) || !isRecord(value.reference) || !Array.isArray(value.positions) || !Array.isArray(value.scope)) throw new Error('中考考情数据格式不正确')
+        return value as unknown as EntranceProfileReport
+      }, signal, timeoutMs: 120_000 })
+  },
+  entranceCorrespondence(questionId: number, tier: 'A' | 'B' | 'C', signal?: AbortSignal): Promise<{ items: EntranceCorrespondenceItem[] }> {
+    return apiClient.request(`/api/question-bank/entrance-profile/correspondence?${new URLSearchParams({ question_id: String(questionId), tier })}`, {
+      decode: value => {
+        if (!isRecord(value) || !Array.isArray(value.items)) throw new Error('外地同类题数据格式不正确')
+        return value as unknown as { items: EntranceCorrespondenceItem[] }
+      }, signal, timeoutMs: 60_000 })
+  },
   examReference(volumeId?: string, signal?: AbortSignal): Promise<ExamReferenceProfile> {
     const query = volumeId ? `?${new URLSearchParams({ curriculum_volume_id: volumeId })}` : ''
     return apiClient.request(`/api/question-bank/exam-reference${query}`, { decode: decodeExamReference, signal, timeoutMs: 60_000 })

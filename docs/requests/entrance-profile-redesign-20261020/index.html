@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>中考考情 · 设计预览</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="examples.js" defer></script>
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <div class="preview-bar">
+    <p><strong>设计预览</strong><span>全部为示例数据，不连接真实题库</span></p>
+    <div class="preview-controls">
+      <label for="semester">教学学期</label>
+      <select id="semester"><option value="2">八年级上册</option><option value="5">九年级下册</option></select>
+      <label for="sample-size">样本情况</label>
+      <select id="sample-size"><option value="3">3 套示例卷</option><option value="1">1 套示例卷</option></select>
+    </div>
+  </div>
+  <div class="app-frame">
+    <aside class="app-rail" aria-label="应用位置示意">
+      <svg class="brand" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M5 9h8l3 3 3-3h8v17h-8l-3 2-3-2H5zM16 12v16M9 5h5l2 2 2-2h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      <span>阅卷</span><span>学情</span><span class="rail-active" aria-current="page">题库</span><span>组卷</span>
+    </aside>
+    <div class="app-main">
+      <header class="app-top">
+        <strong>题库管理</strong>
+        <nav aria-label="题库位置示意"><span>章节考情</span><span class="nav-active" aria-current="page">中考考情</span><span>按标签</span><span>按试卷</span><span>待处理</span></nav>
+        <span class="basket">试卷篮</span>
+      </header>
+      <main>
+        <header class="report-head">
+          <div>
+            <h1 id="report-title">八上 · 中考考情</h1>
+            <p id="report-scope"></p>
+          </div>
+          <details class="sources">
+            <summary>参照来源与统计口径</summary>
+            <div class="source-panel">
+              <h2>参考范围</h2>
+              <p>本预览使用虚构试卷。正式版沿用教师星标的深圳中考参照。</p>
+              <ul id="source-list"></ul>
+              <p>同卷重复上传计一套。覆盖套数的分母是本次全部参照卷。同题涉及多个专题时，各专题均可出现；整页题次只计一次。</p>
+              <p>正式版在此保留星标管理入口。本预览不改动星标。</p>
+            </div>
+          </details>
+        </header>
+        <div class="sample-note" id="sample-note" role="status"></div>
+        <nav class="report-index" aria-label="报告目录"><a href="#current">当前学期</a><a href="#earlier">此前学期</a><span>点选图表，直接看样题</span></nav>
+        <section id="current" class="current-group" aria-labelledby="current-heading">
+          <header class="group-heading"><div><h2 id="current-heading"></h2><p>优先呈现当前学期的中考内容；图表与样题联动。</p></div><span class="scope-label">当前重点</span></header>
+          <div id="current-report"></div>
+        </section>
+        <section id="earlier" aria-labelledby="earlier-heading">
+          <header class="group-heading earlier-heading"><div><h2 id="earlier-heading">此前学期 · 一起复习</h2><p id="earlier-subtitle"></p></div><a href="#current">回到当前学期</a></header>
+          <div id="earlier-reports"></div>
+        </section>
+        <footer class="report-foot">
+          <p>预览展示信息顺序与看题方式。示例数量、年份、难度、题型及教材归属均用于演示，不代表真实考情。</p>
+          <a href="README.md">阅读设计范围、统计规则与提速方案</a>
+        </footer>
+      </main>
+    </div>
+  </div>
+  <template id="report-template">
+    <section class="volume-report">
+      <header class="volume-heading"><h3></h3><span></span></header>
+      <div class="analysis-and-example">
+        <div class="analysis">
+          <div class="analysis-title"><h4>直接考查了什么</h4><span class="sample-unit"></span></div>
+          <p class="chart-help">条长表示涉及该专题的题次；点击一行看样题。</p>
+          <div class="chart-head"><span>知识专题</span><span class="year-label">出现年份</span><span>覆盖套数</span></div>
+          <div class="chart-rows"></div>
+          <p class="count-note">同题涉及多个专题时可重复出现。条长不表示考试分值或学生掌握度。</p>
+          <div class="difficulty"><h4>本册所涉题目的难度</h4><div class="difficulty-track"></div><p class="difficulty-labels"></p></div>
+        </div>
+        <div class="example" aria-live="polite"></div>
+      </div>
+    </section>
+  </template>
+</body>
+</html>

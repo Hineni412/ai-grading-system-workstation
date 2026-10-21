@@ -2400,8 +2400,9 @@ class QuestionBankReadService:
             papers = {int(row["id"]): dict(row) for row in conn.execute(
                 "SELECT * FROM papers WHERE COALESCE(import_status,'')<>'deleted'")}
             rows = {int(row["id"]): dict(row) for row in conn.execute(
-                "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty FROM questions q "
-                "JOIN papers p ON p.id=q.paper_id WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
+                "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty,q.question_type "
+                "FROM questions q JOIN papers p ON p.id=q.paper_id "
+                "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
             # Reuse persisted duplicate identities. No file hashing or writes.
             parents = {qid: qid for qid in rows}
             def root(qid):
@@ -2428,7 +2429,8 @@ class QuestionBankReadService:
                     members.setdefault(pid, set()).add(canonical)
                     numbers.setdefault((pid, canonical), str(number or ""))
             index = None
-            if include_details and any(p.get("is_exam_reference") for p in papers.values()):
+            starred = any(p.get("is_exam_reference") for p in papers.values())
+            if starred:
                 from question_bank.services.exam_reference import is_entrance_paper
                 relevant = set().union(*(members.get(pid, set()) for pid, p in papers.items() if is_entrance_paper(p)))
                 relevant_ids = sorted(relevant)
@@ -2437,73 +2439,321 @@ class QuestionBankReadService:
                     marks = ",".join("?" for _ in batch)
                     for qid, text in conn.execute(f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
                         rows[int(qid)]["question_text"] = text
-                selected = [rows[qid] for qid in sorted(relevant)]
-                tags = _load_page_tags(conn, sorted(relevant), current_knowledge=self.current_knowledge)
-                index = build_similar_question_index(selected, tags, self.current_knowledge,
-                    db_path=self.db_path, connection=conn, data_root=self.data_root)
+                if include_details:
+                    selected = [rows[qid] for qid in sorted(relevant)]
+                    tags = _load_page_tags(conn, sorted(relevant), current_knowledge=self.current_knowledge)
+                    index = build_similar_question_index(selected, tags, self.current_knowledge,
+                        db_path=self.db_path, connection=conn, data_root=self.data_root)
             result = ExamReferences(papers, members, rows, index, aliases=aliases, numbers=numbers)
+            if starred:
+                result.tier_data = self._exam_tier_data(result, papers, members, rows)
         if generation is not None and assets is not None and generation == _source_generation_token(self.db_path) and assets == self._asset_generation(refresh=True)[0]:
             _read_result_cache_put(key, result)
         return result
 
+    def _exam_tier_data(self, refs, papers, members, rows) -> dict[int, dict]:
+        """Knowledge/form/difficulty inputs for the 3-tier correspondence.
+
+        K(q) = saved direct fine-knowledge keys (sk_ skills and type keys
+        excluded); sections = level-2 curriculum nodes of K(q); form =
+        normalized answer form; difficulty = saved question difficulty.
+        """
+        from question_bank.question_types import is_type_key
+        from question_bank.services.exam_reference import (
+            _answer_form, is_entrance_paper, is_shenzhen_paper)
+        from question_bank.taxonomy.curriculum_catalog import (
+            curriculum_knowledge_ancestors, curriculum_knowledge_node)
+        needed = set()
+        for pid, paper in papers.items():
+            if is_entrance_paper(paper):
+                needed.update(members.get(pid, ()))
+        for group in refs.groups:
+            needed.update(group["question_ids"])
+        if not needed:
+            return {}
+        snapshot = self._skill_snapshot(question_ids=tuple(sorted(needed)))
+        knowledge = snapshot["knowledge_by_question"]
+
+        def sections_of(keys) -> set[str]:
+            found = set()
+            for key in keys:
+                node = curriculum_knowledge_node(key)
+                if node is None:
+                    continue
+                if int(node.get("level") or 0) == 2:
+                    found.add(key)
+                    continue
+                for ancestor in curriculum_knowledge_ancestors(key):
+                    parent = curriculum_knowledge_node(ancestor)
+                    if parent is not None and int(parent.get("level") or 0) == 2:
+                        found.add(ancestor)
+            return found
+
+        data = {}
+        for qid in needed:
+            keys = {k for k in knowledge.get(qid, ())
+                    if not str(k).startswith("sk_") and not is_type_key(str(k))}
+            row = rows.get(qid) or {}
+            data[qid] = {
+                "knowledge": keys,
+                "sections": sections_of(keys),
+                "form": _answer_form(row.get("question_type")),
+                "difficulty": row.get("difficulty"),
+            }
+        return data
+
     def entrance_exam_profile(self, volume_id: str | None = None) -> dict:
-        refs = self.exam_references(include_details=volume_id is not None)
-        result = refs.summary()
-        if volume_id is None:
-            return result
-        volume = curriculum_volume(volume_id=volume_id)
+        return self.exam_references(include_details=False).summary()
+
+    def entrance_correspondence(self, question_id: int, tier: str) -> dict:
+        """Other-region questions matching one reference question at a tier."""
+        from question_bank.services.exam_reference import (
+            is_entrance_paper, is_shenzhen_paper)
+        refs = self.exam_references(include_details=False)
+        tier = str(tier or "").strip().upper()
+        qid = refs.aliases.get(int(question_id), int(question_id))
+        if tier not in {"A", "B", "C"}:
+            raise ValueError("tier 参数需为 A、B 或 C")
+        items = []
+        for candidate_id, info in refs._tier_index().items():
+            if info["tier"] != tier:
+                continue
+            for match in info["matches"]:
+                if int(match["question_id"]) != qid:
+                    continue
+                paper = next((refs.papers[p] for p in refs.sources.get(candidate_id, ())
+                              if is_entrance_paper(refs.papers[p])
+                              and not is_shenzhen_paper(refs.papers[p])), {})
+                items.append({"question_id": candidate_id, "tier": tier,
+                              "reason": match["reason"],
+                              "paper_title": str(paper.get("title") or ""),
+                              "year": paper.get("year"),
+                              "region": str(paper.get("city") or paper.get("province") or ""),
+                              "question_number": refs.numbers.get(
+                                  (int(paper.get("id") or 0), candidate_id),
+                                  str((refs.rows.get(candidate_id) or {})
+                                      .get("question_number") or ""))})
+        items.sort(key=lambda item: (item["paper_title"], item["question_id"]))
+        return {"items": items}
+
+    def entrance_profile(self, curriculum_volume_id: str) -> dict:
+        """中考考情 report: used reference set, structure, positions, topics."""
+        import re
+        from collections import defaultdict
+        from question_bank.services.question_skill_index import short_node_name
+        refs = self.exam_references(include_details=False)
+        volume = curriculum_volume(volume_id=curriculum_volume_id)
         if volume is None:
             raise ValueError("学期知识目录尚未就绪")
-        from question_bank.services.question_skill_index import short_node_name
-        ids = {qid for group in refs.groups for qid in group["question_ids"]}
-        snapshot = self._skill_snapshot(question_ids=tuple(sorted(ids)))
-        topics, tasks, types, pending = {}, {}, {}, 0
-        for group in refs.groups:
-            for qid in group["question_ids"]:
-                question = refs.by_question.get(qid)
-                keys = snapshot["knowledge_by_question"].get(qid, set())
-                keys = {k for k in keys if (node := curriculum_knowledge_node(k)) and node["volume_id"] == volume_id}
-                if qid in snapshot["no_usable"] or not snapshot["knowledge_by_question"].get(qid):
-                    pending += 1
-                if not keys:
-                    continue
-                source = {"paper_id": group["id"], "year": group["year"], "question_id": qid,
-                          "question_number": refs.numbers.get((group["id"], qid), "")}
-                for k in keys:
-                    node = curriculum_knowledge_node(k)
-                    item = topics.setdefault(k, {"key": k, "name": short_node_name(node["name"]), "sources": [], "papers": set()})
-                    item["sources"].append(source)
-                    item["papers"].add(group["id"])
-                # Retain every saved task; aggregate only identical target and
-                # primary type, never simply the question number across years.
-                profile = snapshot["profiles"].get(qid, {})
-                type_key = snapshot["primary_types"].get(qid, "")
-                if type_key:
-                    item = types.setdefault(type_key, {"key": type_key, "name": short_node_name(snapshot["nodes"].get(type_key, {}).get("display_name", type_key)), "sources": [], "papers": set()})
-                    item["sources"].append(source)
-                    item["papers"].add(group["id"])
-                for part_index, part in enumerate(profile.get("evidence", {}).get("parts", [])):
-                    if question is None or part_index >= len(question.parts) or not keys.intersection(question.parts[part_index].topics):
-                        continue
-                    targets = list(dict.fromkeys(str(p.get("target") or "").strip() for p in part.get("evidence_points", []) if p.get("target")))
-                    task = "；".join(targets)
-                    if not task:
-                        continue
-                    signature = (type_key, tuple(sorted(keys)), task, part.get("response_mode"))
-                    item = tasks.setdefault(signature, {"name": task, "type_name": short_node_name(snapshot["nodes"].get(type_key, {}).get("display_name", "未标题型")), "sources": [], "papers": set()})
-                    item["sources"].append({**source, "part_id": part.get("part_id")})
-                    item["papers"].add(group["id"])
-        def ranked(values):
-            output = []
-            for item in values:
-                pids = item.pop("papers")
-                item["paper_count"] = len(pids)
-                item["recent_weight"] = round(sum(g["weight"] or 0 for g in refs.groups if g["id"] in pids), 6)
-                output.append(item)
-            return sorted(output, key=lambda i: (-i["paper_count"], -i["recent_weight"], i["name"]))
-        result.update(curriculum_volume_id=volume_id, topics=ranked(topics.values()), tasks=ranked(tasks.values()), types=ranked(types.values()),
-                      pending_question_count=pending, total_reference_questions=sum(len(g["question_ids"]) for g in refs.groups))
-        return result
+        catalog = load_curriculum_catalog()
+        selected_order = int(volume["order"])
+        scope = sorted(
+            ({"id": str(v["id"]), "label": str(v.get("label") or v["id"]),
+              "order": int(v["order"]), "learned": True}
+             for v in catalog["volumes"] if int(v["order"]) <= selected_order),
+            key=lambda v: -v["order"])
+        scope_ids = {v["id"] for v in scope}
+        used = refs.used_groups
+        tier_counts = refs.reference_tier_counts()
+        labels = refs._position_labels()
+        tier_data = refs.tier_data
+        qids = sorted({q for g in used for q in g["question_ids"]})
+        snapshot = self._skill_snapshot(question_ids=tuple(qids)) if qids else {
+            "knowledge_by_question": {}, "primary_types": {}, "nodes": {}}
+        nodes = snapshot["nodes"]
+        with _read_connection(self.db_path) as conn:
+            primary_sections = {int(r[0]): str(r[1] or "") for r in conn.execute(
+                "SELECT question_id,primary_section_id FROM question_scope_summary "
+                f"WHERE question_id IN ({','.join('?' for _ in qids) or "''"})", qids)}
+
+        def points_of(qid) -> float | None:
+            text = str((refs.rows.get(qid) or {}).get("question_text") or "")
+            hit = re.match(r"^\s*（\s*(\d+(?:\.\d+)?)\s*分\s*）", text)
+            return float(hit.group(1)) if hit else None
+
+        def type_of(qid):
+            key = str(snapshot["primary_types"].get(qid) or "")
+            if not key:
+                return None
+            return {"key": key, "name": short_node_name(
+                str((nodes.get(key) or {}).get("display_name") or key))}
+
+        def section_items(qid):
+            out = []
+            for key in sorted(tier_data.get(qid, {}).get("sections") or ()):
+                node = curriculum_knowledge_node(key) or {}
+                out.append({"key": key,
+                            "name": short_node_name(str(node.get("name") or key)),
+                            "volume_id": str(node.get("volume_id") or "")})
+            return out
+
+        def learned_state(qid) -> str:
+            vols = {int((curriculum_knowledge_node(s["key"]) or {}).get("volume_order") or 0)
+                    for s in section_items(qid)} - {0}
+            if not vols:
+                return "unknown"
+            if max(vols) <= selected_order:
+                return "learned"
+            return "partial" if min(vols) <= selected_order else "unlearned"
+
+        def chapter_of(key) -> str:
+            for ancestor in curriculum_knowledge_ancestors(key):
+                node = curriculum_knowledge_node(ancestor)
+                if node is not None and int(node.get("level") or 0) == 1:
+                    return short_node_name(str(node.get("name") or ancestor))
+            return ""
+
+        papers_out, structures, cells = [], {}, defaultdict(dict)
+        volume_years: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+        topic_acc: dict[str, dict] = {}
+        gaps = {"missing_type": 0, "missing_knowledge": 0,
+                "missing_difficulty": 0, "missing_points": 0,
+                "pending_years": sum(g["year"] is None for g in refs.groups)}
+        used_years = sorted({g["year"] for g in used})
+        for group in used:
+            pid = group["id"]
+            ordered = sorted(group["question_ids"],
+                             key=lambda q: (float((refs.numbers.get((pid, q)) or "0").replace(" ", "") or 0)
+                                            if str(refs.numbers.get((pid, q)) or "").replace(" ", "").replace(".", "", 1).isdigit() else 0, q))
+            papers_out.append({"id": pid, "title": group["title"], "year": group["year"],
+                               "year_status": group["year_status"], "is_recall": group["is_recall"],
+                               "question_count": len(ordered), "total_points": 0.0})
+            struct = defaultdict(lambda: {"count": 0, "points": 0.0})
+            for qid in ordered:
+                key, label = labels.get((pid, qid), ("|", ""))
+                form = key.split("|", 1)[0]
+                points = points_of(qid)
+                if points is not None:
+                    struct[form]["points"] += points
+                    papers_out[-1]["total_points"] += points
+                else:
+                    gaps["missing_points"] += 1
+                struct[form]["count"] += 1
+                row = refs.rows.get(qid) or {}
+                if row.get("difficulty") is None:
+                    gaps["missing_difficulty"] += 1
+                ptype = type_of(qid)
+                if ptype is None:
+                    gaps["missing_type"] += 1
+                sections = section_items(qid)
+                if not tier_data.get(qid, {}).get("knowledge"):
+                    gaps["missing_knowledge"] += 1
+                counts = tier_counts.get(qid, {"A": 0, "B": 0, "C": 0})
+                cells[key][pid] = {
+                    "question_id": qid,
+                    "number": str(refs.numbers.get((pid, qid)) or ""),
+                    "position": label, "points": points,
+                    "difficulty": row.get("difficulty"),
+                    "primary_type": ptype, "sections": sections,
+                    "learned": learned_state(qid),
+                    "correspondence": dict(counts)}
+                vol_orders = {int((curriculum_knowledge_node(s["key"]) or {}).get("volume_order") or 0)
+                              for s in sections} - {0}
+                primary_sec = primary_sections.get(qid, "")
+                pvol = str((curriculum_knowledge_node(primary_sec) or {}).get("volume_id") or "")
+                if not pvol:
+                    psec = (ptype or {}).get("key", "").rsplit("_t", 1)[0] if ptype else ""
+                    pvol = str((curriculum_knowledge_node(psec) or {}).get("volume_id") or "")
+                if not pvol and sections:
+                    pvol = str(sections[0]["volume_id"])
+                if pvol and points is not None:
+                    volume_years[pvol][group["year"]] += points
+                for s in (s for s in sections if s["volume_id"] in scope_ids):
+                    topic_key = ptype["key"] if ptype else s["key"]
+                    topic = topic_acc.setdefault((s["volume_id"], topic_key), {
+                        "volume_id": s["volume_id"], "kind": "type" if ptype else "knowledge",
+                        "name": ptype["name"] if ptype else s["name"],
+                        "type_pending": ptype is None,
+                        "chapter": chapter_of((ptype or {}).get("key", "").rsplit("_t", 1)[0] or s["key"]),
+                        "years": set(), "papers": set(), "题次": 0,
+                        "points_by_year": defaultdict(float), "question_ids": [],
+                        "positions": []})
+                    topic["years"].add(group["year"])
+                    topic["papers"].add(pid)
+                    topic["题次"] += 1
+                    if points is not None:
+                        topic["points_by_year"][group["year"]] += points
+                    topic["question_ids"].append(qid)
+                    topic["positions"].append(label)
+            structures[pid] = dict(struct)
+        positions_out = []
+        for key, per_paper in cells.items():
+            form, ordinal = key.split("|", 1)
+            positions_out.append({"key": key, "form": form,
+                                  "ordinal": int(ordinal),
+                                  "label": next(iter(per_paper.values()))["position"],
+                                  "cells": {str(pid): cell for pid, cell in per_paper.items()}})
+        form_order = {"选择": 0, "填空": 1, "解答": 2}
+        positions_out.sort(key=lambda p: (form_order.get(p["form"], 9), p["ordinal"]))
+        topics_out = defaultdict(list)
+        for (vol, _key), topic in sorted(topic_acc.items(), key=lambda i: (i[0][0], -len(i[1]["papers"]), i[1]["name"])):
+            years = sorted(topic["years"])
+            status = None
+            if len(used_years) >= 2:
+                if years == used_years:
+                    status = "稳定"
+                elif years == used_years[-1:]:
+                    status = "新出现"
+                elif used_years[-1] not in years:
+                    status = "近年未考"
+            topics_out[vol].append({
+                "name": topic["name"], "kind": topic["kind"],
+                "type_pending": topic["type_pending"], "chapter": topic["chapter"],
+                "years": years, "paper_count": len(topic["papers"]),
+                "题次": topic["题次"],
+                "points_by_year": {str(y): round(v, 1) for y, v in topic["points_by_year"].items()},
+                "question_ids": sorted(set(topic["question_ids"])),
+                "positions": sorted(set(topic["positions"])), "status": status})
+        cross_volume_qids = sorted(
+            q for q in qids
+            if len({(curriculum_knowledge_node(s["key"]) or {}).get("volume_id")
+                    for s in section_items(q)} - {None, ""}) > 1)
+        changes = None
+        if len(used_years) >= 2:
+            newest, oldest = used[0], used[-1]
+            diff = {}
+            for form in form_order:
+                a = structures.get(newest["id"], {}).get(form, {"count": 0, "points": 0})
+                b = structures.get(oldest["id"], {}).get(form, {"count": 0, "points": 0})
+                diff[form] = {"newest": a, "oldest": b}
+            difficulty_shift = []
+            for key, per_paper in cells.items():
+                new_cell = per_paper.get(newest["id"])
+                old_cell = per_paper.get(oldest["id"])
+                if (new_cell and old_cell and new_cell["difficulty"] is not None
+                        and old_cell["difficulty"] is not None
+                        and new_cell["difficulty"] != old_cell["difficulty"]):
+                    difficulty_shift.append({
+                        "position": new_cell["position"],
+                        "oldest": old_cell["difficulty"],
+                        "newest": new_cell["difficulty"]})
+            topic_changes = {}
+            for vol, topics in topics_out.items():
+                topic_changes[vol] = {
+                    "new": [t["name"] for t in topics if t["status"] == "新出现"],
+                    "stable": [t["name"] for t in topics if t["status"] == "稳定"],
+                    "dropped": [t["name"] for t in topics if t["status"] == "近年未考"]}
+            changes = {"structure": diff, "difficulty_shift": difficulty_shift,
+                       "topics": topic_changes}
+        unused = [{"id": g["id"], "title": g["title"], "year": g["year"],
+                   "year_status": g["year_status"], "reason": g["unused_reason"]}
+                  for g in refs.groups if not g.get("used")]
+        return {
+            "curriculum_volume_id": curriculum_volume_id,
+            "rule_version": refs.summary()["rule_version"],
+            "reference": {"used": papers_out, "unused": unused,
+                          "pending_year_count": gaps["pending_years"]},
+            "scope": scope,
+            "structure": {str(pid): dict(struct) for pid, struct in structures.items()},
+            "positions": positions_out,
+            "topics": {vol: items for vol, items in topics_out.items()},
+            "volume_points_by_year": {v: {str(y): round(p, 1) for y, p in ys.items()}
+                                      for v, ys in volume_years.items()},
+            "cross_volume_question_ids": cross_volume_qids,
+            "changes": changes,
+            "gaps": gaps,
+            "used_years": used_years,
+        }
 
     def _find_similar_questions(
         self,

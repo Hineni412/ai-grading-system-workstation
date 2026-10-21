@@ -68,7 +68,7 @@ watch(() => route.query, query => {
   else if (query.tab === 'skill') void router.replace({ query: { ...query, tab: 'tag' } })
 }, { immediate: true })
 watch(tab, value => {
-  if (value !== 'tag' && value !== 'exam' && bank.papersState === 'idle') void bank.loadPapers()
+  if (value !== 'tag' && value !== 'exam' && value !== 'entrance' && bank.papersState === 'idle') void bank.loadPapers()
 }, { immediate: true })
 const library = ref<InstanceType<typeof PaperLibrary> | null>(null)
 const repairOpen = ref(false)
@@ -83,7 +83,7 @@ function prefetchRepairPreview() {
 watch(() => scope.selectedVolumeId, () => { repairOpen.value = false }, { immediate: true })
 const repairPrefetchVolume = computed(() => {
   const volumeId = scope.selectedVolumeId
-  if (!volumeId || tab.value === 'todo' || !bank.skillIndexes.has(volumeId)) return ''
+  if (!volumeId || tab.value === 'todo' || tab.value === 'entrance' || !bank.skillIndexes.has(volumeId)) return ''
   if (bank.skillIndexes.get(volumeId)?.question_count === 0) return ''
   if (tab.value === 'exam' && !bank.chapterExamProfiles.has(volumeId)) return ''
   return volumeId
@@ -97,7 +97,7 @@ function afterRepairRefresh() {
 }
 async function loadIndex() {
   indexController?.abort()
-  if (!scope.selectedVolumeId) { index.value = null; return }
+  if (!scope.selectedVolumeId || tab.value === 'entrance') { index.value = null; return }
   const controller = new AbortController()
   indexController = controller
   indexLoading.value = true
@@ -249,7 +249,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
 
 <template>
   <section class="question-bank">
-    <PageHeader title="题库管理"><template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="index"> · {{ index.question_count }} 题 · 题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题 · 知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template><template #navigation><nav class="page-tabs" aria-label="题库视图"><button v-for="item in VIEW_TABS" :key="item.key" type="button" :class="{ 'is-active': tab === item.key }" :aria-current="tab === item.key ? 'page' : undefined" @click="setTab(item.key)">{{ item.label }}</button></nav></template><template #actions><AppButton variant="secondary" :aria-pressed="basketOpen" @click="basketOpen = !basketOpen">试卷篮 · {{ assembly.selectedQuestionCount }}</AppButton><AppButton v-if="tab !== 'todo'" :disabled="!scope.selectedVolumeId" variant="secondary" :title="repairPreview ? `可由 AI 补齐 ${repairPreview.repairable_count} 题，需人工处理 ${repairPreview.question_count - repairPreview.repairable_count} 题` : undefined" @click="openRepair()"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 补齐{{ repairPreview ? ` · ${repairPreview.repairable_count} 题` : '' }}</AppButton><div id="qb-library-actions" /></template></PageHeader>
+    <PageHeader title="题库管理"><template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 · 题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题 · 知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template><template #navigation><nav class="page-tabs" aria-label="题库视图"><button v-for="item in VIEW_TABS" :key="item.key" type="button" :class="{ 'is-active': tab === item.key }" :aria-current="tab === item.key ? 'page' : undefined" @click="setTab(item.key)">{{ item.label }}</button></nav></template><template #actions><AppButton variant="secondary" :aria-pressed="basketOpen" @click="basketOpen = !basketOpen">试卷篮 · {{ assembly.selectedQuestionCount }}</AppButton><AppButton v-if="tab !== 'todo'" :disabled="!scope.selectedVolumeId" variant="secondary" :title="repairPreview ? `可由 AI 补齐 ${repairPreview.repairable_count} 题，需人工处理 ${repairPreview.question_count - repairPreview.repairable_count} 题` : undefined" @click="openRepair()"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 补齐{{ repairPreview ? ` · ${repairPreview.repairable_count} 题` : '' }}</AppButton><div id="qb-library-actions" /></template></PageHeader>
     <ExamReferencePanel v-if="tab !== 'entrance'" compact />
     <div class="qb-workspace-wrap">
     <div class="qb-workspace">

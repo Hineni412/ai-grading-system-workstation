@@ -395,6 +395,29 @@ def get_exam_reference(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/entrance-profile")
+def get_entrance_profile(
+    curriculum_volume_id: Annotated[str, Query(min_length=1)],
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+) -> dict[str, Any]:
+    try:
+        return service.entrance_profile(curriculum_volume_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/entrance-profile/correspondence")
+def get_entrance_correspondence(
+    question_id: Annotated[int, Query(gt=0)],
+    tier: Annotated[str, Query(min_length=1, max_length=1)],
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+) -> dict[str, Any]:
+    try:
+        return service.entrance_correspondence(question_id, tier)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.patch("/papers/{paper_id}/exam-reference")
 def set_exam_reference(
     paper_id: int,
