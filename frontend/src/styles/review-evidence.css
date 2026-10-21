@@ -570,3 +570,20 @@
 
 .review-image-dialog .review-evidence-viewer { min-height: 0; height: 100%; }
 .review-answer-sheet__image-frame img[role="button"] { cursor: zoom-in; }
+
+/* 裁剪证据包裹容器：步骤框图层随图片一起变换 */
+.review-evidence-crop {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  pointer-events: none;
+  transform-origin: center;
+  will-change: transform;
+  box-shadow: 0 0 0 1px var(--color-border-default), 0 2px 8px rgba(28, 39, 51, .10);
+}
+
+.review-evidence-crop img {
+  display: block;
+  max-width: none;
+  max-height: none;
+}

@@ -24,6 +24,7 @@ from backend.scan_grading.workspace import (
     ScanGradingWorkspace,
     ScanGradingWorkspaceError,
 )
+from backend.api.schemas.media import CropLayoutSegment
 from backend.files.session_originals import OriginalPagesCleared, require_original_pages
 
 router = APIRouter(prefix="/api", tags=["media"])
@@ -88,6 +89,7 @@ def get_review_detail_crop(
     session_id: int,
     result_id: int,
     detail_id: int,
+    outline: int = 1,
     media_service: ReviewMediaService = Depends(get_media_service),
 ) -> Response:
     details = {
@@ -100,6 +102,7 @@ def get_review_detail_crop(
             session_id,
             result_id,
             detail_id,
+            outline=outline != 0,
         )
     except (
         OriginalPagesCleared,
@@ -115,6 +118,22 @@ def get_review_detail_crop(
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get(
+    "/sessions/{session_id}/results/{result_id}/details/{detail_id}/crop-layout",
+    response_model=list[CropLayoutSegment] | None,
+)
+def get_review_detail_crop_layout(
+    session_id: int,
+    result_id: int,
+    detail_id: int,
+    media_service: ReviewMediaService = Depends(get_media_service),
+) -> list[CropLayoutSegment] | None:
+    try:
+        return media_service.detail_crop_layout(session_id, result_id, detail_id)
+    except (OriginalPagesCleared, ScanGradingWorkspaceError):
+        return None
 
 
 @router.get(
@@ -137,6 +156,7 @@ def get_preflight_review_crop(
     target_id: str,
     question_id: str,
     source_region_id: int | None = Query(default=None, gt=0),
+    outline: int = 1,
     media_service: ReviewMediaService = Depends(get_media_service),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
 ) -> Response:
@@ -166,6 +186,7 @@ def get_preflight_review_crop(
             source_region_id=source_region_id,
             front_source=front_source,
             back_source=back_source,
+            outline=outline != 0,
         )
     except ScanGradingWorkspaceError as exc:
         _raise_media_api_error(
@@ -186,6 +207,47 @@ def get_preflight_review_crop(
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get(
+    (
+        "/sessions/{session_id}/review/preflight/"
+        "{target_type}/{target_id}/{question_id}/crop-layout"
+    ),
+    response_model=list[CropLayoutSegment] | None,
+)
+def get_preflight_review_crop_layout(
+    session_id: int,
+    target_type: Literal["group", "issue"],
+    target_id: str,
+    question_id: str,
+    source_region_id: int | None = Query(default=None, gt=0),
+    media_service: ReviewMediaService = Depends(get_media_service),
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
+) -> list[CropLayoutSegment] | None:
+    """步骤框布局；媒体缺失时返回 null，页面退化为不在裁剪图上叠框。"""
+    try:
+        require_original_pages(media_service.data_root, session_id)
+        front_source = workspace.resolve_preflight_media(
+            session_id,
+            f"{target_type}:{target_id}:front",
+        )
+        try:
+            back_source = workspace.resolve_preflight_media(
+                session_id,
+                f"{target_type}:{target_id}:back",
+            )
+        except ScanGradingWorkspaceError:
+            back_source = None
+        return media_service.preflight_crop_layout(
+            session_id,
+            question_id,
+            source_region_id=source_region_id,
+            front_source=front_source,
+            back_source=back_source,
+        )
+    except (ScanGradingWorkspaceError, OriginalPagesCleared):
+        return None
 
 
 def _raise_media_api_error(

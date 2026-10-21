@@ -34,11 +34,24 @@ export interface ReviewQuestionSummary {
   max_score: number
 }
 
+export interface CropLayoutSegment {
+  page: 'front' | 'back'
+  x: number
+  y: number
+  w: number
+  h: number
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 export interface ReviewMediaLinks {
   originals_available?: boolean
   crop_url: string | null
   original_front_url: string | null
   original_back_url: string | null
+  crop_layout_url?: string | null
 }
 
 /**
@@ -189,6 +202,15 @@ function isReviewMedia(value: unknown): value is ReviewMediaLinks {
     && (value.originals_available === undefined || typeof value.originals_available === 'boolean')
     && (value.originals_available === false ? value.crop_url === null && value.original_front_url === null : isApiUrl(value.crop_url) && isApiUrl(value.original_front_url))
     && isNullableApiUrl(value.original_back_url)
+    && (value.crop_layout_url === undefined || isNullableApiUrl(value.crop_layout_url))
+}
+
+function isCropLayoutSegment(value: unknown): value is CropLayoutSegment {
+  return isRecord(value)
+    && (value.page === 'front' || value.page === 'back')
+    && ['x', 'y', 'w', 'h', 'left', 'top', 'width', 'height'].every(
+      (key) => isFiniteNumber(value[key]),
+    )
 }
 
 function isReviewItem(value: unknown): value is ReviewItemLike {
@@ -404,6 +426,22 @@ export async function fetchReviewItems(
     },
   )
   return payload.items.map(resolveReviewItem)
+}
+
+export async function fetchCropLayout(
+  url: string,
+  signal?: AbortSignal,
+): Promise<CropLayoutSegment[] | null> {
+  return apiClient.request(url, {
+    signal,
+    decode: (value) => {
+      if (value === null) return null
+      if (!Array.isArray(value) || !value.every(isCropLayoutSegment)) {
+        throw new Error('invalid crop layout')
+      }
+      return value
+    },
+  })
 }
 
 export async function fetchReviewRubric(

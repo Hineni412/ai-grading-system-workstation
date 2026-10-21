@@ -114,7 +114,10 @@ def list_review_question_items(
         manual_context=manual_context,
     )
     items = [
-        _review_item_response(item, data_root=workspace.data_root or workspace.exams_root.parent)
+        _review_item_response(
+            item,
+            data_root=workspace.data_root or workspace.exams_root.parent,
+        )
         for item in review_items
     ]
     return ReviewItemListResponse(items=items, total=len(items))
@@ -299,7 +302,23 @@ def _launch_report_pipeline_trigger(**kwargs) -> threading.Thread:
     return thread
 
 
-def _review_item_response(item: object, *, data_root: Path | None = None) -> ReviewItemResponse:
+def _has_step_evidence_boxes(metadata: object) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    steps = metadata.get("step_assessments")
+    if not isinstance(steps, list):
+        return False
+    return any(
+        isinstance(step, dict) and isinstance(step.get("evidence_box"), dict)
+        for step in steps
+    )
+
+
+def _review_item_response(
+    item: object,
+    *,
+    data_root: Path | None = None,
+) -> ReviewItemResponse:
     values = asdict(item)
     session_id = int(values["session_id"])
     if originals_state(data_root, session_id) in {"clearing", "cleared"}:
@@ -334,10 +353,20 @@ def _review_item_response(item: object, *, data_root: Path | None = None) -> Rev
             f"/api/sessions/{session_id}/review/preflight/"
             f"{target_type}/{target_id}/{question_id}/crop"
         )
+        crop_layout_url = None
+        if _has_step_evidence_boxes(metadata):
+            crop_layout_url = (
+                f"/api/sessions/{session_id}/review/preflight/"
+                f"{target_type}/{target_id}/{question_id}/crop-layout"
+            )
         if source_region_id > 0:
             crop_url = (
                 f"{crop_url}?source_region_id={source_region_id}"
             )
+            if crop_layout_url is not None:
+                crop_layout_url = (
+                    f"{crop_layout_url}?source_region_id={source_region_id}"
+                )
         values["media"] = ReviewMediaLinksResponse(
             crop_url=crop_url,
             original_front_url=str(
@@ -346,6 +375,7 @@ def _review_item_response(item: object, *, data_root: Path | None = None) -> Rev
             original_back_url=metadata.get(
                 "preflight_back_media_url"
             ),
+            crop_layout_url=crop_layout_url,
         )
     else:
         result_id = int(values["result_id"])
@@ -355,5 +385,10 @@ def _review_item_response(item: object, *, data_root: Path | None = None) -> Rev
             crop_url=f"{result_root}/details/{detail_id}/crop",
             original_front_url=f"{result_root}/pages/front",
             original_back_url=f"{result_root}/pages/back",
+            crop_layout_url=(
+                f"{result_root}/details/{detail_id}/crop-layout"
+                if _has_step_evidence_boxes(metadata)
+                else None
+            ),
         )
     return ReviewItemResponse.model_validate(values)

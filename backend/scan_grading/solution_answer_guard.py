@@ -375,6 +375,8 @@ def validate_step_assessments(
         reason = str(item.get("reason") or "").strip()
         if not reason:
             return None, f"步骤 {step_id} 缺少评分理由"
+        brief = str(item.get("brief") or "").strip()[:24]
+        raw_box = _sanitize_raw_evidence_box(item.get("evidence_box"))
         normalized.append(
             {
                 "step_id": step_id,
@@ -384,6 +386,8 @@ def validate_step_assessments(
                 "student_evidence": str(item.get("student_evidence") or "").strip(),
                 "missing_or_error": str(item.get("missing_or_error") or "").strip(),
                 "reason": reason,
+                **({"brief": brief} if brief else {}),
+                **({"evidence_box": raw_box} if raw_box is not None else {}),
             }
         )
         total += awarded
@@ -432,6 +436,25 @@ def validate_step_assessments(
             continue
         record["carried_error_from"] = carried
     return normalized, None
+
+
+def _sanitize_raw_evidence_box(value: Any) -> dict[str, float] | None:
+    """宽容清洗 0–1000 原始步骤框；不可用返回 None，绝不产生校验错误。"""
+    if not isinstance(value, dict):
+        return None
+    coords: list[float] = []
+    for key in ("x1", "y1", "x2", "y2"):
+        try:
+            coord = float(value.get(key))
+        except (TypeError, ValueError):
+            return None
+        if coord != coord or coord in (float("inf"), float("-inf")):
+            return None
+        coords.append(coord)
+    x1, y1, x2, y2 = (min(1000.0, max(0.0, coord)) for coord in coords)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
 
 def uncertain_step_ids(normalized: list[dict[str, Any]] | None) -> list[str]:

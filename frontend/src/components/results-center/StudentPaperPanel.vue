@@ -29,6 +29,13 @@ import { dedupeAcceptedAnswers } from '../../utils/answer-dedupe'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
+import StepMarksLayer from './StepMarksLayer.vue'
+import {
+  buildStepMarks,
+  hasStepMarks,
+  teacherStepsFor,
+  type StepMark,
+} from './step-marks'
 import {
   formatScore,
   isCompleteStudent,
@@ -145,6 +152,40 @@ const selectedItem = computed(() => (
     (item) => item.review_item_id === selectedItemKey.value,
   ) ?? null
 ))
+
+const stepReviewItem = ref<ResolvedReviewItem | null>(null)
+const stepRubric = ref<ReviewRubricSection | null>(null)
+let stepMarkRequest = 0
+watch(selectedItem, (item) => {
+  stepReviewItem.value = null
+  stepRubric.value = null
+  if (!item) return
+  const request = ++stepMarkRequest
+  const data = walkthroughDataFor(props.results)
+  void Promise.all([
+    data.items(item.question_id).then(
+      (items) => items.find((entry) => entry.review_item_id === item.review_item_id) ?? null,
+      () => null,
+    ),
+    data.rubric(item.question_id).catch(() => null),
+  ]).then(([loaded, rubric]) => {
+    if (request !== stepMarkRequest) return
+    stepReviewItem.value = loaded && hasStepMarks(loaded) ? loaded : null
+    stepRubric.value = rubric
+  })
+}, { immediate: true })
+
+const panelStepMarks = computed<StepMark[]>(() => {
+  const it = stepReviewItem.value
+  if (!it) return []
+  return buildStepMarks(it, stepRubric.value, teacherStepsFor(it))
+})
+const panelPageStepMarks = computed(() =>
+  panelStepMarks.value.filter((m) => m.box?.page === page.value),
+)
+const panelMissing = computed(() =>
+  panelStepMarks.value.filter((m) => m.box === null),
+)
 
 const selectedMark = computed(() => (
   selectedItemKey.value === null
@@ -505,6 +546,12 @@ watch(() => props.student.student_id, () => {
             :marks="marksOnPage"
             :selected-item-key="selectedItemKey"
             @select-item="selectItem"
+          />
+          <StepMarksLayer
+            v-if="panelPageStepMarks.length"
+            :marks="panelPageStepMarks"
+            :missing="panelMissing"
+            :interactive="false"
           />
         </div>
         <p v-else class="paper-panel__note">

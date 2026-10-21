@@ -196,6 +196,31 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     selectedDetailId.value = item?.detail_id ?? null
   }
 
+  const stepMarkFocus = ref<{
+    reviewItemId: string
+    stepKey: string
+    source: 'hover' | 'click'
+  } | null>(null)
+
+  watch(
+    () => currentItem.value?.review_item_id,
+    () => {
+      stepMarkFocus.value = null
+    },
+  )
+
+  function setStepMarkHover(reviewItemId: string, stepKey: string | null): void {
+    if (stepKey === null) {
+      if (stepMarkFocus.value?.source === 'hover') stepMarkFocus.value = null
+      return
+    }
+    stepMarkFocus.value = { reviewItemId, stepKey, source: 'hover' }
+  }
+
+  function setStepMarkClick(reviewItemId: string, stepKey: string): void {
+    stepMarkFocus.value = { reviewItemId, stepKey, source: 'click' }
+  }
+
   function reconcileSelection(preferredIdentity?: string | number): void {
     const visible = filteredItems.value
     const selected = visible.find(
@@ -777,6 +802,9 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     setSort,
     setPage,
     moveSelection,
+    stepMarkFocus,
+    setStepMarkHover,
+    setStepMarkClick,
     reset,
   }
 })

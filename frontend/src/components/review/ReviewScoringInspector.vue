@@ -25,6 +25,13 @@ import {
   loadReviewRubric,
   reviewRubricCacheKey,
 } from './review-rubric-cache'
+import {
+  buildStepMarks,
+  draftStepsToScoreMap,
+  hasStepMarks,
+  teacherStepsFor,
+  type StepMark,
+} from '../results-center/step-marks'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
@@ -57,6 +64,40 @@ const emit = defineEmits<{
 }>()
 
 const item = computed(() => reviewStore.currentItem)
+
+const stepMarks = computed<StepMark[]>(() => {
+  const it = item.value
+  if (!it || !hasStepMarks(it)) return []
+  return buildStepMarks(
+    it,
+    rubric.value,
+    teacherStepsFor(it) ?? draftStepsToScoreMap(currentDraft.value?.stepScores ?? []),
+  )
+})
+const stepMarkByKey = computed(() => new Map(stepMarks.value.map((m) => [m.key, m])))
+const stepMarkFocusKey = computed(() => {
+  const focus = reviewStore.stepMarkFocus
+  return focus && focus.reviewItemId === item.value?.review_item_id ? focus.stepKey : null
+})
+const rubricPointsEl = ref<HTMLElement | null>(null)
+function stepMarkFor(point: ReviewRubricPoint): StepMark | undefined {
+  return stepMarkByKey.value.get(`${point.part_id}::${point.step_id}`)
+}
+function onStepRowHover(point: ReviewRubricPoint): void {
+  const mark = item.value && stepMarkFor(point)
+  if (mark) reviewStore.setStepMarkHover(item.value!.review_item_id, mark.key)
+}
+function onStepRowLeave(): void {
+  if (item.value) reviewStore.setStepMarkHover(item.value.review_item_id, null)
+}
+watch(stepMarkFocusKey, (key) => {
+  if (!key || reviewStore.stepMarkFocus?.source !== 'click') return
+  nextTick(() => {
+    rubricPointsEl.value
+      ?.querySelector(`[data-step-mark-key="${CSS.escape(key)}"]`)
+      ?.scrollIntoView({ block: 'nearest' })
+  })
+})
 const rubricTargetKey = computed(() => {
   const current = item.value
   return current
@@ -478,6 +519,7 @@ onBeforeUnmount(() => {
             <p v-if="currentDraft.stepScores && stepModeNotice" class="review-scoring-section__warning">{{ stepModeNotice }}</p>
             <div
               v-if="rubric.points.length"
+              ref="rubricPointsEl"
               class="review-rubric-points"
               data-testid="review-rubric-points"
             >
@@ -485,16 +527,25 @@ onBeforeUnmount(() => {
                 v-for="(point, pointIndex) in rubric.points"
                 :key="`${point.part_id}:${point.step_id}`"
                 class="review-rubric-point"
-                :class="{ 'review-rubric-point--active': activeStepKey === `${point.part_id}:${point.step_id}`, 'review-rubric-point--red': stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red }"
+                :class="{ 'review-rubric-point--active': activeStepKey === `${point.part_id}:${point.step_id}`, 'review-rubric-point--red': stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red, 'review-rubric-point--linked': stepMarkFocusKey === `${point.part_id}::${point.step_id}` }"
                 :data-step-key="`${point.part_id}:${point.step_id}`"
-                @click="focusQuickInput(point.part_id, point.step_id, $event)"
+                :data-step-mark-key="`${point.part_id}::${point.step_id}`"
+                @click="focusQuickInput(point.part_id, point.step_id, $event); stepMarkFor(point) && item && reviewStore.setStepMarkClick(item.review_item_id, `${point.part_id}::${point.step_id}`)"
+                @mouseenter="onStepRowHover(point)"
+                @mouseleave="onStepRowLeave"
               >
                 <header class="review-rubric-point__header">
                   <span
                     class="review-rubric-point__goal"
                     :title="point.core_goal || point.part_label"
                   >
-                    {{ stepNumber(pointIndex) }} <QuestionHtmlBlock :text="point.core_goal || point.part_label" inline typeset-text />
+                    <span
+                      v-if="stepMarkFor(point)"
+                      class="step-mark-badge"
+                      :class="`is-${stepMarkFor(point)!.tone}`"
+                    >{{ stepMarkFor(point)!.index }}</span>
+                    <i v-if="stepMarkFor(point) && !stepMarkFor(point)!.box" class="step-mark-missing-tag">卷面未找到</i>
+                    <template v-if="!stepMarkFor(point)">{{ stepNumber(pointIndex) }} </template><QuestionHtmlBlock :text="point.core_goal || point.part_label" inline typeset-text />
                     <i v-if="stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red" class="review-red-tag">{{ stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).label }}</i>
                   </span>
                   <span

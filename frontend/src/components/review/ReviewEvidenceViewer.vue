@@ -3,7 +3,13 @@ import AppButton from '../design-system/AppButton.vue'
 import { Maximize2, RotateCcw, RotateCw, ZoomIn, ZoomOut } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
-import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
+import {
+  fetchCropLayout,
+  resolveReviewItem,
+  type CropLayoutSegment,
+  type ReviewItemLike,
+  type ReviewRubricSection,
+} from '../../api/review'
 import type { ResultsCenterResponse } from '../../api/results-center'
 import type { PageRole, RegionWorkspace } from '../../api/template-regions'
 import {
@@ -12,8 +18,20 @@ import {
   type ViewerPoint,
 } from '../../composables/use-evidence-viewer'
 import PaperMarksLayer from '../results-center/PaperMarksLayer.vue'
+import StepMarksLayer from '../results-center/StepMarksLayer.vue'
+import {
+  buildStepMarks,
+  draftStepsToScoreMap,
+  hasStepMarks,
+  pageBoxToCropRect,
+  teacherStepsFor,
+  type StepMark,
+} from '../results-center/step-marks'
 import { loadSessionResults } from '../results-center/session-results-cache'
 import { paperMarks, regionWorkspaceFor, type PaperMark } from '../results-center/student-paper'
+import { loadReviewRubric } from './review-rubric-cache'
+import { reviewDraftKey, useReviewDraftStore } from '../../stores/review-drafts'
+import { useReviewQueueStore } from '../../stores/review-queue'
 
 const props = withDefaults(defineProps<{
   item: ReviewItemLike
@@ -37,8 +55,89 @@ const viewer = useEvidenceViewer()
 const canvasElement = ref<HTMLElement | null>(null)
 const isDragging = ref(false)
 const reviewItem = computed(() => resolveReviewItem(props.item))
+const reviewQueue = useReviewQueueStore()
+const draftStore = useReviewDraftStore()
+const stepRubric = ref<ReviewRubricSection | null>(null)
+const stepCropLayout = ref<CropLayoutSegment[] | null>(null)
+
+watch(
+  () => [
+    reviewItem.value.review_item_id,
+    reviewItem.value.session_id,
+    reviewItem.value.question_id,
+  ] as const,
+  async ([startedItemId, sessionId, questionId]) => {
+    const item = reviewItem.value
+    const layoutUrl = item.media.crop_layout_url
+    if (!hasStepMarks(item)) {
+      stepRubric.value = null
+      stepCropLayout.value = null
+      return
+    }
+    const stillCurrent = () => {
+      const current = reviewItem.value
+      return (
+        current.review_item_id === startedItemId
+        && current.session_id === sessionId
+        && current.question_id === questionId
+      )
+    }
+    const [loaded, layout] = await Promise.all([
+      loadReviewRubric(sessionId, questionId),
+      layoutUrl
+        ? fetchCropLayout(layoutUrl).catch(() => null)
+        : Promise.resolve(null),
+    ])
+    if (!stillCurrent()) return
+    stepRubric.value = loaded ?? null
+    stepCropLayout.value = layout
+  },
+  { immediate: true },
+)
+
+const stepMarks = computed<StepMark[]>(() => {
+  const item = reviewItem.value
+  if (!hasStepMarks(item)) return []
+  const draft = draftStore.drafts[reviewDraftKey(item)]
+  return buildStepMarks(
+    item,
+    stepRubric.value,
+    teacherStepsFor(item) ?? draftStepsToScoreMap(draft?.stepScores ?? []),
+  )
+})
+const stepMarksMissing = computed(() => stepMarks.value.filter((m) => m.box === null))
+const cropStepMarks = computed<StepMark[]>(() => {
+  const layout = stepCropLayout.value
+  if (!layout?.length) return []
+  return stepMarks.value
+    .map((m) => (m.box ? { ...m, box: pageBoxToCropRect(m.box, layout) } : m))
+    .filter((m) => m.box !== null)
+})
+const pageStepMarks = computed<StepMark[]>(() => {
+  const page: PageRole = viewer.source.value === 'original_back' ? 'back' : 'front'
+  return stepMarks.value.filter((m) => m.box?.page === page)
+})
+const stepActiveKey = computed(() => {
+  const focus = reviewQueue.stepMarkFocus
+  return focus && focus.reviewItemId === reviewItem.value.review_item_id
+    ? focus.stepKey
+    : null
+})
+function onStepHover(key: string | null): void {
+  reviewQueue.setStepMarkHover(reviewItem.value.review_item_id, key)
+}
+function onStepSelect(key: string): void {
+  reviewQueue.setStepMarkClick(reviewItem.value.review_item_id, key)
+}
+
 const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => ({
-  crop: reviewItem.value.media.crop_url,
+  crop: (
+    hasStepMarks(reviewItem.value)
+    && reviewItem.value.media.crop_layout_url
+    && reviewItem.value.media.crop_url
+  )
+    ? `${reviewItem.value.media.crop_url}${reviewItem.value.media.crop_url.includes('?') ? '&' : '?'}outline=0`
+    : reviewItem.value.media.crop_url,
   original_front: reviewItem.value.media.original_front_url,
   original_back: reviewItem.value.media.original_back_url,
 }))
@@ -299,7 +398,7 @@ onBeforeUnmount(() => {
         @click="emit('expand')"
       ><Maximize2 :size="14" aria-hidden="true" />弹窗放大</button>
       <button
-        v-if="isOriginalSource"
+        v-if="isOriginalSource || cropStepMarks.length"
         type="button"
         :aria-pressed="marksVisible"
         @click="marksVisible = !marksVisible"
@@ -350,7 +449,41 @@ onBeforeUnmount(() => {
             :interactive="false"
             presentation="scores"
           />
+          <StepMarksLayer
+            v-if="marksVisible && pageStepMarks.length"
+            :marks="pageStepMarks"
+            :missing="stepMarksMissing"
+            :active-key="stepActiveKey"
+            :interactive="true"
+            @hover="onStepHover"
+            @select="onStepSelect"
+          />
         </div>
+      </div>
+      <div
+        v-else-if="marksVisible && cropStepMarks.length"
+        :key="imageRenderKey"
+        class="review-evidence-crop"
+        :style="{ transform: viewer.transform.value }"
+      >
+        <img
+          :src="sourceUrl ?? undefined"
+          :data-load-key="imageRenderKey"
+          :alt="`${item.student_name} 的${sourceLabel}`"
+          :class="{ 'is-unavailable': viewer.loadState.value === 'error' }"
+          draggable="false"
+          decoding="async"
+          @load="onImageLoad"
+          @error="onImageError"
+        >
+        <StepMarksLayer
+          :marks="cropStepMarks"
+          :missing="stepMarksMissing"
+          :active-key="stepActiveKey"
+          :interactive="true"
+          @hover="onStepHover"
+          @select="onStepSelect"
+        />
       </div>
       <img
         v-else

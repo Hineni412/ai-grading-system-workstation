@@ -90,6 +90,8 @@ class ReviewMediaService:
         session_id: int,
         result_id: int,
         detail_id: int,
+        *,
+        outline: bool = True,
     ) -> bytes:
         require_original_pages(self.data_root, session_id)
         context = self.db.reviews.get_review_media_context(
@@ -124,8 +126,137 @@ class ReviewMediaService:
                     raise ReviewMediaUnreadable(
                         "Review media resource could not be decoded."
                     ) from exc
-            crops.append((page, self._cached_crop(sources[page], region, page)))
+            crops.append((page, self._cached_crop(sources[page], region, page, outline=outline)))
         return _combine_region_crops(crops)
+
+    def detail_crop_layout(
+        self,
+        session_id: int,
+        result_id: int,
+        detail_id: int,
+    ) -> list[dict[str, Any]] | None:
+        """裁剪图每段在原页中的窗口与在成品裁剪图中的位置（比例）。
+
+        只取页面尺寸表头，不解码整图；供步骤框映射使用。
+        """
+        context = self.db.reviews.get_review_media_context(
+            int(session_id),
+            int(result_id),
+            int(detail_id),
+        )
+        if context is None:
+            return None
+        regions = self._find_regions(
+            int(session_id),
+            str(context.get("question_id") or ""),
+        )
+        if not regions:
+            return None
+        size_by_page: dict[str, tuple[int, int]] = {}
+        for region in regions:
+            page = "back" if str(region.get("page") or "").lower() == "back" else "front"
+            if page in size_by_page:
+                continue
+            try:
+                source = resolve_controlled_file(
+                    context[f"{page}_image"],
+                    root=self.exams_dir,
+                    data_root=self.data_root,
+                    allowed_suffixes=IMAGE_SUFFIXES,
+                )
+                with Image.open(source.path) as opened:
+                    size_by_page[page] = opened.size
+            except (
+                KeyError,
+                OSError,
+                UnidentifiedImageError,
+                ControlledFileExpired,
+                ControlledFileForbidden,
+                ControlledFileTypeError,
+                ReviewMediaNotFound,
+            ):
+                return None
+        return self._crop_layout_segments(
+            regions,
+            lambda page: size_by_page.get(page),
+        )
+
+    def preflight_crop_layout(
+        self,
+        session_id: int,
+        question_id: str,
+        *,
+        source_region_id: int | None = None,
+        front_source: Path | None,
+        back_source: Path | None,
+    ) -> list[dict[str, Any]] | None:
+        """preflight 裁剪图的分段布局，与 render_preflight_crop 同一几何。"""
+        regions = self._find_regions(
+            int(session_id),
+            str(question_id or "").strip(),
+            source_region_id=source_region_id,
+        )
+        if not regions:
+            return None
+        size_by_page: dict[str, tuple[int, int]] = {}
+        for page, source in (("front", front_source), ("back", back_source)):
+            if source is None:
+                continue
+            try:
+                with Image.open(source) as opened:
+                    size_by_page[page] = opened.size
+            except (OSError, UnidentifiedImageError):
+                return None
+        return self._crop_layout_segments(
+            regions,
+            lambda page: size_by_page.get(page),
+        )
+
+    @staticmethod
+    def _crop_layout_segments(
+        regions: list[dict[str, Any]],
+        size_for: Any,
+    ) -> list[dict[str, Any]] | None:
+        segments: list[dict[str, Any]] = []
+        sizes: list[tuple[int, int]] = []
+        for region in regions:
+            page = "back" if str(region.get("page") or "").lower() == "back" else "front"
+            size = size_for(page)
+            if size is None:
+                return None
+            img_w, img_h = size
+            if img_w <= 0 or img_h <= 0:
+                return None
+            left, top, right, bottom = _crop_window(region, img_w, img_h)
+            segments.append(
+                {
+                    "page": page,
+                    "x": round(left / img_w, 6),
+                    "y": round(top / img_h, 6),
+                    "w": round((right - left) / img_w, 6),
+                    "h": round((bottom - top) / img_h, 6),
+                }
+            )
+            sizes.append((right - left, bottom - top))
+        if len(segments) == 1:
+            segments[0].update({"left": 0.0, "top": 0.0, "width": 1.0, "height": 1.0})
+            return segments
+        combined_w = max(w for w, _ in sizes)
+        font_size = max(18, min(32, combined_w // 45))
+        label_height = font_size + 18
+        combined_h = sum(h + label_height for _, h in sizes)
+        offset = 0
+        for segment, (seg_w, seg_h) in zip(segments, sizes):
+            segment.update(
+                {
+                    "left": round((combined_w - seg_w) / 2 / combined_w, 6),
+                    "top": round((offset + label_height) / combined_h, 6),
+                    "width": round(seg_w / combined_w, 6),
+                    "height": round(seg_h / combined_h, 6),
+                }
+            )
+            offset += seg_h + label_height
+        return segments
 
     def render_preflight_crop(
         self,
@@ -135,6 +266,7 @@ class ReviewMediaService:
         source_region_id: int | None = None,
         front_source: Path,
         back_source: Path | None,
+        outline: bool = True,
     ) -> bytes:
         """Render all areas of one teacher-grading question before AI results."""
         require_original_pages(self.data_root, session_id)
@@ -160,22 +292,23 @@ class ReviewMediaService:
                     raise ReviewMediaUnreadable(
                         "Review media resource could not be decoded."
                     ) from exc
-            crops.append((page, self._cached_crop(sources[page], region, page)))
+            crops.append((page, self._cached_crop(sources[page], region, page, outline=outline)))
         return _combine_region_crops(crops)
 
     def _cached_crop(
         self, source_bytes: bytes, region: dict[str, Any], page: str,
+        *, outline: bool = True,
     ) -> bytes:
         if not self.enable_crop_cache:
-            return _render_crop_jpeg(source_bytes, region)
-        cache_key = _crop_cache_key(source_bytes, region, page)
+            return _render_crop_jpeg(source_bytes, region, outline=outline)
+        cache_key = _crop_cache_key(source_bytes, region, page, outline)
         cache_path = self.crop_cache_dir / f"{cache_key}.jpg"
         with self._crop_cache_lock:
             self._prepare_crop_cache()
             cached = _read_valid_jpeg(cache_path)
             if cached is not None:
                 return cached
-            rendered = _render_crop_jpeg(source_bytes, region)
+            rendered = _render_crop_jpeg(source_bytes, region, outline=outline)
             self._publish_crop_cache(cache_path, rendered)
             return rendered
 
@@ -448,12 +581,14 @@ def _crop_cache_key(
     source_bytes: bytes,
     region: dict[str, Any],
     page: str,
+    outline: bool = True,
 ) -> str:
     source_digest = hashlib.sha256(source_bytes).hexdigest()
     geometry = json.dumps(
         {
             "page": page,
             "region": region,
+            **({"outline": False} if not outline else {}),
             "render_version": _CROP_RENDER_VERSION,
         },
         ensure_ascii=True,
@@ -478,9 +613,30 @@ def _read_valid_jpeg(path: Path) -> bytes | None:
         return None
 
 
+def _crop_window(
+    region: dict[str, Any],
+    image_width: int,
+    image_height: int,
+) -> tuple[int, int, int, int]:
+    """裁剪图实际覆盖的页面像素窗口（区域框 + 边距 + 边界裁剪）。"""
+    x, y, region_right, region_bottom = scaled_region_bbox(
+        region,
+        image_width,
+        image_height,
+    )
+    pad = max(18, min(image_width, image_height) // 70)
+    left = max(0, x - pad)
+    top = max(0, y - pad)
+    right = min(image_width, region_right + pad)
+    bottom = min(image_height, region_bottom + pad)
+    return left, top, right, bottom
+
+
 def _render_crop_jpeg(
     source_bytes: bytes,
     region: dict[str, Any],
+    *,
+    outline: bool = True,
 ) -> bytes:
     try:
         with Image.open(BytesIO(source_bytes)) as opened:
@@ -496,25 +652,22 @@ def _render_crop_jpeg(
             image.width,
             image.height,
         )
-        pad = max(18, min(image.width, image.height) // 70)
-        left = max(0, x - pad)
-        top = max(0, y - pad)
-        right = min(image.width, region_right + pad)
-        bottom = min(image.height, region_bottom + pad)
+        left, top, right, bottom = _crop_window(region, image.width, image.height)
         crop = image.crop((left, top, right, bottom))
         try:
             draw = ImageDraw.Draw(crop)
             line_width = max(3, crop.width // 220)
-            draw.rectangle(
-                [
-                    x - left,
-                    y - top,
-                    min(crop.width - 1, region_right - left),
-                    min(crop.height - 1, region_bottom - top),
-                ],
-                outline=(220, 38, 38),
-                width=line_width,
-            )
+            if outline:
+                draw.rectangle(
+                    [
+                        x - left,
+                        y - top,
+                        min(crop.width - 1, region_right - left),
+                        min(crop.height - 1, region_bottom - top),
+                    ],
+                    outline=(220, 38, 38),
+                    width=line_width,
+                )
             output = BytesIO()
             crop.save(output, format="JPEG", quality=90)
             return output.getvalue()
