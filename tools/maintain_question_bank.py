@@ -130,7 +130,7 @@ def standard_plan(bank: Path, release, *, data_root: Path | None = None) -> dict
 def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) -> None:
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import stage_release, activate_release
-    from question_bank.solution_evidence.knowledge_links import inherit_release_links, replace_point_links
+    from question_bank.solution_evidence.knowledge_links import inherit_release_links_many, replace_point_links
     from question_bank.services.question_write_service import refresh_derived_ownership_tags
 
     by_id = {int(item["question_id"]): item for item in replacements}
@@ -174,11 +174,10 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
         conn.execute("BEGIN IMMEDIATE")
         stage_release(bank, release, actor_ref="maintenance", source_reference="maintenance:standard", external_connection=conn)
         # Unchanged groups share their old rows; edits materialize only that group.
-        for qid in plan["reusable_question_ids"]:
-            vid = plan["versions"][qid]
-            inherit_release_links(conn, db_path=bank, question_id=qid, evidence_version_id=vid,
-                                  graph_release_id=release.release_id, effective_only=False,
-                                  source_release_id=plan["preview"]["current_release_id"])
+        inherit_release_links_many(conn, db_path=bank,
+            versions=[(qid, plan["versions"][qid]) for qid in plan["reusable_question_ids"]],
+            graph_release_id=release.release_id, effective_only=False,
+            source_release_id=plan["preview"]["current_release_id"])
         for qid, item in by_id.items():
             replace_point_links(conn, evidence_version_id=item["evidence_version_id"], question_id=qid,
                                 graph_release_id=release.release_id, points=item["points"],

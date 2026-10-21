@@ -241,12 +241,20 @@ def _load_point_links(
                     [*batch, *missing_ids])))
             wanted = str(graph_release_id or active_release or "").strip()
             rows.extend(_adopted_point_metadata(missing_ids, evidence_rows, metadata_rows, wanted))
+    wanted = str(graph_release_id or active_release or "").strip()
+    return _links_by_version(rows, wanted)
+
+
+def _links_by_version(
+    rows: Sequence[Mapping[str, Any]],
+    wanted: str,
+) -> dict[str, dict[str, tuple[KnowledgeLink, ...]]]:
+    """Per version pick one release group (wanted first, newest otherwise)."""
     by_version: dict[str, dict[str, list[sqlite3.Row]]] = {}
     for row in rows:
         by_version.setdefault(str(row["evidence_version_id"]), {}).setdefault(
             str(row["graph_release_id"]), []
         ).append(row)
-    wanted = str(graph_release_id or active_release or "").strip()
     result: dict[str, dict[str, tuple[KnowledgeLink, ...]]] = {}
     for version_id, release_groups in by_version.items():
         if wanted and wanted in release_groups:
@@ -1045,20 +1053,137 @@ def inherit_release_links(connection: sqlite3.Connection, *, db_path: Path, ques
                           evidence_version_id: str, graph_release_id: str, effective_only: bool = True,
                           source_release_id: str | None = None) -> int:
     """Bind a new publication to an existing physical group, without chains."""
-    version, release = str(evidence_version_id), str(graph_release_id)
-    carrying = effective_only
-    links = load_point_links(db_path, [version], source_release_id or release, connection=connection).get(version, {})
-    source = next((link.graph_release_id for group in links.values() for link in group), "")
-    if not source or source == release:
+    return inherit_release_links_many(
+        connection, db_path=db_path,
+        versions=[(int(question_id), str(evidence_version_id))],
+        graph_release_id=graph_release_id, effective_only=effective_only,
+        source_release_id=source_release_id)
+
+
+def inherit_release_links_many(connection: sqlite3.Connection, *, db_path: Path,
+                               versions: Sequence[tuple[int, str]], graph_release_id: str,
+                               effective_only: bool = True,
+                               source_release_id: str | None = None) -> int:
+    """Batch form of :func:`inherit_release_links`; identical results.
+
+    All link loads happen before any insert, which matches the per-version
+    loop except when a version with no links of its own adopts a sibling
+    version's rows: inside one question, rows carried forward under
+    ``graph_release_id`` by an earlier sibling are adoption candidates for
+    later siblings.  Those questions replay sequentially in the original
+    order with the same metadata the loop would have seen, so adopted
+    sources match exactly.  Returns the total carried row count.
+    """
+    release, wanted = str(graph_release_id), str(source_release_id or graph_release_id)
+    pairs = [(int(qid), str(vid)) for qid, vid in versions]
+    if not pairs:
         return 0
+    unique = list(dict.fromkeys(v for _, v in pairs))
+    snapshot = load_point_links(db_path, unique, wanted, connection=connection)
+    present: set[str] = set()
+    for start in range(0, len(unique), 500):
+        batch = unique[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        present.update(str(row[0]) for row in connection.execute(
+            "SELECT DISTINCT evidence_version_id FROM effective_evidence_point_knowledge_links "
+            f"WHERE evidence_version_id IN ({marks})", batch))
+    missing = {v for v in unique if v not in present}
+    affected = {q for q, v in pairs if v in missing}
+    active_keys: set[str] | None = None
+    if effective_only:
+        active_keys = {str(row[0]) for row in connection.execute(
+            "SELECT stable_key FROM knowledge_graph_node_profiles "
+            "WHERE release_id=? AND status='active'", (release,))}
+    meta: dict[int, list[dict[str, Any]]] = {}
+    evidence_by_q: dict[int, list[dict[str, Any]]] = {}
+    if affected:
+        qids = sorted(affected)
+        for start in range(0, len(qids), 400):
+            batch = qids[start:start + 400]
+            marks = ",".join("?" for _ in batch)
+            for row in _rows_as_dicts(connection.execute(
+                    f"SELECT l.evidence_version_id,l.question_id,l.evidence_point_id,l.graph_release_id,l.role,l.term_id,"
+                    f"l.stable_key,l.resolution_status,l.weight,l.source_kind,l.created_at,l.link_order "
+                    f"FROM effective_evidence_point_knowledge_links l WHERE l.question_id IN ({marks})",
+                    batch)):
+                meta.setdefault(int(row["question_id"]), []).append(row)
+        evidence_ids = list(dict.fromkeys([*missing,
+            *(str(row["evidence_version_id"]) for rows in meta.values() for row in rows)]))
+        for start in range(0, len(evidence_ids), 500):
+            batch = evidence_ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            for row in _rows_as_dicts(connection.execute(
+                    f"SELECT evidence_version_id,question_id,evidence_json,status,graph_release_id "
+                    f"FROM question_solution_evidence_versions "
+                    f"WHERE evidence_version_id IN ({marks})", batch)):
+                evidence_by_q.setdefault(int(row["question_id"]), []).append(row)
+    virtual: dict[int, list[dict[str, Any]]] = {q: [] for q in affected}
+    deferred: list[tuple] = []
+    seen: set[str] = set()
+    total = 0
+    for qid, version in pairs:
+        if version in seen:
+            continue
+        seen.add(version)
+        if qid in affected:
+            if version in missing:
+                adopted = _adopted_point_metadata(
+                    [version], evidence_by_q.get(qid, []),
+                    [*meta.get(qid, []), *virtual[qid]], wanted)
+                links = _links_by_version(adopted, wanted).get(version, {})
+            else:
+                links = snapshot.get(version, {})
+            count, params = _inherit_release_links_one(
+                connection, qid, version, release, effective_only,
+                source_release_id, links, active_keys)
+            total += count
+            if params is not None:
+                connection.execute(
+                    "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,"
+                    "graph_release_id,source_release_id,allowed_keys_json,effective_only,"
+                    "source_reference) VALUES(?,?,?,?,?,?,?)", params)
+                virtual[qid].extend(_rows_as_dicts(connection.execute(
+                    "SELECT * FROM effective_evidence_point_knowledge_links "
+                    "WHERE evidence_version_id=? AND graph_release_id=?",
+                    (version, release))))
+        else:
+            count, params = _inherit_release_links_one(
+                connection, qid, version, release, effective_only,
+                source_release_id, snapshot.get(version, {}), active_keys)
+            total += count
+            if params is not None:
+                deferred.append(params)
+    connection.executemany(
+        "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,"
+        "graph_release_id,source_release_id,allowed_keys_json,effective_only,"
+        "source_reference) VALUES(?,?,?,?,?,?,?)", deferred)
+    return total
+
+
+def _inherit_release_links_one(connection: sqlite3.Connection, question_id: int,
+                               version: str, release: str, effective_only: bool,
+                               source_release_id: str | None,
+                               links: Mapping[str, tuple[KnowledgeLink, ...]],
+                               active_keys: set[str] | None) -> tuple[int, tuple | None]:
+    """Decide one version's inheritance from preloaded links.
+
+    Returns ``(carried_row_count, insert_params_or_None)``.  The caller
+    performs the insert so batched callers can defer it via executemany.
+    """
+    carrying = effective_only
+    source = next((link.graph_release_id for group in links.values()
+                   for link in group), "")
+    if not source or source == release:
+        return 0, None
     rows = _rows_as_dicts(connection.execute(
         "SELECT * FROM effective_evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
         (version, source)))
     allowed = None
     if effective_only:
-        active = {str(row[0]) for row in connection.execute(
-            "SELECT stable_key FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'", (release,))}
-        chosen = {link.stable_key for group in links.values() for link in group if link.stable_key in active}
+        if active_keys is None:
+            active_keys = {str(row[0]) for row in connection.execute(
+                "SELECT stable_key FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'", (release,))}
+        chosen = {link.stable_key for group in links.values() for link in group if link.stable_key in active_keys}
         rows = [row for row in rows if row["stable_key"] in chosen]
         allowed = json.dumps(sorted(chosen), separators=(",", ":"))
     inherited = connection.execute(
@@ -1073,14 +1198,12 @@ def inherit_release_links(connection: sqlite3.Connection, *, db_path: Path, ques
     else:
         physical_source, reference = source, None
     if not rows:
-        return 0
+        return 0, None
     if carrying:
         reference = f"carry_forward:{source}"
-    connection.execute(
-        "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,"
-        "allowed_keys_json,effective_only,source_reference) VALUES(?,?,?,?,?,?,?)",
-        (version, int(question_id), release, physical_source, allowed, int(effective_only), reference))
-    return len(rows)
+    params = (version, int(question_id), release, physical_source, allowed,
+              int(effective_only), reference)
+    return len(rows), params
 
 
 def carry_forward_effective_links(
