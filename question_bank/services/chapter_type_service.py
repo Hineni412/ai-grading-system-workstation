@@ -549,8 +549,8 @@ def publish_chapter_release(*, db_path: Path, data_root: Path, base_release_id: 
                             candidate, catalog, labels: Mapping[int, Mapping[str, Any]]):
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import stage_release, activate_release
-    from question_bank.services.question_write_service import sync_question_type_labels, refresh_derived_ownership_tags
-    from question_bank.solution_evidence.knowledge_links import inherit_release_links_many, refresh_question_scope_summary
+    from question_bank.services.question_write_service import sync_question_type_labels, refresh_derived_ownership_tags_many
+    from question_bank.solution_evidence.knowledge_links import inherit_release_links_many, refresh_question_scope_summary_many
     current = load_active_release(db_path)
     if current is not None and current.release_id == candidate.release_id:
         return
@@ -595,9 +595,9 @@ def publish_chapter_release(*, db_path: Path, data_root: Path, base_release_id: 
         for qid, label in labels.items():
             sync_question_type_labels(conn, qid, label["primary_type"], label["secondary_types"], resolver,
                 expected_evidence_version_id=label["evidence_version_id"], source="taxonomy", data_root=data_root)
-        for qid in {int(row[0]) for row in versions}:
-            refresh_question_scope_summary(conn, qid, db_path=db_path, data_root=data_root)
-            refresh_derived_ownership_tags(conn, qid, data_root=data_root)
+        refresh_qids = {int(row[0]) for row in versions}
+        refresh_question_scope_summary_many(conn, refresh_qids, db_path=db_path, data_root=data_root)
+        refresh_derived_ownership_tags_many(conn, refresh_qids, data_root=data_root)
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ChapterTypeInvalid("发布引用校验失败，事务已回退")
 CHAPTER_TYPE_PROMPT = (

@@ -131,7 +131,7 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import stage_release, activate_release
     from question_bank.solution_evidence.knowledge_links import inherit_release_links_many, replace_point_links
-    from question_bank.services.question_write_service import refresh_derived_ownership_tags
+    from question_bank.services.question_write_service import refresh_derived_ownership_tags_many
 
     by_id = {int(item["question_id"]): item for item in replacements}
     affected = set(plan["affected_question_ids"])
@@ -185,8 +185,7 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
         activate_release(bank, release.release_id,
                          expected_active_release_id=plan["preview"]["current_release_id"],
                          actor_ref="maintenance", reason="预演及关联核对完成后启用", external_connection=conn)
-        for qid in affected:
-            refresh_derived_ownership_tags(conn, qid)
+        refresh_derived_ownership_tags_many(conn, affected)
 
 
 def preview_source_scores(bank: Path, data_root: Path) -> dict:

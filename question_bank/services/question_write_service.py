@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2851,39 +2851,67 @@ def refresh_derived_ownership_tags(
     conn: sqlite3.Connection, question_id: int, *, data_root: Path | None = None,
 ) -> bool:
     """Refresh changed ownership values without recreating unchanged records."""
+    return bool(refresh_derived_ownership_tags_many(
+        conn, [question_id], data_root=data_root))
+
+
+def refresh_derived_ownership_tags_many(
+    conn: sqlite3.Connection, question_ids: Sequence[int], *,
+    data_root: Path | None = None,
+) -> int:
+    """Batch form of :func:`refresh_derived_ownership_tags`; identical writes.
+
+    Derived ownership reads are batched once (profiles with source
+    verification, point links, tag rows, anchor lookups memoized per key);
+    the per-question delete/insert/update sequence keeps the caller's
+    ``question_ids`` order so tag row ids match the per-question loop.
+    """
     from question_bank.question_types import is_type_key
 
-    qid = int(question_id)
+    qids = [int(q) for q in question_ids]
+    if not qids:
+        return 0
     db_path = Path(next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main'))
-    derived = _derived_ownership(conn, db_path, qid, data_root=data_root)
-    if derived is None:
-        return False
-    desired = {
-        'exam_scope': set(derived['exam_scope']),
-        'curriculum_section': set(derived['curriculum_section']),
-        'knowledge_point': set(derived['direct_keys']),
-        'prerequisite': set(derived['prerequisite_keys']),
-    }
-    rows = conn.execute(
-        'SELECT id,tag_type,tag_value,source FROM question_tags WHERE question_id=?', (qid,),
-    ).fetchall()
-    for row_id, kind, value, source in rows:
-        if source == 'manual' or is_type_key(value):
+    derived_map = _derived_ownership_many(conn, db_path, qids, data_root=data_root)
+    need = [qid for qid in qids if derived_map.get(qid) is not None]
+    rows_by_q: dict[int, list] = {}
+    for start in range(0, len(need), 500):
+        batch = need[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        for row in conn.execute(
+                'SELECT id,question_id,tag_type,tag_value,source FROM question_tags '
+                f'WHERE question_id IN ({marks}) ORDER BY question_id,id', batch):
+            rows_by_q.setdefault(int(row[1]), []).append(row)
+    count = 0
+    for qid in qids:
+        derived = derived_map.get(qid)
+        if derived is None:
             continue
-        managed = (
-            kind in {'exam_scope', 'curriculum_section', 'canonical_knowledge_id'}
-            or (kind == 'tag_status' and value == 'derived_pending')
-            or (kind == 'knowledge_point' and (str(value).startswith('sk_') or source == 'taxonomy'))
-            or kind == 'prerequisite'
-        )
-        if managed and value not in desired.get(kind, set()):
-            conn.execute('DELETE FROM question_tags WHERE id=?', (row_id,))
-    for kind, values in desired.items():
-        for value in sorted(values):
-            conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,confidence,source) SELECT ?,?,?,1.0,'taxonomy' WHERE NOT EXISTS(SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=? AND tag_value=?)",
-                         (qid, kind, value, qid, kind, value))
-    conn.execute("UPDATE questions SET updated_at=datetime('now','localtime') WHERE id=?", (qid,))
-    return True
+        desired = {
+            'exam_scope': set(derived['exam_scope']),
+            'curriculum_section': set(derived['curriculum_section']),
+            'knowledge_point': set(derived['direct_keys']),
+            'prerequisite': set(derived['prerequisite_keys']),
+        }
+        for row in rows_by_q.get(qid, []):
+            row_id, kind, value, source = row[0], row[2], row[3], row[4]
+            if source == 'manual' or is_type_key(value):
+                continue
+            managed = (
+                kind in {'exam_scope', 'curriculum_section', 'canonical_knowledge_id'}
+                or (kind == 'tag_status' and value == 'derived_pending')
+                or (kind == 'knowledge_point' and (str(value).startswith('sk_') or source == 'taxonomy'))
+                or kind == 'prerequisite'
+            )
+            if managed and value not in desired.get(kind, set()):
+                conn.execute('DELETE FROM question_tags WHERE id=?', (row_id,))
+        for kind, values in desired.items():
+            for value in sorted(values):
+                conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,confidence,source) SELECT ?,?,?,1.0,'taxonomy' WHERE NOT EXISTS(SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=? AND tag_value=?)",
+                             (qid, kind, value, qid, kind, value))
+        conn.execute("UPDATE questions SET updated_at=datetime('now','localtime') WHERE id=?", (qid,))
+        count += 1
+    return count
 
 
 def _derived_ownership(
@@ -2895,85 +2923,114 @@ def _derived_ownership(
     """Derive chapter/section ownership from the current usable evidence
     version's resolved ``direct`` links. Returns ``None`` when no usable link
     exists so the caller can keep model-written values."""
+    return _derived_ownership_many(
+        conn, db_path, [question_id], data_root=data_root).get(int(question_id))
+
+
+def _derived_ownership_many(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    question_ids: Sequence[int],
+    *, data_root: Path | None = None,
+) -> dict[int, dict[str, Any] | None]:
+    """Batch form of :func:`_derived_ownership` keyed by question id."""
     from question_bank.solution_evidence.part_assessments import load_profiles
-    profile = load_profiles(db_path, [question_id], connection=conn, data_root=data_root, verify_source=True).get(question_id, {})
-    if not profile.get('available'):
-        return None
-    version_id = str(profile['evidence_version_id'])
-    grouped = load_point_links(
+    qids = [int(q) for q in question_ids]
+    profiles = load_profiles(db_path, qids, connection=conn, data_root=data_root,
+                             verify_source=True)
+    usable = {qid: p for qid, p in profiles.items() if p.get('available')}
+    grouped_all = load_point_links(
         Path(db_path),
-        [version_id],
+        [str(p['evidence_version_id']) for p in usable.values()],
         None,
         connection=conn,
     )
-    release_id = next((link.graph_release_id for links in grouped.get(version_id, {}).values()
-                       for link in links), None)
-    direct_keys = [
-        str(link.stable_key or link.term_id)
-        for links in grouped.get(version_id, {}).values()
-        for link in links
-        if link.role == "direct" and link.resolution_status == "resolved"
-    ]
-    direct_keys = [
-        key for key in dict.fromkeys(direct_keys) if key.strip()
-    ]
-    # 前置知识标签同口径派生：resolved supporting_prerequisite 关联的稳定键。
-    prerequisite_keys = [
-        key
-        for key in dict.fromkeys(
-            str(link.stable_key or link.term_id)
-            for links in grouped.get(version_id, {}).values()
-            for link in links
-            if link.role == "supporting_prerequisite"
-            and link.resolution_status == "resolved"
-        )
-        if key.strip()
-    ]
-    if not direct_keys and not prerequisite_keys:
-        return None
     section_ids, scope_values = _catalog_ownership_indexes()
-    key_anchors = {
-        key: resolve_anchor_keys(
-            conn, [key], preferred_release_id=release_id
+    anchor_cache: dict[tuple[str, str | None], dict[str, list[str]]] = {}
+
+    def anchors(key: str, release_id: str | None) -> dict[str, list[str]]:
+        pair = (key, release_id)
+        hit = anchor_cache.get(pair)
+        if hit is None:
+            hit = resolve_anchor_keys(
+                conn, [key], preferred_release_id=release_id)
+            anchor_cache[pair] = hit
+        return hit
+
+    result: dict[int, dict[str, Any] | None] = {}
+    for qid in qids:
+        profile = profiles.get(qid, {})
+        if not profile.get('available'):
+            result[qid] = None
+            continue
+        version_id = str(profile['evidence_version_id'])
+        grouped = grouped_all.get(version_id, {})
+        release_id = next((link.graph_release_id for links in grouped.values()
+                           for link in links), None)
+        direct_keys = [
+            key
+            for key in dict.fromkeys(
+                str(link.stable_key or link.term_id)
+                for links in grouped.values()
+                for link in links
+                if link.role == "direct" and link.resolution_status == "resolved"
+            )
+            if key.strip()
+        ]
+        # 前置知识标签同口径派生：resolved supporting_prerequisite 关联的稳定键。
+        prerequisite_keys = [
+            key
+            for key in dict.fromkeys(
+                str(link.stable_key or link.term_id)
+                for links in grouped.values()
+                for link in links
+                if link.role == "supporting_prerequisite"
+                and link.resolution_status == "resolved"
+            )
+            if key.strip()
+        ]
+        if not direct_keys and not prerequisite_keys:
+            result[qid] = None
+            continue
+        key_anchors = {key: anchors(key, release_id) for key in direct_keys}
+        anchor_sections = list(
+            dict.fromkeys(
+                section
+                for key in direct_keys
+                for section in key_anchors[key]["sections"]
+            )
         )
-        for key in direct_keys
-    }
-    anchor_sections = list(
-        dict.fromkeys(
-            section
-            for key in direct_keys
-            for section in key_anchors[key]["sections"]
+        # 章归属只统计能落到小节的键：只挂章级锚点的跨章节技能词（如挂在
+        # 综合与实践章的新定义技能）不产生考试范围归属，但仍保留为
+        # knowledge_point 直接键。
+        anchor_chapters = list(
+            dict.fromkeys(
+                chapter
+                for key in direct_keys
+                if key_anchors[key]["sections"]
+                for chapter in key_anchors[key]["chapters"]
+            )
         )
-    )
-    # 章归属只统计能落到小节的键：只挂章级锚点的跨章节技能词（如挂在
-    # 综合与实践章的新定义技能）不产生考试范围归属，但仍保留为
-    # knowledge_point 直接键。
-    anchor_chapters = list(
-        dict.fromkeys(
-            chapter
-            for key in direct_keys
-            if key_anchors[key]["sections"]
-            for chapter in key_anchors[key]["chapters"]
-        )
-    )
-    exam_scope = [
-        scope_values[key]
-        for key in anchor_chapters
-        if key in scope_values
-    ]
-    curriculum_sections = [
-        section_ids[key]
-        for key in anchor_sections
-        if key in section_ids
-    ]
-    if not exam_scope and not curriculum_sections and not prerequisite_keys:
-        return None
-    return {
-        "exam_scope": exam_scope,
-        "curriculum_section": curriculum_sections,
-        "direct_keys": direct_keys,
-        "prerequisite_keys": prerequisite_keys,
-    }
+        exam_scope = [
+            scope_values[key]
+            for key in anchor_chapters
+            if key in scope_values
+        ]
+        curriculum_sections = [
+            section_ids[key]
+            for key in anchor_sections
+            if key in section_ids
+        ]
+        if not exam_scope and not curriculum_sections and not prerequisite_keys:
+            result[qid] = None
+            continue
+        result[qid] = {
+            "exam_scope": exam_scope,
+            "curriculum_section": curriculum_sections,
+            "direct_keys": direct_keys,
+            "prerequisite_keys": prerequisite_keys,
+        }
+    return result
 
 
 def _catalog_ownership_indexes() -> tuple[dict[str, str], dict[str, str]]:

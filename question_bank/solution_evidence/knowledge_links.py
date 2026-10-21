@@ -668,128 +668,151 @@ def refresh_question_scope_summary(
     *,
     db_path: Path | None = None, data_root: Path | None = None,
 ) -> None:
-    """Recompute the §8 ``question_scope_summary`` row for one question.
+    """Recompute the §8 ``question_scope_summary`` row for one question."""
+    refresh_question_scope_summary_many(
+        connection, [question_id], db_path=db_path, data_root=data_root)
+
+
+def refresh_question_scope_summary_many(
+    connection: sqlite3.Connection,
+    question_ids: Sequence[int],
+    *,
+    db_path: Path | None = None, data_root: Path | None = None,
+) -> None:
+    """Batch form of :func:`refresh_question_scope_summary`; identical rows.
 
     The summary always describes the question's current usable evidence
     version's resolved links; questions without a usable version lose their
-    row so scope filters fall back to tag matching.
+    row so scope filters fall back to tag matching.  Reads are batched once
+    (profiles, point links, tag rows, anchor lookups memoized per key); the
+    per-question writes keep the caller's ``question_ids`` order.
     """
-    qid = int(question_id)
+    qids = [int(q) for q in question_ids]
+    if not qids:
+        return
     from question_bank.solution_evidence.part_assessments import load_profiles
     db_path = Path(db_path) if db_path is not None else Path(next(
         row[2] for row in connection.execute('PRAGMA database_list') if row[1] == 'main'))
-    profile = load_profiles(db_path, [qid], connection=connection, data_root=data_root).get(qid, {})
-    if not profile.get('available'):
-        connection.execute('DELETE FROM question_scope_summary WHERE question_id = ?', (qid,))
-        return
-    version_id = str(profile['evidence_version_id'])
-    grouped = load_point_links(
-        Path(db_path) if db_path is not None else Path("."),
-        [version_id],
-        None,
-        connection=connection,
-    )
-    release_id = next((link.graph_release_id for links in grouped.get(version_id, {}).values()
-                       for link in links), "")
-    direct_weight: dict[str, float] = {}
-    supporting_keys: list[str] = []
-    for links in grouped.get(version_id, {}).values():
-        for link in links:
-            if link.resolution_status != "resolved" or not link.stable_key:
-                continue
-            # 关键步骤（sk_）只是失分诊断层，不决定题目的小节归属。
-            if str(link.stable_key).startswith("sk_"):
-                continue
-            if link.role == "direct":
-                direct_weight[link.stable_key] = (
-                    direct_weight.get(link.stable_key, 0.0) + link.weight
-                )
-            elif link.role == "supporting_prerequisite":
-                supporting_keys.append(link.stable_key)
-    if not direct_weight:
-        # No resolved direct links: drop the row so scope filters fall back
-        # to the question's model-derived ownership tags.
-        connection.execute(
-            "DELETE FROM question_scope_summary WHERE question_id = ?",
-            (qid,),
-        )
-        return
+    profiles = load_profiles(db_path, qids, connection=connection, data_root=data_root)
+    version_of = {qid: str(p["evidence_version_id"]) for qid, p in profiles.items()
+                  if p.get("available")}
+    grouped_all = load_point_links(db_path, list(version_of.values()), None,
+                                   connection=connection)
+    type_tags: dict[int, list[str]] = {}
+    for start in range(0, len(qids), 500):
+        batch = qids[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        for row in connection.execute(
+                "SELECT question_id,tag_value FROM question_tags "
+                f"WHERE question_id IN ({marks}) AND tag_type='knowledge_point' "
+                "ORDER BY question_id,id", batch):
+            type_tags.setdefault(int(row[0]), []).append(str(row[1]))
+    anchor_cache: dict[tuple[str, str | None], dict[str, list[str]]] = {}
+
+    def anchors(key: str, release_id: str | None) -> dict[str, list[str]]:
+        pair = (key, release_id)
+        hit = anchor_cache.get(pair)
+        if hit is None:
+            hit = resolve_anchor_keys(
+                connection, [key], preferred_release_id=release_id)
+            anchor_cache[pair] = hit
+        return hit
+
     from question_bank.taxonomy.curriculum_catalog import (
         curriculum_knowledge_node,
     )
-
-    direct_anchors = resolve_anchor_keys(
-        connection,
-        list(direct_weight),
-        preferred_release_id=release_id or None,
-    )
-    key_anchors = {
-        key: resolve_anchor_keys(
-            connection,
-            [key],
-            preferred_release_id=release_id or None,
-        )
-        for key in direct_weight
-    }
-    # 主小节只在能解析出小节的 direct 键中选：跨章节技能词（如只挂到
-    # 综合与实践章、没有小节锚点的 sk_*）权重再高也不占主小节位置；
-    # 没有任何键能解析出小节时退回原有全量选主逻辑。
-    sectioned_keys = [
-        key for key in direct_weight if key_anchors[key]["sections"]
-    ]
-    primary_type = next((str(row[0]) for row in connection.execute(
-        "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' ORDER BY id",
-        (qid,)) if is_type_key(row[0]) and str(row[0]) in direct_weight
-        and key_anchors[str(row[0])]["sections"]), None)
-    primary_key = primary_type or max(
-        sectioned_keys or list(direct_weight),
-        key=lambda key: (direct_weight[key], key),
-    )
-    primary_anchors = key_anchors[primary_key]
-    supporting_orders = [
-        int(node["volume_order"])
-        for key in dict.fromkeys(supporting_keys)
-        if (
-            node := curriculum_knowledge_node(
-                (
-                    resolve_anchor_keys(
-                        connection,
-                        [key],
-                        preferred_release_id=release_id or None,
-                    )["sections"] or [key]
-                )[-1]
+    for qid in qids:
+        version_id = version_of.get(qid)
+        if version_id is None:
+            connection.execute('DELETE FROM question_scope_summary WHERE question_id = ?', (qid,))
+            continue
+        grouped = grouped_all.get(version_id, {})
+        release_id = next((link.graph_release_id for links in grouped.values()
+                           for link in links), "")
+        direct_weight: dict[str, float] = {}
+        supporting_keys: list[str] = []
+        for links in grouped.values():
+            for link in links:
+                if link.resolution_status != "resolved" or not link.stable_key:
+                    continue
+                # 关键步骤（sk_）只是失分诊断层，不决定题目的小节归属。
+                if str(link.stable_key).startswith("sk_"):
+                    continue
+                if link.role == "direct":
+                    direct_weight[link.stable_key] = (
+                        direct_weight.get(link.stable_key, 0.0) + link.weight
+                    )
+                elif link.role == "supporting_prerequisite":
+                    supporting_keys.append(link.stable_key)
+        if not direct_weight:
+            # No resolved direct links: drop the row so scope filters fall back
+            # to the question's model-derived ownership tags.
+            connection.execute(
+                "DELETE FROM question_scope_summary WHERE question_id = ?",
+                (qid,),
             )
+            continue
+        key_anchors = {
+            key: anchors(key, release_id or None) for key in direct_weight
+        }
+        direct_anchors = {
+            "sections": list(dict.fromkeys(
+                s for key in direct_weight for s in key_anchors[key]["sections"])),
+            "chapters": list(dict.fromkeys(
+                c for key in direct_weight for c in key_anchors[key]["chapters"])),
+        }
+        # 主小节只在能解析出小节的 direct 键中选：跨章节技能词（如只挂到
+        # 综合与实践章、没有小节锚点的 sk_*）权重再高也不占主小节位置；
+        # 没有任何键能解析出小节时退回原有全量选主逻辑。
+        sectioned_keys = [
+            key for key in direct_weight if key_anchors[key]["sections"]
+        ]
+        primary_type = next((value for value in type_tags.get(qid, [])
+                             if is_type_key(value) and value in direct_weight
+                             and key_anchors[value]["sections"]), None)
+        primary_key = primary_type or max(
+            sectioned_keys or list(direct_weight),
+            key=lambda key: (direct_weight[key], key),
         )
-        is not None
-        and node.get("volume_order") is not None
-    ]
-    connection.execute(
-        """
-        INSERT INTO question_scope_summary (
-            question_id, evidence_version_id, graph_release_id,
-            primary_section_id, direct_section_ids_json,
-            supporting_max_volume_order, has_cross_chapter_direct,
-            updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
-        ON CONFLICT(question_id) DO UPDATE SET
-            evidence_version_id = excluded.evidence_version_id,
-            graph_release_id = excluded.graph_release_id,
-            primary_section_id = excluded.primary_section_id,
-            direct_section_ids_json = excluded.direct_section_ids_json,
-            supporting_max_volume_order = excluded.supporting_max_volume_order,
-            has_cross_chapter_direct = excluded.has_cross_chapter_direct,
-            updated_at = excluded.updated_at
-        """,
-        (
-            qid,
-            version_id,
-            release_id,
-            primary_anchors["sections"][-1] if primary_anchors["sections"] else "",
-            json.dumps(direct_anchors["sections"], ensure_ascii=False),
-            max(supporting_orders) if supporting_orders else 0,
-            1 if len(set(direct_anchors["chapters"])) > 1 else 0,
-        ),
-    )
+        primary_anchors = key_anchors[primary_key]
+        supporting_orders = [
+            int(node["volume_order"])
+            for key in dict.fromkeys(supporting_keys)
+            if (
+                node := curriculum_knowledge_node(
+                    (anchors(key, release_id or None)["sections"] or [key])[-1]
+                )
+            )
+            is not None
+            and node.get("volume_order") is not None
+        ]
+        connection.execute(
+            """
+            INSERT INTO question_scope_summary (
+                question_id, evidence_version_id, graph_release_id,
+                primary_section_id, direct_section_ids_json,
+                supporting_max_volume_order, has_cross_chapter_direct,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+            ON CONFLICT(question_id) DO UPDATE SET
+                evidence_version_id = excluded.evidence_version_id,
+                graph_release_id = excluded.graph_release_id,
+                primary_section_id = excluded.primary_section_id,
+                direct_section_ids_json = excluded.direct_section_ids_json,
+                supporting_max_volume_order = excluded.supporting_max_volume_order,
+                has_cross_chapter_direct = excluded.has_cross_chapter_direct,
+                updated_at = excluded.updated_at
+            """,
+            (
+                qid,
+                version_id,
+                release_id,
+                primary_anchors["sections"][-1] if primary_anchors["sections"] else "",
+                json.dumps(direct_anchors["sections"], ensure_ascii=False),
+                max(supporting_orders) if supporting_orders else 0,
+                1 if len(set(direct_anchors["chapters"])) > 1 else 0,
+            ),
+        )
 
 
 def rebuild_question_scope_summaries(
