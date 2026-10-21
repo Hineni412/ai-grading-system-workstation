@@ -27,29 +27,56 @@
 | 九下第三章 圆 | 草稿待审（23 个） | [g9-lower-c03-circle.md](g9-lower-c03-circle.md) |
 | 八下第一章 三角形的证明及其应用 | 草稿待审（17 个） | [g8-lower-c01-triangle-proofs.md](g8-lower-c01-triangle-proofs.md) |
 | 八下第二章 不等式与不等式组 | 草稿待审（12 个） | [g8-lower-c02-inequalities.md](g8-lower-c02-inequalities.md) |
-| 八下第三章 图形的平移与旋转 | 草稿待审（13 个） | [g8-lower-c03-translation-rotation.md](g8-lower-c03-translation-rotation.md) |
-| 八下第四章 因式分解 | 草稿待审（7 个） | [g8-lower-c04-factorization.md](g8-lower-c04-factorization.md) |
-| 八下第五章 分式与分式方程 | 草稿待审（14 个） | [g8-lower-c05-fractions.md](g8-lower-c05-fractions.md) |
-| 八下第六章 平行四边形 | 草稿待审（10 个） | [g8-lower-c06-parallelograms.md](g8-lower-c06-parallelograms.md) |
+| 八下第三章 图形的平移与旋转 | 草稿待审（12 个） | [g8-lower-c03-translation-rotation.md](g8-lower-c03-translation-rotation.md) |
+| 八下第四章 因式分解 | 草稿待审（8 个） | [g8-lower-c04-factorization.md](g8-lower-c04-factorization.md) |
+| 八下第五章 分式与分式方程 | 草稿待审（15 个） | [g8-lower-c05-fractions.md](g8-lower-c05-fractions.md) |
+| 八下第六章 平行四边形 | 草稿待审（11 个） | [g8-lower-c06-parallelograms.md](g8-lower-c06-parallelograms.md) |
 | 七下第一章 整式的乘除 | 草稿待审（13 个） | [g7-lower-c01-polynomial-multiplication.md](g7-lower-c01-polynomial-multiplication.md) |
-| 七下第二章 相交线与平行线 | 草稿待审（11 个） | [g7-lower-c02-parallel-lines.md](g7-lower-c02-parallel-lines.md) |
-| 七下第三章 概率初步 | 草稿待审（8 个，与九上第六章有重叠） | [g7-lower-c03-probability.md](g7-lower-c03-probability.md) |
-| 七下第四章 三角形 | 草稿待审（12 个） | [g7-lower-c04-triangles.md](g7-lower-c04-triangles.md) |
-| 七下第五章 图形的轴对称 | 草稿待审（10 个，与八下第一章有重叠） | [g7-lower-c05-axial-symmetry.md](g7-lower-c05-axial-symmetry.md) |
+| 七下第二章 相交线与平行线 | 草稿待审（12 个） | [g7-lower-c02-parallel-lines.md](g7-lower-c02-parallel-lines.md) |
+| 七下第三章 概率初步 | 草稿待审（9 个） | [g7-lower-c03-probability.md](g7-lower-c03-probability.md) |
+| 七下第四章 三角形 | 草稿待审（16 个） | [g7-lower-c04-triangles.md](g7-lower-c04-triangles.md) |
+| 七下第五章 图形的轴对称 | 草稿待审（12 个） | [g7-lower-c05-axial-symmetry.md](g7-lower-c05-axial-symmetry.md) |
 | 七下第六章 变量之间的关系 | 草稿待审（4 个） | [g7-lower-c06-variables.md](g7-lower-c06-variables.md) |
-| 七上第一章 丰富的图形世界 | 草稿待审（8 个，与九上第四章有重叠） | [g7-upper-c01-solid-figures.md](g7-upper-c01-solid-figures.md) |
-| 七上第二章 有理数及其运算 | 草稿待审（16 个，与七下第一章有重叠） | [g7-upper-c02-rational-numbers.md](g7-upper-c02-rational-numbers.md) |
-| 七上第三章 整式及其加减 | 草稿待审（11 个） | [g7-upper-c03-algebraic-expressions.md](g7-upper-c03-algebraic-expressions.md) |
-| 七上第四章 基本平面图形 | 草稿待审（9 个，与八下第一章、九下第三章有重叠） | [g7-upper-c04-basic-plane-figures.md](g7-upper-c04-basic-plane-figures.md) |
-| 七上第五章 一元一次方程 | 草稿待审（9 个） | [g7-upper-c05-linear-equations.md](g7-upper-c05-linear-equations.md) |
-| 七上第六章 数据的收集与整理 | 草稿待审（7 个） | [g7-upper-c06-data-collection.md](g7-upper-c06-data-collection.md) |
+| 七上第一章 丰富的图形世界 | 草稿待审（11 个） | [g7-upper-c01-solid-figures.md](g7-upper-c01-solid-figures.md) |
+| 七上第二章 有理数及其运算 | 草稿待审（25 个） | [g7-upper-c02-rational-numbers.md](g7-upper-c02-rational-numbers.md) |
+| 七上第三章 整式及其加减 | 草稿待审（13 个） | [g7-upper-c03-algebraic-expressions.md](g7-upper-c03-algebraic-expressions.md) |
+| 七上第四章 基本平面图形 | 草稿待审（14 个） | [g7-upper-c04-basic-plane-figures.md](g7-upper-c04-basic-plane-figures.md) |
+| 七上第五章 一元一次方程 | 草稿待审（16 个） | [g7-upper-c05-linear-equations.md](g7-upper-c05-linear-equations.md) |
+| 七上第六章 数据的收集与整理 | 草稿待审（12 个） | [g7-upper-c06-data-collection.md](g7-upper-c06-data-collection.md) |
 
 各章“综合与实践”没有学科网细项，也没有定位到的中考题，不起草题型表。
 
-## 起草中发现、待老师决定的问题
+## 命名与粒度（2026-10-21 按老师意见修订）
 
-- **跨册重复的题型**：教材在两册都有的内容，草稿里出现了范围相同或相近的题型，审核时需决定只保留一处还是两册各一套：概率（七下第三章与九上第六章）、轴对称与等腰三角形、垂直平分线、角平分线（七下第五章与八下第一章）、科学记数法（七上第二章与七下第一章）、从不同方向看几何体（七上第一章与九上第四章）、多边形与圆的初步认识（七上第四章与八下第一章、九下第三章）。
-- **AI 归类时提供哪些章的题型**：有些中考题按主要小节定位在 A 章，核心任务却属于 B 章。例如九下第一章的 Q1934、Q2884 实为圆的切线综合题；七上第三章约 25 道“下列计算正确的是”实为七下的整式运算。建议 AI 归类时同时提供题目直接涉及的各章题型，这类题就能归入正确的章，不必进中考题型池。尚未实现，待确认。
+- 名称写明要完成的任务（如“由绝对值非负性求字母的值”），不用“数轴”“绝对值”“梯形”这类知识点名。一个题型只含一类做法相同的任务；原来一个题型里混着几类任务的已拆开，例如七上第二章由 16 个拆为 25 个。
+- 六册（含八上已有 100 个）题型名称互不相同。用脚本逐一核对，没有同名，也没有只差“的、与、和”等虚词的名称。
+- 表格中的绝对值符号写作“∣ ∣”，避免竖线被当成表格分隔线。
+
+## 跨册重复内容的处理
+
+教材在两册都讲的内容，按“前一册直接应用与计算、后一册判定证明与综合”分工，名称和“排除”写明分界：
+
+| 内容 | 前一册 | 后一册 |
+|---|---|---|
+| 概率 | 七下第三章：一步试验、数格子的几何概率、一步试验的公平性 | 九上第六章：两步试验、先算面积的几何概率、树状图判断公平性与求收益、由概率反推总数 |
+| 等腰三角形、垂直平分线、角平分线 | 七下第五章：用对称性直接求角求边、用性质计算（含读作图痕迹）、基本尺规作图 | 八下第一章：分类讨论与多步推角、判定证明、逆定理推理、作满足距离条件的点 |
+| 科学记数法 | 七上第二章：绝对值大于 1 的数 | 七下第一章：绝对值小于 1 的数、科学记数法数的乘除 |
+| 从不同方向看几何体 | 七上第一章：简单几何体从三个方向看 | 九上第四章（已审定，未改）：视图规范画法、还原与计算 |
+
+两册细项完全相同、没有阶段差别的，只在前一册保留一个题型：
+
+- 多边形概念、截角、周长、对角线：八下第一章 1_1_7 至 1_1_13 并入七上第四章 T13。
+- 直角三角形两锐角互余：八下第一章 1_3_1、1_3_2 并入七下第四章 T04。
+- 圆的周长和面积：九下第三章 3_1_4 并入七上第四章 T14。
+- 坐标系中的平移：八下第三章 3_1_6 至 3_1_12 并入八上已有题型“由平移求点与图形坐标”。
+
+## 待老师决定的问题
+
+- **AI 归类时提供哪些章的题型**：有些中考题按主要小节定位在 A 章，核心任务却属于 B 章。例如九下第一章的 Q1934、Q2884 实为圆的切线综合题；七上第三章约 25 道“下列计算正确的是”实为七下的整式运算。建议 AI 归类时同时提供题目直接涉及的各章题型，这类题就能归入正确的章，不必进中考题型池。上面的跨册分工和合并也依赖这一点：例如八下定位的“读作图痕迹求角”中考题，要能看到七下第五章 T09 才归得准。尚未实现，待确认。
+
+## 发布速度（2026-10-21）
+
+发布新版知识标准时，要把约 4650 份判定资料的知识关联逐份挂到新版本上。原来逐份处理，在真实库副本上实测约 2.25 秒一份，全量约 3 小时；改为成批处理后全量 60 秒，结果与原做法逐行一致（300 份对照，除写入时间外零差异）。同一事务里随后重算各题的归属标签仍需约 4 分钟，尚未优化。
 
 ## 尚未实现
 
