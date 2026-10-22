@@ -569,6 +569,7 @@ class QuestionTaggingJobRequest(_QuestionBankModel):
     chapter_type_scope_question_ids: list[int] | None = Field(default=None, min_length=1, max_length=10000)
     source_job_id: int | None = Field(default=None, gt=0)
     force_retag: bool = False
+    recover_saved_only: bool = False
     client_request_token: str | None = Field(
         default=None,
         pattern=r"^[0-9a-f]{32}$",
@@ -581,10 +582,13 @@ class QuestionRepairJobRequest(_QuestionBankModel):
     question_ids: list[int] = Field(min_length=1, max_length=500)
     fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')
     client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
+    allow_model_requests: bool = False
 
 
 class QuestionJobRetryRequest(_QuestionBankModel):
     question_ids: list[int] | None = Field(default=None, min_length=1, max_length=500)
+    allow_model_requests: bool = False
+    client_request_token: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
 
 
 class AnswerDraftJobRequest(_QuestionBankModel):

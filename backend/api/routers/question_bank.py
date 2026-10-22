@@ -1705,7 +1705,8 @@ def submit_question_repair(body: QuestionRepairJobRequest,
         if (sorted(existing.payload.get('question_ids', [])) != ids
             or existing.payload.get('fingerprint') != body.fingerprint
             or existing.payload.get('curriculum_volume_id') != body.curriculum_volume_id
-            or existing.payload.get('kind') != body.kind):
+            or existing.payload.get('kind') != body.kind
+            or bool(existing.payload.get('allow_model_requests')) != body.allow_model_requests):
             raise ApiError(409, 'repair_request_conflict', '本次请求编号已用于其他补齐清单')
         return _job_response(existing)
     try:
@@ -1782,7 +1783,9 @@ def submit_tagging_sync_job(
         "question_ids": question_ids,
         "curriculum_volume_id": str(volume["id"]),
     }
-    if body.chapter_type_authorization is not None:
+    if body.recover_saved_only:
+        payload.update(repair_missing_only=True, allow_model_requests=False)
+    if body.chapter_type_authorization is not None and not body.recover_saved_only:
         authorization = body.chapter_type_authorization
         from question_bank.services.chapter_type_service import preview_chapter_type_plan
         plan = preview_chapter_type_plan(db_path=service.db_path, data_root=service.data_root or service.db_path.parent.parent,
@@ -1862,6 +1865,8 @@ def retry_tagging_sync_job(
     payload: dict[str, object] = {
         "question_ids": selected,
         "retry_of_job_id": source.id,
+        "allow_model_requests": body.allow_model_requests,
+        "repair_missing_only": True,
     }
     volume = curriculum_volume(
         volume_id=source.payload.get("curriculum_volume_id")
@@ -1887,6 +1892,15 @@ def retry_tagging_sync_job(
         payload["retry_evidence_question_ids"] = retry_evidence_ids
     if source.payload.get("source_job_id") is not None:
         payload["source_job_id"] = int(source.payload["source_job_id"])
+    if body.client_request_token:
+        payload['client_request_token'] = body.client_request_token
+        try:
+            job, _ = manager.submit_idempotent_tagging_sync(payload)
+            return _job_response(job)
+        except TaggingSyncJobRequestConflictError as exc:
+            raise ApiError(409, 'tagging_request_conflict', '请求编号已用于其他重试范围') from exc
+    if body.allow_model_requests:
+        raise ApiError(422, 'retry_token_required', '重新请求模型必须携带本次确认的请求编号')
     return _submit_question_bank_job(manager, "tagging_sync", payload)
 
 

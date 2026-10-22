@@ -507,6 +507,7 @@ def _run_deferred_adoption(
 
 def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     result, gateway, imported_ids, question_bank_db, artifact_path = (
         _run_deferred_adoption(tmp_path)
@@ -559,6 +560,94 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     assert criterion_payload["points"][0]["target"] == "给出正确或等价答案"
     assert criterion_payload["points"][0]["observable_evidence"] == "B"
     assert not artifact_path.exists()
+
+    # The bank entry keeps a received answer before a save failure. Both retry
+    # and AI-fill must recover it without a second paid request.
+    from types import SimpleNamespace
+    from backend.jobs.tagging_sync import run_tagging_sync_job
+    from backend.jobs.question_bank_repair import repair_preview, run_question_bank_repair_job
+    from question_bank.services.ai_tagging_service import AITaggingService
+    from question_bank.services.question_read_service import QuestionBankReadService
+    from question_bank.training_criteria import CombinedAnalysisRepository
+    data_root = artifact_path.parents[2]
+    with connect(question_bank_db) as connection:
+        paper_id = connection.execute("INSERT INTO papers(title,grade,semester,textbook_version) VALUES('TEST-recovery','七年级','上学期','北师大版（2024）')").lastrowid
+    writer = QuestionBankWriteService(question_bank_db, data_root=data_root)
+    qid = writer.add_question(QuestionCreate(paper_id=paper_id, question_number='TEST-recovery',
+        question_text='TEST-local-recovery: x+7=8', question_type='选择题'))
+    class Governance(_PassThroughTaxonomyGovernance):
+        def prompt_contract(self, context=None): return _deferred_sync_contract()
+    governance = Governance()
+    class Protocol:
+        calls = 0
+        def responses(self, **kwargs):
+            self.calls += 1
+            tasks = [json.loads(part['text']) for message in kwargs['kwargs']['input']
+                for part in message.get('content', []) if part.get('text', '').startswith('{')]
+            task = next(item for item in tasks if 'questions' in item)
+            body = {'results': [_deferred_sync_result(q['question_id'])['results'][0] for q in task['questions']]}
+            return SimpleNamespace(output_text=json.dumps(body).replace('"hidden":', '"hidden:'), usage={})
+    protocol = Protocol()
+    ai = AITaggingService(env={'QUESTION_BANK_TAGGING_API_KEY': 'TEST-only'},
+        protocol_adapter=protocol, taxonomy_governance=governance)
+    store = SimpleNamespace(update_progress=lambda *a, **k: None, is_cancel_requested=lambda *_: False)
+    payload = {'question_ids': [qid], 'curriculum_volume_id': 'bnu24-math-g7-upper'}
+    common = dict(question_bank_db_path=question_bank_db, data_root=data_root,
+        ai_service_factory=lambda: ai, taxonomy_governance=governance)
+    monkeypatch.setattr('backend.jobs.tagging_sync.combined_analysis_retry_budget', lambda *_: 0)
+    with monkeypatch.context() as failure:
+        failure.setattr(QuestionBankWriteService, '_save_tag_analysis_with_resolver',
+            lambda *_a, **_k: (_ for _ in ()).throw(OSError('TEST-save-interrupted')))
+        from question_bank.training_criteria import TrainingCriterionModule
+        failure.setattr(TrainingCriterionModule, 'propose',
+            lambda *_a, **_k: (_ for _ in ()).throw(OSError('TEST-criterion-interrupted')))
+        failed = run_tagging_sync_job(context=JobContext(job_id=910, job_type='tagging_sync',
+            payload=payload, store=store), **common)
+    assert failed['failed_question_ids'] == [qid] and protocol.calls == 1
+    restored = run_tagging_sync_job(context=JobContext(job_id=911, job_type='tagging_sync',
+        payload={**payload, 'retry_of_job_id': 910}, store=store), **common)
+    assert restored['outcome'] == 'complete' and restored['needs_model_question_ids'] == []
+    assert protocol.calls == 1
+    # Reopening with missing tags takes the same local path through AI-fill.
+    with connect(question_bank_db) as connection:
+        connection.execute("DELETE FROM question_tags WHERE question_id=? AND tag_type='ability'", (qid,))
+    reader = QuestionBankReadService(question_bank_db, data_root=data_root)
+    preview = repair_preview(reader, payload['curriculum_volume_id'], 'all', [qid])
+    repaired = run_question_bank_repair_job(context=JobContext(job_id=912, job_type='question_bank_repair',
+        payload={**payload, 'kind': 'all', 'revisions': {str(item['id']): item['revision'] for item in preview['items']}},
+        store=store), tagging_runner=run_tagging_sync_job,
+        link_runner=lambda **_k: None, link_gateway_factory=lambda: pytest.fail('No paid link gateway'), **common)
+    assert not any('tags' in item['missing'] for item in repaired['remaining'])
+    assert protocol.calls == 1
+    # A changed source cannot reuse an old paid input. It waits for confirmation.
+    with connect(question_bank_db) as connection:
+        connection.execute("UPDATE questions SET question_text='TEST-new-source: x+9=10' WHERE id=?", (qid,))
+        connection.execute("DELETE FROM question_tags WHERE question_id=? AND tag_type='ability'", (qid,))
+    missing = run_tagging_sync_job(context=JobContext(job_id=913, job_type='tagging_sync',
+        payload={**payload, 'retry_of_job_id': 910}, store=store), **common)
+    assert missing['needs_model_question_ids'] == [qid] and protocol.calls == 1
+    paid = run_tagging_sync_job(context=JobContext(job_id=914, job_type='tagging_sync',
+        payload={**payload, 'retry_of_job_id': 913, 'allow_model_requests': True}, store=store), **common)
+    assert paid['outcome'] == 'complete' and protocol.calls == 2
+    assert CombinedAnalysisRepository(question_bank_db, data_root=data_root).response_dir.is_dir()
+    # A repeated confirmation retrieves the same job; a free recovery token
+    # cannot be silently promoted to a paid request.
+    from backend.jobs.store import TaggingSyncJobRequestConflictError
+    from backend.api.schemas.question_bank import QuestionJobRetryRequest, QuestionRepairJobRequest
+    assert QuestionJobRetryRequest().allow_model_requests is False
+    assert QuestionRepairJobRequest(curriculum_volume_id=payload['curriculum_volume_id'],
+        question_ids=[qid], fingerprint='a' * 64, client_request_token='b' * 32).allow_model_requests is False
+    ledger = JobStore(tmp_path / 'data/databases/grading.db')
+    confirmation = {**payload, 'repair_missing_only': True, 'retry_of_job_id': 913,
+        'client_request_token': 'e' * 32, 'allow_model_requests': False}
+    first, created = ledger.create_idempotent_tagging_sync_job(confirmation)
+    repeated, again = ledger.create_idempotent_tagging_sync_job(confirmation)
+    assert created and not again and repeated.id == first.id
+    with pytest.raises(TaggingSyncJobRequestConflictError):
+        ledger.create_idempotent_tagging_sync_job({**confirmation, 'allow_model_requests': True})
+    paid_job, created = ledger.create_idempotent_tagging_sync_job({**confirmation,
+        'client_request_token': 'f' * 32, 'allow_model_requests': True})
+    assert created and paid_job.id != first.id
 
 
 def test_deferred_adoption_isolates_unreadable_questions_without_new_model_calls(tmp_path):

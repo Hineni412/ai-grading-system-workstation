@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +113,7 @@ def run_tagging_sync_job(
         lock_keys,
         cancel_check=context.raise_if_cancelled,
     ):
-        return _run_tagging_sync_job_locked(
+        arguments = dict(
             context=context,
             question_bank_db_path=db_path,
             ai_service_factory=ai_service_factory,
@@ -127,6 +128,25 @@ def run_tagging_sync_job(
                 context.payload.get("curriculum_volume_id") or ""
             ).strip(),
         )
+        if context.payload.get('retry_of_job_id') or context.payload.get('repair_missing_only'):
+            local_context = replace(context, payload={**context.payload, 'local_only': True,
+                'repair_missing_only': True})
+            local = _run_tagging_sync_job_locked(**{**arguments, 'context': local_context})
+            missing = set(local.get('failed_question_ids', [])) | set(local.get('evidence_failed_question_ids', [])) | set(local.get('criteria_failed_question_ids', []))
+            recovered = [qid for qid in question_ids if qid not in missing]
+            local.update(local_recovery=True, needs_model_question_ids=sorted(missing),
+                local_recovered_question_ids=recovered)
+            if not context.payload.get('allow_model_requests') or not missing:
+                return local
+            # Explicit confirmation permits only what is still missing after recovery.
+            arguments['context'] = replace(context, payload={**context.payload,
+                'local_only': False, 'repair_missing_only': True})
+            for field in ('retry_evidence_question_ids', 'force_retag_question_ids', 'repair_type_question_ids'):
+                arguments[field] = [qid for qid in arguments[field] if qid in missing]
+            result = _run_tagging_sync_job_locked(**arguments)
+            result.update(local_recovery=False, local_recovered_question_ids=recovered)
+            return result
+        return _run_tagging_sync_job_locked(**arguments)
 
 
 
@@ -431,6 +451,13 @@ def _run_distinct_tagging_sync_job_locked(
             curriculum_volume_id=curriculum_volume_id,
             input_load_failures=setup_input_failures,
         )
+    if pending_ids and context.payload.get('local_only'):
+        return {'outcome': 'partial', 'requested_count': len(question_ids),
+            'successful_question_ids': complete_ids, 'failed_question_ids': pending_ids,
+            'failed_count': len(pending_ids), 'tagged_count': 0,
+            'failures': [_failure(qid, 'quality', detail='没有可用的本地分析恢复入口；需确认后重新请求模型。') for qid in pending_ids],
+            'evidence_failed_question_ids': pending_ids, 'criteria_failed_question_ids': pending_ids,
+            'retryable': True}
     if type_only_ids:
         failures.extend(_failure(question_id, "quality") for question_id in type_only_ids)
         pending_ids = [qid for qid in pending_ids if qid not in type_only_ids]
@@ -696,12 +723,14 @@ def _run_unified_tagging_analysis(
             "retryable": False,
         }
     context.report(0.1, "tagging_sync", "combined-v3")
-    protocol_adapter = ai_service._protocol_adapter()
-    gateway = CancellationAwareGateway(
+    local_only = bool(context.payload.get('local_only'))
+    repository = CombinedAnalysisRepository(db_path, data_root=data_root)
+    gateway = None if local_only else CancellationAwareGateway(
         OpenAICombinedAnalysisGateway(
-            protocol_adapter=protocol_adapter,
+            protocol_adapter=ai_service._protocol_adapter(),
             model_name=ai_service.model,
             max_auto_retries=(0 if context.payload.get('repair_missing_only') else combined_analysis_retry_budget(ai_service)),
+            response_recorder=repository.save_response,
         ),
         context,
     )
@@ -720,12 +749,13 @@ def _run_unified_tagging_analysis(
     )
     criterion_module = TrainingCriterionModule(db_path)
     module = CombinedQuestionAnalysisModule(
-        repository=CombinedAnalysisRepository(db_path),
+        repository=repository,
         gateway=gateway,
         tag_writer=tag_writer,
         evidence_writer=evidence_writer,
         criterion_module=criterion_module,
         repair_missing_only=bool(context.payload.get('repair_missing_only')),
+        local_only=local_only,
         question_type_writer=BankQuestionTypeSuggestionWriter(
             write_service=tag_write_service,
         ),
@@ -779,7 +809,7 @@ def _run_unified_tagging_analysis(
             f"AI 分析已处理 {processed}/{analysis_total} 道题",
         )
 
-    operation_id = f"tagging-sync:{context.job_id}"
+    operation_id = f"tagging-sync:{context.job_id}" + (':local' if local_only else '')
     tag_request_ids = [
         item.question.question_id for item in work_items if item.analyze_tag
     ]
@@ -1066,7 +1096,7 @@ def _run_unified_tagging_analysis(
 
 def _combined_public_category(category: str) -> str:
     normalized = str(category or "").strip().casefold()
-    if normalized in {"tag_validation", "validation"}:
+    if normalized in {"tag_validation", "validation", "local_recovery_missing"}:
         return "quality"
     if normalized == "missing_image":
         return "missing_image"

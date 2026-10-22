@@ -740,6 +740,12 @@ class QuestionTypeSuggestionWriter(Protocol):
 
 
 class AnalysisProjectionRepository(Protocol):
+    def recovery_candidates(self, question: QuestionAnalysisInput) -> list[dict[str, Any]]:
+        ...
+
+    def saved_response(self, request_id: str, operation_id: str) -> str | None:
+        ...
+
     def begin_operation(
         self,
         *,
@@ -804,12 +810,13 @@ class CombinedQuestionAnalysisModule:
         self,
         *,
         repository: AnalysisProjectionRepository,
-        gateway: QuestionAnalysisGateway,
+        gateway: QuestionAnalysisGateway | None,
         tag_writer: TagProjectionWriter,
         evidence_writer: SolutionEvidenceWriter | None = None,
         criterion_module: Any | None = None,
         question_type_writer: QuestionTypeSuggestionWriter | None = None,
         repair_missing_only: bool = False,
+        local_only: bool = False,
     ) -> None:
         self.repository = repository
         self.gateway = gateway
@@ -818,6 +825,7 @@ class CombinedQuestionAnalysisModule:
         self.criterion_module = criterion_module
         self.question_type_writer = question_type_writer
         self.repair_missing_only = repair_missing_only
+        self.local_only = local_only
         self._criterion_audits: dict[tuple[str, int], dict[str, Any]] = {}
         self._criterion_audit_lock = threading.Lock()
         self._projection_notes: dict[tuple[str, int], dict[str, str]] = {}
@@ -1148,6 +1156,12 @@ class CombinedQuestionAnalysisModule:
         progress_callback: AnalysisProgressCallback | None = None,
     ) -> None:
         selected = _selected_projections(projection)
+        if self.local_only:
+            self._restore_saved(operation_id, questions, selected)
+            self._report_progress(progress_callback, operation_id=operation_id, projection=projection,
+                processed_batches=0, total_batches=0, processed_questions=len(questions),
+                total_questions=len(questions))
+            return
         ready: list[QuestionAnalysisInput] = []
         for question in questions:
             statuses = {
@@ -1598,6 +1612,70 @@ class CombinedQuestionAnalysisModule:
                 processed_questions=processed_questions,
                 total_questions=total_questions,
             )
+
+    def _restore_saved(self, operation_id: str, questions: Sequence[QuestionAnalysisInput],
+            selected: Sequence[str]) -> None:
+        """Re-run current acceptance/persistence rules without a model gateway."""
+        from .adapters import parse_combined_response
+
+        parsed: dict[str, Any] = {}
+        for question in questions:
+            pending = {part for part in selected if self.repository.projection_status(
+                operation_id, question.question_id, part) != 'succeeded'}
+            reasons = {part: '没有可恢复的完整结果；需确认后重新请求模型。' for part in pending}
+            # Evidence may already be durable even if publishing criteria failed.
+            if 'training_criteria' in pending and self.evidence_writer is not None:
+                try:
+                    current = self.evidence_writer.load_current(question)
+                    if current is not None:
+                        audit = self._publish_saved_criterion(question)
+                        with self._criterion_audit_lock:
+                            self._criterion_audits[(operation_id, question.question_id)] = audit
+                        if audit.get('status') != 'succeeded':
+                            raise ProjectionValidationError('已保存判定点仍需核对，不能自动覆盖教师决定。')
+                        draft = training_criteria_from_solution_evidence(current, question=question)
+                        self.repository.save_projection(operation_id=operation_id,
+                            question_id=question.question_id, projection='training_criteria',
+                            status='succeeded', payload=draft.to_dict())
+                        pending.remove('training_criteria')
+                except Exception as exc:
+                    reasons['training_criteria'] = _projection_error_detail(exc)
+            for candidate in self.repository.recovery_candidates(question) if pending else ():
+                if not pending:
+                    break
+                request_id = candidate['request_id']
+                if request_id not in parsed:
+                    raw_text = self.repository.saved_response(request_id, candidate['operation_id'])
+                    try:
+                        parsed[request_id] = receive_analysis_results(parse_combined_response(raw_text),
+                            json.loads(candidate['question_ids_json'])) if raw_text else None
+                    except (ValueError, TypeError):
+                        parsed[request_id] = None
+                received = parsed[request_id]
+                if received is None:
+                    continue
+                items, errors, _notes = received
+                raw = items.get(question.question_id)
+                if raw is None:
+                    for part in pending:
+                        reasons[part] = errors.get(question.question_id, reasons[part])
+                    continue
+                for part in tuple(pending):
+                    if part == 'tag' and not isinstance(raw.get('tag_analysis'), Mapping):
+                        continue
+                    if part == 'training_criteria' and not isinstance(raw.get('solution_evidence'), Mapping):
+                        continue
+                    save = self._save_tag if part == 'tag' else self._save_criteria
+                    detail = save(operation_id, question, raw, candidate['model_name'] or 'saved-result')
+                    if detail:
+                        reasons[part] = detail
+                    else:
+                        pending.remove(part)
+            for part in pending:
+                self.repository.save_projection(operation_id=operation_id, question_id=question.question_id,
+                    projection=part, status='failed', error_category='local_recovery_missing')
+                self._record_projection_note(operation_id, question.question_id,
+                    'tag_error_detail' if part == 'tag' else 'criteria_error_detail', reasons[part])
 
     def _report_progress(
         self,

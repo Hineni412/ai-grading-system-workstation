@@ -465,6 +465,17 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         calls['gateway'] += 1
         raise RuntimeError('TEST-网关失败')
     _seed_link_question(6, '6', typed=True)
+    from backend.jobs.knowledge_link_job import build_knowledge_link_gateway
+    from question_bank.training_criteria import CombinedAnalysisRepository
+    local_links = build_knowledge_link_gateway(None, local_only=True,
+        response_repository=CombinedAnalysisRepository(service.db_path, data_root=service.data_root))
+    local_result = run_knowledge_link_job(
+        context=JobContext(job_id=904, job_type='knowledge_link',
+            payload={'mode': 'missing_knowledge', 'question_ids': [6], 'local_only': True}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=local_links, taxonomy_governance=governance)
+    assert local_result['questions_failed'] == 1 and local_result['no_match_question_ids'] == []
+    assert calls['gateway'] == 1
     summary = run_knowledge_link_job(
         context=JobContext(job_id=903, job_type='knowledge_link',
                            payload={'mode': 'missing_knowledge', 'question_ids': [6]}, store=store),
