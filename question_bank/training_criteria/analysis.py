@@ -3692,7 +3692,6 @@ def _tag_schema(
             defs=shared_defs,
             ref_name="special_type_id",
         ),
-        "difficulty": {"type": "integer", "minimum": 1, "maximum": 10},
         "predicted_error_patterns": _predicted_error_pattern_schema(),
         "part_features": _part_features_schema(),
         "taxonomy_revision": {"type": "integer"},

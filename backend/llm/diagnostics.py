@@ -987,6 +987,18 @@ class JsonlDiagnosticJournal:
             return None
         return _json_safe(call)
 
+    def saved_response(self, request_id: str, operation_id: str) -> str | None:
+        """Read one already billed response for explicit local recovery."""
+        call = self.get_call(_call_id(request_id, 1))
+        if not call or call.get("request_id") != request_id or call.get("operation_id") != operation_id:
+            return None
+        raw = str(call.get("raw_response") or "")
+        if not raw or len(raw) != call.get("response_chars"):
+            return None
+        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != call.get("response_sha256"):
+            return None
+        return raw
+
     def clear_workspace(self, workspace_module: str) -> dict[str, object]:
         normalized_module = _safe_workspace_label(workspace_module)
         if not normalized_module:

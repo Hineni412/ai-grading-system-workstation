@@ -168,7 +168,7 @@ def _deferred_sync_result(question_id: int) -> dict[str, Any]:
                     "ability_tags": ["运算能力"],
                     "math_model_tags": [],
                     "special_type_tags": [],
-                    "difficulty": 3,
+                    "curriculum_sections": ["已废弃的整题章节字段"],
                     "predicted_error_patterns": [],
                     "part_features": [
                         {
@@ -187,10 +187,7 @@ def _deferred_sync_result(question_id: int) -> dict[str, Any]:
                             "evidence": "合成逐小问特征。",
                         }
                     ],
-                    "taxonomy_revision": 2,
                     "proposed_tags": [],
-                    "reason": "合成延期标签。",
-                    "confidence": 0.95,
                 },
                 "solution_evidence": {
                     "parts": [
@@ -340,7 +337,7 @@ def _run_deferred_adoption(
         {
             "question_id": "Q1",
             "question_text": "1 + 1 = ?",
-            "answer_text": "B",
+            "answer_text": "",
             "question_type": "choice",
         },
         question_id=1,
@@ -381,6 +378,46 @@ def _run_deferred_adoption(
     bundle = DeferredCombinedQuestionAnalysisModule(gateway=gateway).retry_failed(
         restored.bundle, sources=(ConfigQuestionAnalysisSource("Q1", source_question),),
         curriculum_volume_id="bnu24-math-g7-upper",
+    )
+    assert bundle.status == "succeeded"
+    assert bundle.items[0].tag_analysis["difficulty"] is None
+    from question_bank.training_criteria.analysis import training_criteria_from_solution_evidence
+    from question_bank.training_criteria.versioning import evaluate_criterion_quality
+    draft = training_criteria_from_solution_evidence(bundle.items[0].solution_evidence, question=source_question)
+    assert evaluate_criterion_quality(source_question, draft).passed
+    assert "objective_answer_missing" in evaluate_criterion_quality(
+        source_question, replace(draft, embedded_evidence_json=""),
+    ).codes
+    # A full response with a missing key quote is recoverable without another
+    # request. A cut-off answer is not, and local-only recovery must stop there.
+    import json
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
+    from backend.llm.json_repair import parse_json_object_locally
+    raw = json.dumps(_deferred_sync_result(1), ensure_ascii=False, indent=2).replace('"hidden":', '"hidden:')
+    assert "close_object_key_quote" in parse_json_object_locally(raw).report.operations
+    with pytest.raises(ValueError):
+        parse_json_object_locally('{"answer": "unfinished')
+    preserved_string = '{"note": "hidden: 1,", "hidden": 0}'
+    assert parse_json_object_locally(preserved_string).payload["note"] == "hidden: 1,"
+    failed_parse = replace(previous, failures=(replace(previous.failures[0], category="parse", rejected_result=None),))
+    unresolved = DeferredCombinedQuestionAnalysisModule(gateway=gateway).retry_failed(
+        failed_parse, sources=(ConfigQuestionAnalysisSource("Q1", source_question),),
+        curriculum_volume_id="bnu24-math-g7-upper", local_only=True,
+    )
+    assert unresolved.failed_source_refs == ("Q1",)
+    import hashlib
+    journal_path = tmp_path / "TEST-diagnostics.jsonl"
+    call_id = hashlib.sha256(f"{request.request_id}\0{1}".encode()).hexdigest()[:24]
+    journal_path.write_text(json.dumps({
+        "event": "response", "call_id": call_id, "request_id": request.request_id, "attempt": 1,
+        "operation_id": previous.operation_id, "raw_response": raw, "response_chars": len(raw),
+        "response_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+    }), encoding="utf-8")
+    journal = JsonlDiagnosticJournal(journal_path)
+    assert journal.saved_response(request.request_id, "other-operation") is None
+    bundle = DeferredCombinedQuestionAnalysisModule(gateway=gateway).retry_failed(
+        failed_parse, sources=(ConfigQuestionAnalysisSource("Q1", source_question),),
+        curriculum_volume_id="bnu24-math-g7-upper", local_only=True, saved_response=journal.saved_response,
     )
     assert bundle.status == "succeeded"
     artifact = artifact_store.save(
@@ -486,6 +523,7 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     assert gateway.calls == [(1,)]
     saved = QuestionBankTestStore(question_bank_db).get_question(imported_ids[0])
     assert saved is not None
+    assert float(saved["difficulty"]) == 1.5  # Formula from features, no legacy model score.
     # 整题知识点改由判定点关联派生，模型标签只带能力等维度。
     assert any(
         tag["tag_type"] == "ability" and tag["tag_value"] == "运算能力"

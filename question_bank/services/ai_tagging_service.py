@@ -27,7 +27,6 @@ from backend.llm.llm_client import (
     normalize_openai_base_url,
 )
 from question_bank.models.tag_schema import (
-    DIFFICULTY_SCALE_GUIDANCE,
     MAX_ABILITY_TAGS,
     PART_CONTEXT_KINDS,
     PART_FEATURE_ORDER,
@@ -992,8 +991,7 @@ def _system_prompt(
     多小问逐问评估，不把一问难度复制给其余问；评估不得使用考试分值、学生
     得分率、小问数量、题干长短或是否含根式。
 
-    Difficulty must be an integer from 1 to 10.
-    {DIFFICULTY_SCALE_GUIDANCE}
+    只报告逐小问难度特征；整题难度由程序使用统一公式计算，不另报 difficulty。
     input.has_images indicates the stored question has images; when present,
     the image bodies are attached to this request — always use them before
     judging a figure-dependent question.
@@ -1011,7 +1009,6 @@ def _plain_output_schema(taxonomy_revision: int = 0) -> dict[str, object]:
         "ability_tags": [],
         "math_model_tags": [],
         "special_type_tags": [],
-        "difficulty": 1,
         "predicted_error_patterns": [
             {
                 "category": "",
@@ -1264,7 +1261,6 @@ def _part_features_response_schema() -> dict[str, Any]:
 def _tag_analysis_response_format(
     taxonomy_contract: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    score_field = {"type": "integer", "minimum": 1, "maximum": 10}
     text_field = {"type": "string"}
     ability_schema = dict(
         _controlled_array_schema(taxonomy_contract, "ability")
@@ -1284,7 +1280,6 @@ def _tag_analysis_response_format(
         "special_type_tags": _controlled_array_schema(
             taxonomy_contract, "special_type"
         ),
-        "difficulty": score_field,
         "predicted_error_patterns": _predicted_pattern_response_schema(),
         "part_features": _part_features_response_schema(),
         "taxonomy_revision": {"type": "integer"},
@@ -2594,8 +2589,6 @@ def _evaluate_analysis_quality(
     missing = []
     if not analysis.ability_tags and "ability" not in proposal_dimensions:
         missing.append("缺少能力标签")
-    if analysis.difficulty is None:
-        missing.append("难度必须是 1 至 10 的整数")
     if not analysis.part_features:
         missing.append("缺少逐小问难度特征")
     elif context.evidence_parts:
@@ -2617,7 +2610,8 @@ def _evaluate_analysis_quality(
             4,
         )
     # 置信度只记录不拦截：低置信与图片降权均不影响保存，只有结构性缺失
-    # （能力/难度/逐小问特征）或词表治理 invalid 才判 invalid。
+    # （能力/逐小问特征）或词表治理 invalid 才判 invalid。
+    # 整题难度在保存时由逐小问特征计算，不要求模型重复估计。
     if pending_proposals or governance_status == "needs_review":
         notes.append("包含未入词表的新标签，已转入人工审核")
         return "needs_review", _ordered_unique(notes), round(

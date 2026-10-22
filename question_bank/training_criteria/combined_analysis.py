@@ -1289,6 +1289,8 @@ class DeferredCombinedQuestionAnalysisModule:
         curriculum_volume_id: str,
         retry_source_refs: Sequence[str] | None = None,
         retry_uncertain: bool = False,
+        local_only: bool = False,
+        saved_response: Callable[[str, str], str | None] | None = None,
         checkpoint: Callable[[DeferredCombinedAnalysisBundle], None] | None = None,
     ) -> DeferredCombinedAnalysisBundle:
         clean_operation, volume_id, normalized = _normalize_sources(
@@ -1353,7 +1355,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 or item.source_question_ref in selected_refs
             )
         )
-        if not selected:
+        if not selected and not local_only:
             return previous
         failure_by_ref = {
             item.source_question_ref: item
@@ -1397,19 +1399,39 @@ class DeferredCombinedQuestionAnalysisModule:
         if not retry_uncertain:
             for source in selected:
                 failure = failure_by_ref.get(source.source_question_ref)
-                if failure is None or not isinstance(failure.rejected_result, Mapping):
+                if failure is None:
                     continue
-                if failure.category not in {"combined_item_contract", "question_type_labels", "solution_evidence_contract"}:
+                if failure.category not in {"parse", "combined_item_contract", "question_type_labels", "solution_evidence_contract"}:
                     continue
                 # Re-read already returned content before spending another request.
                 # Transport uncertainty and downstream mathematical quality failures
                 # are deliberately outside this local representation recovery.
                 try:
                     qid = source.question.question_id
+                    rejected = failure.rejected_result
+                    if failure.category == "parse" and saved_response is not None:
+                        from .adapters import parse_combined_response
+                        raw_text = saved_response(failure.request_id, clean_operation)
+                        if not raw_text:
+                            continue
+                        response_payload = parse_combined_response(raw_text)
+                        request_refs = next((
+                            request.source_question_refs for request in previous.requests
+                            if request.request_id == failure.request_id
+                        ), ())
+                        expected_ids = tuple(
+                            item.question.question_id for item in normalized
+                            if item.source_question_ref in request_refs
+                        )
+                    elif isinstance(rejected, Mapping):
+                        response_payload = {"results": [rejected]}
+                        expected_ids = (qid,)
+                    else:
+                        continue
                     items, errors, notes = receive_analysis_results(
-                        {"results": [failure.rejected_result]}, (qid,),
+                        response_payload, expected_ids,
                     )
-                    if errors:
+                    if qid in errors or qid not in items:
                         continue
                     recovered_items.append(self._accept_result(
                         source, items[qid], model_name=request_models.get(failure.request_id) or "unknown",
@@ -1419,13 +1441,33 @@ class DeferredCombinedQuestionAnalysisModule:
                 except (ValueError, TypeError):
                     continue
         recovered_refs = {item.source_question_ref for item in recovered_items}
+        # Recheck saved tags against the current semantic contract. Keep the
+        # accepted mathematical evidence and any bank reuse provenance intact.
+        source_by_ref = {source.source_question_ref: source for source in normalized}
+        refreshed_items = []
+        for item in previous.items:
+            if item.reused_from_question_id is not None:
+                refreshed_items.append(item)
+                continue
+            refreshed = self._accept_result(
+                source_by_ref[item.source_question_ref],
+                {
+                    "tag_analysis": item.tag_analysis,
+                    "solution_evidence": item.solution_evidence_payload,
+                    "question_type_labels": item.question_type_labels,
+                },
+                model_name=item.model_name, operation_id=clean_operation, curriculum_volume_id=volume_id,
+            )
+            refreshed_items.append(replace(
+                item, tag_analysis=refreshed.tag_analysis, taxonomy_audit=refreshed.taxonomy_audit,
+            ))
         return self._run(
             operation_id=clean_operation,
             curriculum_volume_id=volume_id,
-            selected_sources=tuple(item for item in selected if item.source_question_ref not in recovered_refs),
+            selected_sources=() if local_only else tuple(item for item in selected if item.source_question_ref not in recovered_refs),
             source_fingerprints=current_fingerprints,
             input_fingerprint=current_input_fingerprint,
-            base_items=(*previous.items, *recovered_items),
+            base_items=(*refreshed_items, *recovered_items),
             # Keep the previous rejected result until the newly authorized
             # request has a definite replacement. If the request becomes
             # uncertain, a later teacher-confirmed retry still has the exact
@@ -1748,10 +1790,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 raw.get("tag_analysis")
                 if projection in {"both", "tag"}
                 else (
-                    {
-                        key: preserved_item.tag_analysis.get(key)
-                        for key in _MODEL_TAG_PAYLOAD_FIELDS
-                    }
+                    preserved_item.tag_analysis
                     if preserved_item is not None
                     else None
                 )
@@ -3072,32 +3111,6 @@ def _audit_mapping_list(value: object) -> list[dict[str, Any]]:
     return result
 
 
-_MODEL_TAG_PAYLOAD_FIELDS = frozenset(
-    {
-        "method_tags",
-        "thought_tags",
-        "ability_tags",
-        "math_model_tags",
-        "special_type_tags",
-        "difficulty",
-        "predicted_error_patterns",
-        "part_features",
-        "taxonomy_revision",
-        "proposed_tags",
-        "reason",
-        "confidence",
-    }
-)
-
-
-def _validate_model_tag_payload(payload: Mapping[str, Any]) -> None:
-    _require_exact_keys(
-        payload,
-        _MODEL_TAG_PAYLOAD_FIELDS,
-        "combined tag analysis",
-    )
-
-
 class _DeferredAnalysisValidationError(ValueError):
     def __init__(self, category: str, detail: str = "") -> None:
         clean_detail = " ".join(str(detail or "").split())[:1000]
@@ -3295,7 +3308,6 @@ def _govern_deferred_analysis_item(
         try:
             if not isinstance(raw_tag, Mapping):
                 raise ValueError("combined response tag_analysis is invalid")
-            _validate_model_tag_payload(raw_tag)
         except Exception as exc:
             raise _DeferredAnalysisValidationError(
                 "tag_contract", str(exc)
@@ -3366,7 +3378,6 @@ def _govern_deferred_analysis_item(
     try:
         if not isinstance(raw_tag, Mapping):
             raise ValueError("combined response tag_analysis is invalid")
-        _validate_model_tag_payload(raw_tag)
         parsed_tag = TagAnalysis.from_dict(dict(raw_tag))
         checked_tag = converge_tag_analysis(
             parsed_tag,
@@ -3393,9 +3404,9 @@ def _govern_deferred_analysis_item(
             for item in checked_tag.retrieval_misses
             if isinstance(item, Mapping)
         ]
-    except Exception:
+    except Exception as exc:
         tag_parse_failed = True
-        tag_quality_notes = ["标签字段未通过本地规范化，已保留评分依据并转待处理。"]
+        tag_quality_notes = [f"标签未能规范化：{_safe_validation_error(exc)}"]
         normalized_tag_analysis = _safe_fallback_tag_analysis(raw_tag)
 
     structure_only = evidence_normalization.payload

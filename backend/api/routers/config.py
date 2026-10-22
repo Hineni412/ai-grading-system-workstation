@@ -1220,6 +1220,7 @@ def retry_session_config_generation(
         "generation_mode": "batched",
         "source_job_id": int(request.source_job_id),
         "input_id": str(source.payload.get("input_id") or ""),
+        "local_only": request.local_only,
         "sync_to_question_bank": bool(
             source.payload.get("sync_to_question_bank")
         ),

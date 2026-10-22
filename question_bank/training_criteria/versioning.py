@@ -156,7 +156,15 @@ def evaluate_criterion_quality(
     if group in {"single_choice", "fill_blank"} and not str(
         question.tagging_context.answer_text or ""
     ).strip():
-        codes.append("objective_answer_missing")
+        # The current judgment points own the analyzed answer. The imported
+        # paper's legacy answer_text may be empty even after successful analysis.
+        embedded = json.loads(draft.embedded_evidence_json) if draft.embedded_evidence_json else {}
+        parts = embedded.get("parts") or []
+        if not parts or not all(
+            str(part.get("canonical_answer") or part.get("full_answer") or "").strip()
+            for part in parts
+        ):
+            codes.append("objective_answer_missing")
     if response_shape in {"single_choice", "single_blank"} and len(
         draft.points
     ) != 1:

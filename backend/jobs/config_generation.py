@@ -725,6 +725,13 @@ def _run_config_generation_job_impl(
         if mode == "retry"
         else ()
     )
+    local_only = bool(context.payload.get("local_only"))
+    if local_only and (
+        mode != "retry" or previous_artifact is None or targeted_mode
+        or context.payload.get("confirm_uncertain_retry")
+        or previous_artifact.bundle.running_source_refs or local_quality_retry_refs
+    ):
+        raise ValueError("本地恢复只处理已有分析结果；本次未调用模型。")
 
     def evidence_checkpoint(bundle: DeferredCombinedAnalysisBundle) -> None:
         nonlocal evidence_artifact_hash, evidence_reported_count
@@ -778,6 +785,7 @@ def _run_config_generation_job_impl(
         and previous_artifact is not None
         and previous_artifact.bundle.status == "succeeded"
         and not local_quality_retry_refs
+        and not local_only
     ):
         analysis_bundle = previous_artifact.bundle
         evidence_artifact_hash = previous_artifact.content_hash
@@ -997,7 +1005,8 @@ def _run_config_generation_job_impl(
             ),
             checkpoint=evidence_checkpoint,
         )
-    elif previous_artifact.bundle.status != "succeeded":
+    elif local_only or previous_artifact.bundle.status != "succeeded":
+        from backend.llm.diagnostics import JsonlDiagnosticJournal
         context.report(
             0.08,
             "question_analysis",
@@ -1011,6 +1020,8 @@ def _run_config_generation_job_impl(
             retry_uncertain=bool(
                 context.payload.get("confirm_uncertain_retry")
             ),
+            local_only=local_only,
+            saved_response=JsonlDiagnosticJournal().saved_response,
             checkpoint=evidence_checkpoint,
         )
     artifact = artifact_store.save(

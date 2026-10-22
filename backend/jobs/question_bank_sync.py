@@ -1124,13 +1124,13 @@ def _adopt_deferred_analysis_with_links(
         not in {"succeeded", "not_requested", "reused"}
     ]
     tagged_count = sum(
-        item.get("tag_status") == "succeeded" for item in adoption_results
+        item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
     )
     evidence_count = sum(
-        item.get("evidence_status") == "succeeded" for item in adoption_results
+        item.get("evidence_status") in {"succeeded", "reused"} for item in adoption_results
     )
     criteria_count = sum(
-        item.get("criteria_status") == "succeeded"
+        item.get("criteria_status") in {"succeeded", "reused"}
         for item in adoption_results
     )
     criteria_failed_ids = [

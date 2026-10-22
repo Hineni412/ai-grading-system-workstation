@@ -18,7 +18,6 @@ from backend.llm.policy import policy_from_profile
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key, type_candidate_fingerprint
 from question_bank.models.tag_schema import (
-    DIFFICULTY_SCALE_GUIDANCE,
     TagAnalysis,
     TaggingContext,
     predicted_pattern_categories,
@@ -1026,7 +1025,7 @@ def _combined_prompt(
         "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
         "必须与之一致。题型为解答题时可附 essay_subtype（只能取 画图、计算、证明"
         "或 null），只在能从题干确定子类时给出，拿不准返回 null。"
-        f"{DIFFICULTY_SCALE_GUIDANCE}"
+        "只报告逐小问难度特征；整题难度由程序使用统一公式计算，不另报 difficulty。"
     )
     evidence_instructions = (
         "候选知识表是所选册别及以前册别的完整教材目录树，必须先在整棵树中按稳定 ID 选择，"
@@ -1190,7 +1189,7 @@ def _combined_prompt(
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v7-app-owned-metadata"
+        task_payload["prompt_version"] = "combined-v8-feature-derived-difficulty"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v5-defined-labels"
     if contracts:

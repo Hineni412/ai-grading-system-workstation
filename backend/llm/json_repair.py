@@ -44,6 +44,13 @@ def parse_json_object_locally(text: str) -> LocalJsonParseResult:
     )
     operations: list[str] = []
     candidate = _strip_code_fence(original)
+    # Valid strings, including unusual object keys, must remain untouched.
+    parsed = _loads_object(candidate)
+    if parsed is not None:
+        return _result(parsed, operations, response_chars, response_sha256)
+    candidate, repaired_keys = _repair_missing_key_quotes(candidate)
+    if repaired_keys:
+        operations.append("close_object_key_quote")
     extracted = _extract_complete_object(candidate)
     if extracted != candidate.strip():
         operations.append("extract_json_object")
@@ -87,6 +94,47 @@ def parse_json_object_locally(text: str) -> LocalJsonParseResult:
     if parsed is None:
         raise _safe_parse_error(original, response_chars, response_sha256)
     return _result(parsed, operations, response_chars, response_sha256)
+
+
+def _repair_missing_key_quotes(text: str) -> tuple[str, bool]:
+    """Close an identifier key before a complete primitive value, never a value string."""
+    pattern = re.compile(
+        r'"([A-Za-z_][A-Za-z0-9_]*)[ \t]*:'
+        r'(?=[ \t]*(?:-?\d+(?:\.\d+)?|true|false|null)[ \t]*[,}])'
+    )
+    output: list[str] = []
+    stack: list[str] = []
+    in_string = escaped = changed = False
+    previous = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            key_position = stack and stack[-1] == "{" and previous in {"{", ","}
+            match = pattern.match(text, index) if key_position else None
+            if match:
+                output.append('"' + match.group(1) + '":')
+                index = match.end()
+                previous = ":"
+                changed = True
+                continue
+            in_string = True
+        elif char in "{[":
+            stack.append(char)
+        elif char in "}]" and stack:
+            stack.pop()
+        output.append(char)
+        if not char.isspace() and not in_string:
+            previous = char
+        index += 1
+    return "".join(output), changed
 
 
 def _result(
