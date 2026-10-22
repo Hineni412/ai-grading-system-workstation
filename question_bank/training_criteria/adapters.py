@@ -507,35 +507,9 @@ def parse_combined_response(output_text: str) -> Mapping[str, Any]:
         payload = {"results": [payload]}
     if not isinstance(payload, Mapping) or not isinstance(payload.get("results"), list):
         raise ProjectionValidationError("模型返回缺少 results 题目结果列表")
-    results = []
-    for raw in payload["results"]:
-        if not isinstance(raw, Mapping):
-            raise ProjectionValidationError("模型返回的逐题结果不是对象")
-        item = dict(raw)
-        if "result" in item:
-            nested = item.pop("result")
-            if not isinstance(nested, Mapping):
-                raise ProjectionValidationError("模型返回的 result 内容不是对象")
-            if any(key in item and item[key] != value for key, value in nested.items()):
-                raise ProjectionValidationError("模型返回的内外层题号或结果冲突")
-            item.update(nested)
-        tags = item.get("tag_analysis")
-        if isinstance(tags, Mapping) and "question_type_labels" in tags:
-            labels = tags["question_type_labels"]
-            if "question_type_labels" in item and item["question_type_labels"] != labels:
-                raise ProjectionValidationError("模型返回了两份冲突的题型结果")
-            item["question_type_labels"] = labels
-            item["tag_analysis"] = {key: value for key, value in tags.items()
-                                    if key != "question_type_labels"}
-        labels = item.get("question_type_labels")
-        if isinstance(labels, Mapping):
-            labels = dict(labels)
-            for key in ("primary_type_id", "proposed_type_name"):
-                if key in labels and labels[key] is None:
-                    labels[key] = ""
-            item["question_type_labels"] = labels
-        results.append(item)
-    return {**payload, "results": results}
+    # Per-question normalization needs the requested identities. Both callers
+    # perform it through receive_analysis_results, after this JSON-only step.
+    return payload
 
 
 class QuestionAnalysisInputLoader:
@@ -1058,7 +1032,8 @@ def _combined_prompt(
         "候选知识表是所选册别及以前册别的完整教材目录树，必须先在整棵树中按稳定 ID 选择，"
         "不得因题干措辞不同而新造近义知识词。"
         "多问大题的小问只能拆在该结果内部的 solution_evidence.parts 里。"
-        "解题证据使用 question-solution-evidence-v2，并拆成 question parts。"
+        "solution_evidence 只返回数学判定内容并拆成 parts；"
+        "question_id 只在每题结果外层写一次，内部题号、schema_version 和 step_index 由程序生成。"
         "每个独立可评分的数学台阶对应恰好一个 evidence point；推导中有多个有意义"
         "中间结果时，每个结果各占一个 evidence point，不得把整段推导塞进同一个 "
         "target 或 observable_evidence。不要拆无意义的代数书写，也不要把同一结论"
@@ -1078,7 +1053,7 @@ def _combined_prompt(
         "每个 evidence point 是"
         "整点有无的判定单位，粒度以“教师会否为此单独判未达成”为准：有独立教学价值的"
         "中间结论、条件、结论各占一点。"
-        "每个点的 step_index 从 1 起并与数组顺序一致；justification 必须写出支撑该步的"
+        "判定点数组按推导顺序排列；justification 必须写出支撑该步的"
         "条件、定理、性质或运算；answer_anchor 从答案来源原样抄写能唯一标识该台阶的"
         "最短结果或运算。exact_objective 的答案来源是 canonical_answer，full_answer 可空；"
         "其他 response_mode 的答案来源是 full_answer。过程锚点必须按证据点顺序出现。"
@@ -1215,7 +1190,7 @@ def _combined_prompt(
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v6-open-answer-conditions"
+        task_payload["prompt_version"] = "combined-v7-app-owned-metadata"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v5-defined-labels"
     if contracts:
@@ -1288,7 +1263,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "evidence_points": [
                 {
                     "evidence_point_id": "part-1-step-1",
-                    "step_index": 1,
                     "target": "得到∠B=90°-x",
                     "justification": "直角三角形内角和",
                     "answer_anchor": "∠B=90°-x",
@@ -1300,7 +1274,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
                 },
                 {
                     "evidence_point_id": "part-1-step-2",
-                    "step_index": 2,
                     "target": "得到∠ACD=90°-x/2",
                     "justification": "AD=AC及等腰三角形性质",
                     "answer_anchor": "∠ACD=90°-x/2",
@@ -1312,7 +1285,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
                 },
                 {
                     "evidence_point_id": "part-1-step-3",
-                    "step_index": 3,
                     "target": "推出y=x/2",
                     "justification": "代入角度关系并化简",
                     "answer_anchor": "y=x/2",
@@ -1345,7 +1317,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "evidence_points": [
                 {
                     "evidence_point_id": "part-1-step-1",
-                    "step_index": 1,
                     "target": "完成所有角度推导并得到y=x/2",
                     "justification": "综合使用题目条件和几何性质",
                     "answer_anchor": "y=x/2",
@@ -1375,7 +1346,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "evidence_points": [
                 {
                     "evidence_point_id": "part-1-step-1",
-                    "step_index": 1,
                     "target": "得到x=1",
                     "justification": "依据等式性质移项",
                     "answer_anchor": "x=1",
@@ -1404,7 +1374,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "evidence_points": [
                 {
                     "evidence_point_id": "part-1-step-1",
-                    "step_index": 1,
                     "target": "选择B",
                     "justification": "与标准答案一致",
                     "answer_anchor": "B",
@@ -1441,7 +1410,7 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "没有把无意义的代数书写或重复结论拆成新点。",
             "过程题的每个 answer_anchor 都从 full_answer 按出现顺序原样抄写。",
             "exact_objective 的 answer_anchor 从 canonical_answer 原样抄写；full_answer 可空。",
-            "step_index 连续，depends_on 只引用同一 part 中更早的点。",
+            "判定点按解题顺序排列，depends_on 只引用同一 part 中更早的点。",
             "solution_evidence 任何位置都没有分数或分值字段。",
         ],
     }

@@ -4,6 +4,7 @@ import json
 from question_bank.stored_json import load_stored_json
 from pathlib import Path
 from typing import Any
+from dataclasses import replace
 import pytest
 from backend.config_workspace.publish import load_editor_config
 from backend.config_workspace.deferred_analysis import DeferredAnalysisArtifact, DeferredAnalysisArtifactStore
@@ -17,7 +18,7 @@ from tests.current_knowledge_support import install_current_knowledge
 from question_bank.services.question_write_service import QuestionBankWriteService
 from tests.question_bank_support import QuestionBankTestStore
 from question_bank.solution_evidence import SolutionEvidenceRepository
-from question_bank.training_criteria import ConfigQuestionAnalysisSource, GatewayBatchResponse, DeferredCombinedQuestionAnalysisModule, question_analysis_input_from_config_source
+from question_bank.training_criteria import ConfigQuestionAnalysisSource, GatewayBatchResponse, DeferredAnalysisFailure, DeferredCombinedQuestionAnalysisModule, question_analysis_input_from_config_source
 from backend.repositories.grading_database import open_grading_repositories
 
 
@@ -192,8 +193,6 @@ def _deferred_sync_result(question_id: int) -> dict[str, Any]:
                     "confidence": 0.95,
                 },
                 "solution_evidence": {
-                    "schema_version": "question-solution-evidence-v1",
-                    "question_id": question_id,
                     "parts": [
                         {
                             "part_id": "part-1",
@@ -360,7 +359,31 @@ def _run_deferred_adoption(
     source_id = "b" * 32
     source_revision = "c" * 64
     artifact_root = tmp_path / "analysis-artifacts"
-    artifact = DeferredAnalysisArtifactStore(artifact_root).save(
+    artifact_store = DeferredAnalysisArtifactStore(artifact_root)
+    # A saved pre-upgrade rejection must recover after restart without buying
+    # the same analysis again. The mathematical result is deliberately intact.
+    request = bundle.requests[-1]
+    previous = replace(bundle, items=(), failures=(DeferredAnalysisFailure(
+        source_question_ref="Q1", analysis_question_id=1,
+        request_id=request.request_id, batch_hash=request.batch_hash,
+        category="solution_evidence_contract",
+        validation_error="solution evidence question_id is invalid",
+        rejected_result=_deferred_sync_result(1)["results"][0],
+    ),), requests=(*bundle.requests[:-1], replace(request, status="partial", raw_payload={"results": []})))
+    artifact_store.save(
+        artifact_id=artifact_id, session_id=session_id, source_id=source_id,
+        source_revision=source_revision, curriculum_volume_id="bnu24-math-g7-upper", bundle=previous,
+    )
+    restored = artifact_store.load(
+        artifact_id, session_id=session_id, source_id=source_id,
+        source_revision=source_revision, curriculum_volume_id="bnu24-math-g7-upper",
+    )
+    bundle = DeferredCombinedQuestionAnalysisModule(gateway=gateway).retry_failed(
+        restored.bundle, sources=(ConfigQuestionAnalysisSource("Q1", source_question),),
+        curriculum_volume_id="bnu24-math-g7-upper",
+    )
+    assert bundle.status == "succeeded"
+    artifact = artifact_store.save(
         artifact_id=artifact_id,
         session_id=session_id,
         source_id=source_id,
@@ -474,6 +497,9 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     )
     evidence = SolutionEvidenceRepository(question_bank_db).latest(imported_ids[0])
     assert evidence is not None
+    assert evidence["evidence"]["question_id"] == imported_ids[0]
+    assert evidence["evidence"]["schema_version"] == "question-solution-evidence-v2"
+    assert evidence["evidence"]["parts"][0]["canonical_answer"] == "B"
     assert (
         evidence["evidence"]["parts"][0]["evidence_points"][0]["fine_term_links"][0][
             "role"

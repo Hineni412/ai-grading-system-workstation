@@ -45,6 +45,7 @@ from question_bank.training_criteria.analysis import (
     training_criteria_from_solution_evidence,
     training_criterion_source_reference,
     normalize_question_type_result,
+    receive_analysis_results,
     validate_question_type_labels,
 )
 
@@ -1391,18 +1392,45 @@ class DeferredCombinedQuestionAnalysisModule:
             if not closed_unknown:
                 raise ValueError("uncertain request checkpoint is unavailable")
             base_requests = (*previous.requests, *closed_unknown)
+        recovered_items = []
+        request_models = {request.request_id: request.model_name for request in previous.requests}
+        if not retry_uncertain:
+            for source in selected:
+                failure = failure_by_ref.get(source.source_question_ref)
+                if failure is None or not isinstance(failure.rejected_result, Mapping):
+                    continue
+                if failure.category not in {"combined_item_contract", "question_type_labels", "solution_evidence_contract"}:
+                    continue
+                # Re-read already returned content before spending another request.
+                # Transport uncertainty and downstream mathematical quality failures
+                # are deliberately outside this local representation recovery.
+                try:
+                    qid = source.question.question_id
+                    items, errors, notes = receive_analysis_results(
+                        {"results": [failure.rejected_result]}, (qid,),
+                    )
+                    if errors:
+                        continue
+                    recovered_items.append(self._accept_result(
+                        source, items[qid], model_name=request_models.get(failure.request_id) or "unknown",
+                        operation_id=clean_operation, curriculum_volume_id=volume_id,
+                        reception_note=notes.get(qid, ""),
+                    ))
+                except (ValueError, TypeError):
+                    continue
+        recovered_refs = {item.source_question_ref for item in recovered_items}
         return self._run(
             operation_id=clean_operation,
             curriculum_volume_id=volume_id,
-            selected_sources=selected,
+            selected_sources=tuple(item for item in selected if item.source_question_ref not in recovered_refs),
             source_fingerprints=current_fingerprints,
             input_fingerprint=current_input_fingerprint,
-            base_items=previous.items,
+            base_items=(*previous.items, *recovered_items),
             # Keep the previous rejected result until the newly authorized
             # request has a definite replacement. If the request becomes
             # uncertain, a later teacher-confirmed retry still has the exact
             # repair context after restart.
-            base_failures=previous.failures,
+            base_failures=tuple(item for item in previous.failures if item.source_question_ref not in recovered_refs),
             base_requests=base_requests,
             checkpoint=checkpoint,
         )
@@ -1706,6 +1734,108 @@ class DeferredCombinedQuestionAnalysisModule:
             checkpoint(recovered)
         return recovered
 
+    def _accept_result(
+        self, source: ConfigQuestionAnalysisSource, raw: Mapping[str, Any], *,
+        model_name: str, operation_id: str, curriculum_volume_id: str,
+        projection: AnalysisProjection = "both",
+        preserved_item: DeferredCombinedAnalysisItem | None = None,
+        reception_note: str = "",
+    ) -> DeferredCombinedAnalysisItem:
+        question = source.question
+        validation_category = "combined_item_contract"
+        try:
+            raw_tag = (
+                raw.get("tag_analysis")
+                if projection in {"both", "tag"}
+                else (
+                    {
+                        key: preserved_item.tag_analysis.get(key)
+                        for key in _MODEL_TAG_PAYLOAD_FIELDS
+                    }
+                    if preserved_item is not None
+                    else None
+                )
+            )
+            raw_evidence = raw.get("solution_evidence")
+            if not isinstance(raw_evidence, Mapping):
+                raise ValueError(
+                    "combined response solution_evidence is invalid"
+                )
+            validation_category = "question_type_labels"
+            raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
+            raw_tag = raw["tag_analysis"]
+            raw_evidence = raw["solution_evidence"]
+            source_hash = solution_evidence_source_content_hash(
+                question
+            )
+            reference_assessment = str(
+                raw.get("reference_assessment") or "insufficient"
+            ).strip().casefold()
+            if reference_assessment not in {
+                "consistent", "conflict", "insufficient"
+            }:
+                raise ValueError("reference assessment is invalid")
+            reference_assessment_reason = str(
+                raw.get("reference_assessment_reason") or ""
+            ).strip()
+            validation_category = "solution_evidence_contract"
+            (
+                normalized_tag,
+                normalized_evidence,
+                evidence,
+                candidate_snapshot,
+                taxonomy_audit,
+                suggestion_audit,
+            ) = _govern_deferred_analysis_item(
+                raw_tag=raw_tag,
+                raw_evidence=raw_evidence,
+                raw_type_suggestion=raw.get(
+                    "question_type_suggestion"
+                ),
+                question=question,
+                source_question_ref=source.source_question_ref,
+                source_content_hash=source_hash,
+                resolver=self.resolver,
+                taxonomy_governance=self.taxonomy_governance,
+                model_name=model_name,
+                operation_id=operation_id,
+            )
+            if question.taxonomy_contract.get("question_type_mode") is True:
+                snapshot_by_id = {item.fine_term_id: item for item in candidate_snapshot}
+                for candidate in question.taxonomy_contract.get("candidates", {}).get("knowledge", []):
+                    if is_type_key(candidate.get("id")):
+                        snapshot_by_id[candidate["id"]] = DeferredKnowledgeCandidate(
+                            candidate["id"], candidate["name"], usage=candidate.get("usage", ""),
+                        )
+                candidate_snapshot = tuple(snapshot_by_id.values())
+
+        except Exception as exc:
+            if isinstance(exc, _DeferredAnalysisValidationError):
+                raise
+            raise _DeferredAnalysisValidationError(validation_category, str(exc)) from exc
+        if reception_note:
+            taxonomy_audit["quality_notes"] = [*taxonomy_audit.get("quality_notes", []), reception_note]
+        return DeferredCombinedAnalysisItem(
+            source_question_ref=source.source_question_ref,
+            analysis_question_id=question.question_id,
+            source_content_hash=source_hash,
+            curriculum_volume_id=curriculum_volume_id,
+            taxonomy_contract_hash=_hash_payload(
+                dict(question.taxonomy_contract)
+            ),
+            knowledge_candidates=candidate_snapshot,
+            tag_analysis=normalized_tag,
+            solution_evidence_payload=normalized_evidence,
+            solution_evidence=evidence,
+            taxonomy_audit=taxonomy_audit,
+            reference_assessment=reference_assessment,
+            reference_assessment_reason=reference_assessment_reason,
+            question_type_suggestion=suggestion_audit,
+            question_type_labels=(raw["question_type_labels"] if question.taxonomy_contract.get("question_type_mode") is True else None),
+            model_name=model_name,
+            operation_id=operation_id,
+        )
+
     def _run(
         self,
         *,
@@ -1926,7 +2056,9 @@ class DeferredCombinedQuestionAnalysisModule:
                 try:
                     response = future.result()
                     response_received = True
-                    raw_items = _response_items(response, batch.question_ids)
+                    raw_items, item_errors, reception_notes = receive_analysis_results(
+                        response.payload, batch.question_ids,
+                    )
                 except Exception as exc:
                     response_received = response_received or isinstance(
                         exc,
@@ -1989,74 +2121,16 @@ class DeferredCombinedQuestionAnalysisModule:
                         validation_category = "combined_item_contract"
                         raw: object = None
                         try:
+                            if question.question_id in item_errors:
+                                raise ValueError(item_errors[question.question_id])
                             raw = raw_items[question.question_id]
-                            preserved_item = (preserved_items_by_ref or {}).get(
-                                source.source_question_ref
+                            accepted = self._accept_result(
+                                source, raw, model_name=response.model_name,
+                                operation_id=operation_id, curriculum_volume_id=curriculum_volume_id,
+                                projection=projection,
+                                preserved_item=(preserved_items_by_ref or {}).get(source.source_question_ref),
+                                reception_note=reception_notes.get(question.question_id, ""),
                             )
-                            raw_tag = (
-                                raw.get("tag_analysis")
-                                if projection in {"both", "tag"}
-                                else (
-                                    {
-                                        key: preserved_item.tag_analysis.get(key)
-                                        for key in _MODEL_TAG_PAYLOAD_FIELDS
-                                    }
-                                    if preserved_item is not None
-                                    else None
-                                )
-                            )
-                            raw_evidence = raw.get("solution_evidence")
-                            if not isinstance(raw_evidence, Mapping):
-                                raise ValueError(
-                                    "combined response solution_evidence is invalid"
-                                )
-                            validation_category = "question_type_labels"
-                            raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
-                            raw_tag = raw["tag_analysis"]
-                            raw_evidence = raw["solution_evidence"]
-                            source_hash = solution_evidence_source_content_hash(
-                                question
-                            )
-                            reference_assessment = str(
-                                raw.get("reference_assessment") or "insufficient"
-                            ).strip().casefold()
-                            if reference_assessment not in {
-                                "consistent", "conflict", "insufficient"
-                            }:
-                                raise ValueError("reference assessment is invalid")
-                            reference_assessment_reason = str(
-                                raw.get("reference_assessment_reason") or ""
-                            ).strip()
-                            validation_category = "solution_evidence_contract"
-                            (
-                                normalized_tag,
-                                normalized_evidence,
-                                evidence,
-                                candidate_snapshot,
-                                taxonomy_audit,
-                                suggestion_audit,
-                            ) = _govern_deferred_analysis_item(
-                                raw_tag=raw_tag,
-                                raw_evidence=raw_evidence,
-                                raw_type_suggestion=raw.get(
-                                    "question_type_suggestion"
-                                ),
-                                question=question,
-                                source_question_ref=source.source_question_ref,
-                                source_content_hash=source_hash,
-                                resolver=self.resolver,
-                                taxonomy_governance=self.taxonomy_governance,
-                                model_name=response.model_name,
-                                operation_id=operation_id,
-                            )
-                            if question.taxonomy_contract.get("question_type_mode") is True:
-                                snapshot_by_id = {item.fine_term_id: item for item in candidate_snapshot}
-                                for candidate in question.taxonomy_contract.get("candidates", {}).get("knowledge", []):
-                                    if is_type_key(candidate.get("id")):
-                                        snapshot_by_id[candidate["id"]] = DeferredKnowledgeCandidate(
-                                            candidate["id"], candidate["name"], usage=candidate.get("usage", ""),
-                                        )
-                                candidate_snapshot = tuple(snapshot_by_id.values())
 
                         except Exception as exc:
                             if isinstance(exc, _DeferredAnalysisValidationError):
@@ -2078,37 +2152,14 @@ class DeferredCombinedQuestionAnalysisModule:
                             )
                             continue
                         remove_failure(source.source_question_ref)
-                        result.append(
-                            DeferredCombinedAnalysisItem(
-                                source_question_ref=source.source_question_ref,
-                                analysis_question_id=question.question_id,
-                                source_content_hash=source_hash,
-                                curriculum_volume_id=curriculum_volume_id,
-                                taxonomy_contract_hash=_hash_payload(
-                                    dict(question.taxonomy_contract)
-                                ),
-                                knowledge_candidates=candidate_snapshot,
-                                tag_analysis=normalized_tag,
-                                solution_evidence_payload=normalized_evidence,
-                                solution_evidence=evidence,
-                                taxonomy_audit=taxonomy_audit,
-                                reference_assessment=reference_assessment,
-                                reference_assessment_reason=reference_assessment_reason,
-                                question_type_suggestion=suggestion_audit,
-                                question_type_labels=(raw["question_type_labels"] if question.taxonomy_contract.get("question_type_mode") is True else None),
-                                model_name=response.model_name,
-                                operation_id=operation_id,
-                            )
-                        )
-                        validated_raw_results.append(
-                            {
-                                "question_id": question.question_id,
-                                "tag_analysis": normalized_tag,
-                                "solution_evidence": normalized_evidence,
-                                "reference_assessment": reference_assessment,
-                                "reference_assessment_reason": reference_assessment_reason,
-                            }
-                        )
+                        result.append(accepted)
+                        validated_raw_results.append({
+                            "question_id": question.question_id,
+                            "tag_analysis": dict(accepted.tag_analysis),
+                            "solution_evidence": dict(accepted.solution_evidence_payload),
+                            "reference_assessment": accepted.reference_assessment,
+                            "reference_assessment_reason": accepted.reference_assessment_reason,
+                        })
                         parsed_count += 1
                     requests.append(
                         AnalysisRequestCheckpoint(
@@ -2844,30 +2895,6 @@ def compose_generated_config_from_skeletons(
             "score_allocation_pending": True,
         },
     }
-
-
-def _response_items(
-    response: GatewayBatchResponse,
-    expected_question_ids: Sequence[int],
-) -> dict[int, Mapping[str, Any]]:
-    raw = response.payload.get("results")
-    if not isinstance(raw, list):
-        raise ValueError("combined response has no results")
-    expected = set(int(value) for value in expected_question_ids)
-    result: dict[int, Mapping[str, Any]] = {}
-    for item in raw:
-        if not isinstance(item, Mapping):
-            raise ValueError("combined response item is invalid")
-        try:
-            question_id = int(item.get("question_id"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("combined response question_id is invalid") from exc
-        if question_id not in expected or question_id in result:
-            raise ValueError("combined response question_id is unknown or duplicated")
-        result[question_id] = item
-    if set(result) != expected:
-        raise ValueError("combined response is incomplete")
-    return result
 
 
 def _normalize_sources(

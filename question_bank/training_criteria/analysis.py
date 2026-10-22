@@ -40,6 +40,7 @@ from question_bank.parsers.type_detector import (
 )
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
+from question_bank.solution_evidence.normalization import model_question_id
 from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
 
 AnalysisProjection = Literal["both", "tag", "training_criteria"]
@@ -1386,9 +1387,9 @@ class CombinedQuestionAnalysisModule:
                     continue
 
                 try:
-                    items, merge_notes = _response_items(
+                    items, item_errors, merge_notes = receive_analysis_results(
                         response.payload,
-                        batch,
+                        batch.question_ids,
                     )
                 except ProjectionValidationError as exc:
                     category = _error_category(exc)
@@ -1472,6 +1473,10 @@ class CombinedQuestionAnalysisModule:
                 for question in batch.questions:
                     raw = items.get(question.question_id)
                     if raw is None:
+                        detail = item_errors[question.question_id]
+                        for selected_projection in selected:
+                            note = "tag_error_detail" if selected_projection == "tag" else "criteria_error_detail"
+                            self._record_projection_note(operation_id, question.question_id, note, detail)
                         self._fail_question(
                             operation_id=operation_id,
                             question=question,
@@ -1480,7 +1485,7 @@ class CombinedQuestionAnalysisModule:
                             category="missing_result",
                         )
                         failed_feedback[question.question_id] = (
-                            "响应缺少该题的分析结果。",
+                            detail,
                             {},
                             frozenset(selected),
                         )
@@ -3854,7 +3859,6 @@ def _solution_evidence_schema(
     }
     evidence_point_properties = {
         "evidence_point_id": machine_identifier,
-        "step_index": {"type": "integer", "minimum": 1},
         "target": non_empty_text,
         "answer_kind": {"type": "string", "enum": ["fixed", "conditions"]},
         "justification": non_empty_text,
@@ -3914,11 +3918,6 @@ def _solution_evidence_schema(
         "additionalProperties": False,
     }
     properties = {
-        "schema_version": {
-            "type": "string",
-            "enum": ["question-solution-evidence-v2"],
-        },
-        "question_id": {"type": "integer"},
         "parts": {"type": "array", "minItems": 1, "items": part},
         "auxiliary_rules": text_array,
         "rationale": {"type": "string"},
@@ -3932,39 +3931,105 @@ def _solution_evidence_schema(
     }
 
 
-def _response_items(
+def receive_analysis_results(
     payload: Mapping[str, Any],
-    batch: PlannedAnalysisBatch,
-) -> tuple[dict[int, Mapping[str, Any]], dict[int, str]]:
+    question_ids: Sequence[int],
+) -> tuple[dict[int, Mapping[str, Any]], dict[int, str], dict[int, str]]:
+    """Assign results once, before either import or question-bank persistence.
+
+    Only explicit identities bind multi-question responses. Representation
+    fixes preserve content; an identifiable bad result cannot discard siblings.
+    """
     raw = payload.get("results")
     if not isinstance(raw, list):
-        raise ProjectionValidationError("combined response has no results")
-    expected = set(batch.question_ids)
+        raise ProjectionValidationError("模型返回缺少题目结果列表，无法读取本批分析")
+    expected = set(question_ids)
     grouped: dict[int, list[Mapping[str, Any]]] = {}
+    errors: dict[int, str] = {}
+    unassigned: list[str] = []
     for item in raw:
         if not isinstance(item, Mapping):
-            raise ProjectionValidationError("combined response item is invalid")
+            unassigned.append("存在无法读取的逐题结果")
+            continue
+        nested = item.get("result")
+        identity_source = item if item.get("question_id") is not None else nested
         try:
-            question_id = int(item["question_id"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ProjectionValidationError(
-                "combined response question_id is invalid"
-            ) from exc
-        if question_id not in expected:
-            raise ProjectionValidationError(
-                "combined response has unknown or duplicate question_id"
+            question_id = model_question_id(
+                identity_source.get("question_id") if isinstance(identity_source, Mapping) else None,
             )
-        grouped.setdefault(question_id, []).append(item)
+        except ValueError as exc:
+            unassigned.append(str(exc))
+            continue
+        if question_id not in expected:
+            unassigned.append(f"返回了本批未请求的题目 {question_id}")
+            continue
+        try:
+            normalized = _normalize_analysis_result(item, question_id)
+        except (ValueError, ProjectionValidationError) as exc:
+            errors[question_id] = str(exc)
+            continue
+        grouped.setdefault(question_id, []).append(normalized)
     items: dict[int, Mapping[str, Any]] = {}
     merge_notes: dict[int, str] = {}
     for question_id, group in grouped.items():
-        if len(group) == 1:
-            items[question_id] = group[0]
+        if question_id in errors:
             continue
-        items[question_id], merge_notes[question_id] = (
-            _merge_duplicate_results(group)
-        )
-    return items, merge_notes
+        try:
+            items[question_id], note = _merge_duplicate_results(group)
+            if note:
+                merge_notes[question_id] = note
+        except _DuplicateMergeUnsafeError as exc:
+            errors[question_id] = f"题目 {question_id} 返回了内容冲突的重复结果：{exc}"
+    for question_id in expected - items.keys() - errors.keys():
+        errors[question_id] = f"本批没有返回题目 {question_id} 的可识别分析结果"
+        if unassigned:
+            errors[question_id] += "；" + "；".join(dict.fromkeys(unassigned))
+    if unassigned:
+        for question_id in items:
+            merge_notes[question_id] = "；".join(filter(None, (
+                merge_notes.get(question_id), "未采用无法关联到本批题目的额外结果",
+            )))
+    return items, errors, merge_notes
+
+
+def _normalize_analysis_result(raw: Mapping[str, Any], question_id: int) -> dict[str, Any]:
+    item = dict(raw)
+    if "result" in item:
+        nested = item.pop("result")
+        if not isinstance(nested, Mapping):
+            raise ValueError("模型返回的 result 内容不是对象")
+        for key, value in nested.items():
+            if key in item and item[key] != value:
+                if key != "question_id" or model_question_id(item[key]) != model_question_id(value):
+                    raise ValueError(f"题目 {question_id} 的内外层题号或结果冲突：{key}")
+            item[key] = value
+    item["question_id"] = question_id
+    tags = item.get("tag_analysis")
+    if isinstance(tags, Mapping) and "question_type_labels" in tags:
+        labels = tags["question_type_labels"]
+        if "question_type_labels" in item and item["question_type_labels"] != labels:
+            raise ValueError("模型返回了两份冲突的题型结果")
+        item["question_type_labels"] = labels
+        item["tag_analysis"] = {key: value for key, value in tags.items() if key != "question_type_labels"}
+    labels = item.get("question_type_labels")
+    if isinstance(labels, Mapping):
+        item["question_type_labels"] = {
+            key: "" if value is None and key in {"primary_type_id", "proposed_type_name"} else value
+            for key, value in labels.items()
+        }
+    evidence = item.get("solution_evidence")
+    if isinstance(evidence, Mapping):
+        # Some compatible providers place reference assessment inside evidence.
+        # Move metadata without changing any answer or mathematical condition.
+        evidence = dict(evidence)
+        for field_name in ("reference_assessment", "reference_assessment_reason"):
+            if field_name in evidence:
+                value = evidence.pop(field_name)
+                if field_name in item and item[field_name] != value:
+                    raise ValueError(f"题目 {question_id} 的两份 {field_name} 内容冲突")
+                item[field_name] = value
+        item["solution_evidence"] = evidence
+    return item
 
 
 class _DuplicateMergeUnsafeError(Exception):
@@ -4003,21 +4068,11 @@ def _ordered_unique_values(values: Iterable[Any]) -> list[Any]:
 def _merge_duplicate_results(
     group: Sequence[Mapping[str, Any]],
 ) -> tuple[Mapping[str, Any], str]:
-    """Merge duplicate per-question results into one deterministic result.
-
-    多问大题最常见的模型误返回是按小问各给一份 result。能确定性合并时
-    合并为一条；任一合并前提不满足时回退为保留第一份，都不再整批作废。
-    """
-
-    first = group[0]
-    try:
-        merged = _try_merge_duplicate_results(group)
-    except _DuplicateMergeUnsafeError:
-        note = (
-            f"模型返回 {len(group)} 份重复结果，结构不满足合并前提，"
-            "已保留第一份。"
-        )
-        return first, note
+    """Deduplicate identical copies or combine explicitly distinct parts."""
+    unique = _ordered_unique_values(group)
+    if len(unique) == 1:
+        return unique[0], "已去除完全相同的重复结果" if len(group) > 1 else ""
+    merged = _try_merge_duplicate_results(unique)
     note = f"模型返回 {len(group)} 份重复结果，已按返回顺序合并为一条。"
     return merged, note
 
@@ -4026,6 +4081,14 @@ def _try_merge_duplicate_results(
     group: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     merged = dict(group[0])
+    for field_name in ("question_type_labels", "question_type_suggestion"):
+        values = _ordered_unique_values(item[field_name] for item in group if field_name in item)
+        if len(values) > 1:
+            raise _DuplicateMergeUnsafeError(f"{field_name} 不一致")
+        if values:
+            merged[field_name] = values[0]
+    if any(not isinstance(item.get("solution_evidence"), Mapping) for item in group):
+        raise _DuplicateMergeUnsafeError("无法确认重复结果是否属于不同小问")
     analyses = [
         item["tag_analysis"]
         for item in group
@@ -4088,18 +4151,36 @@ def _merge_tag_analyses(
 def _merge_solution_evidences(
     copies: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """按返回顺序拼接 parts，并把 part/evidence point 编号重编为全题唯一。"""
+    """Combine distinct parts; the shared normalizer generates storage identities."""
 
     merged = dict(copies[0])
+    try:
+        identities = {model_question_id(copy["question_id"]) for copy in copies
+                      if copy.get("question_id") not in (None, "")}
+    except ValueError as exc:
+        raise _DuplicateMergeUnsafeError(str(exc)) from exc
+    if len(identities) > 1:
+        raise _DuplicateMergeUnsafeError("各份判定依据的题目编号不一致")
+    if identities:
+        merged["question_id"] = identities.pop()
     merged_parts: list[dict[str, Any]] = []
+    seen_parts: dict[str, Mapping[str, Any]] = {}
     for copy in copies:
         parts = copy.get("parts")
         if not isinstance(parts, list) or not parts:
             raise _DuplicateMergeUnsafeError("solution evidence parts are empty")
         for part in parts:
-            merged_parts.append(
-                _renumber_evidence_part(part, f"part-{len(merged_parts) + 1}")
-            )
+            if not isinstance(part, Mapping):
+                raise _DuplicateMergeUnsafeError("小问内容无法读取")
+            identity = str(part.get("label") or part.get("part_id") or "").strip()
+            if not identity:
+                raise _DuplicateMergeUnsafeError("重复结果中的小问缺少名称和编号")
+            if identity in seen_parts:
+                if part == seen_parts[identity]:
+                    continue
+                raise _DuplicateMergeUnsafeError(f"小问 {identity} 有两份不同的判定依据")
+            seen_parts[identity] = part
+            merged_parts.append(dict(part))
     auxiliary_rules: list[Any] = []
     rules_present = False
     for copy in copies:
@@ -4111,51 +4192,6 @@ def _merge_solution_evidences(
         merged["auxiliary_rules"] = _ordered_unique_values(auxiliary_rules)
     merged["parts"] = merged_parts
     return merged
-
-
-def _renumber_evidence_part(
-    part: object,
-    new_part_id: str,
-) -> dict[str, Any]:
-    if not isinstance(part, Mapping):
-        raise _DuplicateMergeUnsafeError("evidence part is invalid")
-    points = part.get("evidence_points")
-    if not isinstance(points, list) or not points:
-        raise _DuplicateMergeUnsafeError("evidence part has no evidence_points")
-    id_map: dict[str, str] = {}
-    for index, point in enumerate(points, start=1):
-        if not isinstance(point, Mapping):
-            raise _DuplicateMergeUnsafeError("evidence point is invalid")
-        old_id = str(point.get("evidence_point_id") or "").strip()
-        if not old_id or old_id in id_map:
-            raise _DuplicateMergeUnsafeError("evidence point id is not unique")
-        id_map[old_id] = f"{new_part_id}-step-{index}"
-    renumbered_points: list[dict[str, Any]] = []
-    for point in points:
-        assert isinstance(point, Mapping)
-        renumbered = dict(point)
-        old_id = str(point.get("evidence_point_id") or "").strip()
-        renumbered["evidence_point_id"] = id_map[old_id]
-        raw_depends = point.get("depends_on")
-        depends = raw_depends if isinstance(raw_depends, list) else []
-        renumbered_depends: list[str] = []
-        for dependency in depends:
-            dependency_id = str(dependency or "").strip()
-            if not dependency_id:
-                continue
-            # depends_on 是 part 内命名空间；引用不到本 part 的 id 就无法安全重编。
-            target = id_map.get(dependency_id)
-            if target is None:
-                raise _DuplicateMergeUnsafeError(
-                    "depends_on reference cannot be renumbered"
-                )
-            renumbered_depends.append(target)
-        renumbered["depends_on"] = renumbered_depends
-        renumbered_points.append(renumbered)
-    renumbered_part = dict(part)
-    renumbered_part["part_id"] = new_part_id
-    renumbered_part["evidence_points"] = renumbered_points
-    return renumbered_part
 
 
 def _projection_error_detail(exc: BaseException) -> str:
@@ -4504,6 +4540,7 @@ __all__ = [
     "TrainingCriteriaDraft",
     "TrainingCriterionPoint",
     "combined_response_format",
+    "receive_analysis_results",
     "criteria_from_confirmed_rubric",
     "answer_key_skeleton_from_solution_evidence",
     "grading_config_skeleton_from_solution_evidence",

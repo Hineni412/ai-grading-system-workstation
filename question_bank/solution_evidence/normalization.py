@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from typing import Any
 
 from question_bank.solution_evidence.contracts import _reject_score_fields
@@ -167,17 +166,23 @@ def normalize_model_solution_evidence(
     )
     schema_version = _schema_version(root.get("schema_version"), notes=notes)
 
+    # The caller has already identified this result. Identity belongs to the
+    # application; old model responses may repeat it, but cannot change it.
     submitted_question_id = root.get("question_id")
-    normalized_question_id = _integer_or_original(submitted_question_id)
+    if submitted_question_id not in (None, ""):
+        if model_question_id(submitted_question_id) != question_id:
+            raise ValueError(f"题目 {question_id} 的判定依据带有另一题的编号，不能入库")
+    normalized_question_id = question_id
 
     raw_parts = _mapping_list(root.get("parts"))
+    if not raw_parts:
+        raise ValueError(f"题目 {question_id} 没有返回可读取的小问和判定依据")
     candidate_names = _knowledge_candidate_names(taxonomy_contract)
     parts: list[dict[str, Any]] = []
     auxiliary_rules = _text_list(root.get("auxiliary_rules"))
     for part_index, raw_part in enumerate(raw_parts, start=1):
         if not isinstance(raw_part, Mapping):
-            notes.append(f"已忽略第 {part_index} 个无法读取的小问条目")
-            continue
+            raise ValueError(f"第 {part_index} 个小问的内容无法读取，不能丢弃后入库")
         part, part_review = _normalize_part_shape(
             raw_part,
             part_index=part_index,
@@ -248,6 +253,20 @@ def normalize_model_solution_evidence(
             f"题干包含 {int(expected_part_count)} 个小问，模型返回 {len(parts)} 个。"
         )
 
+    for part_index, part in enumerate(parts, start=1):
+        mode = part["response_mode"]
+        canonical_answer = part["canonical_answer"]
+        full_answer = part["full_answer"]
+        points = part["evidence_points"]
+        if mode not in set(_MODE_ALIASES.values()):
+            raise ValueError(f"第 {part_index} 个小问的作答形式无法识别：{mode}")
+        if mode == "exact_objective" and not canonical_answer:
+            raise ValueError(f"第 {part_index} 个小问缺少最终答案，不能自动补造")
+        if mode != "exact_objective" and not full_answer:
+            raise ValueError(f"第 {part_index} 个小问缺少可核对的解答或作图要求")
+        if mode not in {"exact_objective", "short_answer_points"} and not points:
+            raise ValueError(f"第 {part_index} 个小问没有返回判定点，不能根据答案自动编造步骤")
+
     _regenerate_identities_and_dependencies(parts, notes=notes)
     if schema_version == "question-solution-evidence-v1":
         _preserve_v1_point_shape(parts)
@@ -298,10 +317,7 @@ def _normalize_part_shape(
         start=1,
     ):
         if not isinstance(raw_point, Mapping):
-            notes.append(
-                f"第 {part_index} 个小问中第 {point_index} 个无法读取的评分点已忽略"
-            )
-            continue
+            raise ValueError(f"第 {part_index} 个小问第 {point_index} 个判定点的内容无法读取")
         point, point_review = _normalize_point_shape(
             raw_point,
             part_index=part_index,
@@ -794,9 +810,6 @@ def _canonicalize_keys(
         elif token in alias_fields:
             canonical = alias_fields[token]
             priority = 1
-        else:
-            canonical = _fuzzy_field(token, alias_fields)
-            priority = 1 if canonical else 0
         if canonical is None:
             notes.append(f"{context}中的额外字段 {submitted} 已忽略")
             continue
@@ -815,21 +828,15 @@ def _canonicalize_keys(
     return result
 
 
-def _fuzzy_field(token: str, candidates: Mapping[str, str]) -> str | None:
-    if len(token) < 5:
-        return None
-    scored = sorted(
-        (
-            (SequenceMatcher(None, token, candidate).ratio(), canonical)
-            for candidate, canonical in candidates.items()
-        ),
-        reverse=True,
-    )
-    if not scored or scored[0][0] < 0.9:
-        return None
-    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.08:
-        return None
-    return scored[0][1]
+def model_question_id(value: object) -> int:
+    """Read an explicit identity, never truncate a number or guess by position."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        parsed = int(value.strip())
+        if parsed > 0:
+            return parsed
+    raise ValueError("模型结果缺少可识别的题目编号，不能确定属于哪道题")
 
 
 def _is_auxiliary_part(part: Mapping[str, Any]) -> bool:
@@ -884,14 +891,14 @@ def _response_mode(value: object, *, question_type: str) -> str:
 
 
 def _schema_version(value: object, *, notes: list[str]) -> str:
+    # Storage versions are application metadata. Only the known legacy shape
+    # affects conversion; a model-written version cannot select a new contract.
     clean = _text(value).strip().casefold().replace("_", "-")
-    if not clean:
-        notes.append("已补齐解题证据版本")
-        return "question-solution-evidence-v2"
-    if clean in {"v2", "2", "question-solution-evidence-2"}:
-        notes.append("已把解题证据版本统一为 question-solution-evidence-v2")
-        return "question-solution-evidence-v2"
-    return clean
+    if clean in {"v1", "1", "question-solution-evidence-1", "question-solution-evidence-v1"}:
+        return "question-solution-evidence-v1"
+    if clean != "question-solution-evidence-v2":
+        notes.append("已按当前存储格式设置解题证据版本")
+    return "question-solution-evidence-v2"
 
 
 def _knowledge_candidate_names(contract: Mapping[str, Any]) -> dict[str, str]:
@@ -979,5 +986,6 @@ def _key_token(value: str) -> str:
 
 __all__ = [
     "ModelEvidenceNormalization",
+    "model_question_id",
     "normalize_model_solution_evidence",
 ]
