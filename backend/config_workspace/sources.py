@@ -40,6 +40,7 @@ from backend.document_parsing import (
 )
 from backend.document_parsing.question_blocks import (
     _strip_leading_question_number,
+    flag_question_number_gaps,
     has_explicit_choice_options,
     has_visible_fill_blank_mark,
     has_visible_stem_fill_blank_mark,
@@ -1400,7 +1401,7 @@ class ConfigSourceService:
                 )
                 answer_layout = answer_extracted.pdf_layout or {}
                 answer_layout_pages = answer_layout.get("pages")
-        blocks = parse_plain_question_blocks(document_text)
+        blocks = flag_question_number_gaps(parse_plain_question_blocks(document_text))
         for block in blocks:
             if isinstance(block, dict):
                 block["semantic_source"] = "images"

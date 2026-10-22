@@ -10,6 +10,7 @@ from typing import Any
 from backend.document_parsing.question_blocks import (
     _extract_choice_answer_sequence,
     _question_type_hints_from_section_headings,
+    flag_question_number_gaps,
     flatten_answer_blocks,
     image_paths_from_rich_text,
     parse_plain_question_blocks,
@@ -59,7 +60,7 @@ def parse_docx_question_blocks(
     if document_text_out is not None:
         document_text_out.extend(parsed_text)
     if rich_blocks:
-        return rich_blocks
+        return flag_question_number_gaps(rich_blocks)
     text = fallback_doc_text or "\n".join(parsed_text)
     if not text:
         from backend.document_parsing.text import extract_docx_text
@@ -72,7 +73,7 @@ def parse_docx_question_blocks(
             block.setdefault("parse_warnings", []).append("Word 图文结构未能完整读取，当前为文字提取结果；请核对配图、公式与题目边界。")
             block["needs_review"] = True
             block["local_answer_trusted"] = False
-    return blocks
+    return flag_question_number_gaps(blocks)
 
 
 def _extract_rich_question_blocks(

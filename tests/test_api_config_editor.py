@@ -419,6 +419,42 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     )
 
 
+    # A stem starting with a digit ("4．9的平方根"), a decimal-looking answer-area
+    # line ("102.56…"), a stem section label (【问题情境】) and a numbering gap
+    # must not confuse the Word splitter.
+    from io import BytesIO
+    from docx import Document
+    from PIL import Image
+    marked_picture = BytesIO()
+    Image.new("RGB", (32, 32), "black").save(marked_picture, format="PNG")
+    marked = Document()
+    for line in ['1. 计算 1+1。', '2. 计算 2+2。', '3. 判断对错并说明理由。',
+                 '4．9的平方根是（　）', '5. 观察下列现象。',
+                 '【问题情境】如图，点P在直线l上运动。']:
+        marked.add_paragraph(line)
+    marked.add_picture(BytesIO(marked_picture.getvalue()))
+    for line in ['7. 综合题：证明结论成立。', '【答案】【小题1】2；【小题2】4。',
+                 '参考答案',
+                 '1. 【答案】2', '2. 【答案】4', '3. 【答案】正确', '4. 【答案】±3',
+                 '5. 【答案】略', '102.56?3.2x=102.4 经检验成立。', '7. 【答案】证明如下。']:
+        marked.add_paragraph(line)
+    marked_buffer = BytesIO()
+    marked.save(marked_buffer)
+    marked_upload = client.post(f'/api/sessions/{session_id}/config/sources',
+        content=marked_buffer.getvalue(), headers={'x-upload-filename': 'marked.docx'})
+    assert marked_upload.status_code == 201, marked_upload.json()
+    marked_questions = {q['question_id']: q for q in marked_upload.json()['questions']}
+    assert set(marked_questions) == {'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q7'}
+    assert '9的平方根' in marked_questions['Q4']['question_preview']
+    assert '【问题情境】' in marked_questions['Q5']['question_preview']
+    assert marked_questions['Q5']['has_question_asset']
+    assert marked_questions['Q7']['answer_present']
+    assert '小题1' in marked_questions['Q7']['answer_preview']
+    gap_warnings = marked_questions['Q7']['parse_warnings']
+    assert any('缺第 6 题' in warning for warning in gap_warnings)
+    assert marked_questions['Q7']['needs_review'] is True
+
+
 def test_database_failure_cleans_both_new_files_and_keeps_binding(
     editor_env, monkeypatch
 ) -> None:

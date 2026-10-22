@@ -6,7 +6,9 @@ from typing import Any
 
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
 from question_bank.importers.batch_importer import (
+    _decimal_marker_continues,
     _extract_question_marker_number,
+    _line_marker_is_decimal_looking,
     _looks_like_answer_section_heading,
     _next_leading_main_question_number,
     _split_consecutive_inline_main_questions,
@@ -36,6 +38,13 @@ _TABLE_ROW_HTML = re.compile(r"<tr\b", re.IGNORECASE)
 _TABLE_CELL_HTML = re.compile(r"<(?:td|th)\b", re.IGNORECASE)
 _EXPLICIT_PROOF_MARKERS = ("证明", "求证")
 _DRAWING_MARKERS = ("作图", "作出", "画出", "保留作图痕迹")
+# Only this closed set of labels starts an answer/analysis bucket; stems use
+# open-vocabulary labels like 【问题情境】, which must stay in the stem text.
+# 【小题N】 is not here: inside a 【答案】 line it marks a sub-answer, and a
+# standalone 【小题N】 line keeps its label in the current bucket.
+_ANSWER_BLOCK_LABEL = re.compile(
+    r"(【(?:答案|解析|分析|解答|详解|点睛|点评|小问\s*\d+\s*详解)】)"
+)
 
 
 def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
@@ -204,7 +213,12 @@ def _parse_inline_answer_blocks(doc_text: str) -> list[dict[str, Any]] | None:
         number = int(match.group(1))
         if not (1 <= number <= 99):
             continue
-        if markers and number <= last_number:
+        if _line_marker_is_decimal_looking(line):
+            # A decimal-looking line is body text unless it is exactly the
+            # next question number.
+            if not _decimal_marker_continues(number, last_number if markers else None):
+                continue
+        elif markers and number <= last_number:
             break
         markers.append((index, number))
         last_number = number
@@ -247,21 +261,15 @@ def _parse_inline_segment(
             continue
         if line.startswith("[公式:") or line.startswith("[公式："):
             continue
-        if re.search(r"【(?:答案|解析|分析|解答|点睛|点评)】", line):
-            pieces = re.split(r"(【(?:答案|解析|分析|解答|点睛|点评)】)", line)
+        if _ANSWER_BLOCK_LABEL.search(line):
+            pieces = _ANSWER_BLOCK_LABEL.split(line)
             for piece in pieces:
                 if piece == "【答案】":
                     bucket = "answer"
-                elif re.fullmatch(r"【(?:解析|分析|解答|点睛|点评)】", piece):
+                elif _ANSWER_BLOCK_LABEL.fullmatch(piece):
                     bucket = "analysis"
                 elif piece.strip():
                     {"stem": stem_lines, "answer": answer_lines, "analysis": analysis_lines}[bucket].append(piece.strip())
-            continue
-        if line.startswith("【") and "】" in line:
-            bucket = "analysis"
-            after = line.split("】", 1)[1].strip()
-            if after:
-                analysis_lines.append(after)
             continue
         if bucket == "stem":
             stem_lines.append(line)
@@ -390,7 +398,10 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
         number = _extract_question_marker_number(line)
         if number is None:
             continue
-        if markers and number <= last_number:
+        if _line_marker_is_decimal_looking(line):
+            if not _decimal_marker_continues(number, last_number if markers else None):
+                continue
+        elif markers and number <= last_number:
             break
         markers.append((index, str(number)))
         last_number = number
@@ -710,7 +721,10 @@ def _split_doc_text_into_question_blocks(doc_text: str) -> list[dict[str, str]]:
         number = _extract_question_marker_number(line)
         if number is None:
             continue
-        if markers and number <= last_number:
+        if _line_marker_is_decimal_looking(line):
+            if not _decimal_marker_continues(number, last_number if markers else None):
+                continue
+        elif markers and number <= last_number:
             break
         markers.append((index, f"Q{number}"))
         last_number = number
@@ -737,7 +751,10 @@ def _normalize_inline_main_question_lines(doc_text: str) -> list[str]:
             lines.append(line)
             continue
         leading_number = _extract_question_marker_number(line)
-        if leading_number is not None:
+        if leading_number is not None and (
+            not _line_marker_is_decimal_looking(line)
+            or _decimal_marker_continues(leading_number, current_number)
+        ):
             current_number = leading_number
         if current_number is None:
             lines.append(line)
@@ -746,7 +763,7 @@ def _normalize_inline_main_question_lines(doc_text: str) -> list[str]:
             line,
             current_number=current_number,
             following_number=_next_leading_main_question_number(
-                raw_lines, after_index=index
+                raw_lines, after_index=index, previous=current_number
             ),
         )
         lines.extend(segments)
@@ -869,14 +886,20 @@ def _parse_answer_section_blocks(answer_blocks: list[Any]) -> tuple[str, str]:
                     solution_lines.append(after)
                 continue
             if line.startswith("【") and "】" in line:
-                in_solution = True
-                if re.match(r"【小题\s*\d+】", line):
-                    solution_lines.append(line)
+                label = line.split("】", 1)[0] + "】"
+                if _ANSWER_BLOCK_LABEL.fullmatch(label) or re.match(
+                    r"【小题\s*\d+】", line
+                ):
+                    in_solution = True
+                    if re.match(r"【小题\s*\d+】", line):
+                        solution_lines.append(line)
+                        continue
+                    after = line.split("】", 1)[1].strip()
+                    if after:
+                        solution_lines.append(after)
                     continue
-                after = line.split("】", 1)[1].strip()
-                if after:
-                    solution_lines.append(after)
-                continue
+                # Unknown labels are stem section names, not answer markers;
+                # keep the whole line without changing in_solution.
             if in_solution:
                 solution_lines.append(line)
     solution_text = "\n".join(solution_lines).strip()
@@ -917,6 +940,35 @@ def _merge_complete_rich_text(parts: list[str], additional: str) -> list[str]:
     return [*parts, extra]
 
 
+def flag_question_number_gaps(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Warn when split question numbers do not start at 1 or skip a number.
+
+    Mirrors the bank-import numbering review: the warning lands on the block
+    after the gap and only marks ``needs_review``; the teacher decides.
+    """
+    previous: int | None = None
+    for block in blocks:
+        number_text = str(block.get("question_id") or "").removeprefix("Q")
+        if not number_text.isdigit():
+            continue
+        number = int(number_text)
+        if previous is None:
+            if number != 1:
+                block.setdefault("parse_warnings", []).append(
+                    f"题号从 {number} 开始，未从 1 开始；请核对前面的题是否漏拆。"
+                )
+                block["needs_review"] = True
+        elif number > previous + 1:
+            missing = "、".join(str(value) for value in range(previous + 1, number))
+            block.setdefault("parse_warnings", []).append(
+                f"题号不连续，缺第 {missing} 题；请核对原卷是否删题或漏拆。"
+            )
+            block["needs_review"] = True
+        if previous is None or number > previous:
+            previous = number
+    return blocks
+
+
 def parse_rich_question_blocks(
     number: int,
     question_blocks: list[Any],
@@ -937,21 +989,15 @@ def parse_rich_question_blocks(
         line = str(raw or "").strip()
         if not line:
             continue
-        if re.search(r"【(?:答案|解析|分析|解答|点睛|点评)】", line):
-            pieces = re.split(r"(【(?:答案|解析|分析|解答|点睛|点评)】)", line)
+        if _ANSWER_BLOCK_LABEL.search(line):
+            pieces = _ANSWER_BLOCK_LABEL.split(line)
             for piece in pieces:
                 if piece == "【答案】":
                     bucket = "answer"
-                elif re.fullmatch(r"【(?:解析|分析|解答|点睛|点评)】", piece):
+                elif _ANSWER_BLOCK_LABEL.fullmatch(piece):
                     bucket = "analysis"
                 elif piece.strip():
                     {"stem": stem_lines, "answer": answer_lines, "analysis": analysis_lines}[bucket].append(piece.strip())
-            continue
-        if line.startswith("【") and "】" in line:
-            bucket = "analysis"
-            after = line.split("】", 1)[1].strip()
-            if after:
-                analysis_lines.append(after)
             continue
         if bucket == "stem":
             stem_lines.append(line)

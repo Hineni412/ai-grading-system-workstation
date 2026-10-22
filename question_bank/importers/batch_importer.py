@@ -61,6 +61,8 @@ _ANSWER_HEADING = re.compile(
     r")[ \t]*[:：]?[ \t]*$"
 )
 _NUMBERED_LINE_PREFIX = r"(?m)^[ \t]*(?P<leading_images>(?:\[\[IMAGE:[^\r\n]+?\]\][ \t]*)*)"
+# 行首题号标记；分隔符后紧跟数字的“小数外观”行（如“7.64的平方根”）
+# 由 _main_marker_starts_block 按编号连续性判定，这里不预先排除。
 _MAIN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"(?P<number>\d{1,3})[ \t]*[.．、][ \t]*")
 _PAREN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"[（(][ \t]*(?P<number>\d{1,3})[ \t]*[）)][ \t]*")
 _IMAGE_MARKER = re.compile(
@@ -1550,8 +1552,8 @@ def map_rich_content_by_number(
         doc_title=doc_title,
     )
     use_main_markers = {
-        "question": any(_MAIN_QUESTION_MARKER.match(_boundary_text(text)) for section, text, _ in sectioned_paragraphs if section == "question"),
-        "answer": any(_MAIN_QUESTION_MARKER.match(_boundary_text(text)) for section, text, _ in sectioned_paragraphs if section == "answer"),
+        "question": _has_sequential_main_marker(_boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "question"),
+        "answer": _has_sequential_main_marker(_boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "answer"),
     }
     use_paren_markers = {
         "question": not use_main_markers["question"],
@@ -1564,6 +1566,11 @@ def map_rich_content_by_number(
         # 子层级自动编号（Word 列表 ilvl>0）的段落不当成题目分界。
         if paragraph.get("numbering_level") in (None, 0):
             marker = _MAIN_QUESTION_MARKER.match(_boundary_text(text))
+            if marker is not None and not _main_marker_starts_block(
+                marker,
+                int(current_numbers[section]) if current_numbers[section] else None,
+            ):
+                marker = None
             if marker is None and use_paren_markers[section]:
                 marker = _PAREN_QUESTION_MARKER.match(_boundary_text(text))
         if marker is not None:
@@ -1613,6 +1620,55 @@ def _split_consecutive_inline_main_questions(
     )
 
 
+def _main_marker_is_decimal(match: re.Match[str]) -> bool:
+    """True when the character right after the marker's delimiter is a digit.
+
+    "7.64的平方根" looks like a decimal, not like a question number; "7. 64"
+    (space after the dot) is a normal marker.
+    """
+    source = match.string
+    position = match.end("number")
+    while source[position : position + 1] in (" ", "\t"):
+        position += 1
+    if source[position : position + 1] not in (".", "．", "、"):
+        return False
+    return source[position + 1 : position + 2].isdigit()
+
+
+def _decimal_marker_continues(number: int, previous: int | None) -> bool:
+    return number == 1 if previous is None else number == previous + 1
+
+
+def _main_marker_starts_block(match: re.Match[str], previous: int | None) -> bool:
+    """Whether a _MAIN_QUESTION_MARKER match may start a new numbered block.
+
+    ``previous`` is the last accepted number in this section (None before the
+    first).  Decimal-looking matches must continue the numbering exactly so a
+    stray "102.56" in the answer area cannot swallow later questions; other
+    markers keep the usual strictly-increasing rule (gaps allowed).
+    """
+    number = int(match.group("number"))
+    if _main_marker_is_decimal(match):
+        return _decimal_marker_continues(number, previous)
+    return previous is None or number > previous
+
+
+def _line_marker_is_decimal_looking(line: str) -> bool:
+    """True when a leading "N."/"N．"/"N、" marker is followed by a digit."""
+    value = str(line or "")
+    match = re.match(r"^[ \t]*\d{1,3}[ \t]*[.．、]", value)
+    return match is not None and value[match.end() : match.end() + 1].isdigit()
+
+
+def _has_sequential_main_marker(texts) -> bool:
+    """True when the lines hold a marker that could start a numbered block."""
+    return any(
+        (marker := _MAIN_QUESTION_MARKER.match(text)) is not None
+        and _main_marker_starts_block(marker, None)
+        for text in texts
+    )
+
+
 def _extract_question_marker_number(line: str) -> int | None:
     value = str(line or "").strip()
     if not value:
@@ -1636,14 +1692,19 @@ def _looks_like_answer_section_heading(line: str) -> bool:
 
 
 def _next_leading_main_question_number(
-    texts: list[str], *, after_index: int
+    texts: list[str], *, after_index: int, previous: int | None = None
 ) -> int | None:
     for text in texts[after_index + 1 :]:
         if _looks_like_answer_section_heading(text):
             return None
         number = _extract_question_marker_number(text)
-        if number is not None:
-            return number
+        if number is None:
+            continue
+        if _line_marker_is_decimal_looking(text) and not _decimal_marker_continues(
+            number, previous
+        ):
+            continue
+        return number
     return None
 
 
@@ -1668,7 +1729,10 @@ def split_inline_main_question_paragraphs(
             normalized.append(paragraph)
             continue
         leading_number = _extract_question_marker_number(plain_text)
-        if leading_number is not None:
+        if leading_number is not None and (
+            not _line_marker_is_decimal_looking(plain_text)
+            or _decimal_marker_continues(leading_number, current_number)
+        ):
             current_number = leading_number
         if current_number is None:
             normalized.append(paragraph)
@@ -1677,7 +1741,7 @@ def split_inline_main_question_paragraphs(
             (text if paragraph.get("images_in_text_order") else _IMAGE_MARKER.sub("", text)).strip(),
             current_number=current_number,
             following_number=_next_leading_main_question_number(
-                plain_paragraphs, after_index=index
+                plain_paragraphs, after_index=index, previous=current_number
             ),
         )
         if len(segments) == 1:
@@ -1793,14 +1857,18 @@ def _rich_question_positions(paragraphs: list[dict[str, Any]]) -> dict[int, tupl
             section = "answer"
             continue
         sections.append((index, section, text, paragraph))
-    has_main = {section: any(_MAIN_QUESTION_MARKER.match(text) for _, s, text, _ in sections if s == section) for section in ("question", "answer")}
+    has_main = {section: _has_sequential_main_marker(text for _, s, text, _ in sections if s == section) for section in ("question", "answer")}
     current: dict[str, int] = {}
     positions = {}
     for index, section, text, paragraph in sections:
         if paragraph.get("numbering_level") not in (None, 0):
             continue
         marker = _MAIN_QUESTION_MARKER.match(text)
-        if marker is None and not has_main[section]:
+        if marker is not None:
+            # 小数外观的行必须正好是下一题号，否则并入当前块。
+            if not _main_marker_starts_block(marker, current.get(section)):
+                continue
+        elif not has_main[section]:
             marker = _PAREN_QUESTION_MARKER.match(text)
         if marker and int(marker.group("number")) > current.get(section, 0):
             current[section] = int(marker.group("number"))
@@ -2008,9 +2076,20 @@ def _move_image_only_paragraphs_to_following_question(
     normalized: list[dict[str, object]] = []
     pending_images: list[dict[str, object]] = []
     seen_question = False
+    previous_number: int | None = None
     for paragraph in rich_paragraphs:
         text = str(paragraph.get("text") or "").strip()
-        marker = _MAIN_QUESTION_MARKER.match(text) or _PAREN_QUESTION_MARKER.match(text)
+        marker = _MAIN_QUESTION_MARKER.match(text)
+        if marker is not None:
+            number = int(marker.group("number"))
+            # 本函数跨过题区与答案区（编号会重起）：非小数外观一律按原规则
+            # 计为标记；小数外观的行须是 1 或正好接上一编号，否则视为正文。
+            if not _main_marker_is_decimal(marker) or number == 1 or number == (previous_number or 0) + 1:
+                previous_number = number
+            else:
+                marker = _PAREN_QUESTION_MARKER.match(text)
+        else:
+            marker = _PAREN_QUESTION_MARKER.match(text)
         if marker is not None:
             seen_question = True
         if marker is not None and pending_images:
@@ -2128,7 +2207,12 @@ def _forward_only_matches(
     last_number: int | None = None
     for index, match in enumerate(matches):
         number = int(match.group("number"))
-        if last_number is not None and number <= last_number:
+        if _main_marker_is_decimal(match):
+            # 小数外观的行必须正好是下一题号（题区首行为 1），否则是正文，
+            # 不计入倒序/重复编号异常。
+            if not _decimal_marker_continues(number, last_number):
+                continue
+        elif last_number is not None and number <= last_number:
             merged_counts[-1] += 1
             continue
         if use_labels and accepted:
