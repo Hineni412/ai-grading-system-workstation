@@ -3,7 +3,7 @@ import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
 import StatePanel from '@/components/design-system/StatePanel.vue'
 
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import {
   questionBankApi,
@@ -42,13 +42,6 @@ const bank = useQuestionBankStore()
 const jobStore = useJobStore()
 const { confirm } = useConfirm()
 const busy = ref(false)
-const retryTokens = reactive(new Map<number, string>())
-for (const key of Object.keys(localStorage)) {
-  if (!key.startsWith('question-bank:retry:')) continue
-  const id = Number(key.slice('question-bank:retry:'.length))
-  const token = localStorage.getItem(key) ?? ''
-  if (Number.isInteger(id) && /^[0-9a-f]{32}$/.test(token)) retryTokens.set(id, token)
-}
 const feedback = ref('')
 const queuedFiles = ref<Array<{ name: string; state: string }>>([])
 let announceNewJobs = false
@@ -208,8 +201,6 @@ function jobCompletionNote(job: JobResponse): string {
     : '标签或判定点没有完成；已保存结果不会撤销。'
   if (job.status === 'cancelled') return '任务已取消；已保存结果不会撤销。'
   if (job.job_type === 'question_import') return questionImportCompletionNote(job.result)
-  if (job.result.local_recovery === true) return job.result.outcome === 'complete'
-    ? '已从本地记录恢复完成，没有调用模型。' : '本地恢复已结束，没有调用模型；剩余缺项须确认后重新请求。'
   const reviewCount = safeCount(job.result, 'criteria_needs_review_count')
   if (reviewCount > 0) return `${reviewCount} 道题的判定点需要审核，本任务不计为分析成功。`
   if (job.result.outcome === 'complete') return '标签和判定点均已完成。'
@@ -286,26 +277,18 @@ async function retry(job: JobResponse): Promise<void> {
       feedback.value = '服务端没有提供可安全重试的题目范围，请先刷新任务。'
       return
     }
-    const allowModelRequests = job.result.local_recovery === true
-    if (allowModelRequests && !retryTokens.has(job.id)) {
-      const confirmed = await confirm({
-        title: '重新请求剩余题目？',
-        message: `本地恢复后仍有 ${ids.length} 道题缺少可用结果。将只为剩余缺项重新请求模型，按服务商计费；提交结果不确定时请找回本次任务。`,
-        confirmLabel: '确认重新请求',
-      })
-      if (!confirmed) return
-    }
-    const token = retryTokens.get(job.id) ?? crypto.randomUUID().replace(/-/g, '')
-    retryTokens.set(job.id, token)
-    localStorage.setItem(`question-bank:retry:${job.id}`, token)
+    const confirmed = await confirm({
+      title: '重试失败题目？',
+      message: `只重试 ${ids.length} 道失败题目，仍可能产生外部费用。`,
+      confirmLabel: '重试',
+    })
+    if (!confirmed) return
     busy.value = true
     try {
-      jobStore.track(await questionBankApi.retryTagging(job.id, ids, undefined, allowModelRequests, token), { announce: announceNewJobs })
-      retryTokens.delete(job.id)
-      localStorage.removeItem(`question-bank:retry:${job.id}`)
-      feedback.value = allowModelRequests ? '已提交确认范围内的模型请求。' : '已开始本地恢复，不调用模型、不产生模型费用。'
+      jobStore.track(await questionBankApi.retryTagging(job.id, ids), { announce: announceNewJobs })
+      feedback.value = '失败题目已提交新的重试任务。'
     } catch {
-      feedback.value = '暂时未确认提交结果。请点击“找回本次任务”，避免重复请求。'
+      feedback.value = '重试任务没有提交，原任务记录保持不变。'
     } finally {
       busy.value = false
     }
@@ -520,7 +503,6 @@ function downloadFailures(job: JobResponse): void {
                 (
                   job.status !== 'succeeded' ||
                   job.result.outcome === 'partial' ||
-                  job.result.outcome === 'failed' ||
                   job.result.restore_required === true
                 ) && job.result.restore_required !== true
               "
@@ -529,7 +511,7 @@ function downloadFailures(job: JobResponse): void {
               :disabled="busy"
               variant="ghost" size="small" @click="retry(job)"
             >
-              {{ job.job_type === 'tagging_sync' ? retryTokens.has(job.id) ? '找回本次任务' : job.result.local_recovery === true ? '重新请求剩余题目' : '先恢复已保存结果' : '重试允许的失败项' }}
+              重试允许的失败项
             </AppButton>
           </div>
         </article>

@@ -2633,11 +2633,10 @@ export const questionBankApi = {
     return apiClient.request(`/api/question-bank/repair-preview?curriculum_volume_id=${encodeURIComponent(volumeId)}&kind=${kind}`,
       { decode: decodeRepairPreview, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
   },
-  submitRepair(preview: QuestionRepairPreview, ids: number[], token: string, allowModelRequests = false): Promise<JobResponse> {
+  submitRepair(preview: QuestionRepairPreview, ids: number[], token: string): Promise<JobResponse> {
     return apiClient.request('/api/question-bank/repair-jobs', { method: 'POST', decode: decodeJobResponse,
       body: { curriculum_volume_id: preview.curriculum_volume_id, kind: preview.kind,
-        question_ids: normalizedQuestionIds(ids), fingerprint: preview.fingerprint, client_request_token: token,
-        allow_model_requests: allowModelRequests } })
+        question_ids: normalizedQuestionIds(ids), fingerprint: preview.fingerprint, client_request_token: token } })
   },
   skillIndex(curriculumVolumeId: string, signal?: AbortSignal,
       onRefreshing?: (refreshing: boolean) => void): Promise<QuestionSkillIndex> {
@@ -3048,7 +3047,6 @@ export const questionBankApi = {
     forceRetag = false,
     clientRequestToken?: string,
     chapterTypeAuthorization?: ChapterTypeAuthorization,
-    recoverSavedOnly = false,
   ): Promise<JobResponse> {
     const body: {
       question_ids: number[]
@@ -3057,11 +3055,9 @@ export const questionBankApi = {
       force_retag?: boolean
       client_request_token?: string
       chapter_type_authorization?: ChapterTypeAuthorization
-      recover_saved_only?: boolean
     } = {
       question_ids: normalizedQuestionIds(questionIds),
       curriculum_volume_id: String(curriculumVolumeId ?? '').trim(),
-      recover_saved_only: recoverSavedOnly,
     }
     if (!body.curriculum_volume_id) throw new Error('Invalid curriculum volume')
     if (sourceJobId !== undefined) {
@@ -3088,16 +3084,15 @@ export const questionBankApi = {
     jobId: number,
     questionIds?: readonly number[],
     signal?: AbortSignal,
-    allowModelRequests = false,
-    requestToken?: string,
   ): Promise<JobResponse> {
     if (!isPositiveInteger(jobId)) throw new Error('Invalid tagging job id')
     return apiClient.request(
       `/api/question-bank/tagging-jobs/${jobId}/retry`,
       {
         method: 'POST',
-        body: { ...(questionIds === undefined ? {} : { question_ids: normalizedQuestionIds(questionIds) }),
-          allow_model_requests: allowModelRequests, client_request_token: requestToken },
+        body: questionIds === undefined
+          ? {}
+          : { question_ids: normalizedQuestionIds(questionIds) },
         decode: decodeJobResponse,
         signal,
       },

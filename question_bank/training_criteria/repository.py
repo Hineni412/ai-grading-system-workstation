@@ -23,46 +23,8 @@ from question_bank.training_criteria.analysis import (
 class CombinedAnalysisRepository:
     """Persist projection state without storing question or image bodies."""
 
-    def __init__(self, db_path: Path, *, data_root: Path | None = None) -> None:
+    def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
-        self.response_dir = (data_root or self.db_path.parent.parent) / 'question_bank' / 'analysis_responses'
-
-    def save_response(self, request_id: str, operation_id: str, raw_text: str) -> None:
-        """Keep received output before parsing, outside ordinary logs/API results."""
-        path = self.response_dir / (hashlib.sha256(request_id.encode()).hexdigest() + '.json')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps({'request_id': request_id, 'operation_id': operation_id,
-            'raw_text': raw_text}, ensure_ascii=False), encoding='utf-8')
-        temporary.replace(path)
-
-    def saved_response(self, request_id: str, operation_id: str) -> str | None:
-        path = self.response_dir / (hashlib.sha256(request_id.encode()).hexdigest() + '.json')
-        try:
-            saved = json.loads(path.read_text(encoding='utf-8'))
-            if saved['request_id'] == request_id and saved['operation_id'] == operation_id:
-                return saved['raw_text'] if isinstance(saved['raw_text'], str) else None
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        # Older requests kept their output only in the controlled diagnostic journal.
-        from backend.llm.diagnostics import JsonlDiagnosticJournal
-        return JsonlDiagnosticJournal().saved_response(request_id, operation_id)
-
-    def recovery_candidates(self, question: QuestionAnalysisInput) -> list[dict[str, Any]]:
-        """Select this exact paid input; never adopt an older version of the question."""
-        from .analysis import compatible_source_content_hashes
-        hashes = compatible_source_content_hashes(question, kind='tag')
-        with connect(self.db_path) as connection:
-            rows = connection.execute('''
-                SELECT r.request_id, r.operation_id, r.projection, r.question_ids_json,
-                       r.model_name, i.source_content_hash
-                FROM question_analysis_items i
-                JOIN question_analysis_requests r ON r.operation_id=i.operation_id
-                WHERE i.question_id=?
-                  AND EXISTS (SELECT 1 FROM json_each(r.question_ids_json) WHERE value=?)
-                ORDER BY r.created_at DESC, r.rowid DESC
-                ''', (question.question_id, question.question_id)).fetchall()
-        return [dict(row) for row in rows if row['source_content_hash'] in hashes]
 
     def begin_operation(
         self,

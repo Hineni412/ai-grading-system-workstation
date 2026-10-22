@@ -388,7 +388,6 @@ class OpenAICombinedAnalysisGateway:
         protocol_adapter: Any,
         model_name: str,
         max_auto_retries: int = 0,
-        response_recorder: Any = None,
     ) -> None:
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
@@ -401,7 +400,6 @@ class OpenAICombinedAnalysisGateway:
         if not 0 <= max_auto_retries <= 5:
             raise ValueError("max_auto_retries must be between 0 and 5")
         self.max_auto_retries = max_auto_retries
-        self.response_recorder = response_recorder
 
     @property
     def max_parallel_requests(self) -> int:
@@ -457,8 +455,6 @@ class OpenAICombinedAnalysisGateway:
         output_text = str(
             getattr(response, "output_text", "") or ""
         ).strip()
-        if self.response_recorder is not None:
-            self.response_recorder(request_id, operation_id, output_text)
         try:
             payload = parse_combined_response(output_text)
         except ProjectionValidationError:

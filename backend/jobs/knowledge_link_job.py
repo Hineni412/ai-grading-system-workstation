@@ -106,8 +106,7 @@ def link_request_schema() -> dict[str, Any]:
             'required': ['questions']}
 
 
-def build_knowledge_link_gateway(service: Any, *, response_repository=None,
-        local_only: bool = False) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
+def build_knowledge_link_gateway(service: Any) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
     """Reuse the configured tagging protocol; call only when a job has gaps."""
     from uuid import uuid4
 
@@ -116,21 +115,6 @@ def build_knowledge_link_gateway(service: Any, *, response_repository=None,
     operation_id = f'knowledge_link:{uuid4().hex}'
 
     def gateway(request: Mapping[str, Any]) -> Mapping[int, Any]:
-        from hashlib import sha256
-        saved_keys = {int(q['question_id']): 'knowledge-link:' + sha256(json.dumps(
-            {**request, 'questions': [q]}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            for q in request['questions']}
-        if local_only:
-            restored = {}
-            for qid, key in saved_keys.items():
-                raw = response_repository.saved_response(key, 'knowledge-link-recovery')
-                try:
-                    parsed = parse_json_object_locally(raw).payload if raw else {}
-                    restored.update({int(item['question_id']): item['points']
-                        for item in parsed.get('questions', []) if int(item['question_id']) == qid})
-                except (ValueError, TypeError, KeyError):
-                    continue
-            return restored
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
         schema = link_request_schema()
@@ -140,11 +124,7 @@ def build_knowledge_link_gateway(service: Any, *, response_repository=None,
             request_id=f'knowledge_link:{uuid4().hex}', operation_id=operation_id, allow_retry=False,
             kwargs={'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
                                        'strict': True, 'schema': schema}}, 'input': prompt})
-        raw = str(getattr(response, 'output_text', '') or '')
-        if response_repository is not None:
-            for key in saved_keys.values():
-                response_repository.save_response(key, 'knowledge-link-recovery', raw)
-        parsed = parse_json_object_locally(raw).payload
+        parsed = parse_json_object_locally(str(getattr(response, 'output_text', '') or '')).payload
         if not isinstance(parsed, Mapping) or not isinstance(parsed.get('questions'), list):
             raise ValueError('knowledge link response must contain questions')
         return {int(item['question_id']): item['points'] for item in parsed['questions']}
@@ -633,9 +613,6 @@ def _run_knowledge_link_job(
 
         for item in batch:
             question_id = item["question_id"]
-            if payload.get('local_only') and question_id not in response and str(question_id) not in response:
-                summary['questions_failed'] = int(summary['questions_failed']) + 1
-                continue
             allowed = allowed_by_question[question_id]
             supporting_only = _supporting_only_ids(question_id)
             valid_points = {

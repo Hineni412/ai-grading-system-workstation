@@ -337,7 +337,6 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
         ai_service_factory: Callable, link_gateway_factory: Callable,
         taxonomy_governance: Any = None) -> dict[str, Any]:
     payload = context.payload
-    allow_model_requests = payload.get('allow_model_requests') is True
     ids = payload.get('question_ids')
     if not isinstance(ids, list) or not ids:
         raise ValueError('补齐任务必须指定题目')
@@ -356,15 +355,14 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
         type_ids = [question.question_id for question in questions if question.taxonomy_contract.get('question_type_mode') is True]
     analysis_ids = list(dict.fromkeys([*analysis_ids, *type_ids]))
     result: dict[str, Any] = {'requested_count': len(ids), 'analysis_count': len(analysis_ids),
-                              'skill_count': 0, 'completed_count': 0, 'remaining': [],
-                              'local_recovery': not allow_model_requests}
+                              'skill_count': 0, 'completed_count': 0, 'remaining': []}
     analysis_failures: dict[int, str] = {}
     analysis_result: dict[str, Any] = {}
     context.raise_if_cancelled()
     if analysis_ids:
         child = replace(context, payload={'question_ids': analysis_ids,
             'curriculum_volume_id': payload['curriculum_volume_id'], 'repair_missing_only': True,
-            'repair_type_question_ids': type_ids, 'allow_model_requests': allow_model_requests})
+            'repair_type_question_ids': type_ids})
         analysis_result = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
             data_root=data_root, ai_service_factory=ai_service_factory,
             taxonomy_governance=taxonomy_governance)
@@ -387,33 +385,22 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
                      and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
                      and item['id'] not in analysis_ids and item['id'] not in link_ids]
     result['skill_count'] = len(link_ids)
-    from .knowledge_link_job import build_knowledge_link_gateway
-    from question_bank.training_criteria import CombinedAnalysisRepository
-    local_links = build_knowledge_link_gateway(None, local_only=True,
-        response_repository=CombinedAnalysisRepository(question_bank_db_path, data_root=data_root))
-    for selected, mode, part in ((link_ids, 'missing_skills', 'skills'),
-                                 (knowledge_ids, 'missing_knowledge', 'knowledge_points')):
-        if not selected:
-            continue
-        child = replace(context, payload={'question_ids': selected, 'mode': mode, 'local_only': True})
+    if link_ids:
+        child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_skills'})
         link_runner(context=child, question_bank_db_path=question_bank_db_path,
-                    data_root=data_root, link_gateway=local_links, taxonomy_governance=taxonomy_governance)
-        if allow_model_requests:
-            remaining = repair_preview(service, payload['curriculum_volume_id'], 'all', selected)
-            selected = [item['id'] for item in remaining['items'] if not item['blocked_reason']
-                and part in item['missing'] and part not in item.get('no_match', {})]
-            if selected:
-                child = replace(context, payload={'question_ids': selected, 'mode': mode})
-                link_runner(context=child, question_bank_db_path=question_bank_db_path,
-                            data_root=data_root, link_gateway=link_gateway_factory(),
-                            taxonomy_governance=taxonomy_governance)
+                    data_root=data_root, link_gateway=link_gateway_factory(),
+                    taxonomy_governance=taxonomy_governance)
+    if knowledge_ids:
+        child = replace(context, payload={'question_ids': knowledge_ids, 'mode': 'missing_knowledge'})
+        link_runner(context=child, question_bank_db_path=question_bank_db_path,
+                    data_root=data_root, link_gateway=link_gateway_factory(),
+                    taxonomy_governance=taxonomy_governance)
     context.raise_if_cancelled()
     final = repair_preview(service, payload['curriculum_volume_id'], 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
         'missing': item['missing'], 'reason': item['blocked_reason'] or analysis_failures.get(item['id'])
         or '；'.join(item.get('no_match', {}).values())
         or item.get('type_pending_reason') or
-        ('本地没有可恢复的完整结果；需确认后重新请求模型。' if not allow_model_requests else '') or
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}
          else '本次未补齐，请打开题目核对；再次请求需要重新确认')}
         for item in final['items']]
@@ -427,9 +414,6 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
         if isinstance(note, dict) and str(note.get('message') or '').strip()
     ]
     result['completed_count'] = len(ids) - len(final['items'])
-    result['needs_model_question_ids'] = [item['id'] for item in final['items']
-        if not item['blocked_reason'] and any(not item.get('no_match', {}).get(part)
-            for part in item['missing'])]
     result['outcome'] = 'partial' if final['items'] else 'complete'
     context.report(1.0, 'question_bank_repair', f"补齐 {result['completed_count']}/{len(ids)} 题")
     return result

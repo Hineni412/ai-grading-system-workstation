@@ -717,7 +717,7 @@ async function submitTaggingBatches(
     const preview = index + 500 >= questionIds.length ? options.preview : undefined
     const authorization: ChapterTypeAuthorization | undefined = preview?.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined
     const job = await questionBankApi.submitTagging(
-      batch, options.volumeId, undefined, undefined, options.forceRetag, requestToken, authorization, !options.forceRetag,
+      batch, options.volumeId, undefined, undefined, options.forceRetag, requestToken, authorization,
     )
     jobStore.track(job)
     if (options.paperId) rememberJobPaper(job.id, options.paperId)
@@ -819,12 +819,12 @@ async function fillSelectedPapers(): Promise<void> {
       0,
     )
     if (!await confirm({
-      title: '恢复所选试卷的已保存结果？',
-      message: `选中的 ${plans.length} 份试卷还有 ${incomplete} 道题未完成。将核对共 ${total} 道题并在本地恢复缺项，不调用模型、不产生模型费用；剩余缺项会列在任务记录中，确认后才重新请求。${skippedVolumeNote(skippedWithoutVolume)}`,
-      confirmLabel: '本地恢复',
+      title: '补齐所选试卷的标签？',
+      message: `选中的 ${plans.length} 份试卷还有 ${incomplete} 道题未打全标签。将把共 ${total} 道题提交后端逐题核对：只补齐缺失、失败或已过期的标签和判定点，真正完整的题和人工修改不会重做。需要补齐时可能产生模型费用。${plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')}${skippedVolumeNote(skippedWithoutVolume)}`,
+      confirmLabel: '继续',
     })) return
     const count = await submitTaggingPlans(plans, false)
-    retagMessage.value = `已提交 ${plans.length} 份试卷的本地恢复，共 ${count} 个任务，不调用模型。请在任务记录中查看剩余缺项，再决定是否重新请求。${skippedVolumeNote(skippedWithoutVolume)}`
+    retagMessage.value = `已提交 ${plans.length} 份试卷等待后端核对（其中 ${incomplete} 道题未打全标签），共 ${count} 个任务；只会补齐缺失、失败或已过期的内容。${skippedVolumeNote(skippedWithoutVolume)}`
   } catch {
     retagMessage.value = '补齐标签任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
   } finally {

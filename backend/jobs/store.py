@@ -420,11 +420,6 @@ class JobStore:
             normalized_source_job_id,
             clean_payload.get('fingerprint') if job_type == 'question_bank_repair' else None,
             clean_payload.get('chapter_type_authorization'),
-            bool(clean_payload.get('allow_model_requests')),
-            clean_payload.get('retry_of_job_id'),
-            bool(clean_payload.get('repair_missing_only')),
-            clean_payload.get('curriculum_volume_id'),
-            clean_payload.get('kind'),
         )
         payload_json = json.dumps(
             clean_payload,
@@ -483,11 +478,6 @@ class JobStore:
                         ),
                         existing_payload.get('fingerprint') if job_type == 'question_bank_repair' else None,
                         existing_payload.get('chapter_type_authorization'),
-                        bool(existing_payload.get('allow_model_requests')),
-                        existing_payload.get('retry_of_job_id'),
-                        bool(existing_payload.get('repair_missing_only')),
-                        existing_payload.get('curriculum_volume_id'),
-                        existing_payload.get('kind'),
                     )
                     if existing_payload.get("client_request_token") == token:
                         if existing_signature != signature:

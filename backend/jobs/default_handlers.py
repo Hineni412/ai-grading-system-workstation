@@ -149,10 +149,8 @@ def register_default_job_handlers(
         if tagging_ai_service_factory is AITaggingService
         else tagging_ai_service_factory
     )
-    from question_bank.training_criteria import CombinedAnalysisRepository
-    response_repository = CombinedAnalysisRepository(resolved_question_bank_db, data_root=base_data_root)
     resolved_link_gateway_factory = knowledge_link_gateway_factory or (
-        lambda: build_knowledge_link_gateway(resolved_tagging_factory(), response_repository=response_repository)
+        lambda: build_knowledge_link_gateway(resolved_tagging_factory())
     )
     def submit_chapter_types(context, result):
         authorization = context.payload.get('chapter_type_authorization')
