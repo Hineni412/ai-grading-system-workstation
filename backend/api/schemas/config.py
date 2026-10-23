@@ -275,7 +275,8 @@ class ConfigSourceGenerationRequest(BaseModel):
     )
     base_revision: str | None = Field(
         default=None,
-        pattern=r"^[0-9a-f]{64}$",
+        min_length=1,
+        max_length=256,
     )
     client_request_token: str | None = Field(
         default=None,

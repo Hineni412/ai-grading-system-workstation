@@ -1012,7 +1012,8 @@ def generate_session_config_from_source(
         published_ids = {
             str(question.get("question_id") or "").strip()
             for question in (
-                (loaded_regeneration.payload or {}).get("questions") or []
+                ((loaded_regeneration.payload or {}).get("rubric") or {}).get("questions")
+                or []
             )
             if str(question.get("question_id") or "").strip()
         }
