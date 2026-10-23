@@ -1108,3 +1108,45 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     retained = client.get(f'/api/sessions/{missing_session}/score-import').json()
     assert retained['has_results'] is True
     assert parent_id in {u['upload_id'] for u in retained['uploads']}
+
+    # 原卷未标注分值的多小问题按整题导入时，推算满分必须能发布并保存最终分。
+    whole_created = client.post('/api/sessions', json={
+        'name': 'Synthetic Missing Max Whole Exam', 'kind': 'zhixue_import',
+        'exam_date': '2026-07-01',
+        'rubric_path': str(missing_rubric_path), 'answer_key_path': str(missing_answer_path)})
+    assert whole_created.status_code == 201, whole_created.json()
+    whole_session = int(whole_created.json()['id'])
+    whole_upload = client.post(
+        f'/api/sessions/{whole_session}/score-import/uploads',
+        content=build_missing_workbook(stats='parent'),
+        headers={'x-upload-filename': 'missing-max-whole.xlsx'})
+    assert whole_upload.status_code == 201, whole_upload.json()
+    whole_request = {
+        'upload_ids': [whole_upload.json()['upload_id']],
+        'part_choices': {'Q1': 'whole'},
+    }
+    whole_preview = client.post(
+        f'/api/sessions/{whole_session}/score-import/preview', json=whole_request)
+    assert whole_preview.status_code == 200, whole_preview.json()
+    whole_plan = whole_preview.json()
+    assert [i for i in whole_plan['issues'] if i['level'] == 'block'] == []
+    assert whole_plan['questions'][0]['choice'] == 'whole'
+    assert whole_plan['questions'][0]['items'][0]['max_score'] == 8.0
+    whole_confirmed = client.post(
+        f'/api/sessions/{whole_session}/score-import/confirm',
+        json={**whole_request, 'preview_revision': whole_plan['preview_revision']})
+    assert whole_confirmed.status_code == 200, whole_confirmed.json()
+    assert api_e2e.result_scores(whole_session) == {'SYN-001': 8.0, 'SYN-002': 6.0}
+    assert api_e2e.result_details(whole_session) == {
+        'SYN-001': [('Q1', 8.0)], 'SYN-002': [('Q1', 6.0)]}
+    whole_rubric = json.loads(Path(
+        api_e2e.db.sessions.get_grading_session(whole_session)['rubric_path']
+    ).read_text(encoding='utf-8'))
+    assert whole_rubric['total_score'] == 8.0
+    assert whole_rubric['questions'][0]['max_score'] == 8.0
+    assert len(whole_rubric['questions'][0]['parts']) == 1
+    whole_part = whole_rubric['questions'][0]['parts'][0]
+    assert whole_part['part_score'] == 8.0
+    assert sum(step['step_score'] for step in whole_part['steps']) == 8.0
+    assert whole_confirmed.json()['absent_students'] == 1
+    assert api_e2e.controls.fake_llm_calls == []

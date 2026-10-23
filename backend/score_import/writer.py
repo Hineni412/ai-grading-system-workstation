@@ -91,6 +91,10 @@ def apply_import_structure(
         merged_score = float(item_max.get(question_id) or sum(
             _number(part.get("part_score")) for part in parts
         ))
+        # 推算或手填满分后，同步合并评分项内的分值合计；原始判定点快照不变。
+        step_total = sum(_number(step.get("step_score")) for step in steps)
+        if steps and abs(step_total - merged_score) > 1e-6:
+            _scale_steps(steps, merged_score)
         merged = {
             "part_id": question_id,
             "part_score": merged_score,
