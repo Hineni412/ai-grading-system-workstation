@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import type {
   ConfigEditorCommand,
   ConfigEditorRow,
-  ManualQuestionPartInput,
+  ManualScoringStepInput,
 } from '../../api/config-workspace'
 
 const props = withDefaults(defineProps<{
@@ -24,12 +24,14 @@ const emit = defineEmits<{
   retry: [questionId: string]
 }>()
 
-const localParts = ref<ManualQuestionPartInput[]>([])
+type DraftPart = { part_id: string; steps: (Omit<ManualScoringStepInput, 'score'> & { score: number | null })[] }
+const localParts = ref<DraftPart[]>([])
 const validationError = ref('')
 let nextPartNumber = 1
 let nextStepNumber = 1
-const expectedTotal = computed(() => props.rows.reduce((total, row) => total + row.score, 0))
-const draftTotal = computed(() => localParts.value.reduce(
+const expectedTotal = computed(() => props.rows.some(row => row.score === null)
+  ? props.rows[0]?.question_max_score ?? null : props.rows.reduce((total, row) => total + (row.score ?? 0), 0))
+const draftTotal = computed(() => localParts.value.some(part => partTotal(part) === null) ? null : localParts.value.reduce(
   (total, part) => total + part.steps.reduce((subtotal, step) => subtotal + Number(step.score || 0), 0),
   0,
 ))
@@ -46,7 +48,7 @@ const manualValidationError = computed(() => {
 })
 
 function resetParts(): void {
-  const grouped = new Map<string, ManualQuestionPartInput>()
+  const grouped = new Map<string, DraftPart>()
   for (const row of props.rows) {
     let part = grouped.get(row.part_id)
     if (!part) {
@@ -95,7 +97,8 @@ function removeStep(partIndex: number, stepIndex: number): void {
   part.steps.splice(stepIndex, 1)
 }
 
-function partTotal(part: ManualQuestionPartInput): number {
+function partTotal(part: DraftPart): number | null {
+  if (part.steps.some(step => step.score === null || !Number.isFinite(step.score))) return null
   return part.steps.reduce((total, step) => total + Number(step.score || 0), 0)
 }
 
@@ -135,7 +138,7 @@ watch(
       </div>
       <div class="scoring-unit-editor__total" :class="{ 'is-invalid': Boolean(manualValidationError) }">
         <span>本题合计</span>
-        <strong>{{ draftTotal }} / {{ expectedTotal }} 分</strong>
+        <strong>{{ draftTotal ?? '待确定' }} / {{ expectedTotal ?? '待确定' }} 分</strong>
       </div>
     </header>
 
@@ -148,7 +151,7 @@ watch(
         <header>
           <div class="scoring-unit-editor__part-title">
             <strong>第 {{ partIndex + 1 }} 小问</strong>
-            <span>{{ part.steps.length }} 个步骤点 · {{ partTotal(part) }} 分</span>
+            <span>{{ part.steps.length }} 个步骤点 · {{ partTotal(part) ?? '待确定' }} 分</span>
           </div>
           <AppButton
             type="button"
@@ -202,7 +205,7 @@ watch(
     <p v-if="validationError || manualValidationError" role="alert">
       {{ validationError || manualValidationError }}
     </p>
-    <p v-else-if="Math.abs(draftTotal - expectedTotal) > 0.000001" class="scoring-unit-editor__warning" role="status">
+    <p v-else-if="draftTotal !== null && expectedTotal !== null && Math.abs(draftTotal - expectedTotal) > 0.000001" class="scoring-unit-editor__warning" role="status">
       本题由 {{ expectedTotal }} 分调整为 {{ draftTotal }} 分，可以按当前人工设置保存。
     </p>
     <footer class="scoring-unit-editor__actions">

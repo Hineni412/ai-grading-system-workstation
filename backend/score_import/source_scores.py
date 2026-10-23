@@ -3,6 +3,52 @@ import copy
 import re
 
 
+def sum_known_scores(values):
+    """A total is unknown while any of its contributing maxima is unknown."""
+    scores = list(values)
+    return None if any(value is None for value in scores) else sum(float(value) for value in scores)
+
+
+def normalize_import_score_state(rubric, answer_key=None):
+    """Read legacy import zero placeholders as null without rewriting source files."""
+    if rubric.get('import_score_version') == 2:
+        return
+    questions = rubric.get('questions') or []
+    if not any('import_max_source' in q or 'import_parts_unassigned' in q for q in questions):
+        return
+    answers = {q['question_id']: q for q in (answer_key or {}).get('questions', [])}
+    for question in questions:
+        parts = question.get('parts') or []
+        # Legacy single-question reanalysis retained zero placeholders but dropped
+        # their source marker. Only apply this inside an identified legacy import;
+        # an explicit original zero and every version-2 zero remain known values.
+        source = question.get('import_max_source')
+        missing = source in (None, 'missing') and question.get('max_score') in (None, 0)
+        if missing:
+            question['import_max_source'] = 'missing'
+        unassigned = bool(question.get('import_parts_unassigned')) and len(parts) > 1 and any(
+            part.get('part_score') in (None, 0) for part in parts
+        )
+        if missing:
+            question['max_score'] = None
+        if missing or unassigned:
+            for part in parts:
+                part['part_score'] = None
+                if 'max_score' in part:
+                    part['max_score'] = None
+                for step in part.get('steps') or []:
+                    step['step_score'] = None
+        answer = answers.get(question['question_id'])
+        if answer is not None:
+            answer['max_score'] = question.get('max_score')
+            part_scores = {p['part_id']: p.get('part_score') for p in parts}
+            for part in answer.get('parts') or []:
+                if part['part_id'] in part_scores:
+                    part['part_score'] = part_scores[part['part_id']]
+    rubric['import_score_version'] = 2
+    rubric['total_score'] = sum_known_scores(q.get('max_score') for q in questions)
+
+
 def preserve_source_scores(structure, blocks, document_text):
     result = copy.deepcopy(structure)
     by_id = {str(b['question_id']): b for b in blocks}
@@ -21,6 +67,8 @@ def preserve_source_scores(structure, blocks, document_text):
         mark = r'[（(]\s*(?:本(?:小)?题)?\s*(?:满分|共|计)?\s*(\d+(?:\.\d+)?)\s*分\s*[)）]'
         match = re.search(mark, prefix)
         maximum = float(match.group(1)) if match else None
+        max_source = 'original'
+        question.pop('import_parts_unassigned', None)
         parts = question.get('parts') or []
         part_marks = []
         if len(parts) > 1:
@@ -36,31 +84,26 @@ def preserve_source_scores(structure, blocks, document_text):
                 maximum = float(section.group(1))
             elif label == '填空':
                 maximum = 3.0
-                question['import_max_source'] = 'default_fill_3'
+                max_source = 'default_fill_3'
         if maximum is None:
-            maximum = 0.0
             missing.append(qid)
-            question['import_max_source'] = 'missing'
-        else:
-            question.setdefault('import_max_source', 'original')
+            max_source = 'missing'
+        question['import_max_source'] = max_source
         question['max_score'] = maximum
-        # Scoring placeholders remain structurally valid for the existing config editor.
+        # Unknown maxima stay null at every level; numeric zero remains a known score.
         # The independent evidence snapshot contains the actual unscored criteria.
-        assigned_parts = len(part_marks) == len(parts) and bool(parts) and abs(sum(part_marks) - maximum) < 1e-6
+        assigned_parts = len(part_marks) == len(parts) and bool(parts) and maximum is not None and abs(sum(part_marks) - maximum) < 1e-6
         for index, part in enumerate(parts):
-            part['part_score'] = part_marks[index] if assigned_parts else maximum if len(parts) == 1 else 0.0
+            part['part_score'] = part_marks[index] if assigned_parts else maximum if len(parts) == 1 else None
             for step_index, step in enumerate(part.get('steps') or []):
-                step['step_score'] = part['part_score'] if step_index == 0 else 0.0
+                step['step_score'] = None if part['part_score'] is None else part['part_score'] if step_index == 0 else 0.0
         if len(parts) > 1 and not assigned_parts:
             # Do not invent the original distribution across subquestions.
-            parts[0]['part_score'] = maximum
-            if parts[0].get('steps'):
-                parts[0]['steps'][0]['step_score'] = maximum
             question['import_parts_unassigned'] = True
         if qid in answers:
             answers[qid]['max_score'] = maximum
             for index, part in enumerate(answers[qid].get('parts') or []):
-                part['part_score'] = parts[index]['part_score'] if index < len(parts) else 0.0
+                part['part_score'] = parts[index]['part_score'] if index < len(parts) else None
     # Section totals like 「三、解答题（本大题共7小题，共61分）」constrain the
     # maxima the score-import step may adopt for unmarked questions.
     section_headers: list[tuple[int, str, float]] = []
@@ -100,7 +143,8 @@ def preserve_source_scores(structure, blocks, document_text):
         ]
     # rubric 级副本随 rubric_*.json 持久化，供成绩导入规划读取。
     result['rubric']['import_section_totals'] = section_totals
-    result['rubric']['total_score'] = sum(q['max_score'] for q in result['rubric']['questions'])
+    result['rubric']['import_score_version'] = 2
+    result['rubric']['total_score'] = sum_known_scores(q['max_score'] for q in result['rubric']['questions'])
     result.setdefault('meta', {}).update(score_allocation_pending=False, score_allocation_failed=False,
         score_allocation_mode='original_exam', import_missing_maximum=missing,
         import_section_totals=section_totals)

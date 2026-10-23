@@ -51,12 +51,14 @@ async function mountView(options: {
   loader?: (sessionId: number) => Promise<ConfigEditorResponse>
   generator?: (sessionId: number, request: unknown) => Promise<JobResponse>
   initialEditor?: ConfigEditorResponse
+  originalScores?: boolean
 }) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const sessions = useSessionStore(pinia)
   sessions.$patch({
     sessions: [{ id: 7, name: '七年级数学', status: 'created', is_deleted: false,
+      kind: options.originalScores ? 'zhixue_import' : 'scan',
       deleted_at: null, created_at: null, updated_at: null }],
     selectedSessionId: 7, loadState: 'ready',
   })
@@ -120,8 +122,13 @@ describe('ConfigSaveResult', () => {
   it('reconciles a lost save response against the authoritative editor before retry', async () => {
     const timeout = new ApiError({ kind: 'timeout', status: null, code: 'request_timeout',
       message: 'timeout', details: {}, requestId: 'safe', retryable: false })
-    const loader = vi.fn(async () => editor('本地答案', 'b'))
-    const mounted = await mountView({ saver: vi.fn(async () => { throw timeout }), loader })
+    const unknown = editor()
+    unknown.total_score = null
+    Object.assign(unknown.rows[0]!, { score: null, question_max_score: null, part_max_score: null, question_type: 'choice' })
+    const authoritative = { ...unknown, revision: 'b'.repeat(64), rows: unknown.rows.map(row => ({ ...row, standard_answer: '本地答案' })) }
+    const loader = vi.fn(async () => authoritative)
+    const mounted = await mountView({ saver: vi.fn(async () => { throw timeout }), loader,
+      initialEditor: unknown, originalScores: true })
     const answer = mounted.host.querySelector<HTMLTextAreaElement>('[aria-label="Q12 P1 S1 标准答案"]')!
     answer.value = '本地答案'
     answer.dispatchEvent(new Event('change', { bubbles: true }))
@@ -132,6 +139,9 @@ describe('ConfigSaveResult', () => {
     expect(loader).toHaveBeenCalledExactlyOnceWith(7)
     expect(mounted.workspace.hasDirtyEditor).toBe(false)
     expect(mounted.workspace.saveStatus).toBe('success')
+    expect(mounted.workspace.editor?.rows[0]?.score).toBeNull()
+    expect(mounted.workspace.effectiveTotalScore).toBeNull()
+    expect(mounted.host.textContent).toContain('总分待确定')
     expect(mounted.host.textContent).not.toContain('本次修改未保存')
   })
 

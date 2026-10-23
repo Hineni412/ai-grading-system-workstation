@@ -72,6 +72,7 @@ def publish_generated_config(
     job_id: int | None = None,
     token: str | None = None,
     preserve_scores: bool = False,
+    allow_unknown_scores: bool = False,
 ) -> PublishedConfig:
     if (job_id is None) == (token is None):
         raise ValueError("exactly one publication identity is required")
@@ -88,6 +89,7 @@ def publish_generated_config(
     canonical_payload = canonicalize_grading_config_payload(payload)
     validate_generated_config(
         canonical_payload, normalize=not preserve_scores, enforce_score_policy=not preserve_scores,
+        allow_unknown_scores=allow_unknown_scores,
     )
     filesystem = SecureRootFilesystem(Path(upload_config_dir))
     rubric_path = filesystem.root / f"rubric_{stem}.json"
@@ -162,6 +164,8 @@ def load_editor_config(db: Any, session_id: int) -> LoadedEditorConfig:
     data_root = db_path.parent.parent if db_path.parent.name == "databases" else None
     rubric = _read_json_object(session.get("rubric_path"), data_root=data_root)
     answer_key = _read_json_object(session.get("answer_key_path"), data_root=data_root)
+    from backend.score_import.source_scores import normalize_import_score_state
+    normalize_import_score_state(rubric, answer_key)
     payload = {"rubric": rubric, "answer_key": answer_key, "meta": {"warnings": []}}
     configured = not _is_exact_draft(session, rubric, answer_key)
     return LoadedEditorConfig(
@@ -177,7 +181,7 @@ def editor_response(config: LoadedEditorConfig) -> dict[str, Any]:
     if config.configured:
         rows = [asdict(row) for row in project_config_editor(config.payload)]
         issues = collect_config_editor_issues(config.payload)
-        total_score = float(config.payload["rubric"].get("total_score") or 0)
+        total_score = config.payload["rubric"].get("total_score")
     else:
         rows = []
         issues = []
@@ -267,10 +271,11 @@ def _save_editor_config_locked(
             },))
     publication: PublishedConfig | None = None
     try:
-        validate_config_editor_candidate(candidate)
+        allow_unknown = candidate["rubric"].get("import_score_version") == 2
+        validate_config_editor_candidate(candidate, allow_unknown_scores=allow_unknown)
         publication = publish_generated_config(
             Path(upload_config_dir), candidate, token=uuid.uuid4().hex,
-            preserve_scores=True,
+            preserve_scores=True, allow_unknown_scores=allow_unknown,
         )
         before_bind = load_editor_config(db, session_id)
         _require_revision(expected_revision, before_bind)

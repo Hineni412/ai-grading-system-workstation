@@ -164,7 +164,9 @@ export interface ConfigEditorRow {
   question_type: string
   core_goal: string
   answer_kind?: 'fixed' | 'conditions'
-  score: number
+  score: number | null
+  question_max_score?: number | null
+  part_max_score?: number | null
   standard_answer: string
   accepted_answers: string[]
   match_rule: string
@@ -198,7 +200,7 @@ export interface ConfigEditorResponse {
   configured: boolean
   revision: string
   rows: ConfigEditorRow[]
-  total_score: number
+  total_score: number | null
   issues: ConfigEditorIssue[]
   source: ConfigEditorSource | null
 }
@@ -376,12 +378,14 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     'score', 'standard_answer', 'accepted_answers', 'match_rule',
     'answer_only_max_score', 'require_final_answer', 'required_elements', 'deduction_rules',
     'part_deduction_rules', 'final_answer_rule',
-    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind'].filter((key) => key in value),
+    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score'].filter((key) => key in value),
   ])) return false
   return ['row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type',
     'core_goal', 'standard_answer', 'match_rule', 'final_answer_rule']
     .every((key) => typeof value[key] === 'string')
-    && isFiniteNumber(value.score)
+    && (value.score === null || isFiniteNumber(value.score))
+    && (value.question_max_score === undefined || value.question_max_score === null || isFiniteNumber(value.question_max_score))
+    && (value.part_max_score === undefined || value.part_max_score === null || isFiniteNumber(value.part_max_score))
     && (value.answer_kind === undefined || value.answer_kind === 'fixed' || value.answer_kind === 'conditions')
     && (value.answer_only_max_score === null || isFiniteNumber(value.answer_only_max_score))
     && (value.require_final_answer === null || typeof value.require_final_answer === 'boolean')
@@ -412,7 +416,7 @@ function decodeEditor(value: unknown): ConfigEditorResponse {
   ]) || !isPositiveInteger(value.session_id) || typeof value.configured !== 'boolean'
     || typeof value.revision !== 'string' || !value.revision || value.revision.length > 256
     || !Array.isArray(value.rows) || !value.rows.every(isEditorRow)
-    || !isFiniteNumber(value.total_score) || !Array.isArray(value.issues)
+    || (value.total_score !== null && !isFiniteNumber(value.total_score)) || !Array.isArray(value.issues)
     || !value.issues.every(isEditorIssue) || (value.source !== null && !isEditorSource(value.source))) {
     throw new Error('Invalid config editor response')
   }

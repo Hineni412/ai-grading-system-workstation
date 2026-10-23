@@ -1862,6 +1862,7 @@ def _normalize_question_type(value: Any) -> str:
 
 def validate_generated_config(
     payload: dict[str, Any], *, normalize: bool = True, enforce_score_policy: bool = True,
+    allow_unknown_scores: bool = False,
 ) -> None:
     if normalize:
         normalize_generated_config_schema(payload)
@@ -1889,6 +1890,18 @@ def validate_generated_config(
     if not isinstance(answer_questions, list) or not answer_questions:
         raise ValueError("answer_key.questions must be a non-empty list")
 
+    unknown_allowed = allow_unknown_scores and not enforce_score_policy and rubric.get("import_score_version") == 2
+
+    def score_number(value: Any, field: str) -> float | None:
+        if value is None and unknown_allowed:
+            return None
+        if value is None:
+            raise ValueError(f"{field} is not determined")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"{field} must be finite")
+        return number
+
     rubric_q_map: dict[str, dict[str, Any]] = {}
     scores_by_type: dict[str, float] = {}
     for idx, item in enumerate(rubric_questions, start=1):
@@ -1900,9 +1913,7 @@ def validate_generated_config(
         qid = str(item["question_id"])
         rubric_q_map[qid] = item
         qtype = str(item.get("question_type") or "comprehensive")
-        max_score = float(item["max_score"])
-        if not math.isfinite(max_score):
-            raise ValueError("Question score must be finite")
+        max_score = score_number(item["max_score"], f"{qid}.max_score")
         if enforce_score_policy and not max_score.is_integer():
             raise ValueError(f"rubric.questions[{idx - 1}].max_score must be an integer")
         if enforce_score_policy and max_score > MAX_QUESTION_SCORE:
@@ -1929,12 +1940,10 @@ def validate_generated_config(
             for key in ["part_id", "part_score", "steps"]:
                 if key not in part:
                     raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}] is missing field: {key}")
-            part_score = float(part["part_score"])
-            if not math.isfinite(part_score):
-                raise ValueError("Part score must be finite")
+            part_score = score_number(part["part_score"], f"{qid}/{part['part_id']}.part_score")
             if enforce_score_policy and not part_score.is_integer():
                 raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].part_score must be an integer")
-            part_total += part_score
+            part_total = None if part_total is None or part_score is None else part_total + part_score
             steps = part.get("steps")
             if not isinstance(steps, list) or not steps:
                 raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].steps must be a non-empty list")
@@ -1953,17 +1962,15 @@ def validate_generated_config(
                         raise ValueError("conditions answers require a non-choice result-only scoring point")
                     if not str(step.get("core_goal") or "").strip() or not _string_list(step.get("required_elements")):
                         raise ValueError("conditions answers require explicit mathematical conditions")
-                step_score = float(step["step_score"])
-                if not math.isfinite(step_score):
-                    raise ValueError("Step score must be finite")
+                step_score = score_number(step["step_score"], f"{qid}/{part['part_id']}/{step['step_id']}.step_score")
                 if enforce_score_policy and not step_score.is_integer():
                     raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].steps[{sidx - 1}].step_score must be an integer")
-                step_total += step_score
-            if abs(step_total - part_score) > 1e-6:
+                step_total = None if step_total is None or step_score is None else step_total + step_score
+            if step_total is not None and part_score is not None and abs(step_total - part_score) > 1e-6:
                 raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}] step total does not equal part_score")
             if not isinstance(part.get("presentation_rules", []), list):
                 raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].presentation_rules must be a list")
-        if abs(part_total - max_score) > 1e-6:
+        if part_total is not None and max_score is not None and abs(part_total - max_score) > 1e-6:
             raise ValueError(f"rubric.questions[{idx - 1}] part total does not equal max_score")
 
     combined_groups = rubric.get("combined_scoring_groups")
@@ -2006,8 +2013,10 @@ def validate_generated_config(
                         "appears in more than one group"
                     )
                 claimed_members.add(member_id)
-                expected_max += float(member["max_score"])
-            if abs(float(group.get("max_score") or -1) - expected_max) > 1e-6:
+                member_max = score_number(member["max_score"], f"{member_id}.max_score")
+                expected_max = None if expected_max is None or member_max is None else expected_max + member_max
+            group_max = score_number(group.get("max_score"), f"rubric.combined_scoring_groups[{gidx - 1}].max_score")
+            if (group_max is None) != (expected_max is None) or (group_max is not None and abs(group_max - expected_max) > 1e-6):
                 raise ValueError(
                     f"rubric.combined_scoring_groups[{gidx - 1}].max_score "
                     "must equal the sum of member max scores"
@@ -2040,7 +2049,8 @@ def validate_generated_config(
 
     if set(rubric_q_map) != set(answer_q_map):
         raise ValueError("rubric.questions and answer_key.questions must have identical question_id sets")
-    total_score = sum(float(item.get("max_score") or 0) for item in rubric_q_map.values())
+    maxima = [score_number(item["max_score"], f"{qid}.max_score") for qid, item in rubric_q_map.items()]
+    total_score = None if any(value is None for value in maxima) else sum(maxima)
     if enforce_score_policy and abs(total_score - 100.0) > 0.02:
         raise ValueError(f"rubric question total must be 100, got {total_score:.2f}")
     rubric["total_score"] = 100.0 if enforce_score_policy else total_score

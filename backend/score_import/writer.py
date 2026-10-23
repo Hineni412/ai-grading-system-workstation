@@ -33,6 +33,7 @@ from backend.repositories.review import ReviewRepository
 from backend.repositories.sessions import SessionRepository
 from backend.scan_grading.grading_completeness import audit_grading_details
 from backend.score_import.parsing import class_digits
+from backend.score_import.source_scores import sum_known_scores
 from backend.score_import.context import (
     _atomic_write_json,
     receipt_path,
@@ -88,12 +89,18 @@ def apply_import_structure(
                 step = dict(step)
                 step["step_id"] = f"S{len(steps) + 1}"
                 steps.append(step)
-        merged_score = float(item_max.get(question_id) or sum(
-            _number(part.get("part_score")) for part in parts
-        ))
+        merged_score = item_max.get(question_id, question.get("max_score"))
+        if merged_score is None:
+            merged_score = sum_known_scores(part.get("part_score") for part in parts)
+        if merged_score is None:
+            raise ScoreImportWriteError(f"{question_id} 满分尚未确定，请先填写满分。")
+        merged_score = float(merged_score)
         # 推算或手填满分后，同步合并评分项内的分值合计；原始判定点快照不变。
         step_total = sum(_number(step.get("step_score")) for step in steps)
-        if steps and abs(step_total - merged_score) > 1e-6:
+        if steps and (
+            any(step.get("step_score") is None for step in steps)
+            or abs(step_total - merged_score) > 1e-6
+        ):
             _scale_steps(steps, merged_score)
         merged = {
             "part_id": question_id,
@@ -159,12 +166,14 @@ def apply_import_structure(
         changed = False
         for part in parts:
             part_id = str(part.get("part_id") or "")
-            if part_id not in item_max:
+            question_id = str(question.get("question_id"))
+            item_id = question_id if len(parts) == 1 and question_id in item_max else part_id
+            if item_id not in item_max:
                 continue
-            target = float(item_max[part_id])
+            target = float(item_max[item_id])
             steps = [s for s in part.get("steps") or [] if isinstance(s, dict)]
-            current = _number(part.get("part_score") or part.get("max_score"))
-            if abs(target - current) <= 1e-6:
+            current = part.get("part_score", part.get("max_score"))
+            if current is not None and abs(target - float(current)) <= 1e-6:
                 continue
             if steps:
                 _scale_steps(steps, target)
@@ -223,7 +232,8 @@ def apply_import_structure(
 def _scale_steps(steps: list[dict[str, Any]], target: float) -> None:
     current = sum(_number(step.get("step_score")) for step in steps)
     if current <= 0:
-        steps[0]["step_score"] = target
+        for index, step in enumerate(steps):
+            step["step_score"] = target if index == 0 else 0.0
         return
     factor = target / current
     assigned = 0.0

@@ -8,7 +8,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 
 const props = withDefaults(defineProps<{
   rows: ConfigEditorRow[]
-  totalScore: number
+  totalScore: number | null
   originalScores?: boolean
   issues?: ConfigEditorIssue[]
   disabled?: boolean
@@ -62,7 +62,7 @@ const warningIssues = computed(() => [
   ...props.issues.filter((issue) => issue.severity !== 'error' && !issue.code.startsWith('manual_')),
   ...scoreWarnings.value,
 ])
-const totalWarning = computed(() => !props.originalScores && Math.abs(props.totalScore - 100) > 0.000001)
+const totalWarning = computed(() => !props.originalScores && props.totalScore !== null && Math.abs(props.totalScore - 100) > 0.000001)
 const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
   if (props.originalScores) return []
   const warnings: ConfigEditorIssue[] = []
@@ -74,9 +74,9 @@ const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
   for (const row of props.rows) questions.set(row.question_id, [...(questions.get(row.question_id) ?? []), row])
   const objectiveScores = new Map<string, Set<number>>()
   for (const [id, rows] of questions) {
-    const score = rows.reduce((sum, row) => sum + row.score, 0)
+    const score = rows.reduce((sum, row) => sum + (row.score ?? 0), 0)
     if (score > 18) warn(`manual_question_score:${id}`, `${id} 共 ${score} 分，超过自动配分的单题 18 分上限`, rows[0]!.row_id)
-    if (rows.some(row => row.score < 0 || !Number.isInteger(row.score))) {
+    if (rows.some(row => row.score !== null && (row.score < 0 || !Number.isInteger(row.score)))) {
       warn(`manual_step_score:${id}`, `${id} 含小数或负数分值，超出自动配分的非负整数规则`, rows[0]!.row_id)
     }
     if (isObjective(rows[0]!)) {
@@ -190,8 +190,9 @@ function groupLocked(group: { objective: boolean }): boolean {
   return props.originalScores && !group.objective
 }
 
-function groupTotal(group: { rows: ConfigEditorRow[] }): number {
-  return group.rows.reduce((sum, row) => sum + row.score, 0)
+function groupTotal(group: { rows: ConfigEditorRow[]; objective?: boolean }): number | null {
+  if (group.rows.some(row => row.score === null)) return group.objective ? null : group.rows[0]?.part_max_score ?? null
+  return group.rows.reduce((sum, row) => sum + (row.score ?? 0), 0)
 }
 
 function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] }): string {
@@ -199,24 +200,15 @@ function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] })
     ? `${group.rows.length} 题`
     : props.originalScores ? `${group.rows.length} 个判定点` : `${group.rows.length} 个评分点`
   const total = groupTotal(group)
-  const score = groupLocked(group)
-    ? (total > 0 ? `共 ${total} 分` : '原卷未标注')
-    : `共 ${total} 分`
+  const score = total === null ? '满分待确定' : `共 ${total} 分`
   return `${count} · ${score}`
 }
 
 const unknownQuestionNumbers = computed(() => {
   if (!props.originalScores) return []
-  const totals = new Map<string, number>()
-  for (const row of props.rows) {
-    if (!scoreLocked(row)) continue
-    totals.set(row.question_id, (totals.get(row.question_id) ?? 0) + row.score)
-  }
-  return [...totals.entries()]
-    .filter(([, total]) => total <= 0)
-    .map(([id]) => Number(id.replace(/^Q/i, '')))
-    .filter((n) => Number.isFinite(n))
-    .sort((a, b) => a - b)
+  return [...new Set(props.rows.filter(row => row.score === null && row.question_max_score == null)
+    .map(row => Number(row.question_id.replace(/^Q/i, ''))))]
+    .filter(n => Number.isFinite(n)).sort((a, b) => a - b)
 })
 
 function compactPreview(value: string | readonly string[], fallback = '未填写'): string {
@@ -523,7 +515,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             aria-label="有需核对项"
           >●</span>
           <span class="rubric-ledger__outline-score">
-            {{ originalScores && groupTotal(group) <= 0 ? '未标注' : `${groupTotal(group)} 分` }}
+            {{ groupTotal(group) === null ? '待确定' : `${groupTotal(group)} 分` }}
           </span>
         </button>
       </nav>
@@ -533,7 +525,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
       <strong
         class="rubric-ledger__total"
         :class="{ 'rubric-ledger__total--warning': totalWarning }"
-      >{{ originalScores && unknownQuestionNumbers.length ? `已标注 ${totalScore} 分 · ${unknownQuestionNumbers.length} 题待导入成绩时确定` : `总分 ${totalScore} 分` }}</strong>
+      >{{ totalScore === null ? `总分待确定 · ${unknownQuestionNumbers.length} 题满分未定` : `总分 ${totalScore} 分` }}</strong>
       <p v-if="originalScores && unknownQuestionNumbers.length" class="rubric-ledger__import-note">
         第 {{ unknownQuestionNumbers.join('、') }} 题原卷未标注分值，导入成绩时按成绩表均分与得分率推算，并与原卷大题合计核对；推算不出的题由你填写。
       </p>
@@ -745,7 +737,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           class="rubric-unit-card__preview"
           :aria-controls="editorId(row.row_id)"
           aria-expanded="false"
-          :aria-label="`${identity(row)}，${row.score} 分，${disabled || scoreLocked(row) ? '点击查看' : '点击编辑'}`"
+          :aria-label="`${identity(row)}，${row.score === null ? '分值待确定' : `${row.score} 分`}，${disabled || scoreLocked(row) ? '点击查看' : '点击编辑'}`"
           @click="openEditor(row.row_id)"
         >
           <span class="rubric-unit-card__preview-header">
@@ -756,7 +748,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
             </span>
             <span v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-kind">按条件判对</span>
-            <strong v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ scoreLocked(row) ? (row.score > 0 ? `${row.score} 分` : '未标注') : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
+            <strong v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
             <span
               v-if="!group.objective && row.required_elements.length"
               class="rubric-unit-card__preview-conditions"

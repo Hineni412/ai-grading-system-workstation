@@ -1181,9 +1181,7 @@ def _run_config_generation_job_impl(
                         structure["meta"] = meta = {}
                     meta["structure_source"] = "judgment_points"
                     if import_mode:
-                        from backend.score_import.source_scores import preserve_source_scores
-                        payload = preserve_source_scores(structure, confirmed_blocks, document_text)
-                        checkpoint(payload)
+                        payload = structure
                     else:
                         payload = allocate_grading_config_scores(
                             structure, confirmed_blocks, document_text, report=report,
@@ -1191,6 +1189,10 @@ def _run_config_generation_job_impl(
                         )
     if not targeted_mode:
         normalize_new_generated_config_payload(payload)
+        if import_mode:
+            from backend.score_import.source_scores import preserve_source_scores
+            payload = preserve_source_scores(payload, confirmed_blocks, document_text)
+            checkpoint(payload)
     refresh_generated_config_quality_warnings(payload)
     _refresh_quality_repair_state(
         payload,
@@ -1449,6 +1451,7 @@ def _run_config_generation_job_impl(
                     payload,
                     job_id=context.job_id,
                     preserve_scores=targeted_mode or import_mode,
+                    allow_unknown_scores=import_mode,
                 )
                 context.raise_if_cancelled()
                 context.report(0.98, "config_generation", "binding")

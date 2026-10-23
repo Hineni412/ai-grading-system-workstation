@@ -454,7 +454,9 @@ class ConfigEditorRowResponse(BaseModel):
     part_label: str
     question_type: str
     core_goal: str
-    score: float
+    score: float | None
+    question_max_score: float | None = None
+    part_max_score: float | None = None
     standard_answer: str
     accepted_answers: list[str]
     match_rule: str
@@ -495,7 +497,7 @@ class ConfigEditorResponse(BaseModel):
     configured: bool
     revision: str = Field(min_length=1, max_length=256)
     rows: list[ConfigEditorRowResponse]
-    total_score: float
+    total_score: float | None
     issues: list[ConfigEditorIssueResponse]
     source: ConfigEditorSourceResponse | None
 

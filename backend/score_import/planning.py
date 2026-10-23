@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.score_import.context import read_receipt
+from backend.score_import.source_scores import normalize_import_score_state, sum_known_scores
 from backend.score_import.parsing import (
     ParsedSheet,
     ParsedUpload,
@@ -56,6 +57,7 @@ def _question_number(question_id: str) -> int | None:
 
 def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
     """One entry per rubric question with its scoring items (parts)."""
+    normalize_import_score_state(rubric)
     result: list[dict[str, Any]] = []
     for question in rubric.get("questions") or []:
         if not isinstance(question, dict):
@@ -65,14 +67,13 @@ def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
         if not question_id or qno is None:
             continue
         parts = [p for p in question.get("parts") or [] if isinstance(p, dict)]
-        # 原卷只标注整题满分、未分配小问满分时，每个小问满分都未知（0）；
-        # 整题满分作为约束项随成绩导入核对。
-        unassigned = bool(question.get("import_parts_unassigned"))
+        # 整题和小问独立保留未知状态；已知整题满分仍约束小问合计。
+        unassigned = any(part.get("part_score", part.get("max_score")) is None for part in parts)
         items = [
             {
                 "item_id": str(part.get("part_id") or "").strip(),
                 "part_index": index,
-                "max_score": 0.0 if unassigned else float(part.get("part_score") or part.get("max_score") or 0),
+                "max_score": part.get("part_score", part.get("max_score")),
                 "step_count": len(part.get("steps") or []),
             }
             for index, part in enumerate(parts)
@@ -83,7 +84,7 @@ def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "item_id": question_id,
                     "part_index": 0,
-                    "max_score": float(question.get("max_score") or 0),
+                    "max_score": question.get("max_score"),
                     "step_count": 0,
                 }
             ]
@@ -92,8 +93,8 @@ def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
                 "question_id": question_id,
                 "qno": qno,
                 "question_type": str(question.get("question_type") or ""),
-                "max_score": float(question.get("max_score") or 0),
-                "question_max": float(question.get("max_score") or 0),
+                "max_score": question.get("max_score"),
+                "question_max": question.get("max_score"),
                 "import_parts_unassigned": unassigned,
                 "parts": items,
                 "multi_part": len(items) > 1,
@@ -131,7 +132,7 @@ def normalize_params(raw: dict[str, Any] | None) -> dict[str, Any]:
     item_max = {
         str(k): float(v)
         for k, v in (raw.get("item_max") or {}).items()
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) >= 0
     }
     student_overrides: dict[str, int | None] = {}
     for key, value in (raw.get("student_overrides") or {}).items():
@@ -319,12 +320,10 @@ def _plan_combined_groups(
             "columns": list(columns),
             "derivable": bool(derivable),
             "questions": list(members),
-            "max_score": float(sum(
-                float(item_max_overrides.get(
-                    question["question_id"], question["max_score"]
-                ))
+            "max_score": sum_known_scores(
+                item_max_overrides.get(question["question_id"], question["max_score"])
                 for question in members
-            )),
+            ),
             "counts": {"full": 0, "zero": 0, "intermediate": 0, "derived": 0},
         }
         specs.append(spec)
@@ -699,11 +698,11 @@ def build_import_plan(
                 and all(
                     (v := _column_observed_max(cols["sub"][index + 1])) is None
                     or (
-                        limit := float(item_max_overrides.get(
+                        limit := item_max_overrides.get(
                             question["parts"][index]["item_id"],
                             question["parts"][index]["max_score"],
-                        ))
-                    ) <= 0
+                        )
+                    ) is None
                     or v <= limit
                     for index in range(len(question["parts"]))
                     if (index + 1) in cols["sub"]
@@ -752,7 +751,7 @@ def build_import_plan(
                     "item_id": question["question_id"],
                     "question_id": question["question_id"],
                     "question_type": qtype,
-                    "max_score": float(question["max_score"]),
+                    "max_score": question["max_score"],
                     "part_index": 0,
                 }
             ]
@@ -762,7 +761,7 @@ def build_import_plan(
                     "item_id": part["item_id"],
                     "question_id": question["question_id"],
                     "question_type": qtype,
-                    "max_score": float(part["max_score"]),
+                    "max_score": part["max_score"],
                     "part_index": part["part_index"],
                 }
                 for part in question["parts"]
@@ -843,7 +842,7 @@ def build_import_plan(
             if item["item_id"] in item_max_overrides:
                 item["max_source"] = "teacher"
                 item["max_score"] = float(item_max_overrides[item["item_id"]])
-            elif item["max_score"] > 0:
+            elif item["max_score"] is not None:
                 item["max_source"] = "paper"
                 if derived is not None and abs(derived - item["max_score"]) > 1e-6:
                     issues.append(_issue(
@@ -880,14 +879,14 @@ def build_import_plan(
         members = items_by_question.get(question["question_id"], [])
         if not question.get("import_parts_unassigned") or not members:
             continue
-        total = float(question.get("question_max") or 0)
+        total = question.get("question_max")
         source = "paper"
-        if total <= 0:
+        if total is None:
             parent_columns = all_score_columns.get(question["qno"], {}).get("parent", [])
             total = _derived_max(parent_columns, _column_observed_max(parent_columns),
-                                 issues, question["question_id"], conflict_warned) or 0
+                                 issues, question["question_id"], conflict_warned)
             source = "sheet_rate"
-        if total > 0:
+        if total is not None:
             constraints.append({
                 "label": question["question_id"], "total": total,
                 "items": members, "source": source,
@@ -970,7 +969,7 @@ def build_import_plan(
         ))
 
     # 落实后的满分回写计划项、公开项、合并给分组与总分。
-    resolved_max = {item["item_id"]: float(item["max_score"]) for item in planned_items}
+    resolved_max = {item["item_id"]: item["max_score"] for item in planned_items}
     adopted_max = {
         item["item_id"]: float(item["max_score"])
         for item in planned_items
@@ -988,10 +987,9 @@ def build_import_plan(
             for item in items_by_question.get(plan["question_id"], [])
         ]
     for spec in combined_group_specs:
-        spec["max_score"] = float(sum(
-            resolved_max.get(question["question_id"], float(question["max_score"]))
-            for question in spec["questions"]
-        ))
+        spec["max_score"] = sum_known_scores(
+            resolved_max[question["question_id"]] for question in spec["questions"]
+        )
 
     # ---------- per-student score assignment ----------
     planned_by_question: dict[str, dict[str, Any]] = {}
@@ -1085,6 +1083,8 @@ def build_import_plan(
                     if value is None:
                         continue
                 elif plan["choice"] == "derive_options":
+                    if item["max_score"] is None:
+                        continue
                     letters = observed_options.get(sid, {}).get(plan["question_id"])
                     key = option_key_answers.get(qno)
                     value = float(item["max_score"]) if letters is not None and letters == key else 0.0
@@ -1107,7 +1107,13 @@ def build_import_plan(
                 continue
             members = spec["questions"]
             member_ids = [question["question_id"] for question in members]
-            group_max = float(spec["max_score"])
+            group_max = spec["max_score"]
+            if group_max is None:
+                # The score is known even while the group's maximum is unresolved.
+                combined_scores.setdefault(sid, {})[spec["group_id"]] = {
+                    "score": float(value), "max_score": None, "question_ids": member_ids,
+                }
+                continue
             if value < 0 or value > group_max + 1e-6:
                 issues.append(_issue(
                     "block", "invalid_score",
@@ -1128,11 +1134,7 @@ def build_import_plan(
                         derived = None
                         break
                     derived[question["question_id"]] = (
-                        float(
-                            item_max_overrides.get(
-                                question["question_id"], question["max_score"]
-                            )
-                        )
+                        resolved_max[question["question_id"]]
                         if letters == key
                         else 0.0
                     )
@@ -1144,11 +1146,7 @@ def build_import_plan(
                     continue
             if value >= group_max - 1e-6:
                 for question in members:
-                    record[question["question_id"]] = float(
-                        item_max_overrides.get(
-                            question["question_id"], question["max_score"]
-                        )
-                    )
+                    record[question["question_id"]] = resolved_max[question["question_id"]]
                 spec["counts"]["full"] += 1
             elif value <= 1e-6:
                 for question in members:
@@ -1173,7 +1171,7 @@ def build_import_plan(
                     f"{roster.describe(sid)}的 {item['item_id']} 得分 {value:g} 不能为负。",
                     student_id=sid, column=item["item_id"],
                 ))
-            elif value > item["max_score"] + 1e-6 and item.get("max_source") != "missing":
+            elif item["max_score"] is not None and value > item["max_score"] + 1e-6:
                 issues.append(_issue(
                     "block", "score_above_max",
                     f"{roster.describe(sid)}的 {item['item_id']} 得分 {value:g} 超过满分 {item['max_score']:g}。",
@@ -1186,6 +1184,7 @@ def build_import_plan(
             item["item_id"]
             for item in planned_items
             if item["item_id"] not in covered_items
+            and not (item["max_score"] is None and planned_by_question[item["question_id"]]["choice"] == "derive_options")
         ]
         if missing:
             issues.append(_issue(
@@ -1221,7 +1220,11 @@ def build_import_plan(
             expected_total = (objective or 0.0) + (subjective or 0.0)
         elif total is not None:
             expected_total = total
-        if expected_total is not None and abs(written_sum - expected_total) > 0.01:
+        pending_derivation = any(
+            item["max_score"] is None and planned_by_question[item["question_id"]]["choice"] == "derive_options"
+            for item in planned_items
+        )
+        if not pending_derivation and expected_total is not None and abs(written_sum - expected_total) > 0.01:
             issues.append(_issue(
                 "block", "total_mismatch",
                 f"{roster.describe(sid)}的逐项合计 {written_sum:g} 与表内合计 {expected_total:g} 不一致。",
@@ -1233,7 +1236,7 @@ def build_import_plan(
                 if item["question_type"] in OPTION_TYPES
                 and planned_by_question[item["question_id"]]["choice"] == "derive_options"
             ]
-            if derived_items and abs(
+            if derived_items and all(item["max_score"] is not None for item in derived_items) and abs(
                 sum(record.get(item["item_id"], 0.0) for item in derived_items) - single_total
             ) > 0.01:
                 issues.append(_issue(
@@ -1246,7 +1249,7 @@ def build_import_plan(
     for sid, record in scores.items():
         options = observed_options.get(sid, {})
         for item in planned_items:
-            if item["question_type"] not in OPTION_TYPES:
+            if item["question_type"] not in OPTION_TYPES or item["max_score"] is None:
                 continue
             plan = planned_by_question[item["question_id"]]
             if plan["choice"] != "single" or item["item_id"] not in record:
@@ -1317,7 +1320,7 @@ def build_import_plan(
                 "question_ids": [
                     question["question_id"] for question in spec["questions"]
                 ],
-                "max_score": float(spec["max_score"]),
+                "max_score": spec["max_score"],
                 "counts": dict(spec["counts"]),
             }
             for spec in combined_group_specs
@@ -1332,7 +1335,7 @@ def build_import_plan(
         "issues": issues,
         "diff": diff,
         "section_checks": section_checks,
-        "proposed_rubric_total": float(sum(item["max_score"] for item in planned_items)),
+        "proposed_rubric_total": sum_known_scores(item["max_score"] for item in planned_items),
         "preview_revision": preview_revision,
         "has_results": has_results,
         "_scores": scores,
@@ -1344,7 +1347,7 @@ def build_import_plan(
                 "question_ids": [
                     question["question_id"] for question in spec["questions"]
                 ],
-                "max_score": float(spec["max_score"]),
+                "max_score": spec["max_score"],
             }
             for spec in combined_group_specs
         ],

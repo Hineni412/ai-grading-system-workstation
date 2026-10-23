@@ -33,7 +33,7 @@ class ConfigEditorRow:
     part_label: str
     question_type: str
     core_goal: str
-    score: float
+    score: float | None
     standard_answer: str
     accepted_answers: tuple[str, ...]
     match_rule: str
@@ -47,6 +47,8 @@ class ConfigEditorRow:
     allow_alternative_methods: bool = True
     equivalent_rules: tuple[str, ...] = ()
     answer_kind: Literal["fixed", "conditions"] = "fixed"
+    question_max_score: float | None = None
+    part_max_score: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,10 +143,10 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
         require_final = question.get("require_final_answer")
         if require_final is None:
             require_final = question_type == "comprehensive"
-        max_score = _number(question.get("max_score"), 0.0)
+        max_score = _number_or_none(question.get("max_score"))
         answer_only = _number_or_none(question.get("answer_only_max_score"))
         if "answer_only_max_score" not in question:
-            answer_only = 1.0 if max_score > 0 else 0.0
+            answer_only = 1.0 if (max_score or 0) > 0 else 0.0
         final_rule = _final_answer_rule(question) or (
             _DEFAULT_FINAL_ANSWER_RULE if question_type in _SOLUTION_TYPES else ""
         )
@@ -162,6 +164,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                     response_mode=str(question.get("response_mode") or ("exact_objective" if question_type in _OBJECTIVE_TYPES else "process_required")),
                     allow_alternative_methods=bool(question.get("allow_alternative_methods", True)),
                     score=max_score,
+                    question_max_score=max_score, part_max_score=max_score,
                     standard_answer=_answer_text(answer_question),
                     accepted_answers=_unique_texts(answer_question.get("accepted_forms")),
                     match_rule=_match_rule(answer_question),
@@ -177,13 +180,13 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
             answer_part = _answer_part(answer_question, part_id, len(parts))
             first_answer = answer_part or (answer_question if len(parts) == 1 else {})
             part_label = _part_label(question_id, part_id, part_index + 1, len(parts))
-            part_score = _number(_first_value(part, "part_score", "max_score"), 0.0)
+            part_score = _number_or_none(part.get("part_score", part.get("max_score")))
             part_require_final = bool(part.get("require_final_answer", require_final))
             part_answer_only = _number_or_none(part.get("answer_only_max_score"))
             if "answer_only_max_score" not in part:
                 part_answer_only = _number_or_none(question.get("answer_only_max_score"))
             if "answer_only_max_score" not in part and "answer_only_max_score" not in question:
-                part_answer_only = 1.0 if part_score > 0 else 0.0
+                part_answer_only = 1.0 if (part_score or 0) > 0 else 0.0
             part_final_rule = _final_answer_rule(part) or final_rule
             part_deduction_rules = _deduction_policy_texts(
                 part.get("deduction_policy")
@@ -203,6 +206,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                         allow_alternative_methods=bool(part.get("allow_alternative_methods", True)),
                         equivalent_rules=_unique_texts(part.get("equivalent_rules")),
                         score=part_score,
+                        question_max_score=max_score, part_max_score=part_score,
                         standard_answer=_answer_text(first_answer),
                         accepted_answers=_unique_texts(first_answer.get("accepted_forms")),
                         match_rule=_match_rule(first_answer, answer_question),
@@ -231,7 +235,8 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                         allow_alternative_methods=bool(step.get("allow_alternative_methods", part.get("allow_alternative_methods", True))),
                         equivalent_rules=_unique_texts(step.get("equivalent_rules")),
                         answer_kind=step.get("answer_kind", "fixed"),
-                        score=_number(_first_value(step, "step_score", "score", "point_score", "max_score"), 0.0),
+                        score=_number_or_none(step.get("step_score", _first_value(step, "score", "point_score", "max_score"))),
+                        question_max_score=max_score, part_max_score=part_score,
                         standard_answer=_answer_text(first_answer) if is_first else "",
                         accepted_answers=_unique_texts(first_answer.get("accepted_forms")) if is_first else (),
                         match_rule=_match_rule(first_answer, answer_question) if is_first else "",
@@ -322,18 +327,20 @@ def collect_config_editor_issues(
     refresh_generated_config_quality_warnings(candidate)
     warning_issues = _warning_issues(candidate)
     try:
-        validate_generated_config(candidate, normalize=False, enforce_score_policy=False)
+        validate_generated_config(candidate, normalize=False, enforce_score_policy=False,
+                                  allow_unknown_scores=candidate["rubric"].get("import_score_version") == 2)
     except (TypeError, ValueError, KeyError):
         warning_issues.append(_issue("invalid_generated_config", "config", "The configuration is not ready to publish."))
     return warning_issues + _score_policy_warnings(candidate)
 
 
-def validate_config_editor_candidate(payload: dict[str, Any]) -> None:
+def validate_config_editor_candidate(payload: dict[str, Any], *, allow_unknown_scores: bool = False) -> None:
     issues = collect_config_editor_issues(payload, validate_publish=False)
     if issues:
         raise ConfigEditorValidationError(issues)
     try:
-        validate_generated_config(payload, normalize=False, enforce_score_policy=False)
+        validate_generated_config(payload, normalize=False, enforce_score_policy=False,
+                                  allow_unknown_scores=allow_unknown_scores)
     except (TypeError, ValueError, KeyError) as exc:
         raise ConfigEditorValidationError((
             _issue("invalid_generated_config", "config", "评分依据的数据结构不完整，请检查题目、小问和步骤的对应关系；人工分值不受自动配分规则限制。"),
@@ -854,6 +861,7 @@ def _apply_replace_question_structure(
 
 
 def _aggregate_scores(payload: dict[str, Any]) -> None:
+    from backend.score_import.source_scores import sum_known_scores
     answer_map = {str(item.get("question_id")): item for item in _questions(payload, "answer_key")}
     total = 0.0
     for question in _questions(payload, "rubric"):
@@ -864,13 +872,15 @@ def _aggregate_scores(payload: dict[str, Any]) -> None:
             for part in parts:
                 steps = _dict_list(part.get("steps"))
                 if steps:
-                    part_score = sum(_number(step.get("step_score"), 0.0) for step in steps)
+                    part_score = sum_known_scores(_number_or_none(step.get("step_score")) for step in steps)
+                    if part_score is None:
+                        part_score = _number_or_none(part.get("part_score"))
                     part["part_score"] = part_score
                     if "max_score" in part:
                         part["max_score"] = part_score
                 else:
-                    part_score = _number(_first_value(part, "part_score", "max_score"), 0.0)
-                question_total += part_score
+                    part_score = _number_or_none(part.get("part_score", part.get("max_score")))
+                question_total = None if question_total is None or part_score is None else question_total + part_score
                 raw_answer_only = _number_or_none(part.get("answer_only_max_score"))
                 if raw_answer_only is None and "answer_only_max_score" in part:
                     continue
@@ -881,14 +891,17 @@ def _aggregate_scores(payload: dict[str, Any]) -> None:
                         if mode in {"exact_objective", "short_answer_points", "visual_construction"}
                         else 1.0
                     )
-                answer_only_total += raw_answer_only
-            question["max_score"] = question_total
+                if raw_answer_only is not None:
+                    answer_only_total += raw_answer_only
+            if question_total is not None:
+                question["max_score"] = question_total
             if str(question.get("question_type") or "") in _SOLUTION_TYPES:
                 question["answer_only_max_score"] = answer_only_total
                 presentation = question.get("answer_presentation_policy")
                 if isinstance(presentation, dict):
                     presentation["answer_only_max_score"] = answer_only_total
-        total += _number(question.get("max_score"), 0.0)
+        maximum = _number_or_none(question.get("max_score"))
+        total = None if total is None or maximum is None else total + maximum
         for policy in _dict_list(question.get("deduction_policy")):
             if str(policy.get("policy_id")) == "answer_only_process_missing":
                 policy["max_deduction"] = max(
@@ -917,7 +930,7 @@ def _enforce_objective_semantics(payload: dict[str, Any]) -> None:
         if qtype not in _OBJECTIVE_TYPES:
             continue
         question["require_final_answer"] = False
-        question["answer_only_max_score"] = _number(question.get("max_score"), 0.0)
+        question["answer_only_max_score"] = _number_or_none(question.get("max_score"))
         answer = answer_map.get(str(question.get("question_id")))
         all_exact = True
         parts = _dict_list(question.get("parts"))
@@ -927,7 +940,7 @@ def _enforce_objective_semantics(payload: dict[str, Any]) -> None:
                 mode = "exact_objective"
             part["response_mode"] = mode
             part["require_final_answer"] = False
-            part["answer_only_max_score"] = _number(part.get("part_score"), 0.0)
+            part["answer_only_max_score"] = _number_or_none(part.get("part_score"))
             part["presentation_rules"] = []
             if mode != "exact_objective":
                 all_exact = False
@@ -1152,6 +1165,8 @@ def _warning_issues(payload: dict[str, Any]) -> list[ConfigEditorIssue]:
 
 
 def _score_policy_warnings(payload: dict[str, Any]) -> list[ConfigEditorIssue]:
+    if payload.get("rubric", {}).get("import_score_version") == 2:
+        return []
     from backend.config_generation.score_policy import MAX_QUESTION_SCORE
 
     issues: list[ConfigEditorIssue] = []

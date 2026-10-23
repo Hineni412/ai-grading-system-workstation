@@ -1008,6 +1008,85 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         'rubric_path': str(missing_rubric_path), 'answer_key_path': str(missing_answer_path)})
     assert created_missing.status_code == 201, created_missing.json()
     missing_session = int(created_missing.json()['id'])
+    legacy_source = missing_rubric_path.read_bytes()
+    legacy_editor = client.get(f'/api/sessions/{missing_session}/config/editor')
+    assert legacy_editor.status_code == 200, legacy_editor.json()
+    assert legacy_editor.json()['total_score'] is None
+    assert all(row['score'] is None for row in legacy_editor.json()['rows'])
+    assert missing_rubric_path.read_bytes() == legacy_source
+
+    # 新导入真实保存 null；旧版带缺失标记的 0 只在读取时兼容，不改源文件。
+    from backend.score_import.source_scores import normalize_import_score_state, preserve_source_scores
+    from backend.config_workspace.publish import publish_generated_config
+    # 旧单题重分析会丢失来源标记；同一旧导入中明确标注的零满分仍保留。
+    legacy_retry = json.loads(json.dumps(missing_rubric))
+    legacy_retry['questions'][0].pop('import_max_source')
+    legacy_retry['questions'][0].pop('import_parts_unassigned')
+    legacy_retry['questions'].append({
+        'question_id': 'Q2', 'question_type': 'choice', 'max_score': 0.0,
+        'import_max_source': 'original', 'parts': [{
+            'part_id': 'Q2', 'part_score': 0.0, 'steps': [{'step_score': 0.0}]}]})
+    normalize_import_score_state(legacy_retry)
+    assert legacy_retry['questions'][0]['max_score'] is None
+    assert all(part['part_score'] is None for part in legacy_retry['questions'][0]['parts'])
+    assert legacy_retry['questions'][1]['max_score'] == 0.0
+    assert legacy_retry['questions'][1]['parts'][0]['steps'][0]['step_score'] == 0.0
+    source_payload = preserve_source_scores(
+        {'rubric': missing_rubric, 'answer_key': json.loads(missing_answer_path.read_text(encoding='utf-8')),
+         'meta': {'warnings': []}},
+        [{'question_id': 'Q1', 'question_text': '1. Synthetic calculation.'}],
+        '三、解答题（本大题共1小题，共8分）\n1. Synthetic calculation.')
+    assert source_payload['rubric']['total_score'] is None
+    assert source_payload['rubric']['questions'][0]['max_score'] is None
+    assert all(part['part_score'] is None and all(step['step_score'] is None for step in part['steps'])
+               for part in source_payload['rubric']['questions'][0]['parts'])
+    from backend.config_generation.targeted import merge_targeted_regeneration
+    regenerated = json.loads(json.dumps(source_payload))
+    regenerated['rubric']['questions'][0]['max_score'] = 20.0
+    for part in regenerated['rubric']['questions'][0]['parts']:
+        part['part_score'] = 10.0
+        part['steps'][0]['step_score'] = 10.0
+    retried = merge_targeted_regeneration(existing_payload=source_payload,
+        regenerated_structure=regenerated, targeted_question_ids=['Q1'])
+    assert retried['rubric']['total_score'] is None
+    assert retried['rubric']['questions'][0]['max_score'] is None
+    assert all(part['part_score'] is None and all(step['step_score'] is None for step in part['steps'])
+               for part in retried['rubric']['questions'][0]['parts'])
+    assert retried['answer_key']['questions'][0]['max_score'] is None
+    # 整题满分明确、小问未赋分时，合并沿用整题满分；明确的 0 不等于未知。
+    from backend.score_import.writer import apply_import_structure
+    from backend.config_workspace.editor import validate_config_editor_candidate
+    marked = preserve_source_scores(source_payload,
+        [{'question_id': 'Q1', 'question_text': '1.（8分）Synthetic calculation.'}], '')
+    whole_marked = apply_import_structure(marked, collapses=['Q1'], item_max={})
+    validate_config_editor_candidate(whole_marked)
+    assert whole_marked['rubric']['total_score'] == 8.0
+    zero_marked = preserve_source_scores(source_payload,
+        [{'question_id': 'Q1', 'question_text': '1.（0分）Synthetic calculation.'}], '')
+    assert zero_marked['rubric']['questions'][0]['max_score'] == 0.0
+    whole_zero = apply_import_structure(zero_marked, collapses=['Q1'], item_max={})
+    validate_config_editor_candidate(whole_zero)
+    assert whole_zero['rubric']['total_score'] == 0.0
+    publication = publish_generated_config(api_e2e.paths.upload_config_dir, source_payload,
+        token='f' * 32, preserve_scores=True, allow_unknown_scores=True)
+    missing_rubric_path, missing_answer_path = publication.rubric_path, publication.answer_key_path
+    created_missing = client.post('/api/sessions', json={
+        'name': 'Synthetic Nullable Max Exam', 'kind': 'zhixue_import', 'exam_date': '2026-07-01',
+        'rubric_path': str(missing_rubric_path), 'answer_key_path': str(missing_answer_path)})
+    assert created_missing.status_code == 201, created_missing.json()
+    missing_session = int(created_missing.json()['id'])
+    nullable_editor = client.get(f'/api/sessions/{missing_session}/config/editor').json()
+    edited_unknown = client.put(f'/api/sessions/{missing_session}/config/editor', json={
+        'revision': nullable_editor['revision'], 'commands': [],
+        'edits': [{'row_id': nullable_editor['rows'][0]['row_id'], 'standard_answer': 'synthetic updated answer'}]})
+    assert edited_unknown.status_code == 200, edited_unknown.json()
+    assert edited_unknown.json()['total_score'] is None
+    assert all(row['score'] is None for row in edited_unknown.json()['rows'])
+    saved_session = api_e2e.db.sessions.get_grading_session(missing_session)
+    missing_rubric_path = Path(saved_session['rubric_path'])
+    missing_answer_path = Path(saved_session['answer_key_path'])
+    missing_rubric = json.loads(missing_rubric_path.read_text(encoding='utf-8'))
+    assert missing_rubric['questions'][0]['max_score'] is None
 
     def build_missing_workbook(*, stats: bool | str, scores=((3, 5), (2, 4))) -> bytes:
         workbook = Workbook()
@@ -1078,8 +1157,14 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert parent_plan['students']['matched'] == 2
     assert [(s['name'], s['reason']) for s in parent_plan['students']['absent']] == [('Synthetic Student C', 'unscanned')]
     assert parent_plan['section_checks'] == [{'label': 'Q1', 'total': 8.0, 'sum': 8.0, 'status': 'ok', 'source': 'sheet_rate'}]
-    _, parent_short = missing_preview(build_missing_workbook(stats='parent', scores=((3, 4), (2, 4))), 'parent-short.xlsx')
+    parent_short_id, parent_short = missing_preview(build_missing_workbook(stats='parent', scores=((3, 4), (2, 4))), 'parent-short.xlsx')
     assert [i['code'] for i in parent_short['issues'] if i['level'] == 'block'] == ['section_total_mismatch']
+    assert all(item['max_score'] is None for item in parent_short['questions'][0]['items'])
+    assert parent_short['proposed_rubric_total'] is None
+    still_unknown = client.post(f'/api/sessions/{missing_session}/score-import/confirm', json={
+        'upload_ids': [parent_short_id], 'preview_revision': parent_short['preview_revision']})
+    assert still_unknown.status_code == 422
+    assert api_e2e.result_scores(missing_session) == {}
     # 移除未采用的上传文件可重复操作，不影响其他文件；已采用来源禁止删除。
     assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
     assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
@@ -1118,7 +1203,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     whole_session = int(whole_created.json()['id'])
     whole_upload = client.post(
         f'/api/sessions/{whole_session}/score-import/uploads',
-        content=build_missing_workbook(stats='parent'),
+        content=build_missing_workbook(stats='parent', scores=((3, 5), (0, 0))),
         headers={'x-upload-filename': 'missing-max-whole.xlsx'})
     assert whole_upload.status_code == 201, whole_upload.json()
     whole_request = {
@@ -1136,9 +1221,9 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         f'/api/sessions/{whole_session}/score-import/confirm',
         json={**whole_request, 'preview_revision': whole_plan['preview_revision']})
     assert whole_confirmed.status_code == 200, whole_confirmed.json()
-    assert api_e2e.result_scores(whole_session) == {'SYN-001': 8.0, 'SYN-002': 6.0}
+    assert api_e2e.result_scores(whole_session) == {'SYN-001': 8.0, 'SYN-002': 0.0}
     assert api_e2e.result_details(whole_session) == {
-        'SYN-001': [('Q1', 8.0)], 'SYN-002': [('Q1', 6.0)]}
+        'SYN-001': [('Q1', 8.0)], 'SYN-002': [('Q1', 0.0)]}
     whole_rubric = json.loads(Path(
         api_e2e.db.sessions.get_grading_session(whole_session)['rubric_path']
     ).read_text(encoding='utf-8'))
@@ -1150,3 +1235,29 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert sum(step['step_score'] for step in whole_part['steps']) == 8.0
     assert whole_confirmed.json()['absent_students'] == 1
     assert api_e2e.controls.fake_llm_calls == []
+
+    # 合并给分的满分未知时仍能读取原成绩，只报待定满分，不误报缺成绩或总分不符。
+    pending_group_payload = json.loads(json.dumps(payload))
+    pending_group_payload['rubric']['import_score_version'] = 2
+    group_member = pending_group_payload['rubric']['questions'][3]
+    group_member['max_score'] = None
+    group_member['parts'][0]['part_score'] = None
+    for step in group_member['parts'][0]['steps']:
+        step['step_score'] = None
+    pending_group_config = publish_generated_config(api_e2e.paths.upload_config_dir, pending_group_payload,
+        token='e' * 32, preserve_scores=True, allow_unknown_scores=True)
+    pending_group_exam = client.post('/api/sessions', json={
+        'name': 'Synthetic Pending Group Maximum', 'kind': 'zhixue_import', 'exam_date': '2026-07-01',
+        'rubric_path': str(pending_group_config.rubric_path), 'answer_key_path': str(pending_group_config.answer_key_path)})
+    assert pending_group_exam.status_code == 201, pending_group_exam.json()
+    pending_group_session = pending_group_exam.json()['id']
+    pending_group_upload = client.post(f'/api/sessions/{pending_group_session}/score-import/uploads',
+        content=build_scores_workbook(), headers={'x-upload-filename': 'pending-group.xlsx'})
+    assert pending_group_upload.status_code == 201, pending_group_upload.json()
+    pending_group_preview = client.post(f'/api/sessions/{pending_group_session}/score-import/preview',
+        json={'upload_ids': [pending_group_upload.json()['upload_id']]})
+    assert pending_group_preview.status_code == 200, pending_group_preview.json()
+    pending_group_plan = pending_group_preview.json()
+    assert pending_group_plan['groups'][0]['max_score'] is None
+    assert pending_group_plan['proposed_rubric_total'] is None
+    assert [issue['code'] for issue in pending_group_plan['issues'] if issue['level'] == 'block'] == ['original_maximum_missing']

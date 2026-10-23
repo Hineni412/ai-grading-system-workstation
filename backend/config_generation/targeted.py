@@ -71,7 +71,27 @@ def merge_targeted_regeneration(
         index = old_index.get(question_id)
         if index is None:
             raise ValueError(f"已发布评分依据缺少题目 {question_id}。")
-        preserve_regenerated_question_scores(questions[index], new_question)
+        old_question = questions[index]
+        if rubric.get("import_score_version") == 2 and (
+            old_question.get("max_score") is None
+            or any(part.get("part_score") is None for part in old_question.get("parts") or [])
+        ):
+            # Reanalysis changes evidence, not an import draft's unknown maxima.
+            new_question["max_score"] = old_question.get("max_score")
+            old_parts = {part["part_id"]: part for part in old_question.get("parts") or []}
+            new_parts = new_question.get("parts") or []
+            for part in new_parts:
+                maximum = old_parts.get(part["part_id"], {}).get("part_score")
+                if len(new_parts) == 1:
+                    maximum = old_question.get("max_score")
+                part["part_score"] = maximum
+                for step_index, step in enumerate(part.get("steps") or []):
+                    step["step_score"] = None if maximum is None else maximum if step_index == 0 else 0.0
+            for key in ("import_max_source", "import_parts_unassigned"):
+                if key in old_question:
+                    new_question[key] = old_question[key]
+        else:
+            preserve_regenerated_question_scores(old_question, new_question)
         questions[index] = new_question
         replaced.add(question_id)
     missing = targeted - replaced
@@ -108,6 +128,12 @@ def merge_targeted_regeneration(
                     "重新生成的标准答案无法对齐已发布评分依据: "
                     f"{new_answer.get('question_id')!r}"
                 )
+            if rubric.get("import_score_version") == 2:
+                question = questions[old_index[question_id]]
+                new_answer["max_score"] = question.get("max_score")
+                maxima = {part["part_id"]: part.get("part_score") for part in question.get("parts") or []}
+                for part in new_answer.get("parts") or []:
+                    part["part_score"] = maxima.get(part["part_id"])
             index = answer_index.get(question_id)
             if index is None:
                 answer_questions.append(new_answer)

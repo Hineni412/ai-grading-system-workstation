@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+import math
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,10 +40,10 @@ class ScoreImportPlanRequest(BaseModel):
 
     @field_validator("item_max")
     @classmethod
-    def _positive_item_max(cls, value: dict[str, float]) -> dict[str, float]:
+    def _nonnegative_item_max(cls, value: dict[str, float]) -> dict[str, float]:
         for key, max_score in value.items():
-            if max_score <= 0:
-                raise ValueError(f"item_max[{key}] must be positive")
+            if not math.isfinite(max_score) or max_score < 0:
+                raise ValueError(f"item_max[{key}] must be finite and nonnegative")
         return value
 
 

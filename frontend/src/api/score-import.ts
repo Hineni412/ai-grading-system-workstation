@@ -64,7 +64,7 @@ export type ScoreImportMaxSource =
 
 export interface ScoreImportPlanItem {
   item_id: string
-  max_score: number
+  max_score: number | null
   observed_max: number | null
   max_source: ScoreImportMaxSource
   suggested_max: number | null
@@ -100,7 +100,7 @@ export interface ScoreImportGroup {
   group_id: string
   label: string
   question_ids: string[]
-  max_score: number
+  max_score: number | null
   counts: { full: number; zero: number; intermediate: number; derived: number }
 }
 
@@ -151,7 +151,7 @@ export interface ScoreImportPreview {
   issues: ScoreImportIssue[]
   diff: ScoreImportDiffEntry[] | null
   section_checks: ScoreImportSectionCheck[]
-  proposed_rubric_total: number
+  proposed_rubric_total: number | null
   preview_revision: string
   has_results: boolean
 }
@@ -315,7 +315,7 @@ function decodeIssue(value: unknown): ScoreImportIssue {
 function decodePlanItem(value: unknown): ScoreImportPlanItem {
   if (!isRecord(value)
     || !isText(value.item_id)
-    || !isNonnegativeNumber(value.max_score)
+    || !isNullableNonnegativeNumber(value.max_score)
     || !isNullableNonnegativeNumber(value.observed_max)
     || !isScoreImportMaxSource(value.max_source)
     || !isNullableNonnegativeNumber(value.suggested_max)) {
@@ -347,7 +347,7 @@ function decodeGroup(value: unknown): ScoreImportGroup {
     || !isText(value.label)
     || !Array.isArray(value.question_ids)
     || !value.question_ids.every(isText)
-    || !isNonnegativeNumber(value.max_score)
+    || !isNullableNonnegativeNumber(value.max_score)
     || !isRecord(value.counts)
     || !isNonnegativeNumber(value.counts.full)
     || !isNonnegativeNumber(value.counts.zero)
@@ -454,7 +454,7 @@ export function decodeScoreImportPreview(value: unknown): ScoreImportPreview {
     || !Array.isArray(value.questions)
     || !Array.isArray(value.groups)
     || !Array.isArray(value.issues)
-    || !isNonnegativeNumber(value.proposed_rubric_total)
+    || !isNullableNonnegativeNumber(value.proposed_rubric_total)
     || !isText(value.preview_revision)
     || typeof value.has_results !== 'boolean') {
     throw new Error('invalid score import preview')

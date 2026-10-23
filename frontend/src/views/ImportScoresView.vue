@@ -161,8 +161,9 @@ const sheetNeedsClass = (sheet: ScoreImportSheetInfo) =>
 
 const itemMax = computed(() => Object.fromEntries(
   Object.entries(itemMaxInputs.value)
+    .filter(([, raw]) => raw.trim() !== '')
     .map(([key, raw]) => [key, Number(raw)] as const)
-    .filter(([, value]) => Number.isFinite(value) && value > 0)
+    .filter(([, value]) => Number.isFinite(value) && value >= 0)
 ))
 
 function buildRequest(): ScoreImportPlanRequest {
@@ -221,14 +222,18 @@ const MAX_SOURCE_TAGS: Record<string, string> = {
   missing: '原卷未标注，请填写',
 }
 
+function observedExceedsMax(item: { item_id: string; max_score: number | null; observed_max: number | null }): boolean {
+  const maximum = itemMax.value[item.item_id] ?? item.max_score
+  return maximum !== null && item.observed_max !== null && item.observed_max > maximum
+}
+
 function questionNeedsAttention(question: ScoreImportPreview['questions'][number]): boolean {
   if (question.status === 'needs_confirm') return true
   if (question.choice === 'whole' || question.choice === 'combined') return true
   return question.items.some((item) => (
     itemMaxInputs.value[item.item_id] !== undefined
     || item.max_source in MAX_SOURCE_TAGS
-    || (item.observed_max !== null
-      && item.observed_max > (itemMax.value[item.item_id] ?? item.max_score))
+    || observedExceedsMax(item)
   ))
 }
 
@@ -678,7 +683,7 @@ watch(sessionId, () => {
                 <p class="import-group-members">包含 {{ entry.group.question_ids.map(questionNumber).join('、') }} 题</p>
                 <div class="import-question-table-wrap"><table class="app-table import-combined-table" :aria-label="`${entry.group.label} 合并给分统计`">
                   <thead><tr><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">满分人数</th><th scope="col" class="is-num">0 分人数</th><th scope="col" class="is-num">中间分人数</th></tr></thead>
-                  <tbody><tr><td class="is-num">{{ entry.group.max_score }}</td><td class="is-num">{{ entry.group.counts.full }}</td><td class="is-num">{{ entry.group.counts.zero }}</td><td class="is-num">{{ entry.group.counts.intermediate + entry.group.counts.derived }}</td></tr></tbody>
+                  <tbody><tr><td class="is-num">{{ entry.group.max_score ?? '待确定' }}</td><td class="is-num">{{ entry.group.counts.full }}</td><td class="is-num">{{ entry.group.counts.zero }}</td><td class="is-num">{{ entry.group.counts.intermediate + entry.group.counts.derived }}</td></tr></tbody>
                 </table></div>
                 <p class="import-question-note">满分和 0 分计入掌握度，中间分只计入总分和排名。</p>
               </template>
@@ -701,14 +706,14 @@ watch(sessionId, () => {
                       <th scope="row">{{ partLabel(item.item_id).replace(/^（(.+)）$/, '小问$1') }}</th>
                       <td class="is-num">
                         <input
-                          class="app-input import-max__input" type="number" min="0.5" step="0.5"
+                          class="app-input import-max__input" type="number" min="0" step="0.5"
                           :aria-label="`第 ${questionNumber(entry.question.question_id)} 题${partLabel(item.item_id) === '整题' ? '' : partLabel(item.item_id)} 满分`"
-                          :value="itemMaxInputs[item.item_id] ?? (item.max_score > 0 ? String(item.max_score) : '')"
+                          :value="itemMaxInputs[item.item_id] ?? (item.max_score !== null ? String(item.max_score) : '')"
                           :placeholder="itemMaxInputs[item.item_id] === undefined && item.suggested_max !== null ? `最高 ${item.suggested_max}` : ''"
                           @change="itemMaxInputs = { ...itemMaxInputs, [item.item_id]: ($event.target as HTMLInputElement).value }"
                         >
                       </td>
-                      <td class="is-num" :class="{ 'import-observed--over': item.observed_max !== null && item.observed_max > (itemMax[item.item_id] ?? item.max_score) }">{{ item.observed_max ?? '—' }}</td>
+                      <td class="is-num" :class="{ 'import-observed--over': observedExceedsMax(item) }">{{ item.observed_max ?? '—' }}</td>
                     </tr>
                   </tbody>
                 </table></div>
@@ -728,7 +733,7 @@ watch(sessionId, () => {
               </template>
             </section>
           </div>
-          <div class="import-mapping-totals"><span>评分依据满分合计 <strong>{{ preview.proposed_rubric_total }}</strong> 分</span><span>表中最高分合计 <strong>{{ observedTotal }}</strong> 分</span></div>
+          <div class="import-mapping-totals"><span>评分依据满分合计 <strong>{{ preview.proposed_rubric_total ?? '待确定' }}</strong> 分</span><span>表中最高分合计 <strong>{{ observedTotal }}</strong> 分</span></div>
           <div v-if="preview.section_checks.length" class="import-section-checks">
             <p v-for="check in preview.section_checks" :key="check.label" class="import-note">{{ sectionCheckText(check) }}</p>
           </div>
