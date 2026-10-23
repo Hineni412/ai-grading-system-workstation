@@ -16,8 +16,9 @@ export interface CoverageSuggestion {
   by_frequency_only: boolean
 }
 export interface CoverageSection { section: string; floor: number; ratio: number; band: [number, number] | null; types: CoverageType[]; suggestions: CoverageSuggestion[] }
-export interface IndependencePair { a: string; b: string; q3: number }
-export interface IndependenceSameType extends IndependencePair { types: string[] }
+export interface IndependencePair { a: string; b: string; q3: number | null }
+export interface IndependenceDuplicate extends IndependencePair { types: string[]; a_label: string; b_label: string; points: number; reason: string }
+export interface IndependenceCandidate extends IndependencePair { types: string[]; a_task: string; b_task: string; prerequisites: string[]; reason: string }
 export interface PaperChain { parent: string; from: string; to: string; zero_from: number; zero_both: number; others_rate: number }
 export interface OrderInversion { earlier: string; later: string; type: string; earlier_rate: number; later_rate: number }
 export interface PaperReliability { alpha: number; units: number; students: number }
@@ -28,7 +29,7 @@ export type PaperDimension =
   | DimensionBase & { key: 'distribution'; detail: { mean: number; sd: number; ceiling_share: number; floor_share: number; bins: number[]; parts: { mean: number; spread: number; extremes: number } } }
   | DimensionBase & { key: 'basic_hits'; detail: { basic_items: string[]; hit_items: string[]; too_easy: string[]; weak: string[] } }
   | DimensionBase & { key: 'discrimination'; detail: { low: string[] } }
-  | DimensionBase & { key: 'independence'; detail: { pairs: IndependenceSameType[]; linked_other: IndependencePair[]; overlap_points: number; share: number; mean_q3: number | null; chains: PaperChain[] } }
+  | DimensionBase & { key: 'independence'; detail: { method: string; pairs: IndependenceDuplicate[]; review_pairs: IndependenceCandidate[]; linked_other: IndependencePair[]; overlap_points: number; share: number; mean_q3: number | null; content_items: number; total_items: number; statistics_students: number; missing_items: string[]; chains: PaperChain[] } }
 export interface PaperPoint {
   id: string; max: number; rate: number; class_rates: Record<string, number | null>; r_rest: number | null
   predicted_difficulty: number | null; quadrant: Quadrant; pred_flag: Prediction
@@ -94,9 +95,14 @@ function dimension(v: unknown): PaperDimension {
       return { earlier: str(e.earlier), later: str(e.later), type: str(e.type), earlier_rate: num(e.earlier_rate), later_rate: num(e.later_rate) }
     }) } }
     case 'independence': return { ...base, key: 'independence', detail: {
-      pairs: list(dt.pairs, v => { const p = object(v); return { a: str(p.a), b: str(p.b), types: list(p.types, str), q3: num(p.q3) } }),
-      linked_other: list(dt.linked_other, v => { const p = object(v); return { a: str(p.a), b: str(p.b), q3: num(p.q3) } }),
+      method: dt.method == null ? 'legacy' : str(dt.method),
+      pairs: list(dt.pairs, v => { const p = object(v); return { a: str(p.a), b: str(p.b), types: list(p.types, str), q3: nullable(p.q3),
+        a_label: str(p.a_label ?? p.a), b_label: str(p.b_label ?? p.b), points: num(p.points ?? 0), reason: str(p.reason ?? '旧版结果，重启应用后更新') } }),
+      review_pairs: list(dt.review_pairs ?? [], v => { const p = object(v); return { a: str(p.a), b: str(p.b), types: list(p.types, str), q3: nullable(p.q3),
+        a_task: str(p.a_task), b_task: str(p.b_task), prerequisites: list(p.prerequisites, str), reason: str(p.reason) } }),
+      linked_other: list(dt.linked_other, v => { const p = object(v); return { a: str(p.a), b: str(p.b), q3: nullable(p.q3) } }),
       overlap_points: num(dt.overlap_points), share: num(dt.share), mean_q3: nullable(dt.mean_q3),
+      content_items: num(dt.content_items ?? 0), total_items: num(dt.total_items ?? 0), statistics_students: num(dt.statistics_students ?? 0), missing_items: list(dt.missing_items ?? [], str),
       chains: list(dt.chains, v => { const c = object(v); return { parent: str(c.parent), from: str(c.from), to: str(c.to), zero_from: num(c.zero_from), zero_both: num(c.zero_both), others_rate: num(c.others_rate) } }) } }
     case 'distribution': { const p = object(dt.parts); return { ...base, key: 'distribution', detail: { mean: num(dt.mean), sd: num(dt.sd), ceiling_share: num(dt.ceiling_share), floor_share: num(dt.floor_share), bins: list(dt.bins, num), parts: { mean: num(p.mean), spread: num(p.spread), extremes: num(p.extremes) } } } }
     case 'basic_hits': return { ...base, key: 'basic_hits', detail: { basic_items: list(dt.basic_items, str), hit_items: list(dt.hit_items, str), too_easy: list(dt.too_easy, str), weak: list(dt.weak, str) } }

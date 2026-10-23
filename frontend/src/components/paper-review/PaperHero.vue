@@ -89,18 +89,33 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
     </template>
     <template v-else-if="open.key === 'discrimination'"><button v-for="id in open.detail.low" :key="id" class="pr-chip red" @click="$emit('go',id)">{{ id }}</button><p v-if="!open.detail.low.length">没有区分偏低的评分项。</p></template>
     <template v-else-if="open.key === 'independence'">
-      <p v-if="!open.detail.pairs.length" class="pr-hint">没有发现同题型且作答联动的题。</p>
-      <div v-for="p in open.detail.pairs" :key="`${p.a}-${p.b}`" class="pr-ind-row">
-        <button class="pr-chip red" @click="$emit('go', p.a)">{{ p.a }}</button><button class="pr-chip red" @click="$emit('go', p.b)">{{ p.b }}</button>
-        <span>{{ p.types.map(t => t.replace(/^题型·/, '')).join('、') }}</span><span class="pr-hint">作答联动 {{ p.q3.toFixed(2) }}</span>
+      <p v-if="open.detail.method !== 'local_content_v1'" class="pr-hint">这是旧版评价结果，重启应用后更新。</p>
+      <p v-else>已确认重复 {{ open.detail.overlap_points }} / {{ review.full_score }} 分，占 {{ pct(open.detail.share) }}。本维度仍按 10% 计入综合分。</p>
+      <p class="pr-hint">纯本地计算，不调用 AI。100 分表示暂无自动确认的重复，不表示每题知识点完全不同。</p>
+      <p v-if="open.detail.missing_items.length" class="pr-hint">{{ open.detail.missing_items.join('、') }} 缺少可比较的内容资料，未自动扣分。</p>
+      <div v-for="p in open.detail.pairs" :key="`${p.a_label}-${p.b_label}`" class="pr-ind-line">
+        <p><button class="pr-chip" @click="$emit('go', p.a)">{{ p.a_label }}</button> 保留；<button class="pr-chip red" @click="$emit('go', p.b)">{{ p.b_label }}</button> 计入重复 {{ p.points }} 分</p>
+        <p>{{ p.reason }}。只计已确认的部分，其余要求保留。</p>
+        <p class="pr-hint">评分项作答联动 {{ p.q3 == null ? '无法估计' : p.q3.toFixed(2) }}，不作为扣分条件。</p>
       </div>
+      <details v-if="open.detail.review_pairs.length">
+        <summary>内容相近，待核对 {{ open.detail.review_pairs.length }} 组（本次不扣分）</summary>
+        <p class="pr-hint">先核对是否只是换数值、是否增加新要求。相关较高的题对排在前面，不代表已确认重复。</p>
+        <div v-for="p in open.detail.review_pairs" :key="`${p.a}-${p.b}`" class="pr-ind-line">
+          <p><button class="pr-chip" @click="$emit('go', p.a)">{{ p.a }}</button> 与 <button class="pr-chip" @click="$emit('go', p.b)">{{ p.b }}</button>：{{ p.types.map(t => t.replace(/^题型·/, '')).join('、') || '有共同考查标签，具体任务见下方' }}</p>
+          <p>{{ p.a }}：{{ p.a_task || '缺少具体要求' }}</p><p>{{ p.b }}：{{ p.b_task || '缺少具体要求' }}</p>
+          <p v-if="p.prerequisites.length" class="pr-hint">共同前置知识：{{ p.prerequisites.join('、') }}（不据此扣分）</p>
+          <p class="pr-hint">{{ p.reason }}。评分项作答联动 {{ p.q3 == null ? '无法估计' : p.q3.toFixed(2) }}。</p>
+        </div>
+      </details>
       <template v-if="open.detail.linked_other.length">
-        <p class="pr-hint">作答联动但题型不同（不计分，待查原因）</p>
+        <p class="pr-hint">作答联动偏高，但未找到共同考查标签（不计分，待查原因）</p>
         <div v-for="p in open.detail.linked_other" :key="`other-${p.a}-${p.b}`" class="pr-ind-row">
           <button class="pr-chip na" @click="$emit('go', p.a)">{{ p.a }}</button><button class="pr-chip na" @click="$emit('go', p.b)">{{ p.b }}</button>
-          <span class="pr-hint">作答联动 {{ p.q3.toFixed(2) }}</span>
+          <span class="pr-hint">作答联动 {{ p.q3 == null ? '无法估计' : p.q3.toFixed(2) }}</span>
         </div>
       </template>
+      <p class="pr-hint">已读取 {{ open.detail.content_items }} / {{ open.detail.total_items }} 个评分项的内容资料。联动统计使用 {{ open.detail.statistics_students }} 名完整作答学生；不足 10 人时只评价内容。</p>
       <template v-if="open.detail.chains.length">
         <p class="pr-hint">大题内连锁失分（提示，不扣分；前问结果被后问使用时属正常设计）</p>
         <p v-for="c in open.detail.chains" :key="c.parent" class="pr-ind-line">{{ c.parent }}：{{ partLabel(c.parent, c.from) }} 得 0 分的 {{ c.zero_from }} 人中 {{ c.zero_both }} 人 {{ partLabel(c.parent, c.to) }} 也得 0 分（其余学生 {{ pct(c.others_rate, 0) }}）</p>

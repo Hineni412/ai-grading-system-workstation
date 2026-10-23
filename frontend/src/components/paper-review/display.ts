@@ -34,8 +34,10 @@ export function dimLine(d: PaperDimension): string {
     case 'basic_hits': return `${d.detail.hit_items.length}/${d.detail.basic_items.length} 道基础题考出了问题`
     case 'discrimination': return d.detail.low.length ? `${d.detail.low.length} 题区分偏弱：${d.detail.low.join('、')}` : '每题都能分出强弱'
     case 'independence': {
-      const pairs = d.detail.pairs
-      return pairs.length ? `${pairs.length} 组同题型作答联动：${pairs[0]!.a}–${pairs[0]!.b}${pairs.length > 1 ? ' 等' : ''}` : '没有发现重复考查'
+      if (d.detail.method !== 'local_content_v1') return '旧版评价，重启应用后更新'
+      const confirmed = d.detail.overlap_points > 0 ? `已确认重复 ${d.detail.overlap_points} 分` : '暂无确认重复'
+      const pending = d.detail.review_pairs.length
+      return `${confirmed}${pending ? ` · ${pending} 组待核对` : d.detail.missing_items.length ? ' · 部分资料待补全' : ''}`
     }
   }
 }
@@ -45,7 +47,9 @@ export const rules = [
   '分数分布：均分率在 60%至80%、标准差在 0.12至0.25、满分段（≥95%）和 40% 以下各不超过 10% 时满分，三项取平均。',
   '易错暴露：题库预估难度 <4 的基础题里，得分率 0.40至0.85 且区分度 ≥0.30 的分值占比。',
   '题目区分：按分值加权，区分度 ≥0.4 记满分，0.3至0.4 记 0.8，0.2至0.3 记 0.4，<0.2 或为空记 0。',
-  '题间独立：只看每题都作答的学生，把每道整题总分对其余题得分回归取残差，再两两算相关；相关明显高出全场平均（≥0.20）判为作答联动。联动且题库题型相同的题对按簇合并，簇内除最大分值题以外的分值记重复分；重复分占满分 ≤5% 得 100，≥30% 得 0。',
+  '题间独立：纯本地比较已保存的题目与判定要求。主次题型和直接知识关联只用于找候选；任务与要求一致，或同一明示数的求根任务再次单独给分时，才自动确认重复。等价任务保留最高分的一份，重复部分按本场实际分值计一次，不按题对传递合并。得分 = max(0, 100 × (1 − 重复分占全卷满分比例 ÷ 30%))，取整后计入总分。',
+  '题间独立的 100 分表示暂无自动确认的重复，不表示知识点完全不同。换场景、换数值或新增要求无法由本地资料确认时，列为待核对且不扣分。若扣分只涉及一个评分点，其余新增要求保留。',
+  '作答联动：至少 10 名学生完成全部评分项时，排除两项之外的总分影响后计算相关。它只辅助排序与核对，不是扣分条件。样本不足不取消内容评分；评分点的联动仍按其所属评分项计算。',
   '总分：六项按权重加权平均（典型题覆盖 20、题量与时间 10、分数分布 15、易错暴露 30、题目区分 15、题间独立 10）；数据不足的项不计入，权重按剩余项重新分配。',
   '信度 α：整题总分的内部一致性，只显示不计分。',
   '题序倒挂：同题型内靠前的整题明显难于靠后的整题，只显示不计分。',

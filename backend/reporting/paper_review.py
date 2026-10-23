@@ -178,23 +178,123 @@ def _residual(values, rest):
     return [v - vbar - beta * (r - rbar) for r, v in zip(rest, values)]
 
 
-def _clusters(pairs):
-    """冗余题对做并查集，返回成员数 ≥2 的簇。"""
-    root = {}
+def _task_text(value):
+    """只统一排版，不删除数值、符号或条件；不能把文字相似当作任务等价。"""
+    import html
+    import re
+    import unicodedata
+    text = html.unescape(str(value or ""))
+    # NFKC 会把 9² 变成 92，不能用于数学任务。只统一全角排版字符。
+    text = unicodedata.normalize("NFC", text).translate(str.maketrans("０１２３４５６７８９（）＋－．", "0123456789()+-."))
+    text = text.replace("−", "-").replace("﹣", "-")
+    return re.sub(r"\s+", "", text)
 
-    def find(x):
-        root.setdefault(x, x)
-        while root[x] != x:
-            root[x] = root[root[x]]
-            x = root[x]
-        return x
 
-    for a, b in pairs:
-        root[find(a)] = find(b)
-    clusters = {}
-    for a, b in pairs:
-        clusters.setdefault(find(a), set()).update((a, b))
-    return list(clusters.values())
+def _root_task(text):
+    """可精确识别的独立任务：求一个明示数的根。不推断应用题或代数式的含义。"""
+    import re
+    from decimal import Decimal
+    match = re.fullmatch(
+        r"(?:求出|求|计算|写出)?([+-]?\d+(?:\.\d+)?)的(算术平方根|平方根|立方根)"
+        r"(?:是|为)?[()（）±+\-\d./,，和]*[。．.?？]?", _task_text(text))
+    if not match:
+        return None
+    number, kind = match.groups()
+    number = format(Decimal(number).normalize(), "f")
+    return (kind, number), f"求 {number} 的{kind}"
+
+
+def _independence_content(questions, rubric, snapshot, bank_map, materials):
+    """从本场已保存资料提取候选与可精确比较的任务；不读取整库正文或调用模型。"""
+    import json
+    import re
+    from backend.config_generation.contract import iter_effective_rubric_item_refs
+    from backend.session_analysis import parent_question_id
+    from question_bank.solution_evidence.evidence_snapshot import resolve_evidence_part_id
+
+    by_id = {q.question_id: q for q in questions}
+    refs = {ref: (parent, question, part) for ref, parent, question, part
+            in iter_effective_rubric_item_refs(rubric or {})}
+    frozen_questions = (snapshot or {}).get("questions") or {}
+    items, units = {}, []
+    for ref, info in by_id.items():
+        parent, question, part = refs.get(ref, (parent_question_id(ref), {}, {}))
+        material = materials.get(bank_map.get(parent), {})
+        frozen = frozen_questions.get(parent) or {}
+        if not (frozen.get("usable") and frozen.get("bank_question_id") == bank_map.get(parent)):
+            frozen = {}
+        evidence_parts = (frozen.get("evidence") or {}).get("parts") or []
+        evidence_part = resolve_evidence_part_id(part, frozen, ref) if frozen else None
+        selected = next((p for p in evidence_parts if p.get("part_id") == evidence_part), {})
+        points = {p.get("evidence_point_id"): p for p in selected.get("evidence_points", [])}
+        # 合并赋分可能包含多个判定小问；仍读取它明确关联的判定点，但不平分总分。
+        point_ids = {pid for step in part.get("steps", []) for pid in step.get("evidence_point_ids", [])}
+        for ep in evidence_parts:
+            points.update({p.get("evidence_point_id"): p for p in ep.get("evidence_points", [])
+                           if p.get("evidence_point_id") in point_ids})
+        direct, prerequisites = set(), set()
+        for pid in points:
+            for link in (frozen.get("links") or {}).get(pid, []):
+                if link.get("resolution_status") != "resolved" or not link.get("stable_key"):
+                    continue
+                if link.get("role") == "direct":
+                    direct.add(link["stable_key"])
+                elif link.get("role") == "supporting_prerequisite":
+                    prerequisites.add(link["stable_key"])
+        steps = part.get("steps") or []
+        targets = [str(p.get("target") or "") for p in points.values()]
+        goals = [str(s.get("core_goal") or "") for s in steps]
+        context = str(info.question_text or question.get("stem_summary") or info.stem_summary or "")
+        brief = "；".join(dict.fromkeys(t for t in targets or goals if t)) or context
+        types = set(material.get("primary") or ()) | set(material.get("secondary") or ())
+        items[ref] = {"parent": parent, "types": types, "direct": direct,
+                      "prerequisites": prerequisites, "task": brief[:220],
+                      "available": bool(context or points)}
+
+        # 每个扣分单位都绑定实际评分点；零分占位步骤不参与分摊。
+        positive = [(i, s) for i, s in enumerate(steps) if float(s.get("step_score") or 0) > 0]
+        assigned = sum(float(s["step_score"]) for _, s in positive)
+        splittable = positive and abs(assigned - info.max_score) < 1e-6
+        atoms = {f"{ref}:step:{i}": float(s["step_score"]) for i, s in positive} if splittable else {ref: info.max_score}
+        mode = str(part.get("response_mode") or info.question_type)
+        contract = json.dumps([question.get("stem_summary"), goals,
+                               [{k: s.get(k) for k in ("required_elements", "equivalent_rules", "counterexamples",
+                                                       "allow_alternative_methods")} for s in steps],
+                               targets, [p.get("observable_evidence") for p in points.values()],
+                               part.get("proof_obligations"), part.get("visual_requirements"),
+                               part.get("presentation_rules"), mode],
+                              ensure_ascii=False, sort_keys=True)
+        keys = []
+        if frozen and selected and frozen.get("source_evidence_version_id"):
+            keys.append(("source", bank_map.get(parent), frozen["source_evidence_version_id"], evidence_part, contract))
+        # 题干必须完整；选择题缺少选项、依赖图表的题不靠文字相等自动扣分。
+        objective_choice = info.question_type in {"choice", "multiple_choice", "选择题", "多选题"}
+        complete_text = not objective_choice or bool(re.search(r"A[.．、].*B[.．、]", context, re.S))
+        if complete_text and len(_task_text(context)) >= 12 and not re.search(r"图|表|\[\[IMAGE:", context):
+            keys.append(("text", _task_text(context), contract))
+        for key in keys:
+            units.append({"key": key, "item": ref, "label": ref, "atoms": atoms,
+                          "points": info.max_score, "reason": "题目内容与完整判定要求相同，保留一份代表分值"})
+
+        # 根任务只在独立题干或实际单列的评分点中识别，绝不从长题中的中间算式推断。
+        extra_requirements = bool(part.get("proof_obligations")) or any(
+            not isinstance(rule, dict) or rule.get("rule_id") != "final_answer_required"
+            for key in ("visual_requirements", "presentation_rules") for rule in part.get(key) or [])
+        if (len(question.get("parts") or []) <= 1 and len(steps) <= 1 and not extra_requirements
+                and (mode == "exact_objective" or objective_choice or info.question_type == "fill_blank")):
+            root = _root_task(question.get("stem_summary") or info.stem_summary)
+            if root:
+                units.append({"key": ("root", *root[0]), "item": ref, "label": ref,
+                              "atoms": atoms, "points": info.max_score, "reason": root[1]})
+        if splittable and not extra_requirements:
+            for i, step in positive:
+                root = _root_task(step.get("core_goal"))
+                if root:
+                    units.append({"key": ("root", *root[0]), "item": ref,
+                                  "label": f"{ref} · {step.get('step_id') or i + 1}",
+                                  "atoms": {f"{ref}:step:{i}": float(step["step_score"])},
+                                  "points": float(step["step_score"]), "reason": root[1]})
+    return items, units
 
 
 def _chains(siblings, scores, complete):
@@ -228,49 +328,94 @@ def _type_name(key, read_service, cov_names):
     return short_node_name(str(node.display_name)) if node is not None else cov_names.get(key)
 
 
-def independence(questions, siblings, scores, complete, bank_map, materials, type_name):
-    """整题两两比较：剔除其余题得分后残差仍明显相关且题型相同，视为重复考查。"""
-    parents = [p for p, _ in siblings.items()]
-    types = {p: set(materials.get(bank_map.get(p), {}).get("primary") or ()) for p in parents}
-    detail = {"pairs": [], "linked_other": [], "overlap_points": 0,
-              "share": 0.0, "mean_q3": None,
+def independence(questions, siblings, scores, complete, bank_map, materials, type_name,
+                 *, rubric=None, snapshot=None):
+    """内容确认后按实际分值扣分；主次题型、逐点关联和成绩仅补充候选与解释。"""
+    content, units = _independence_content(questions, rubric, snapshot, bank_map, materials)
+    ids = list(content)
+    full = sum(q.max_score for q in questions)
+    detail = {"pairs": [], "review_pairs": [], "linked_other": [], "overlap_points": 0,
+              "share": 0.0, "mean_q3": None, "method": "local_content_v1",
+              "content_items": sum(c["available"] for c in content.values()),
+              "total_items": len(ids), "statistics_students": len(complete),
+              "missing_items": [ref for ref, c in content.items() if not c["available"]],
               "chains": _chains(siblings, scores, complete)}
-    if len(complete) < 10 or len(parents) < 3 or sum(bool(t) for t in types.values()) < 2:
+    if full <= 0:
         return None, detail
-    max_by_id = {q.question_id: q.max_score for q in questions}
-    pmax = {p: sum(max_by_id[part] for part in parts) for p, parts in siblings.items()}
-    full = sum(pmax.values())
-    ptotal = {p: [sum(scores[sid][part] for part in parts) for sid in complete]
-              for p, parts in siblings.items()}
-    total = [sum(scores[sid].values()) for sid in complete]
+
+    # 统计按实际评分项计算。样本不足或无方差时仅缺少统计，内容评分仍保留。
     q3 = {}
-    for i, a in enumerate(parents):
-        for b in parents[i + 1:]:
-            rest = [t - pa - pb for t, pa, pb in zip(total, ptotal[a], ptotal[b])]
-            q3[(a, b)] = pearson(_residual(ptotal[a], rest), _residual(ptotal[b], rest))
-    values = [q for q in q3.values() if q is not None]
+    if len(complete) >= 10 and len(ids) >= 3:
+        total = [sum(scores[sid].values()) for sid in complete]
+        vectors = {ref: [scores[sid][ref] for sid in complete] for ref in ids}
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                rest = [t - va - vb for t, va, vb in zip(total, vectors[a], vectors[b])]
+                q3[frozenset((a, b))] = pearson(_residual(vectors[a], rest), _residual(vectors[b], rest))
+    values = [v for v in q3.values() if v is not None]
     mean_q3 = st.fmean(values) if values else None
-    pairs, linked_other = [], []
-    for (a, b), q in q3.items():
-        if q is None or mean_q3 is None or q - mean_q3 < 0.20:
+    detail["mean_q3"] = round(mean_q3, 3) if mean_q3 is not None else None
+
+    def names(keys):
+        return sorted({name for key in keys if (name := type_name(key))})
+
+    def row(a, b):
+        ca, cb = content[a], content[b]
+        shared = (ca["types"] | ca["direct"]) & (cb["types"] | cb["direct"])
+        return {"a": a, "b": b, "q3": q3.get(frozenset((a, b))), "types": names(shared)}
+
+    # 精确任务键形成等价组；不再对相似题对做传递合并。
+    groups = {}
+    for unit in units:
+        group = groups.setdefault(unit["key"], {})
+        identity = (unit["item"], tuple(unit["atoms"]))
+        group.setdefault(identity, unit)
+    groups = [sorted(g.values(), key=lambda u: (-u["points"], ids.index(u["item"]), u["label"]))
+              for g in groups.values() if len({u["item"] for u in g.values()}) > 1]
+    groups.sort(key=lambda g: (-g[0]["points"], -len(g[0]["atoms"])))
+    used, retained = set(), set()
+    confirmed = set()
+    for group in groups:
+        available = [u for u in group if not used.intersection(u["atoms"])]
+        if len({u["item"] for u in available}) < 2:
             continue
-        shared = types[a] & types[b]
-        if shared:
-            pairs.append({"a": a, "b": b, "q3": q,
-                          "types": sorted(n for n in (type_name(k) for k in shared) if n)})
-        else:
-            linked_other.append({"a": a, "b": b, "q3": round(q, 2)})
-    pairs.sort(key=lambda e: -e["q3"])
-    linked_other.sort(key=lambda e: -e["q3"])
-    clusters = _clusters([(e["a"], e["b"]) for e in pairs])
-    overlap = sum(sum(pmax[p] for p in c) - max(pmax[p] for p in c) for c in clusters)
-    share = overlap / full if full else 0.0
-    score = round(ramp(share, 0.30, 0.05))
-    detail.update(pairs=[{**e, "q3": round(e["q3"], 2)} for e in pairs],
-                  linked_other=linked_other[:3], overlap_points=overlap,
-                  share=round(share, 3),
-                  mean_q3=round(mean_q3, 3) if mean_q3 is not None else None)
-    return score, detail
+        keep = available[0]
+        retained.update(keep["atoms"])
+        for repeat in available[1:]:
+            if repeat["item"] == keep["item"]:
+                continue
+            # 整问与其中评分点重叠时，只能扣未被计入、也未作为代表保留的分值。
+            counted = {atom: points for atom, points in repeat["atoms"].items()
+                       if atom not in used and atom not in retained}
+            points = sum(counted.values())
+            if points <= 0:
+                continue
+            used.update(counted)
+            confirmed.add(frozenset((keep["item"], repeat["item"])))
+            detail["pairs"].append({**row(keep["item"], repeat["item"]),
+                                    "a_label": keep["label"], "b_label": repeat["label"],
+                                    "points": points, "reason": repeat["reason"]})
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if frozenset((a, b)) in confirmed:
+                continue
+            ca, cb = content[a], content[b]
+            shared = (ca["types"] | ca["direct"]) & (cb["types"] | cb["direct"])
+            metric = q3.get(frozenset((a, b)))
+            if shared:
+                detail["review_pairs"].append({**row(a, b), "a_task": ca["task"], "b_task": cb["task"],
+                    "prerequisites": names(ca["prerequisites"] & cb["prerequisites"]),
+                    "reason": "共同标签仅用于找候选；尚未确认任务等价或新增要求，本次不扣分"})
+            elif metric is not None and mean_q3 is not None and metric - mean_q3 >= 0.20:
+                detail["linked_other"].append({"a": a, "b": b, "q3": metric})
+    priority = lambda pair: (pair["q3"] is None, -(pair["q3"] or 0), pair["a"], pair["b"])
+    detail["review_pairs"].sort(key=priority)
+    detail["linked_other"].sort(key=priority)
+    detail["linked_other"] = detail["linked_other"][:3]
+    overlap = sum(p["points"] for p in detail["pairs"])
+    share = overlap / full
+    detail.update(overlap_points=round(overlap, 4), share=round(share, 4))
+    return round(ramp(share, 0.30, 0.0)), detail
 
 
 def reliability(siblings, scores, complete):
@@ -433,11 +578,10 @@ def _predicted(item_id, material, evidence_part=None):
     return material["difficulty"], "整题难度" if material["difficulty"] is not None else "无难度"
 
 
-def _evidence_parts(data, data_root, bank_map):
+def _evidence_parts(data, bank_map, snapshot):
     from backend.config_generation.contract import iter_effective_rubric_item_refs
-    from question_bank.solution_evidence.evidence_snapshot import load_snapshot, resolve_evidence_part_id
+    from question_bank.solution_evidence.evidence_snapshot import resolve_evidence_part_id
 
-    snapshot = load_snapshot(data_root / "config" / "uploaded", data.session_id) if data_root else None
     questions = (snapshot or {}).get("questions") or {}
     result = {}
     for item_ref, parent_ref, _question, part in iter_effective_rubric_item_refs(data.rubric):
@@ -585,7 +729,7 @@ def _paper_review_signature(db, session_id, reports_dir):
         paths.append(resolve_stored_file_path(session_row["rubric_path"], data_root=data_root))
     if data_root is not None:
         paths.append(snapshot_path(data_root / "config" / "uploaded", session_id))
-    return (int(session_id), origins, tuple((str(path), _stamp(path)) if path is not None else None
+    return ("local_content_v1", int(session_id), origins, tuple((str(path), _stamp(path)) if path is not None else None
                  for path in paths), _code_stamps())
 
 
@@ -644,6 +788,7 @@ def _build_paper_review(db, session_id, reports_dir):
     from backend.repositories.access import as_grading_repositories
     from backend.session_analysis import parent_question_id, question_bank_db_path, infer_data_root
     from question_bank.services.question_read_service import QuestionBankReadService
+    from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
@@ -667,7 +812,9 @@ def _build_paper_review(db, session_id, reports_dir):
                         question_bank_path=bank_path, option_only=option_only)
     causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
     materials, difficulties = _bank_materials(bank_path, bank_map.values())
-    evidence_parts = _evidence_parts(data, infer_data_root(db.db_path), bank_map)
+    data_root = infer_data_root(db.db_path)
+    snapshot = load_snapshot(data_root / "config" / "uploaded", session_id) if data_root else None
+    evidence_parts = _evidence_parts(data, bank_map, snapshot)
     records = {student.student_id: {record.question_id: record for record in student.records} for student in data.students}
     # 快照只纳入评分完整的参考学生。缺少某项的学生不补为满分或空白。
     scores = {sid: {q.question_id: row[q.question_id].score for q in questions if q.question_id in row}
@@ -710,7 +857,7 @@ def _build_paper_review(db, session_id, reports_dir):
     cov_names = {t["key"]: t["name"] for sec in cov for t in sec["types"]}
     ind_score, ind_detail = independence(
         questions, siblings, scores, complete, bank_map, materials,
-        lambda key: _type_name(key, read_service, cov_names))
+        lambda key: _type_name(key, read_service, cov_names), rubric=data.rubric, snapshot=snapshot)
     evaluation = evaluate(items, cov, priors, [q.question_id for q in questions],
                           {q.question_id: q.max_score for q in questions}, scores, blank_ids,
                           (ind_score, ind_detail))
