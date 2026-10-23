@@ -495,6 +495,20 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'expected_revision': linked.json()['revision'], 'primary_type_key': chapter3_type, 'secondary_type_keys': []})
     assert unlinked.status_code == 422
 
+    # 中考首次归类使用全初中候选，不要求卷资料带单一册别或沿用旧主章。
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO papers(id,title,exam_type,grade,import_status) VALUES(99,'TEST-中考跨册归类','中考','九年级','success')")
+        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text) VALUES(99,99,'1','TEST-题型首次补齐')")
+        conn.execute("INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(99,?,?)",
+                     ('kp_bnu24_math_g8_upper_1_1', json.dumps(['kp_bnu24_math_g8_upper_1_1'])))
+        sync_question_type_labels(conn, 99, chapter2_type, [], resolver, source='taxonomy')
+    with connect(service.db_path) as conn:
+        assert [tuple(row) for row in conn.execute("SELECT tag_type,tag_value,source FROM question_tags WHERE question_id=99")] == [
+            ('knowledge_point', chapter2_type, 'taxonomy')]
+        # 已有归类继续受原章保护，不能借首次补齐改写成其他章。
+        with pytest.raises(ValueError, match='current chapter'):
+            sync_question_type_labels(conn, 99, chapter3_type, [], resolver, source='taxonomy')
+
 
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),

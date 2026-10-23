@@ -1,6 +1,6 @@
 # 其他册题型表与中考题归册
 
-用途：记录 2026-10-20 与用户确认的做法和进度。全部尚未实现；产品行为以题库产品文档为准。
+用途：保留已审核、已发布的题型定义与来源，并区分尚待实现的中考题整理流程。产品行为以题库产品文档为准。
 
 ## 已确认的做法
 
@@ -12,37 +12,37 @@
 - 起草依据还包括各章已定位的中考题题面：用来检查题型覆盖面，并预估哪些题会进入中考题型池（人工估计，以 AI 归类为准）。
 - 中考题归册：只涉及一册知识的题显示在该册；跨册题中主要内容在所涉最后一册的，显示在那一册；其余跨册题只在中考考情中出现。新规则用于题库列表、页头题数、章节树和题型统计；待处理仍只列本册试卷的题，章节考情和考频不混入中考题。
 
-## 起草进度
+## 题型表发布状态
 
 | 册别 | 状态 | 文件 |
 |---|---|---|
-| 九上第四章 投影与视图 | 已审定，措辞已复核，待随九上发布 | [g9-upper-c04-projection-and-views.md](g9-upper-c04-projection-and-views.md) |
-| 九上第一章 特殊平行四边形 | 草稿待审（18 个） | [g9-upper-c01-special-parallelograms.md](g9-upper-c01-special-parallelograms.md) |
-| 九上第二章 一元二次方程 | 草稿待审（18 个） | [g9-upper-c02-quadratic-equations.md](g9-upper-c02-quadratic-equations.md) |
-| 九上第三章 图形的相似 | 草稿待审（17 个） | [g9-upper-c03-similar-figures.md](g9-upper-c03-similar-figures.md) |
-| 九上第五章 二次函数 | 草稿待审（25 个） | [g9-upper-c05-quadratic-functions.md](g9-upper-c05-quadratic-functions.md) |
-| 九上第六章 概率的进一步认识 | 草稿待审（8 个） | [g9-upper-c06-probability.md](g9-upper-c06-probability.md) |
-| 九下第一章 直角三角形的边角关系 | 草稿待审（15 个） | [g9-lower-c01-right-triangle-trig.md](g9-lower-c01-right-triangle-trig.md) |
-| 九下第二章 反比例函数 | 草稿待审（17 个） | [g9-lower-c02-inverse-proportion.md](g9-lower-c02-inverse-proportion.md) |
-| 九下第三章 圆 | 草稿待审（23 个） | [g9-lower-c03-circle.md](g9-lower-c03-circle.md) |
-| 八下第一章 三角形的证明及其应用 | 草稿待审（19 个） | [g8-lower-c01-triangle-proofs.md](g8-lower-c01-triangle-proofs.md) |
-| 八下第二章 不等式与不等式组 | 草稿待审（12 个） | [g8-lower-c02-inequalities.md](g8-lower-c02-inequalities.md) |
-| 八下第三章 图形的平移与旋转 | 草稿待审（13 个） | [g8-lower-c03-translation-rotation.md](g8-lower-c03-translation-rotation.md) |
-| 八下第四章 因式分解 | 草稿待审（8 个） | [g8-lower-c04-factorization.md](g8-lower-c04-factorization.md) |
-| 八下第五章 分式与分式方程 | 草稿待审（15 个） | [g8-lower-c05-fractions.md](g8-lower-c05-fractions.md) |
-| 八下第六章 平行四边形 | 草稿待审（11 个） | [g8-lower-c06-parallelograms.md](g8-lower-c06-parallelograms.md) |
-| 七下第一章 整式的乘除 | 草稿待审（13 个） | [g7-lower-c01-polynomial-multiplication.md](g7-lower-c01-polynomial-multiplication.md) |
-| 七下第二章 相交线与平行线 | 草稿待审（12 个） | [g7-lower-c02-parallel-lines.md](g7-lower-c02-parallel-lines.md) |
-| 七下第三章 概率初步 | 草稿待审（9 个） | [g7-lower-c03-probability.md](g7-lower-c03-probability.md) |
-| 七下第四章 三角形 | 草稿待审（16 个） | [g7-lower-c04-triangles.md](g7-lower-c04-triangles.md) |
-| 七下第五章 图形的轴对称 | 草稿待审（12 个） | [g7-lower-c05-axial-symmetry.md](g7-lower-c05-axial-symmetry.md) |
-| 七下第六章 变量之间的关系 | 草稿待审（4 个） | [g7-lower-c06-variables.md](g7-lower-c06-variables.md) |
-| 七上第一章 丰富的图形世界 | 草稿待审（11 个） | [g7-upper-c01-solid-figures.md](g7-upper-c01-solid-figures.md) |
-| 七上第二章 有理数及其运算 | 草稿待审（25 个） | [g7-upper-c02-rational-numbers.md](g7-upper-c02-rational-numbers.md) |
-| 七上第三章 整式及其加减 | 草稿待审（13 个） | [g7-upper-c03-algebraic-expressions.md](g7-upper-c03-algebraic-expressions.md) |
-| 七上第四章 基本平面图形 | 草稿待审（14 个） | [g7-upper-c04-basic-plane-figures.md](g7-upper-c04-basic-plane-figures.md) |
-| 七上第五章 一元一次方程 | 草稿待审（16 个） | [g7-upper-c05-linear-equations.md](g7-upper-c05-linear-equations.md) |
-| 七上第六章 数据的收集与整理 | 草稿待审（12 个） | [g7-upper-c06-data-collection.md](g7-upper-c06-data-collection.md) |
+| 九上第四章 投影与视图 | 已审核并发布（13 个） | [g9-upper-c04-projection-and-views.md](g9-upper-c04-projection-and-views.md) |
+| 九上第一章 特殊平行四边形 | 已审核并发布（18 个） | [g9-upper-c01-special-parallelograms.md](g9-upper-c01-special-parallelograms.md) |
+| 九上第二章 一元二次方程 | 已审核并发布（18 个） | [g9-upper-c02-quadratic-equations.md](g9-upper-c02-quadratic-equations.md) |
+| 九上第三章 图形的相似 | 已审核并发布（17 个） | [g9-upper-c03-similar-figures.md](g9-upper-c03-similar-figures.md) |
+| 九上第五章 二次函数 | 已审核并发布（25 个） | [g9-upper-c05-quadratic-functions.md](g9-upper-c05-quadratic-functions.md) |
+| 九上第六章 概率的进一步认识 | 已审核并发布（8 个） | [g9-upper-c06-probability.md](g9-upper-c06-probability.md) |
+| 九下第一章 直角三角形的边角关系 | 已审核并发布（15 个） | [g9-lower-c01-right-triangle-trig.md](g9-lower-c01-right-triangle-trig.md) |
+| 九下第二章 反比例函数 | 已审核并发布（17 个） | [g9-lower-c02-inverse-proportion.md](g9-lower-c02-inverse-proportion.md) |
+| 九下第三章 圆 | 已审核并发布（23 个） | [g9-lower-c03-circle.md](g9-lower-c03-circle.md) |
+| 八下第一章 三角形的证明及其应用 | 已审核并发布（19 个） | [g8-lower-c01-triangle-proofs.md](g8-lower-c01-triangle-proofs.md) |
+| 八下第二章 不等式与不等式组 | 已审核并发布（12 个） | [g8-lower-c02-inequalities.md](g8-lower-c02-inequalities.md) |
+| 八下第三章 图形的平移与旋转 | 已审核并发布（13 个） | [g8-lower-c03-translation-rotation.md](g8-lower-c03-translation-rotation.md) |
+| 八下第四章 因式分解 | 已审核并发布（8 个） | [g8-lower-c04-factorization.md](g8-lower-c04-factorization.md) |
+| 八下第五章 分式与分式方程 | 已审核并发布（15 个） | [g8-lower-c05-fractions.md](g8-lower-c05-fractions.md) |
+| 八下第六章 平行四边形 | 已审核并发布（11 个） | [g8-lower-c06-parallelograms.md](g8-lower-c06-parallelograms.md) |
+| 七下第一章 整式的乘除 | 已审核并发布（13 个） | [g7-lower-c01-polynomial-multiplication.md](g7-lower-c01-polynomial-multiplication.md) |
+| 七下第二章 相交线与平行线 | 已审核并发布（12 个） | [g7-lower-c02-parallel-lines.md](g7-lower-c02-parallel-lines.md) |
+| 七下第三章 概率初步 | 已审核并发布（9 个） | [g7-lower-c03-probability.md](g7-lower-c03-probability.md) |
+| 七下第四章 三角形 | 已审核并发布（16 个） | [g7-lower-c04-triangles.md](g7-lower-c04-triangles.md) |
+| 七下第五章 图形的轴对称 | 已审核并发布（12 个） | [g7-lower-c05-axial-symmetry.md](g7-lower-c05-axial-symmetry.md) |
+| 七下第六章 变量之间的关系 | 已审核并发布（4 个） | [g7-lower-c06-variables.md](g7-lower-c06-variables.md) |
+| 七上第一章 丰富的图形世界 | 已审核并发布（11 个） | [g7-upper-c01-solid-figures.md](g7-upper-c01-solid-figures.md) |
+| 七上第二章 有理数及其运算 | 已审核并发布（25 个） | [g7-upper-c02-rational-numbers.md](g7-upper-c02-rational-numbers.md) |
+| 七上第三章 整式及其加减 | 已审核并发布（13 个） | [g7-upper-c03-algebraic-expressions.md](g7-upper-c03-algebraic-expressions.md) |
+| 七上第四章 基本平面图形 | 已审核并发布（14 个） | [g7-upper-c04-basic-plane-figures.md](g7-upper-c04-basic-plane-figures.md) |
+| 七上第五章 一元一次方程 | 已审核并发布（16 个） | [g7-upper-c05-linear-equations.md](g7-upper-c05-linear-equations.md) |
+| 七上第六章 数据的收集与整理 | 已审核并发布（12 个） | [g7-upper-c06-data-collection.md](g7-upper-c06-data-collection.md) |
 
 各章“综合与实践”没有学科网细项，也没有定位到的中考题，不起草题型表。
 
@@ -61,8 +61,8 @@
 
 ## AI 归类的候选范围
 
-- 首次分析：普通试卷用导入时选定学期的题型；中考卷用六册全部已发布题型。六册发布后约 490 个，题型说明部分约为现在的 5 倍，老师已接受费用上升。“题目涉及哪些章”是分析的结果，首次分析前无法预先判断。
-- 已在库题目的一次性补课：用同一套补齐流程。这些题已有知识点关联，可只给其直接涉及的各章题型以减少费用；这是可选优化，尚未实现。
+- 首次分析：普通试卷用导入时选定学期的题型；中考卷用六册全部已发布题型。六册当前共 489 个题型。老师已接受使用全册候选时题型说明增加带来的费用上升。“题目涉及哪些章”是分析的结果，首次分析前无法预先判断。
+- 已在库题目的一次性补课使用联合分析的题型补齐与校验保存能力。可以由获得本次授权的当前助手提供分类结果，不调用配置中的外部模型。候选缩小到直接涉及章节仍是尚未实现的可选优化。
 
 ## 发布速度（2026-10-21）
 
@@ -70,7 +70,7 @@
 
 ## 尚未实现
 
-- 题型表发布工具与发布授权。
+- 题型表发布的管理界面入口。
 - 中考题按章 AI 归类入口（含大章分批、费用确认）。
 - 中考题型池：池中题目的 AI 分析、题型审核与发布。
 - 中考题归册规则在题库列表、页头、章节树和题型统计中的统一。

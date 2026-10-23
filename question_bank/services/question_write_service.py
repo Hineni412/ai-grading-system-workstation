@@ -3118,13 +3118,15 @@ def sync_question_type_labels(
             "AND tag_type IN ('knowledge_point','exam_scope','curriculum_section') LIMIT 1",
             (question_id,)).fetchone()
         paper = conn.execute(
-            "SELECT p.grade,p.semester,p.textbook_version FROM questions q JOIN papers p "
+            "SELECT p.grade,p.semester,p.textbook_version,p.exam_type,p.title FROM questions q JOIN papers p "
             "ON p.id=q.paper_id WHERE q.id=?", (question_id,)).fetchone()
         from question_bank.taxonomy.curriculum_catalog import curriculum_volume
         volume = curriculum_volume(grade=paper[0], semester=paper[1], textbook_version=paper[2]) if paper else None
         chapter = curriculum_knowledge_node(chapter_of(primary))
-        new_model_type = bool(not has_type and manual_ownership is None and volume and chapter
-                              and chapter['volume_id'] == volume['id'])
+        from question_bank.services.exam_reference import is_entrance_paper
+        entrance = bool(paper and is_entrance_paper(dict(paper)))
+        new_model_type = bool(not has_type and manual_ownership is None and chapter
+                              and (entrance or (volume and chapter['volume_id'] == volume['id'])))
     if new_model_type:
         own_chapter = chapter_of(primary)
     dropped: tuple[str, ...] = ()
