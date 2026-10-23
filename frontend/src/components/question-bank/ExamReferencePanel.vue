@@ -54,8 +54,6 @@ const usedPapers = computed(() => data.value?.reference.used ?? [])
 const years = computed(() => data.value?.used_years ?? [])
 const formOrder = ['选择', '填空', '解答']
 const collapsed = computed(() => scope.selectedVolumeId !== 'bnu24-math-g9-lower')
-const crossVolume = computed(() => new Set(data.value?.cross_volume_question_ids ?? []))
-const scopeById = computed(() => new Map((data.value?.scope ?? []).map(v => [v.id, v])))
 
 function cellOf(row: EntranceProfileReport['positions'][number], pid: number): EntranceCell | null {
   return row.cells[String(pid)] ?? null
