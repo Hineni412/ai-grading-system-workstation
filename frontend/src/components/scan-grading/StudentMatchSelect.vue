@@ -4,9 +4,12 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 
 import type { ScanStudentMatchOption } from '../../api/scan-grading'
 
+type StudentMatchOption = Omit<ScanStudentMatchOption, 'pinyin_initials' | 'pinyin_full'>
+  & Partial<Pick<ScanStudentMatchOption, 'pinyin_initials' | 'pinyin_full'>>
+
 const props = defineProps<{
   modelValue?: number
-  students: ScanStudentMatchOption[]
+  students: StudentMatchOption[]
   placeholder?: string
   ariaLabel?: string
   // student_id -> labels of papers that already belong to the student.
@@ -27,7 +30,7 @@ const selectedStudent = computed(() => (
   props.students.find((student) => student.id === props.modelValue)
 ))
 
-function optionLabel(student: ScanStudentMatchOption): string {
+function optionLabel(student: StudentMatchOption): string {
   return [
     student.name,
     student.student_code,
@@ -86,7 +89,7 @@ function onInput(event: Event): void {
   activeIndex.value = filteredStudents.value.length ? 0 : -1
 }
 
-function choose(student: ScanStudentMatchOption): void {
+function choose(student: StudentMatchOption): void {
   emit('update:modelValue', student.id)
   query.value = optionLabel(student)
   isOpen.value = false
@@ -153,14 +156,15 @@ function onKeydown(event: KeyboardEvent): void {
       @input="onInput"
       @blur="closeList"
       @keydown="onKeydown"
-    ><AppIconButton label="清除已选学生"
+    >
+    <AppIconButton
       v-if="modelValue"
-     
-     
-     
+      class="student-match-select__clear"
+      label="清除已选学生"
+      icon="close"
       @mousedown.prevent
       @click="clearSelection"
-     icon="close" />
+    />
     <div
       v-if="isOpen"
       :id="listId"

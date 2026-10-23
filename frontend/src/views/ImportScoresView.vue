@@ -28,6 +28,7 @@ import {
 } from '../api/score-import'
 import ScoreSheetMappingEditor from '../components/config/ScoreSheetMapping.vue'
 import ImportAnswerCards from '../components/config/ImportAnswerCards.vue'
+import StudentMatchSelect from '../components/scan-grading/StudentMatchSelect.vue'
 import { fetchStudents, type StudentSummary } from '../api/students'
 import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
@@ -72,6 +73,7 @@ const studentOverrides = ref<Record<string, number | null>>({})
 const includedUploadIds = ref<Set<string>>(new Set())
 const fileInput = ref<HTMLInputElement | null>(null)
 const showAllMapping = ref(false)
+const activeIssueKey = ref('')
 const editingSheet = ref('')
 const removingId = ref('')
 const { confirm: askConfirm } = useConfirm()
@@ -177,6 +179,23 @@ function buildRequest(): ScoreImportPlanRequest {
 const blockIssues = computed(() => (preview.value?.issues ?? []).filter((issue) => issue.level === 'block'))
 const warnIssues = computed(() => (preview.value?.issues ?? []).filter((issue) => issue.level === 'warn'))
 const unresolvedRows = computed(() => preview.value?.students.unresolved ?? [])
+const studentChoices = computed(() => new Map(unresolvedRows.value.map((row): [string, StudentSummary[]] => {
+  const candidates = new Set(row.candidates.map(candidate => candidate.student_id))
+  return [row.row_key, [
+    ...row.candidates.map(candidate => roster.value.find(student => student.id === candidate.student_id) ?? {
+      id: candidate.student_id, name: candidate.name, class_name: candidate.class_name,
+      student_code: '', created_at: null,
+    }),
+    ...roster.value.filter(student => !candidates.has(student.id)),
+  ]]
+})))
+const activeIssueGroup = computed(() => issueGroups.value.find(group => group.key === activeIssueKey.value))
+watch(issueGroups, groups => {
+  if (!groups.some(group => group.key === activeIssueKey.value)) {
+    activeIssueKey.value = groups.find(group => group.level === 'block')?.key ?? ''
+  }
+})
+
 const confirmBlockedReason = computed(() => {
   if (uploadBusy.value || removingId.value) return '正在更新成绩表…'
   if (editingSheet.value) return '请先应用或取消表格校正'
@@ -253,12 +272,6 @@ function setSheetClass(uploadId: string, sheetName: string, value: string): void
   else delete sheets[sheetName]
   next[uploadId] = sheets
   sheetClasses.value = next
-}
-
-function overrideValue(rowKey: string): string {
-  const value = studentOverrides.value[rowKey]
-  if (value === undefined) return ''
-  return value === null ? '__skip__' : String(value)
 }
 
 function setOverride(rowKey: string, value: string): void {
@@ -534,16 +547,26 @@ watch(sessionId, () => {
       </section>
 
       <section v-if="uploads.length" class="import-section" aria-labelledby="import-preview-title">
-        <h2 id="import-preview-title">导入预览</h2>
-        <p v-if="previewLoading" role="status" class="import-hint">正在核对成绩表…</p>
-        <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
+        <header class="import-preview-heading">
+          <h2 id="import-preview-title">导入预览</h2>
+          <p v-if="previewLoading" role="status" class="import-check-summary">正在核对成绩表…</p>
+          <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
+          <p v-else-if="preview" class="import-check-summary" role="status">{{ blockIssues.length ? `还有 ${blockIssues.length} 项需要处理` : '未发现阻止导入的问题' }}</p>
+        </header>
         <template v-if="preview">
           <div v-if="issueGroups.length" class="import-issues" aria-label="导入检查结果">
-            <p class="import-check-summary" role="status">{{ blockIssues.length ? `还有 ${blockIssues.length} 项需要处理，请展开查看。` : '未发现阻止导入的问题，请核对以下提示。' }}</p>
-            <details v-for="group in issueGroups" :key="group.key" class="import-issue-group" :class="`import-issue-group--${group.level}`">
-              <summary><ChevronRight :size="16" aria-hidden="true" /><span>{{ group.title }}</span><span>{{ group.issues.length }} 项</span></summary>
-              <div class="import-issue-details"><p v-for="(issue, index) in group.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p><a :href="`#${group.target}`">{{ group.target === 'import-students' ? '去处理学生对应' : group.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }}</a></div>
-            </details>
+            <div class="import-issue-triggers">
+              <AppButton
+                v-for="group in issueGroups" :id="`issue-trigger-${group.key}`" :key="group.key"
+                variant="ghost" size="small" class="import-issue-trigger" :class="`import-issue-trigger--${group.level}`"
+                :aria-expanded="activeIssueKey === group.key" :aria-controls="`issue-details-${group.key}`"
+                @click="activeIssueKey = activeIssueKey === group.key ? '' : group.key"
+              ><ChevronRight :size="14" aria-hidden="true" /><span>{{ group.title }}</span><span class="import-issue-count">{{ group.issues.length }} 项</span></AppButton>
+            </div>
+            <div v-if="activeIssueGroup" :id="`issue-details-${activeIssueGroup.key}`" class="import-issue-details" role="region" :aria-labelledby="`issue-trigger-${activeIssueGroup.key}`">
+              <div class="import-issue-messages"><p v-for="(issue, index) in activeIssueGroup.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p></div>
+              <a :href="`#${activeIssueGroup.target}`">{{ activeIssueGroup.target === 'import-students' ? '去处理学生对应' : activeIssueGroup.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }} →</a>
+            </div>
           </div>
 
           <template v-if="preview.diff && preview.diff.length">
@@ -568,13 +591,37 @@ watch(sessionId, () => {
           </label>
 
           <section id="import-students" class="import-mapping-section" aria-labelledby="import-students-title">
-            <header class="import-mapping-heading"><div><h3 id="import-students-title">学生对应</h3><p class="import-note">有成绩 {{ preview.students.matched }} 人 · 待对应 {{ unresolvedRows.length }} 行 · 无有效成绩 {{ preview.students.absent.length }} 人</p></div><span v-if="!unresolvedRows.length" class="import-good">学生对应已完成</span></header>
-            <p v-if="unresolvedRows.length" class="import-note">只需处理下表中的学生。核对班级和姓名后，选择名册中的学生；与本次考试无关的行可以跳过。</p>
-            <div v-if="unresolvedRows.length" class="import-table-wrap"><table class="app-table import-student-table"><thead><tr><th>表中学生</th><th>来源</th><th>需要处理</th><th>对应到名册</th></tr></thead><tbody>
-              <tr v-for="row in unresolvedRows" :key="row.row_key"><th scope="row">{{ row.name || '姓名为空' }}<small>{{ row.class ? `${row.class} 班` : '未填写班级' }}</small></th><td><span class="import-source-name" :title="filenameOf(row.row_key)">{{ filenameOf(row.row_key) }}</span><small>{{ row.sheet }} · 第 {{ row.row }} 行</small></td><td>{{ ROW_REASON_LABELS[row.reason] ?? row.reason }}</td><td><select class="app-input" :aria-label="`${row.name} 对应学生`" :value="overrideValue(row.row_key)" @change="setOverride(row.row_key, ($event.target as HTMLSelectElement).value)"><option value="">请选择学生或跳过</option><optgroup v-if="row.candidates.length" label="同名候选"><option v-for="candidate in row.candidates" :key="candidate.student_id" :value="String(candidate.student_id)">{{ candidate.name }} · {{ candidate.class_name }} 班</option></optgroup><optgroup label="全部名册"><option v-for="student in roster.filter(s => !row.candidates.some(c => c.student_id === s.id))" :key="student.id" :value="String(student.id)">{{ student.name }} · {{ student.class_name }} 班</option></optgroup><option value="__skip__">跳过此行</option></select></td></tr>
-            </tbody></table></div>
+            <header class="import-mapping-heading">
+              <h3 id="import-students-title">学生对应</h3>
+              <p class="import-student-counts import-note"><span>有成绩 <strong>{{ preview.students.matched }}</strong> 人</span><span>待对应 <strong>{{ unresolvedRows.length }}</strong> 行</span><span>无有效成绩 <strong>{{ preview.students.absent.length }}</strong> 人</span></p>
+              <span v-if="!unresolvedRows.length" class="import-good">已完成</span>
+            </header>
+            <p v-if="unresolvedRows.length" class="import-note">搜索名册中的姓名或学号完成对应；与本次考试无关的行可跳过。</p>
+            <div v-if="unresolvedRows.length" class="import-student-headings" aria-hidden="true"><span>表中学生 · 需要处理</span><span>来源</span><span>对应到名册</span></div>
+            <ul v-if="unresolvedRows.length" class="import-student-list" aria-label="待对应的学生">
+              <li v-for="row in unresolvedRows" :key="row.row_key" class="import-student-row">
+                <div class="import-student-identity">
+                  <strong>{{ row.name || '姓名为空' }}</strong><span>{{ row.class ? `${row.class} 班` : '未填写班级' }}</span>
+                  <p>{{ ROW_REASON_LABELS[row.reason] ?? row.reason }}</p>
+                </div>
+                <div class="import-student-source"><span class="import-source-name" :title="filenameOf(row.row_key)">{{ filenameOf(row.row_key) }}</span><small>{{ row.sheet }} · 第 {{ row.row }} 行</small></div>
+                <div class="import-student-match">
+                  <StudentMatchSelect
+                    class="import-student-picker"
+                    :model-value="studentOverrides[row.row_key] ?? undefined"
+                    :students="studentChoices.get(row.row_key) ?? roster"
+                    placeholder="搜索姓名 / 学号 / 班级"
+                    :aria-label="`${row.name || '姓名为空'} 对应学生`"
+                    @update:model-value="setOverride(row.row_key, $event === undefined ? '' : String($event))"
+                  />
+                  <AppButton variant="ghost" size="small" :aria-label="`跳过 ${row.name || '姓名为空'} 所在行`" @click="setOverride(row.row_key, '__skip__')">跳过此行</AppButton>
+                </div>
+              </li>
+            </ul>
+            <div v-if="overrideRows.length || absentGroups.length" class="import-student-summaries">
             <details v-if="overrideRows.length" class="import-student-details"><summary>已手动处理 {{ overrideRows.length }} 行 · 可撤销</summary><div v-for="row in overrideRows" :key="row.key" class="import-override"><span>{{ filenameOf(row.key) }} · {{ row.location }} 行</span><strong>{{ row.value === null ? '已跳过' : studentNameOf.get(row.value) }}</strong><AppButton variant="ghost" size="small" @click="setOverride(row.key, '')">撤销</AppButton></div></details>
             <details v-if="absentGroups.length" class="import-student-details"><summary>无有效成绩 {{ preview.students.absent.length }} 人 · 查看名单</summary><p class="import-note">这些学生不记为 0 分。请核对缺考、未扫和表中未找到的名单。</p><div v-for="group in absentGroups" :key="group.reason" class="import-absent-group"><strong>{{ group.label }} · {{ group.students.length }} 人</strong><p>{{ group.students.map(student => `${student.name}（${student.class_name} 班）`).join('、') }}</p></div></details>
+            </div>
             <p v-if="Object.keys(preview.students.skipped_by_class).length" class="import-note">名册外班级已跳过：{{ Object.entries(preview.students.skipped_by_class).map(([name, count]) => `${name} 班 ${count} 行`).join('、') }}</p>
           </section>
 
@@ -680,9 +727,9 @@ watch(sessionId, () => {
               </tr>
             </tfoot>
           </table></div>
-          <p v-for="check in preview.section_checks" :key="check.label" class="import-note">
-            {{ sectionCheckText(check) }}
-          </p>
+          <div v-if="preview.section_checks.length" class="import-section-checks">
+            <p v-for="check in preview.section_checks" :key="check.label" class="import-note">{{ sectionCheckText(check) }}</p>
+          </div>
           </section>
         </template>
       </section>
@@ -782,32 +829,50 @@ watch(sessionId, () => {
 .import-sheet-class, .import-sheet-type { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .import-sheet-class .app-input { width: 100%; }
 .import-sheet--ignored .import-sheet-row { background: var(--color-bg-subtle); }
-.import-issues { margin-block: var(--space-3) var(--space-5); }
-.import-check-summary { font-size: var(--font-size-dense); margin-block: var(--space-2); }
-.import-issue-group { border-block-end: 1px solid var(--color-border-subtle); }
-.import-issue-group summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); cursor: pointer; font-size: var(--font-size-dense); }
-.import-issue-group summary svg { flex: none; }
-.import-issue-group[open] summary svg { transform: rotate(90deg); }
-.import-issue-group summary span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
-.import-issue-group--block summary { background: var(--color-danger-subtle); color: var(--color-danger); }
-.import-issue-group--warn summary { color: var(--color-warning); }
-.import-issue-details { padding: var(--space-2) var(--space-4) var(--space-4); font-size: var(--font-size-caption); max-height: 18rem; overflow: auto; }
-.import-issue-details p { margin-block: var(--space-2); }
-.import-issue-details a { color: var(--color-accent); text-underline-offset: 3px; }
+.import-preview-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-3); }
+.import-section .import-preview-heading h2 { margin: 0; }
+.import-check-summary { font-size: var(--font-size-caption); color: var(--color-text-secondary); margin: 0; }
+.import-issues { margin-block: var(--space-3) var(--space-4); }
+.import-issue-triggers { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
+.import-issue-trigger :deep(.app-button__label) { gap: var(--space-2); }
+.import-issue-trigger svg { flex: none; }
+.import-issue-trigger[aria-expanded="true"] { background: var(--color-bg-subtle); }
+.import-issue-trigger[aria-expanded="true"] svg { transform: rotate(90deg); }
+.import-issue-count { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-regular); }
+.import-issue-trigger--block { color: var(--color-danger); background: var(--color-danger-subtle); }
+.import-issue-trigger--warn { color: var(--color-warning); }
+.import-issue-details { margin-top: var(--space-2); padding: var(--space-3); background: var(--color-bg-subtle); border-radius: var(--radius-control); font-size: var(--font-size-caption); }
+.import-issue-messages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-2) var(--space-6); max-height: 18rem; overflow: auto; }
+.import-issue-messages p { margin: 0; line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.import-issue-details a { display: inline-block; margin-top: var(--space-2); color: var(--color-accent); text-underline-offset: 3px; }
 .import-mapping-section { padding-block: var(--space-4); border-block-start: 1px solid var(--color-border-default); scroll-margin-top: 8rem; }
-.import-mapping-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3); }
-.import-mapping-heading h3 { margin: 0; }
+.import-mapping-heading, .import-mapping-heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); }
+.import-mapping-heading { margin-bottom: var(--space-3); }
+.import-section .import-mapping-heading h3, .import-mapping-heading .import-note { margin: 0; }
 .import-good { color: var(--color-success); font-size: var(--font-size-caption); }
-.import-student-table { table-layout: fixed; }
-.import-student-table th:first-child { width: 16%; }
-.import-student-table th:nth-child(2) { width: 30%; }
-.import-student-table small, .import-source-name { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: normal; }
-.import-source-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.import-student-table .app-input { width: 100%; }
-.import-student-details { margin-block-start: var(--space-3); font-size: var(--font-size-dense); }
+.import-student-counts { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.import-student-counts strong { font-weight: var(--font-weight-medium); color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.import-student-list { list-style: none; padding: 0; margin: 0; }
+.import-student-headings, .import-student-row { display: grid; grid-template-columns: minmax(10rem, .9fr) minmax(10rem, 1fr) minmax(19rem, 1.3fr); gap: var(--space-5); align-items: center; }
+.import-student-headings { margin-top: var(--space-3); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--color-border-strong); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-student-row { padding-block: var(--space-3); }
+.import-student-row + .import-student-row { border-top: var(--border-width) solid var(--color-border-subtle); }
+.import-student-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); font-size: var(--font-size-dense); }
+.import-student-identity > span, .import-student-identity p, .import-student-source { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-student-identity p { flex-basis: 100%; margin: 0; }
+.import-student-source { min-width: 0; }
+.import-student-source small { font-size: inherit; }
+.import-source-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-student-match { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.import-student-picker { min-width: 0; flex: 1; }
+.import-student-picker :deep(.student-match-select__menu) { max-height: 14rem; }
+.import-student-summaries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-4); align-items: start; }
+.import-student-details { font-size: var(--font-size-dense); min-width: 0; }
 .import-student-details summary { padding-block: var(--space-2); cursor: pointer; }
-.import-absent-group { display: grid; grid-template-columns: 11rem 1fr; gap: var(--space-4); padding-block: var(--space-2); font-size: var(--font-size-caption); }
+.import-absent-group { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3); padding-block: var(--space-2); font-size: var(--font-size-caption); }
 .import-absent-group p { margin: 0; color: var(--color-text-secondary); line-height: var(--line-height-body); }
+.import-section-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-2) var(--space-6); margin-top: var(--space-3); }
+.import-section-checks .import-note { margin: 0; }
 .import-override { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-size-caption); }
 .import-override > span { flex: 1; overflow-wrap: anywhere; }
 .import-question-table th:first-child { width: 4rem; }
@@ -815,6 +880,9 @@ watch(sessionId, () => {
 .import-question-table th:last-child { width: 35%; }
 .import-max-source { font-size: var(--font-size-caption); color: var(--color-warning); margin: var(--space-1) 0 0; }
 @media (max-width: 1100px) {
+  .import-student-headings { display: none; }
+  .import-student-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-4); }
+  .import-student-match { grid-column: 1 / -1; max-width: 32rem; }
   .import-sheet-row { grid-template-columns: minmax(8rem, 1fr) 8rem 4rem auto; gap: var(--space-2); }
   .import-sheet-class { grid-column: 1 / 4; grid-row: 2; }
   .import-sheet-row > .app-button { grid-column: 4; grid-row: 1 / 3; }
@@ -828,7 +896,8 @@ watch(sessionId, () => {
   .import-sheet-class { grid-column: 1 / 3; grid-row: 3; }
   .import-sheet-count { grid-column: 2; grid-row: 1; }
   .import-sheet-row > .app-button { grid-column: 3; grid-row: 1 / 4; }
-  .import-mapping-heading { flex-wrap: wrap; }
+  .import-student-row { grid-template-columns: minmax(0, 1fr); }
+  .import-student-match { max-width: none; }
   .import-absent-group { grid-template-columns: 1fr; gap: var(--space-1); }
 }
 
