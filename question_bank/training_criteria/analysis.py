@@ -3427,17 +3427,8 @@ def normalize_question_type_result(
                 links = point.get("fine_term_links", [])
                 if not isinstance(links, list):
                     raise ProjectionValidationError("fine_term_links must be an array")
-                for link in links:
-                    if not isinstance(link, Mapping):
-                        raise ProjectionValidationError("fine term link must be an object")
-                    if is_type_key(link.get("fine_term_id")) and (
-                        link.get("fine_term_id") != primary
-                        or link.get("fine_term_name") != candidates[primary]["name"]
-                        or link.get("role") != "direct"
-                    ):
-                        raise ProjectionValidationError(
-                            "evidence type link conflicts with the whole-question primary type"
-                        )
+                if not all(isinstance(link, Mapping) for link in links):
+                    raise ProjectionValidationError("fine term link must be an object")
                 point["fine_term_links"] = [
                     link for link in links if not is_type_key(link.get("fine_term_id"))
                 ]
