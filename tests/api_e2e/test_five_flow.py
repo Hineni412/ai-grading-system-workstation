@@ -827,6 +827,53 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         content=card_bytes, headers={'x-upload-filename': 'renamed-card.pdf'})
     assert [p['id'] for p in repeated_cards.json()['items']] == [p['id'] for p in cards]
     student_c_id = student_ids['SYN-003']
+    # Aligned pages reuse regions, but never borrow another page's student.
+    # The OCR boundary is synthetic; proposals and persistence use production code.
+    ocr_rows = [
+        ([[20, 5], [80, 5], [80, 15], [20, 15]], 'SYN-003', .99),
+        ([[20, 36], [45, 36], [45, 46], [20, 46]], '3. synthetic', .99),
+        ([[20, 160], [45, 160], [45, 170], [20, 170]], '4. synthetic', .99),
+    ]
+    with patch('backend.document_parsing.local_ocr.get_local_ocr', return_value=lambda image: ocr_rows):
+        proposed = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[0]['id']}/proposal")
+        assert proposed.status_code == 200, proposed.json()
+        first = proposed.json()
+        assert first['student_id'] == student_c_id and first['layout_source_id'] is None
+        assert [r['question_id'] for r in first['regions']] == ['Q3', 'Q4']
+        saved = client.put(f"/api/sessions/{session_id}/score-import/cards/{cards[0]['id']}", json={
+            'revision': cards[0]['revision'], 'student_id': student_c_id, 'regions': first['regions']})
+        assert saved.status_code == 200, saved.json()
+        cards = saved.json()['items']
+        ocr_rows[0] = (ocr_rows[0][0], 'SYN-002', .99)
+        reused = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[1]['id']}/proposal").json()
+        assert reused['layout_source_id'] == cards[0]['id']
+        assert reused['regions'] == first['regions']
+        assert reused['student_id'] == student_ids['SYN-002']
+        # Equal dimensions do not make the back side the same layout.
+        ocr_rows[1] = (ocr_rows[1][0], '5. synthetic', .99)
+        ocr_rows[2] = (ocr_rows[2][0], '6. synthetic', .99)
+        other = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[2]['id']}/proposal").json()
+        assert other['layout_source_id'] is None
+        assert [r['question_id'] for r in other['regions']] == ['Q5', 'Q6']
+        ocr_rows[0] = (ocr_rows[0][0], 'SYN-001 Synthetic Student B', .99)
+        ambiguous = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[2]['id']}/proposal").json()
+        assert ambiguous['student_id'] is None
+    mappings = [{'page_id': p['id'], 'revision': p['revision'], 'regions': first['regions'],
+                 'student_id': student_c_id if i == 0 else student_ids['SYN-002']}
+                for i, p in enumerate(cards[:2])]
+    batch = client.put(f'/api/sessions/{session_id}/score-import/card-mappings', json={'items': mappings})
+    assert batch.status_code == 200, batch.json()
+    cards = client.get(f'/api/sessions/{session_id}/score-import/cards').json()['items']
+    assert [p['student_id'] for p in cards[:2]] == [student_c_id, student_ids['SYN-002']]
+    assert cards[0]['regions'] == cards[1]['regions'] == first['regions']
+    # A stale second page rolls back the first page, including its revision.
+    conflicting = [{'page_id': p['id'], 'revision': p['revision'] - i,
+                    'student_id': p['student_id'],
+                    'regions': [{**r, 'w': r['w'] - 1} for r in p['regions']]}
+                   for i, p in enumerate(cards[:2])]
+    conflict = client.put(f'/api/sessions/{session_id}/score-import/card-mappings', json={'items': conflicting})
+    assert conflict.status_code == 409
+    assert client.get(f'/api/sessions/{session_id}/score-import/cards').json()['items'] == cards
     for i, page in enumerate(cards):
         qids = ['Q3', 'Q4'] if i == 0 else [f'Q{i + 4}']
         mapped = client.put(f"/api/sessions/{session_id}/score-import/cards/{page['id']}", json={

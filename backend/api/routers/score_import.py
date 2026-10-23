@@ -28,7 +28,7 @@ from backend.api.routers.sessions import _require_active_session
 from backend.api.schemas.score_import import (
     ScoreImportConfirmRequest,
     ScoreImportPlanRequest,
-    ImportCardMapping, ImportDiagnosisStart,
+    ImportCardMapping, ImportCardMappings, ImportDiagnosisStart,
 )
 from backend.config_workspace.publish import ConfigRevisionConflict
 from backend.config_workspace.editor import ConfigEditorValidationError
@@ -101,14 +101,21 @@ def import_card_image(session_id: int, page_id: int, db=Depends(get_grading_db),
 
 @router.post('/sessions/{session_id}/score-import/cards/{page_id}/proposal')
 def propose_import_card(session_id: int, page_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir),
-                        data_root=Depends(get_data_root), upload_config_dir=Depends(get_upload_config_dir)):
+                        data_root=Depends(get_data_root), upload_config_dir=Depends(get_upload_config_dir),
+                        reuse_layout: bool = True):
     from backend.score_import.cards import propose_page
     _require_import_session(db, templates_dir, session_id)
-    page = ImportDiagnosisRepository(db.db_path).page(session_id, page_id)
+    repository = ImportDiagnosisRepository(db.db_path)
+    page = repository.page(session_id, page_id)
     if page is None:
         raise ApiError(404, 'card_not_found', '原卷页面不存在')
     rubric, _, _ = load_exam(db, session_id, data_root, upload_config_dir)
-    return propose_page(page, rubric, db.students.list_students(), data_root)
+    try:
+        return propose_page(page, rubric, db.students.list_students(), data_root,
+                            layouts=repository.pages(session_id) if reuse_layout else (),
+                            keep_regions=reuse_layout)
+    except (ValueError, OSError, ImportError) as exc:
+        raise ApiError(422, 'card_recognition_failed', str(exc)) from exc
 
 
 @router.put('/sessions/{session_id}/score-import/cards/{page_id}')
@@ -128,6 +135,34 @@ def map_import_card(session_id: int, page_id: int, request: ImportCardMapping, d
         regions = [r.model_dump() for r in request.regions]
         validate_regions(regions, page, {q['question_id'] for q in rubric.get('questions', [])})
         repository.update_page(session_id, page_id, request.revision, request.student_id, regions)
+    except DiagnosisConflict as exc:
+        raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(422, 'invalid_card_mapping', str(exc)) from exc
+    return list_import_cards(session_id, db, templates_dir)
+
+
+@router.put('/sessions/{session_id}/score-import/card-mappings')
+def map_import_cards(session_id: int, request: ImportCardMappings, db=Depends(get_grading_db),
+                     templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root),
+                     upload_config_dir=Depends(get_upload_config_dir)):
+    from backend.score_import.cards import validate_regions
+    _require_import_session(db, templates_dir, session_id)
+    repository = ImportDiagnosisRepository(db.db_path)
+    pages = {p['id']: p for p in repository.pages(session_id)}
+    rubric, _, _ = load_exam(db, session_id, data_root, upload_config_dir)
+    question_ids = {q['question_id'] for q in rubric.get('questions', [])}
+    students = {s['id'] for s in db.students.list_students()}
+    mappings = [item.model_dump() for item in request.items]
+    try:
+        for item in mappings:
+            page = pages.get(item['page_id'])
+            if page is None:
+                raise ValueError('原卷页面不存在')
+            if item['student_id'] is not None and item['student_id'] not in students:
+                raise ValueError('学生不在当前名单中')
+            validate_regions(item['regions'], page, question_ids)
+        repository.update_pages(session_id, mappings)
     except DiagnosisConflict as exc:
         raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
     except ValueError as exc:

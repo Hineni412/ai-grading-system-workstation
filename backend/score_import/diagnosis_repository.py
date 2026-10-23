@@ -63,27 +63,36 @@ class ImportDiagnosisRepository:
                 (session_id, upload_id, filename, page_number, image_path, width, height))
 
     def update_page(self, session_id, page_id, revision, student_id, regions):
+        self.update_pages(session_id, [dict(page_id=page_id, revision=revision,
+                                           student_id=student_id, regions=regions)])
+
+    def update_pages(self, session_id, mappings):
         with self.factory.session() as session, session.transaction(immediate=True):
             conn = session.connection
             active = conn.execute("SELECT 1 FROM jobs WHERE job_type='import_diagnosis' AND status IN ('queued','running') "
                 "AND json_extract(payload_json,'$.session_id')=? LIMIT 1", (session_id,)).fetchone()
             if active:
                 raise DiagnosisConflict('本场正在诊断，请等待任务结束后再修改学生或题区')
-            old = conn.execute("SELECT * FROM import_answer_pages WHERE session_id=? AND id=?", (session_id, page_id)).fetchone()
-            if old is None or old["revision"] != revision:
-                raise DiagnosisConflict("页面对应已变化，请刷新后保存")
-            if old["student_id"] == student_id and old["regions_json"] == dumps(regions):
-                return
-            conn.execute("UPDATE import_answer_pages SET student_id=?,regions_json=?,revision=revision+1 WHERE id=?",
-                         (student_id, dumps(regions), page_id))
-            # Invalidate only observations using this page, including previous ownership.
-            previous = json.loads(old['regions_json'])
-            changed_qids = {r['question_id'] for r in [*previous, *regions] if old['student_id'] != student_id
-                or [v for v in previous if v['question_id'] == r['question_id']] != [v for v in regions if v['question_id'] == r['question_id']]}
-            conn.execute("UPDATE import_answer_diagnostics SET state='stale',usable=0,revision=revision+1 "
-                         "WHERE session_id=? AND question_id IN (SELECT value FROM json_each(?)) "
-                         "AND EXISTS (SELECT 1 FROM json_each(source_json) WHERE json_extract(value,'$.id')=?)",
-                         (session_id, dumps(sorted(changed_qids)), page_id))
+            for mapping in mappings:
+                self._update_page(conn, session_id, **mapping)
+
+    @staticmethod
+    def _update_page(conn, session_id, page_id, revision, student_id, regions):
+        old = conn.execute("SELECT * FROM import_answer_pages WHERE session_id=? AND id=?", (session_id, page_id)).fetchone()
+        if old is None or old["revision"] != revision:
+            raise DiagnosisConflict("页面对应已变化，请刷新后保存")
+        if old["student_id"] == student_id and old["regions_json"] == dumps(regions):
+            return
+        conn.execute("UPDATE import_answer_pages SET student_id=?,regions_json=?,revision=revision+1 WHERE id=?",
+                     (student_id, dumps(regions), page_id))
+        # Invalidate only observations using this page, including previous ownership.
+        previous = json.loads(old['regions_json'])
+        changed_qids = {r['question_id'] for r in [*previous, *regions] if old['student_id'] != student_id
+            or [v for v in previous if v['question_id'] == r['question_id']] != [v for v in regions if v['question_id'] == r['question_id']]}
+        conn.execute("UPDATE import_answer_diagnostics SET state='stale',usable=0,revision=revision+1 "
+                     "WHERE session_id=? AND question_id IN (SELECT value FROM json_each(?)) "
+                     "AND EXISTS (SELECT 1 FROM json_each(source_json) WHERE json_extract(value,'$.id')=?)",
+                     (session_id, dumps(sorted(changed_qids)), page_id))
 
     def list(self, session_id, *, student_id=None, pending_only=False, limit=50, offset=0):
         clauses, args = ["d.session_id=?"], [session_id]

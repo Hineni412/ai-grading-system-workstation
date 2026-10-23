@@ -177,7 +177,7 @@ export interface ScoreSheetMapping {
 export interface ImportCardRegion { question_id: string; x: number; y: number; w: number; h: number }
 export interface ImportCardPage {
   id: number; filename: string; page_number: number; revision: number
-  width: number; height: number; student_id: number | null; student_name?: string
+  width: number; height: number; student_id: number | null; student_name?: string; class_name?: string | null
   image_url: string; regions: ImportCardRegion[]
 }
 export interface ImportPointResult {
@@ -210,12 +210,18 @@ function importRequest<T>(path: string, options: Omit<import('./client').ApiRequ
 }
 export const importCards = {
   list: (id: number) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`),
-  upload: (id: number, file: File) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`, {
-    method: 'POST', rawBody: file, headers: { 'x-upload-filename': encodeURIComponent(file.name), 'content-type': 'application/octet-stream' }, timeoutMs: 120000,
+  upload: (id: number, file: File, filename = file.webkitRelativePath || file.name) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`, {
+    method: 'POST', rawBody: file, headers: { 'x-upload-filename': encodeURIComponent(filename), 'content-type': 'application/octet-stream' }, timeoutMs: 120000,
   }),
-  propose: (id: number, page: number) => importRequest<{ regions: ImportCardRegion[]; student_id: number | null }>(`/api/sessions/${id}/score-import/cards/${page}/proposal`, { method: 'POST', timeoutMs: 120000 }),
+  propose: (id: number, page: number, reuse = true) => importRequest<{
+    regions: ImportCardRegion[]; student_id: number | null; layout_source_id: number | null; message: string
+  }>(`/api/sessions/${id}/score-import/cards/${page}/proposal?reuse_layout=${reuse}`, { method: 'POST', timeoutMs: 120000 }),
   save: (id: number, page: ImportCardPage) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards/${page.id}`, {
     method: 'PUT', body: { revision: page.revision, student_id: page.student_id, regions: page.regions },
+  }),
+  saveMany: (id: number, pages: ImportCardPage[]) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/card-mappings`, {
+    method: 'PUT', body: { items: pages.map(page => ({ page_id: page.id, revision: page.revision,
+      student_id: page.student_id, regions: page.regions })) },
   }),
   preview: (id: number, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<ImportDiagnosisPreview>(`/api/sessions/${id}/score-import/diagnosis/preview`, { method: 'POST', body: { retry_items } }),
   start: (id: number, plan: ImportDiagnosisPreview, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<{ job_id: number }>(`/api/sessions/${id}/score-import/diagnosis/start`, {

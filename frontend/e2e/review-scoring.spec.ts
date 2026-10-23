@@ -203,7 +203,7 @@ test('batch step confirmation saves complete teacher attribution and reopening r
     expect(imported.ok()).toBe(true)
     // Seed only the model result in the runner's synthetic database. The browser
     // reads and confirms through production APIs, with no model configuration.
-    const seed = `import os,json,io
+    const seed = `import os,json,io,base64
 from pathlib import Path
 from PIL import Image
 from backend.score_import.cards import attach_cards
@@ -220,12 +220,20 @@ criteria={'evidence':{'parts':[{'part_id':'Q1','evidence_points':[{'evidence_poi
 repo.prepare(${importedId},student,'Q1','calculation','TEST-browser',[dict(id=page['id'],width=300,height=400)],criteria)
 repo.claim(${importedId},student,'Q1',9999)
 repo.save_candidate(${importedId},student,'Q1','TEST-browser',dict(recognized_answer='TEST ambiguous writing',points=[dict(evidence_point_id='P1',state='uncertain',error_kind='none',depends_on=[],evidence='',page=1,bbox=[10,10,80,80])],needs_review=True,is_wrong=False))
+uploads=[]
+for shade in (250,245):
+    b=io.BytesIO(); Image.new('RGB',(300,400),(shade,shade,shade)).save(b,format='PNG')
+    uploads.append(base64.b64encode(b.getvalue()).decode())
+print(json.dumps(uploads))
 `
-    execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, ['-c', seed], { cwd: process.cwd().replace(/[\\/]frontend$/, ''), stdio: 'pipe' })
+    const uploadImages = JSON.parse(execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, ['-c', seed], {
+      cwd: process.cwd().replace(/[\\/]frontend$/, ''), encoding: 'utf8', stdio: 'pipe',
+    }).trim()) as string[]
     await page.evaluate(([key, id]) => localStorage.setItem(key!, id!), [SESSION_STORAGE_KEY, String(importedId)])
     await page.goto(`/sessions/${importedId}/import`)
-    await expect(page.getByRole('heading', { name: '答题卡与作答诊断' })).toBeVisible()
-    await page.getByLabel('选择原卷页面').selectOption({ index: 1 })
+    await page.locator('.import-cards > summary').click()
+    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
+    await page.getByRole('button', { name: '核对 TEST-card.png 第 1 页', exact: true }).click()
     await expect(page.getByRole('button', { name: '保存本页对应' })).toBeVisible()
     await page.goto(`/grading?session=${importedId}`)
     await expect(page.getByRole('heading', { name: '作答诊断复核' })).toBeVisible()
@@ -241,5 +249,47 @@ repo.save_candidate(${importedId},student,'Q1','TEST-browser',dict(recognized_an
     const scores = await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()
     expect(scores.students[0].current_score).toBe(85)
     await page.screenshot({ path: testInfo.outputPath('import-diagnosis-reopened.png') })
+
+    // Only OCR output is synthetic here. Uploads, automatic mapping, batch saves
+    // and reopening all use the production APIs and database.
+    await page.goto(`/sessions/${importedId}/import`)
+    await page.locator('.import-cards > summary').click()
+    const students = (await (await page.request.get('/api/students')).json()).items
+    const owners = ['SYN-001', 'SYN-002'].map(code => students.find((s: { student_code: string }) => s.student_code === code).id as number)
+    const cardsUrl = `/api/sessions/${importedId}/score-import/cards`
+    await page.route(`**${cardsUrl}/*/proposal?reuse_layout=true`, async route => {
+      const current = (await (await page.request.get(cardsUrl)).json()).items as { id: number; filename: string }[]
+      const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      const item = current.find(p => p.id === id)!
+      const index = item.filename === 'TEST-upload-A.png' ? 0 : 1
+      await route.fulfill({ json: { student_id: owners[index],
+        regions: [{ question_id: 'Q2', x: 10, y: 20, w: 200, h: 200 }],
+        layout_source_id: index ? current.find(p => p.filename === 'TEST-upload-A.png')!.id : null, message: '' } })
+    })
+    await page.getByLabel('添加答题卡文件', { exact: true }).setInputFiles(uploadImages.map((bytes, i) => ({
+      name: `TEST-upload-${i ? 'B' : 'A'}.png`, mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
+    })))
+    await expect(page.locator('.import-cards-message')).toContainText('本次处理 2 页，其中 1 页复用了已有题区')
+    await page.unroute(`**${cardsUrl}/*/proposal?reuse_layout=true`)
+    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
+    await page.getByRole('button', { name: '核对 TEST-upload-A.png 第 1 页', exact: true }).click()
+    await expect(page.getByRole('checkbox', { name: /题区调整同时应用/ })).toBeChecked()
+    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-card-representative.png') })
+    await page.getByLabel('采用已有版式').selectOption({ index: 1 })
+    await page.getByRole('button', { name: '载入题区', exact: true }).click()
+    await page.getByRole('button', { name: '保存并应用到 2 页', exact: true }).click()
+    await expect(page.locator('.import-cards-message')).toContainText('已保存 2 页题区')
+    await page.reload()
+    const reopened = (await (await page.request.get(cardsUrl)).json()).items as { filename: string; student_id: number; regions: unknown[] }[]
+    const updated = reopened.filter(p => p.filename.startsWith('TEST-upload-'))
+    expect(updated.map(p => p.student_id)).toEqual(owners)
+    expect(updated.map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q1', x: 0, y: 0, w: 200, h: 200 }]))
+    expect((await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()).students[0].current_score).toBe(85)
+    await page.locator('.import-cards > summary').click()
+    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
+    await expect(page.getByRole('button', { name: '核对 TEST-upload-B.png 第 1 页', exact: true })).toBeVisible()
+    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-cards-reopened.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-cards-narrow.png') })
   })
 })

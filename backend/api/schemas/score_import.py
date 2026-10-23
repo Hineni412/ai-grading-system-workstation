@@ -68,6 +68,14 @@ class ImportCardMapping(BaseModel):
     regions: list[ImportCardRegion] = Field(default_factory=list)
 
 
+class ImportCardPageMapping(ImportCardMapping):
+    page_id: int = Field(gt=0)
+
+
+class ImportCardMappings(BaseModel):
+    items: list[ImportCardPageMapping] = Field(min_length=1)
+
+
 class ImportDiagnosisStart(BaseModel):
     student_ids: list[int] = Field(default_factory=list)
     retry_items: list[dict] = Field(default_factory=list)
