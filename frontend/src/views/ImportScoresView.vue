@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Upload } from '@lucide/vue'
+import { Upload, FileSpreadsheet, Trash2, ChevronRight } from '@lucide/vue'
 import ConfigStageRail from '../components/config/ConfigStageRail.vue'
 import { useSessionStore } from '../stores/session'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
@@ -9,9 +9,12 @@ import { sessionRouteDefinition } from '../navigation'
 import { fetchConfigEditor } from '../api/config-workspace'
 import '../styles/import-exam.css'
 
+import { useConfirm } from '../composables/useConfirm'
 import { ApiError } from '../api/errors'
 import {
   confirmScoreImport,
+  deleteScoreImportFile,
+  type ScoreImportIssue,
   fetchScoreImportState,
   previewScoreImport,
   uploadScoreImportFile,
@@ -69,6 +72,62 @@ const studentOverrides = ref<Record<string, number | null>>({})
 const includedUploadIds = ref<Set<string>>(new Set())
 const fileInput = ref<HTMLInputElement | null>(null)
 const showAllMapping = ref(false)
+const editingSheet = ref('')
+const removingId = ref('')
+const { confirm: askConfirm } = useConfirm()
+const ABSENT_LABELS: Record<string, string> = { absent: '缺考', unscanned: '未扫', missing_score: '成绩为空', missing_from_scores: '成绩表中未找到' }
+const ROW_REASON_LABELS: Record<string, string> = { student_not_found: '名册中未找到对应学生', student_ambiguous: '存在同名学生，请选择', override_unknown: '原来选择的学生已不在名册中' }
+const ISSUE_LABELS: Record<string, string> = {
+  sheet_unrecognized: '工作表需要校正', sheet_scope_ambiguous: '需要选择科目或卷别',
+  original_maximum_missing: '需要填写满分', missing_item_scores: '学生成绩不完整',
+  duplicate_student_row: '学生成绩重复', parts_mapping_needs_confirm: '请核对小问对应',
+  unknown_columns: '已忽略的辅助列', section_total_mismatch: '满分合计需要核对',
+}
+function defaultMappings(files: ScoreImportUploadMeta[]) {
+  return Object.fromEntries(files.map(file => [file.upload_id, Object.fromEntries(file.sheets
+    .filter(sheet => sheet.kind === 'unrecognized').map(sheet => [sheet.name, { ignore: true }]))]))
+}
+function sheetKey(id: string, name: string) { return `${id}:${name}` }
+function displayedSheet(id: string, original: ScoreImportSheetInfo): ScoreImportSheetInfo {
+  if (sheetMappings.value[id]?.[original.name]?.ignore) return original
+  const parsed = preview.value?.sheets?.[id]?.find(sheet => sheet.name === original.name)
+  return parsed ? { ...parsed, preview_rows: original.preview_rows } : original
+}
+function isSummary(sheet: ScoreImportSheetInfo) {
+  return sheet.kind === 'unrecognized' && sheet.columns?.some(c => c.key === 'total' || ['总分', '得分', '成绩'].includes(c.header))
+}
+function sheetLabel(sheet: ScoreImportSheetInfo) { return isSummary(sheet) ? '仅总分汇总' : SHEET_KIND_LABELS[sheet.kind] }
+function filenameOf(rowKey: string) { return uploads.value.find(file => rowKey.startsWith(`${file.upload_id}:`))?.filename ?? '' }
+function sheetHasClass(sheet: ScoreImportSheetInfo) { return sheet.columns?.some(c => c.key === 'class' || ['班级', '班别', '行政班', '教学班'].includes(c.header)) }
+const overrideRows = computed(() => Object.entries(studentOverrides.value).map(([key, value]) => ({ key, value, location: key.split(':').slice(1).join(' · 第 ') })))
+const absentGroups = computed(() => Object.entries(ABSENT_LABELS).map(([reason, label]) => ({
+  reason, label, students: (preview.value?.students.absent ?? []).filter(s => s.reason === reason),
+})).filter(group => group.students.length))
+const issueGroups = computed(() => {
+  const groups = new Map<string, { key: string; title: string; level: string; issues: ScoreImportIssue[]; target: string }>()
+  for (const issue of [...blockIssues.value, ...warnIssues.value]) {
+    const key = `${issue.level}:${issue.code}`
+    const target = issue.student_id ? 'import-students' : issue.sheet ? 'import-upload-title' : 'import-questions'
+    if (!groups.has(key)) groups.set(key, { key, title: ISSUE_LABELS[issue.code] ?? (issue.column ? '题目数据需要核对' : '导入提示'), level: issue.level, issues: [], target })
+    groups.get(key)!.issues.push(issue)
+  }
+  return [...groups.values()]
+})
+async function removeUpload(upload: ScoreImportUploadMeta) {
+  if (!await askConfirm({ title: '移除这份成绩表？', message: `将移除「${upload.filename}」及其中的 ${upload.sheets.length} 张工作表。电脑上的原文件保留，需要时可重新上传。`, confirmLabel: '移除文件', danger: true })) return
+  removingId.value = upload.upload_id
+  uploadMessage.value = ''
+  try {
+    await deleteScoreImportFile(sessionId.value, upload.upload_id)
+    uploads.value = uploads.value.filter(file => file.upload_id !== upload.upload_id)
+    setIncluded(upload.upload_id, false)
+    delete sheetMappings.value[upload.upload_id]
+    delete sheetClasses.value[upload.upload_id]
+    for (const key of Object.keys(studentOverrides.value)) if (key.startsWith(`${upload.upload_id}:`)) delete studentOverrides.value[key]
+    editingSheet.value = ''
+  } catch (error) { uploadMessage.value = error instanceof ApiError ? error.message : '文件未能移除，请重试。' }
+  finally { removingId.value = '' }
+}
 
 const SHEET_KIND_LABELS: Record<ScoreImportSheetInfo['kind'], string> = {
   scores: '小题得分明细',
@@ -96,7 +155,7 @@ const uploadIds = computed(() => uploads.value
   .map((upload) => upload.upload_id)
   .filter((id) => includedUploadIds.value.has(id)))
 const sheetNeedsClass = (sheet: ScoreImportSheetInfo) =>
-  sheet.kind === 'scores' && !sheet.class_hint
+  sheet.kind === 'scores' && !sheetHasClass(sheet)
 
 const itemMax = computed(() => Object.fromEntries(
   Object.entries(itemMaxInputs.value)
@@ -119,8 +178,11 @@ const blockIssues = computed(() => (preview.value?.issues ?? []).filter((issue) 
 const warnIssues = computed(() => (preview.value?.issues ?? []).filter((issue) => issue.level === 'warn'))
 const unresolvedRows = computed(() => preview.value?.students.unresolved ?? [])
 const confirmBlockedReason = computed(() => {
+  if (uploadBusy.value || removingId.value) return '正在更新成绩表…'
+  if (editingSheet.value) return '请先应用或取消表格校正'
   if (previewLoading.value) return '正在生成预览…'
-  if (!preview.value) return '请先上传成绩表'
+  if (!uploadIds.value.length) return '请至少选择一份成绩表'
+  if (!preview.value) return '请先生成导入预览'
   if (blockIssues.value.length > 0) return `还有 ${blockIssues.value.length} 个阻断问题`
   if (unresolvedRows.value.length > 0) return `还有 ${unresolvedRows.value.length} 行学生未对应`
   if (preview.value.has_results && !replaceExisting.value) return '请勾选「覆盖已有成绩」'
@@ -135,6 +197,7 @@ const observedTotal = computed(() => (preview.value?.questions ?? []).reduce(
 
 const MAX_SOURCE_TAGS: Record<string, string> = {
   sheet_rate: '均分÷得分率推算',
+  sheet_parent_rate: '小问最高分合计与整题推算满分一致',
   sheet_max: '表中最高分，与原卷合计一致',
   missing: '原卷未标注，请填写',
 }
@@ -150,21 +213,22 @@ function questionNeedsAttention(question: ScoreImportPreview['questions'][number
   ))
 }
 
-function sectionCheckText(check: { label: string; total: number; sum: number | null; status: string }): string {
+function sectionCheckText(check: { label: string; total: number; sum: number | null; status: string; source?: string }): string {
+  if (check.source === 'sheet_rate') return `${itemLabel(check.label)} 题：整题均分÷得分率推算为 ${check.total} 分，小问合计 ${check.sum ?? '待定'} 分${check.status === 'ok' ? '，核对一致' : '，请核对'}`
   if (check.status === 'ok') return `${check.label}原卷共 ${check.total} 分，与成绩表核对一致`
   if (check.sum === null) return `${check.label}原卷共 ${check.total} 分，部分题满分未定，暂未核对`
   return `${check.label}原卷共 ${check.total} 分，成绩表合计 ${check.sum} 分，相差 ${check.total - check.sum} 分`
 }
 
 const mappingQuestions = computed(() => preview.value?.questions ?? [])
-const attentionQuestions = computed(() => mappingQuestions.value.filter(questionNeedsAttention))
+const attentionQuestions = computed(() => mappingQuestions.value.filter(q => q.choice !== 'combined' && questionNeedsAttention(q)))
 const visibleQuestions = computed(() => (
-  showAllMapping.value ? mappingQuestions.value : attentionQuestions.value
+  showAllMapping.value ? mappingQuestions.value.filter(q => q.choice !== 'combined') : attentionQuestions.value
 ))
 
-function issueWhere(issue: { sheet?: string; row?: number; column?: string }): string {
+function issueWhere(issue: { sheet?: string; row?: number; column?: string; message?: string }): string {
   const parts = [
-    issue.sheet ? `工作表「${issue.sheet}」` : '',
+    issue.sheet && !issue.message?.includes(`「${issue.sheet}」`) ? `工作表「${issue.sheet}」` : '',
     issue.row !== undefined ? `第 ${issue.row} 行` : '',
     issue.column ? `列「${issue.column}」` : '',
   ].filter(Boolean)
@@ -248,7 +312,7 @@ async function refresh(): Promise<void> {
       sourceReady.value = editor.source !== null
     }).catch(() => { /* keep stages unavailable until their readiness is known */ })
     uploads.value = next.uploads
-    sheetMappings.value = next.receipt?.parameters.sheet_mappings ?? {}
+    sheetMappings.value = { ...defaultMappings(next.uploads), ...next.receipt?.parameters.sheet_mappings }
     const usedIds = new Set(next.receipt?.upload_ids ?? [])
     includedUploadIds.value = new Set(
       next.uploads
@@ -287,6 +351,7 @@ async function uploadFiles(fileList: FileList | null): Promise<void> {
       const index = uploads.value.findIndex((upload) => upload.upload_id === meta.upload_id)
       if (index >= 0) uploads.value[index] = meta
       else uploads.value.push(meta)
+      sheetMappings.value = { ...defaultMappings([meta]), ...sheetMappings.value }
       includedUploadIds.value = new Set([...includedUploadIds.value, meta.upload_id])
     } catch (error) {
       failures.push(error instanceof ApiError ? `${file.name}：${error.message}` : `${file.name}：上传失败`)
@@ -303,6 +368,7 @@ async function runPreview(): Promise<void> {
   if (uploadIds.value.length === 0) {
     preview.value = null
     previewError.value = ''
+    previewLoading.value = false
     return
   }
   previewLoading.value = true
@@ -323,6 +389,9 @@ async function runPreview(): Promise<void> {
 }
 
 function schedulePreview(): void {
+  ++previewGeneration
+  previewLoading.value = uploadIds.value.length > 0
+  confirmResult.value = null
   if (previewTimer !== undefined) clearTimeout(previewTimer)
   previewTimer = setTimeout(() => void runPreview(), 400)
 }
@@ -371,8 +440,11 @@ onMounted(() => {
   void refresh()
   void fetchStudents().then((students) => { roster.value = students }).catch(() => {})
 })
-onBeforeUnmount(() => { if (previewTimer !== undefined) clearTimeout(previewTimer) })
+onBeforeUnmount(() => { ++previewGeneration; if (previewTimer !== undefined) clearTimeout(previewTimer) })
 watch(sessionId, () => {
+  ++previewGeneration
+  editingSheet.value = ''
+  sheetMappings.value = {}
   editorReady.value = false
   sourceReady.value = false
   uploads.value = []
@@ -439,67 +511,40 @@ watch(sessionId, () => {
         </div>
         <p v-if="uploadMessage" class="import-warn" role="alert">{{ uploadMessage }}</p>
 
-        <div v-if="uploads.length" class="import-table-wrap"><table class="app-table">
-          <thead>
-            <tr><th>使用</th><th>文件 / 工作表</th><th>识别类型</th><th>行数</th><th>班级</th></tr>
-          </thead>
-          <tbody>
-            <template v-for="upload in uploads" :key="upload.upload_id">
-              <tr v-for="(sheet, index) in upload.sheets" :key="sheet.name">
-                <td v-if="index === 0" :rowspan="upload.sheets.length">
-                  <input
-                    type="checkbox"
-                    :aria-label="`本次导入使用 ${upload.filename}`"
-                    :checked="includedUploadIds.has(upload.upload_id)"
-                    @change="setIncluded(upload.upload_id, ($event.target as HTMLInputElement).checked)"
-                  >
-                </td>
-                <th scope="row">
-                  <strong v-if="index === 0">{{ upload.filename }}</strong>
-                  <div>{{ sheet.name }}</div>
-                  <ScoreSheetMappingEditor :sheet="sheet" :model-value="sheetMappings[upload.upload_id]?.[sheet.name] ?? {}" @update:model-value="setSheetMapping(upload.upload_id, sheet.name, $event)" />
-                </th>
-                <td>{{ SHEET_KIND_LABELS[sheet.kind] }}</td>
-                <td class="is-num">{{ sheet.row_count }}</td>
-                <td>
-                  <span v-if="sheet.class_hint">{{ sheet.class_hint }}</span>
-                  <select
-                    v-else-if="sheetNeedsClass(sheet)"
-                    class="app-input"
-                    :aria-label="`${sheet.name} 对应班级`"
-                    :value="sheetClassValue(upload.upload_id, sheet.name)"
-                    @change="setSheetClass(upload.upload_id, sheet.name, ($event.target as HTMLSelectElement).value)"
-                  >
-                    <option value="">未选择班级</option>
-                    <option v-for="className in rosterClasses" :key="className" :value="className">
-                      {{ className }} 班
-                    </option>
-                  </select>
-                  <span v-else-if="sheet.kind === 'options'" class="import-hint">按准考证号/姓名对应</span>
-                  <span v-else>—</span>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table></div>
+        <p v-if="uploads.length" class="import-note import-files-note">总表会读取全部学生行，并按表内班级对应名册。只选总表或分班明细中的一套，避免重复导入。</p>
+        <div v-for="upload in uploads" :key="upload.upload_id" class="import-file-group">
+          <header class="import-file-heading">
+            <label><input type="checkbox" :aria-label="`本次导入使用 ${upload.filename}`" :checked="includedUploadIds.has(upload.upload_id)" :disabled="confirming || !!removingId" @change="setIncluded(upload.upload_id, ($event.target as HTMLInputElement).checked)"><FileSpreadsheet aria-hidden="true" /><strong>{{ upload.filename }}</strong></label>
+            <span class="import-note">{{ upload.sheets.length }} 张工作表</span>
+            <AppButton variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)" :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)"><Trash2 :size="15" aria-hidden="true" />{{ removingId === upload.upload_id ? '正在移除…' : '移除' }}</AppButton>
+          </header>
+          <div v-for="original in upload.sheets" :key="original.name" class="import-sheet" :class="{ 'import-sheet--ignored': !includedUploadIds.has(upload.upload_id) || sheetMappings[upload.upload_id]?.[original.name]?.ignore }">
+            <div v-for="sheet in [displayedSheet(upload.upload_id, original)]" :key="sheet.name" class="import-sheet-row">
+              <label class="import-sheet-name"><input type="checkbox" :checked="includedUploadIds.has(upload.upload_id) && !sheetMappings[upload.upload_id]?.[sheet.name]?.ignore" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`使用工作表 ${sheet.name}`" @change="setSheetMapping(upload.upload_id, sheet.name, { ...sheetMappings[upload.upload_id]?.[sheet.name], ignore: !($event.target as HTMLInputElement).checked })"><span>{{ sheet.name }}<small>{{ sheetMappings[upload.upload_id]?.[sheet.name]?.ignore ? '已跳过' : '参与预览' }}</small></span></label>
+              <span class="import-sheet-type">{{ sheetLabel(sheet) }}</span>
+              <span class="import-sheet-count">{{ sheet.row_count }} 行</span>
+              <div class="import-sheet-class"><span v-if="sheetHasClass(sheet)">全部班级 · 按表内班级</span>
+                <select v-else-if="sheetNeedsClass(sheet)" class="app-input" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`${sheet.name} 对应班级`" :value="sheetClassValue(upload.upload_id, sheet.name)" @change="setSheetClass(upload.upload_id, sheet.name, ($event.target as HTMLSelectElement).value)"><option value="">{{ sheet.class_hint ? `${sheet.class_hint} 班（自动识别）` : '全部学生 · 自动对应' }}</option><option v-for="className in rosterClasses" :key="className" :value="className">补充班级：{{ className }} 班</option></select>
+                <span v-else>{{ isSummary(sheet) ? '无需导入' : '按学号 / 姓名对应' }}</span></div>
+              <AppButton variant="ghost" size="small" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-expanded="editingSheet === sheetKey(upload.upload_id, sheet.name)" @click="editingSheet = editingSheet === sheetKey(upload.upload_id, sheet.name) ? '' : sheetKey(upload.upload_id, sheet.name)">{{ editingSheet === sheetKey(upload.upload_id, sheet.name) ? '收起校正' : '校正表格' }}</AppButton>
+            </div>
+            <ScoreSheetMappingEditor v-if="editingSheet === sheetKey(upload.upload_id, original.name)" :sheet="displayedSheet(upload.upload_id, original)" :model-value="sheetMappings[upload.upload_id]?.[original.name] ?? {}" @cancel="editingSheet = ''" @update:model-value="setSheetMapping(upload.upload_id, original.name, { ...$event, ignore: false }); editingSheet = ''" />
+          </div>
+        </div>
       </section>
 
       <section v-if="uploads.length" class="import-section" aria-labelledby="import-preview-title">
         <h2 id="import-preview-title">导入预览</h2>
         <p v-if="previewLoading" role="status" class="import-hint">正在核对成绩表…</p>
         <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
-        <template v-else-if="preview">
-          <template v-if="blockIssues.length || warnIssues.length">
-            <h3>问题</h3>
-            <div class="import-issues">
-            <p v-for="(issue, index) in blockIssues" :key="`b${index}`" class="import-issue import-issue--block" role="alert">
-              {{ issueWhere(issue) }}{{ issue.message }}
-            </p>
-            <p v-for="(issue, index) in warnIssues" :key="`w${index}`" class="import-issue import-issue--warn">
-              {{ issueWhere(issue) }}{{ issue.message }}
-            </p>
-            </div>
-          </template>
+        <template v-if="preview">
+          <div v-if="issueGroups.length" class="import-issues" aria-label="导入检查结果">
+            <p class="import-check-summary" role="status">{{ blockIssues.length ? `还有 ${blockIssues.length} 项需要处理，请展开查看。` : '未发现阻止导入的问题，请核对以下提示。' }}</p>
+            <details v-for="group in issueGroups" :key="group.key" class="import-issue-group" :class="`import-issue-group--${group.level}`">
+              <summary><ChevronRight :size="16" aria-hidden="true" /><span>{{ group.title }}</span><span>{{ group.issues.length }} 项</span></summary>
+              <div class="import-issue-details"><p v-for="(issue, index) in group.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p><a :href="`#${group.target}`">{{ group.target === 'import-students' ? '去处理学生对应' : group.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }}</a></div>
+            </details>
+          </div>
 
           <template v-if="preview.diff && preview.diff.length">
             <h3>重新导入的变化</h3>
@@ -522,65 +567,19 @@ watch(sessionId, () => {
             覆盖已有成绩（重新导入会替换本场上次导入的全部成绩）
           </label>
 
-          <div class="import-preview-summary">
-            <div>
-          <h3>学生对应</h3>
-          <p class="import-hint">
-            已对应 {{ preview.students.matched }} 人 ·
-            无有效成绩 {{ preview.students.absent.length }} 人 ·
-            按班级跳过 {{ Object.values(preview.students.skipped_by_class).reduce((a, b) => a + b, 0) }} 行<template v-if="preview.students.skipped_rows">
-              · 手动跳过 {{ preview.students.skipped_rows }} 行</template>
-          </p>
-          <p v-if="preview.students.absent.length" class="import-note">
-            {{ preview.students.absent.map((entry) => `${entry.name}（${entry.reason === 'absent' ? '缺考' : entry.reason === 'unscanned' ? '未扫' : '成绩缺失'}）`).join('、') }}
-          </p>
-            </div>
-            <div>
-          <h3>题目对应</h3>
-          <p v-if="!attentionQuestions.length && !showAllMapping" class="import-note">
-            {{ mappingQuestions.length }} 道题均按列导入，无需处理。
-            <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
-          </p>
-          <template v-else>
-            <p v-if="!showAllMapping && attentionQuestions.length" class="import-note">
-              只显示需要处理的 {{ attentionQuestions.length }} 题。
-              <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
-            </p>
-            <p v-else-if="showAllMapping && attentionQuestions.length" class="import-note">
-              <button type="button" class="import-link" @click="showAllMapping = false">只看需要处理的 {{ attentionQuestions.length }} 题</button>
-            </p>
-          </template>
-            </div>
-          </div>
-          <div v-if="unresolvedRows.length" class="import-table-wrap"><table class="app-table">
-            <thead>
-              <tr><th>表中姓名</th><th>工作表</th><th>行</th><th>对应学生</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in unresolvedRows" :key="row.row_key">
-                <th scope="row">{{ row.name || '（空）' }}<small v-if="row.class"> · {{ row.class }} 班</small></th>
-                <td>{{ row.sheet }}</td>
-                <td class="is-num">{{ row.row }}</td>
-                <td>
-                  <select
-                    class="app-input"
-                    :aria-label="`${row.name} 对应学生`"
-                    :value="overrideValue(row.row_key)"
-                    @change="setOverride(row.row_key, ($event.target as HTMLSelectElement).value)"
-                  >
-                    <option value="">未选择</option>
-                    <option
-                      v-for="candidate in row.candidates"
-                      :key="candidate.student_id"
-                      :value="String(candidate.student_id)"
-                    >{{ candidate.name }}（{{ candidate.class_name }}班）</option>
-                    <option value="__skip__">跳过此行</option>
-                  </select>
-                </td>
-              </tr>
-            </tbody>
-          </table></div>
+          <section id="import-students" class="import-mapping-section" aria-labelledby="import-students-title">
+            <header class="import-mapping-heading"><div><h3 id="import-students-title">学生对应</h3><p class="import-note">有成绩 {{ preview.students.matched }} 人 · 待对应 {{ unresolvedRows.length }} 行 · 无有效成绩 {{ preview.students.absent.length }} 人</p></div><span v-if="!unresolvedRows.length" class="import-good">学生对应已完成</span></header>
+            <p v-if="unresolvedRows.length" class="import-note">只需处理下表中的学生。核对班级和姓名后，选择名册中的学生；与本次考试无关的行可以跳过。</p>
+            <div v-if="unresolvedRows.length" class="import-table-wrap"><table class="app-table import-student-table"><thead><tr><th>表中学生</th><th>来源</th><th>需要处理</th><th>对应到名册</th></tr></thead><tbody>
+              <tr v-for="row in unresolvedRows" :key="row.row_key"><th scope="row">{{ row.name || '姓名为空' }}<small>{{ row.class ? `${row.class} 班` : '未填写班级' }}</small></th><td><span class="import-source-name" :title="filenameOf(row.row_key)">{{ filenameOf(row.row_key) }}</span><small>{{ row.sheet }} · 第 {{ row.row }} 行</small></td><td>{{ ROW_REASON_LABELS[row.reason] ?? row.reason }}</td><td><select class="app-input" :aria-label="`${row.name} 对应学生`" :value="overrideValue(row.row_key)" @change="setOverride(row.row_key, ($event.target as HTMLSelectElement).value)"><option value="">请选择学生或跳过</option><optgroup v-if="row.candidates.length" label="同名候选"><option v-for="candidate in row.candidates" :key="candidate.student_id" :value="String(candidate.student_id)">{{ candidate.name }} · {{ candidate.class_name }} 班</option></optgroup><optgroup label="全部名册"><option v-for="student in roster.filter(s => !row.candidates.some(c => c.student_id === s.id))" :key="student.id" :value="String(student.id)">{{ student.name }} · {{ student.class_name }} 班</option></optgroup><option value="__skip__">跳过此行</option></select></td></tr>
+            </tbody></table></div>
+            <details v-if="overrideRows.length" class="import-student-details"><summary>已手动处理 {{ overrideRows.length }} 行 · 可撤销</summary><div v-for="row in overrideRows" :key="row.key" class="import-override"><span>{{ filenameOf(row.key) }} · {{ row.location }} 行</span><strong>{{ row.value === null ? '已跳过' : studentNameOf.get(row.value) }}</strong><AppButton variant="ghost" size="small" @click="setOverride(row.key, '')">撤销</AppButton></div></details>
+            <details v-if="absentGroups.length" class="import-student-details"><summary>无有效成绩 {{ preview.students.absent.length }} 人 · 查看名单</summary><p class="import-note">这些学生不记为 0 分。请核对缺考、未扫和表中未找到的名单。</p><div v-for="group in absentGroups" :key="group.reason" class="import-absent-group"><strong>{{ group.label }} · {{ group.students.length }} 人</strong><p>{{ group.students.map(student => `${student.name}（${student.class_name} 班）`).join('、') }}</p></div></details>
+            <p v-if="Object.keys(preview.students.skipped_by_class).length" class="import-note">名册外班级已跳过：{{ Object.entries(preview.students.skipped_by_class).map(([name, count]) => `${name} 班 ${count} 行`).join('、') }}</p>
+          </section>
 
+          <section id="import-questions" class="import-mapping-section" aria-labelledby="import-questions-title">
+            <header class="import-mapping-heading"><div><h3 id="import-questions-title">题目对应</h3><p class="import-note">共 {{ mappingQuestions.length }} 题 · {{ attentionQuestions.length ? `${attentionQuestions.length} 题需核对处理方式或满分依据` : '均已按列对应' }}</p></div><AppButton variant="ghost" size="small" @click="showAllMapping = !showAllMapping">{{ showAllMapping ? '只看需核对的题' : `查看全部 ${mappingQuestions.length} 题` }}</AppButton></header>
           <template v-if="preview.groups.length">
             <h3>合并给分</h3>
             <p class="import-note">满分和0分的学生计入掌握度，中间分只计入总分和排名。</p>
@@ -601,8 +600,8 @@ watch(sessionId, () => {
             </table></div>
           </template>
 
-          <h3 v-if="visibleQuestions.length">题目对应明细</h3>
-          <div v-if="visibleQuestions.length" class="import-table-wrap"><table class="app-table">
+
+          <div v-if="visibleQuestions.length" class="import-table-wrap"><table class="app-table import-question-table">
             <thead>
               <tr><th>题号</th><th>本场评分项</th><th>表中列</th><th>处理方式</th><th>满分</th></tr>
             </thead>
@@ -669,8 +668,8 @@ watch(sessionId, () => {
                       class="import-observed"
                       :class="{ 'import-observed--over': item.observed_max > (itemMax[item.item_id] ?? item.max_score) }"
                     >表中最高 {{ item.observed_max }}</span>
-                    <span v-if="MAX_SOURCE_TAGS[item.max_source]" class="import-tag">{{ MAX_SOURCE_TAGS[item.max_source] }}</span>
                   </div>
+                  <p v-for="source in [...new Set(question.items.map(item => item.max_source))].filter(source => MAX_SOURCE_TAGS[source])" :key="source" class="import-max-source">{{ MAX_SOURCE_TAGS[source] }}</p>
                 </td>
               </tr>
             </tbody>
@@ -684,6 +683,7 @@ watch(sessionId, () => {
           <p v-for="check in preview.section_checks" :key="check.label" class="import-note">
             {{ sectionCheckText(check) }}
           </p>
+          </section>
         </template>
       </section>
 
@@ -732,25 +732,18 @@ watch(sessionId, () => {
 .import-cards :deep(.import-originals > h2) { display: none; }
 .import-section h2 { margin: 0 0 var(--space-3); }
 .import-section h3 { margin: var(--space-4) 0 var(--space-2); }
-.import-preview-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); margin-bottom: var(--space-3); }
-.import-preview-summary h3 { margin-top: var(--space-3); }
-.import-preview-summary > div + div { padding-left: var(--space-5); border-left: var(--border-width) solid var(--color-border-subtle); }
 .import-hint { color: var(--color-text-secondary); margin: 0 0 var(--space-2); }
 .import-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin: 4px 0 0; }
-.import-warn { color: #a05a12; margin: var(--space-2) 0 0; }
+.import-warn { color: var(--color-warning); margin: var(--space-2) 0 0; }
 .import-upload-bar { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
-.import-issues { margin-bottom: var(--space-3); }
-.import-issue { margin: 0 0 4px; padding: 6px 10px; border-radius: 6px; font-size: var(--font-size-dense); }
-.import-issue--block { background: #fdecec; color: #a33; }
-.import-issue--warn { background: #fdf3df; color: #8a5a10; }
 .import-radio { display: inline-flex; align-items: center; gap: 4px; margin-right: var(--space-3); white-space: nowrap; }
 .import-replace { display: flex; align-items: flex-start; margin-top: var(--space-3); white-space: normal; }
-.import-row--confirm { background: #fdf3df; }
-.import-max { display: flex; align-items: center; gap: 6px; }
+.import-row--confirm { background: var(--color-warning-subtle); }
+.import-max { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
 .import-max__input { width: 76px; }
 .import-observed { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-.import-observed--over { color: #a33; font-weight: var(--font-weight-semibold); }
-.import-tag { background: #fdf3df; color: #8a5a10; border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
+.import-observed--over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.import-tag { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
 .import-links { display: flex; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
 .import-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .import-link { border: none; background: none; padding: 0; color: var(--color-primary); cursor: pointer; font: inherit; }
@@ -772,8 +765,71 @@ watch(sessionId, () => {
 .import-confirm :deep(.feedback-banner) { margin-top: var(--space-3); }
 @media (max-width: 720px) {
   .import-section { padding: var(--space-4); }
-  .import-preview-summary { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-  .import-preview-summary > div + div { padding-left: 0; border-left: 0; }
   .import-links { flex-wrap: wrap; }
 }
+
+.import-files-note { margin-bottom: var(--space-4); }
+.import-file-group { border-block-start: 1px solid var(--color-border-default); }
+.import-file-heading { display: flex; align-items: center; gap: var(--space-3); padding-block: var(--space-3); }
+.import-file-heading label { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; }
+.import-file-heading strong { overflow-wrap: anywhere; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
+.import-file-heading svg { flex: none; width: 18px; height: 18px; color: var(--color-text-secondary); }
+.import-file-heading .app-button, .import-file-heading > span { flex: none; }
+.import-sheet-row { display: grid; grid-template-columns: minmax(9rem, 1.4fr) minmax(7rem, 1fr) 4rem minmax(11rem, 1.2fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-2) var(--space-3); margin-inline-start: var(--space-5); border-block-start: 1px solid var(--color-border-subtle); font-size: var(--font-size-dense); }
+.import-sheet-name { display: flex; gap: var(--space-3); align-items: center; min-width: 0; }
+.import-sheet-name small { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); margin-top: var(--space-1); }
+.import-sheet-count { text-align: end; font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+.import-sheet-class, .import-sheet-type { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-sheet-class .app-input { width: 100%; }
+.import-sheet--ignored .import-sheet-row { background: var(--color-bg-subtle); }
+.import-issues { margin-block: var(--space-3) var(--space-5); }
+.import-check-summary { font-size: var(--font-size-dense); margin-block: var(--space-2); }
+.import-issue-group { border-block-end: 1px solid var(--color-border-subtle); }
+.import-issue-group summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); cursor: pointer; font-size: var(--font-size-dense); }
+.import-issue-group summary svg { flex: none; }
+.import-issue-group[open] summary svg { transform: rotate(90deg); }
+.import-issue-group summary span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+.import-issue-group--block summary { background: var(--color-danger-subtle); color: var(--color-danger); }
+.import-issue-group--warn summary { color: var(--color-warning); }
+.import-issue-details { padding: var(--space-2) var(--space-4) var(--space-4); font-size: var(--font-size-caption); max-height: 18rem; overflow: auto; }
+.import-issue-details p { margin-block: var(--space-2); }
+.import-issue-details a { color: var(--color-accent); text-underline-offset: 3px; }
+.import-mapping-section { padding-block: var(--space-4); border-block-start: 1px solid var(--color-border-default); scroll-margin-top: 8rem; }
+.import-mapping-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3); }
+.import-mapping-heading h3 { margin: 0; }
+.import-good { color: var(--color-success); font-size: var(--font-size-caption); }
+.import-student-table { table-layout: fixed; }
+.import-student-table th:first-child { width: 16%; }
+.import-student-table th:nth-child(2) { width: 30%; }
+.import-student-table small, .import-source-name { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: normal; }
+.import-source-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-student-table .app-input { width: 100%; }
+.import-student-details { margin-block-start: var(--space-3); font-size: var(--font-size-dense); }
+.import-student-details summary { padding-block: var(--space-2); cursor: pointer; }
+.import-absent-group { display: grid; grid-template-columns: 11rem 1fr; gap: var(--space-4); padding-block: var(--space-2); font-size: var(--font-size-caption); }
+.import-absent-group p { margin: 0; color: var(--color-text-secondary); line-height: var(--line-height-body); }
+.import-override { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-size-caption); }
+.import-override > span { flex: 1; overflow-wrap: anywhere; }
+.import-question-table th:first-child { width: 4rem; }
+.import-question-table th:nth-child(4) { width: 26%; }
+.import-question-table th:last-child { width: 35%; }
+.import-max-source { font-size: var(--font-size-caption); color: var(--color-warning); margin: var(--space-1) 0 0; }
+@media (max-width: 1100px) {
+  .import-sheet-row { grid-template-columns: minmax(8rem, 1fr) 8rem 4rem auto; gap: var(--space-2); }
+  .import-sheet-class { grid-column: 1 / 4; grid-row: 2; }
+  .import-sheet-row > .app-button { grid-column: 4; grid-row: 1 / 3; }
+}
+@media (max-width: 720px) {
+  .import-file-heading { flex-wrap: wrap; }
+  .import-file-heading label { flex-basis: calc(100% - 5rem); }
+  .import-file-heading > span { display: none; }
+  .import-sheet-row { margin-inline-start: 0; grid-template-columns: minmax(6rem, 1fr) 5rem auto; }
+  .import-sheet-type { grid-column: 1; grid-row: 2; }
+  .import-sheet-class { grid-column: 1 / 3; grid-row: 3; }
+  .import-sheet-count { grid-column: 2; grid-row: 1; }
+  .import-sheet-row > .app-button { grid-column: 3; grid-row: 1 / 4; }
+  .import-mapping-heading { flex-wrap: wrap; }
+  .import-absent-group { grid-template-columns: 1fr; gap: var(--space-1); }
+}
+
 </style>

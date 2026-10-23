@@ -1,35 +1,62 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, useId } from 'vue'
 import type { ScoreImportSheetInfo, ScoreSheetMapping } from '../../api/score-import'
+import AppButton from '../design-system/AppButton.vue'
 const props = defineProps<{ sheet: ScoreImportSheetInfo; modelValue: ScoreSheetMapping }>()
-const emit = defineEmits<{ 'update:modelValue': [value: ScoreSheetMapping] }>()
-const headerRow = computed(() => props.modelValue.header_row ?? props.sheet.header_row ?? 1)
+const emit = defineEmits<{ 'update:modelValue': [value: ScoreSheetMapping]; cancel: [] }>()
+const draft = ref<ScoreSheetMapping>({ ...props.modelValue, header_row: props.modelValue.header_row ?? props.sheet.header_row ?? 1, columns: { ...props.modelValue.columns }, filters: { ...props.modelValue.filters } })
+const choicesId = useId()
+const headerRow = computed(() => draft.value.header_row ?? props.sheet.header_row ?? 1)
 const headers = computed(() => props.sheet.preview_rows?.find(r => r.row === headerRow.value)?.cells ?? [])
-function change(value: Partial<ScoreSheetMapping>) { emit('update:modelValue', { ...props.modelValue, ...value }) }
-function column(index: number, value: string) { change({ columns: { ...props.modelValue.columns, [index]: value } }) }
+function mappedHeader(index: number, original: string) {
+  return draft.value.columns?.[index] ?? (headerRow.value === props.sheet.header_row
+    ? props.sheet.columns?.find(c => c.index === index)?.header ?? original : original)
+}
+const examples = computed(() => (props.sheet.preview_rows ?? []).filter(r => r.row >= headerRow.value + (draft.value.header_rows ?? props.sheet.header_rows ?? 1)).slice(0, 3))
+function column(index: number, value: string) { draft.value.columns = { ...draft.value.columns, [index]: value } }
+function filter(index: number, value: string) { draft.value.filters = { ...draft.value.filters, [index]: value } }
+function apply() { emit('update:modelValue', { ...draft.value }) }
 </script>
+
 <template>
-  <details class="sheet-mapping">
-    <summary>校正表头和列对应</summary>
+  <section class="sheet-mapping" aria-label="校正工作表">
+    <header class="mapping-heading"><div><h3>校正「{{ sheet.name }}」</h3><p>先确认表头位置，再修改识别有误的列。正确的列保持原样。</p></div><AppButton variant="ghost" size="small" @click="emit('cancel')">取消</AppButton></header>
     <div class="mapping-options">
-      <label><input type="checkbox" :checked="modelValue.ignore" @change="change({ ignore: ($event.target as HTMLInputElement).checked })"> 本次忽略此表</label>
-      <label>表头首行 <input class="app-input" type="number" min="1" :value="headerRow" @change="change({ header_row: Number(($event.target as HTMLInputElement).value) })"></label>
-      <label>表头行数 <select class="app-input" :value="modelValue.header_rows ?? 1" @change="change({ header_rows: Number(($event.target as HTMLSelectElement).value) })"><option v-for="n in 4" :key="n" :value="n">{{ n }}</option></select></label>
-      <label>内容 <select class="app-input" :value="modelValue.kind ?? sheet.kind" @change="change({ kind: ($event.target as HTMLSelectElement).value as 'scores' | 'options' })"><option value="unrecognized" disabled>待对应</option><option value="scores">题目得分</option><option value="options">学生选项</option></select></label>
+      <label>表头从第几行开始<input v-model.number="draft.header_row" class="app-input" type="number" min="1" :placeholder="String(headerRow)"></label>
+      <label>表头占几行<select v-model="draft.header_rows" class="app-input"><option :value="undefined">自动识别</option><option v-for="n in 4" :key="n" :value="n">{{ n }} 行</option></select></label>
+      <label>表格内容<select v-model="draft.kind" class="app-input"><option :value="undefined">自动识别</option><option value="scores">题目得分</option><option value="options">学生选项</option></select></label>
     </div>
-    <p>列对应填写“姓名”“学号”“班级”“总分”或题号，如“9”“14(1)”“9-13”。填“忽略”可跳过某列。长表使用“题号”和“得分”两列。</p>
-    <p>科目或卷别混在同一表时，在该列筛选中填写本次要保留的原文值，例如“数学”或“A卷”。留空表示不筛选。</p>
-    <div class="mapping-scroll"><table class="app-table"><thead><tr><th>行号</th><th v-for="(_, i) in headers" :key="i">第 {{ i + 1 }} 列</th></tr></thead>
-      <tbody><tr><th>列对应</th><td v-for="(header, i) in headers" :key="i"><input class="app-input" :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="modelValue.columns?.[i] ?? header" @change="column(i, ($event.target as HTMLInputElement).value)"></td></tr>
-        <tr><th>列筛选</th><td v-for="(_, i) in headers" :key="i"><input class="app-input" :aria-label="`${sheet.name} 第 ${i + 1} 列筛选`" :value="modelValue.filters?.[i] ?? ''" @change="change({ filters: { ...modelValue.filters, [i]: ($event.target as HTMLInputElement).value } })"></td></tr>
-        <tr v-for="row in (sheet.preview_rows ?? []).filter(r => r.row >= headerRow).slice(0, 5)" :key="row.row"><th>{{ row.row }}</th><td v-for="(_, i) in headers" :key="i">{{ row.cells[i] }}</td></tr>
-      </tbody></table></div>
-  </details>
+    <details class="mapping-source"><summary>查看原表前几行，确认表头位置</summary><div class="mapping-scroll"><table class="app-table"><thead><tr><th>原表行号</th><th v-for="(_, i) in headers" :key="i">{{ i + 1 }}</th></tr></thead><tbody><tr v-for="row in (sheet.preview_rows ?? []).slice(0, 6)" :key="row.row"><th>{{ row.row }}</th><td v-for="(_, i) in headers" :key="i">{{ row.cells[i] || '—' }}</td></tr></tbody></table></div></details>
+    <p class="mapping-guide">“导入为”可选姓名、学号、班级，或输入题号，如 14(1)、9-13。不需要的列选“忽略”。</p>
+    <datalist :id="choicesId"><option v-for="label in ['姓名', '学号', '班级', '总分', '题号', '得分', '科目', '卷别', '忽略']" :key="label" :value="label" /></datalist>
+    <div class="mapping-columns"><table class="app-table"><thead><tr><th>原表列</th><th>数据示例</th><th>导入为</th><th>只保留此值 <small>可选</small></th></tr></thead><tbody>
+      <tr v-for="(header, i) in headers" :key="i"><th scope="row"><small>第 {{ i + 1 }} 列</small>{{ header || '空表头' }}</th><td class="mapping-example">{{ examples.map(r => r.cells[i] || '—').join('、') }}</td>
+        <td><input class="app-input" :list="choicesId" :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="mappedHeader(i, header)" @change="column(i, ($event.target as HTMLInputElement).value)"></td>
+        <td><input class="app-input" :aria-label="`${sheet.name} 第 ${i + 1} 列筛选`" placeholder="不筛选" :value="draft.filters?.[i] ?? ''" @change="filter(i, ($event.target as HTMLInputElement).value)"></td>
+      </tr>
+    </tbody></table></div>
+    <footer class="mapping-footer"><p>只有混合科目或卷别时，才需填写筛选值，如“数学”“A卷”。</p><AppButton variant="primary" size="small" @click="apply">应用校正并预览</AppButton></footer>
+  </section>
 </template>
+
 <style scoped>
-.sheet-mapping { margin-block: var(--space-2); font-weight: normal; }
-.mapping-options { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-3); }
-.mapping-options input[type=number] { width: 5rem; }
-.mapping-scroll { overflow-x: auto; max-width: 65vw; }
-.mapping-scroll .app-input { min-width: 7rem; }
+.sheet-mapping { padding: var(--space-4); background: var(--color-bg-subtle); border-block: 1px solid var(--color-border-default); }
+.mapping-heading, .mapping-footer { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); }
+.mapping-heading h3 { margin: 0; font-size: var(--font-size-dense); }
+.mapping-heading p, .mapping-guide, .mapping-footer p { margin: var(--space-2) 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.mapping-options { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-block: var(--space-4); }
+.mapping-options label { display: grid; gap: var(--space-2); font-size: var(--font-size-caption); }
+.mapping-options .app-input { width: 10rem; }
+.mapping-source { margin-block: var(--space-3); font-size: var(--font-size-caption); }
+.mapping-source summary { cursor: pointer; color: var(--color-accent); }
+.mapping-scroll, .mapping-columns { overflow: auto; max-height: 24rem; }
+.mapping-scroll td { min-width: 5rem; white-space: nowrap; }
+.mapping-columns { background: var(--color-bg-surface); }
+.mapping-columns .app-table { min-width: 560px; table-layout: fixed; }
+.mapping-columns thead th { position: sticky; top: 0; background: var(--color-bg-subtle); }
+.mapping-columns th small { display: block; font-weight: normal; color: var(--color-text-secondary); }
+.mapping-columns .app-input { width: 100%; min-width: 0; }
+.mapping-example { font-size: var(--font-size-caption); color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.mapping-footer { margin-block-start: var(--space-3); }
+@media (max-width: 720px) { .mapping-heading, .mapping-footer { flex-wrap: wrap; } }
 </style>

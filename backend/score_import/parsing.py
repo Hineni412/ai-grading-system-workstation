@@ -17,6 +17,8 @@ from typing import Any
 _SHEET_NAME_IDENTITY = {"姓名", "学生姓名", "考生姓名", "学生", "名字"}
 _EXAM_NO_HEADERS = {"准考证号", "考号", "考生号", "学籍号", "学号", "学生编号"}
 _SUMMARY_HEADERS = {
+    "得分": "total",
+    "成绩": "total",
     "客观分": "objective",
     "主观分": "subjective",
     "总分": "total",
@@ -74,6 +76,7 @@ class ParsedSheet:
     title: str = ""
     class_hint: str | None = None
     header_row: int = 0
+    header_rows: int = 1
     columns: list[ParsedColumn] = field(default_factory=list)
     rows: list[ParsedRow] = field(default_factory=list)
     answer_key_row: int | None = None
@@ -351,6 +354,7 @@ def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]], mapping: dict[
         title=title,
         class_hint=hint_match.group(1) if hint_match else None,
         header_row=header_excel_row,
+        header_rows=depth,
         columns=columns,
         rows=rows,
         answer_key_row=answer_key_row,
@@ -414,7 +418,8 @@ def sheet_inventory(sheets: list[ParsedSheet]) -> list[dict[str, Any]]:
             "class_hint": sheet.class_hint,
             "row_count": len(sheet.rows),
             "header_row": sheet.header_row,
-            "columns": [{"index": c.index, "header": c.header, "role": c.role} for c in sheet.columns],
+            "header_rows": sheet.header_rows,
+            "columns": [{"index": c.index, "header": c.header, "role": c.role, "key": c.key} for c in sheet.columns],
             "preview_rows": sheet.preview_rows,
         }
         for sheet in sheets

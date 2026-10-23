@@ -468,8 +468,8 @@ def build_import_plan(
         raw_class = _row_value(sheet, row, ident["class"])
         digits = (
             class_digits(raw_class)
-            or class_digits(sheet.class_hint)
             or class_digits((sheet_classes_param.get(upload.upload_id) or {}).get(sheet.name))
+            or class_digits(sheet.class_hint)
         )
         exam_no = str(_row_value(sheet, row, ident["exam_no"]) or "").strip()
         if exam_no and exam_no in exam_no_to_student:
@@ -877,20 +877,26 @@ def build_import_plan(
                 "items": members,
             })
     for question in questions:
-        if question.get("import_parts_unassigned") and float(
-            question.get("question_max") or 0
-        ) > 0:
-            members = items_by_question.get(question["question_id"], [])
-            if members:
-                constraints.append({
-                    "label": question["question_id"],
-                    "total": float(question["question_max"]),
-                    "items": members,
-                })
+        members = items_by_question.get(question["question_id"], [])
+        if not question.get("import_parts_unassigned") or not members:
+            continue
+        total = float(question.get("question_max") or 0)
+        source = "paper"
+        if total <= 0:
+            parent_columns = all_score_columns.get(question["qno"], {}).get("parent", [])
+            total = _derived_max(parent_columns, _column_observed_max(parent_columns),
+                                 issues, question["question_id"], conflict_warned) or 0
+            source = "sheet_rate"
+        if total > 0:
+            constraints.append({
+                "label": question["question_id"], "total": total,
+                "items": members, "source": source,
+            })
 
     section_checks: list[dict[str, Any]] = []
     section_blocked: set[str] = set()
     for constraint in constraints:
+        source_info = {"source": "sheet_rate"} if constraint.get("source") == "sheet_rate" else {}
         effective_values: list[float] = []
         suggestion_used = False
         complete = True
@@ -905,31 +911,32 @@ def build_import_plan(
         if not complete:
             section_checks.append({
                 "label": constraint["label"], "total": constraint["total"],
-                "sum": None, "status": "unknown",
+                "sum": None, "status": "unknown", **source_info,
             })
             continue
         total_sum = sum(effective_values)
         if abs(total_sum - constraint["total"]) <= 1e-6:
             for member in constraint["items"]:
                 if member["max_source"] == "missing":
-                    member["max_source"] = "sheet_max"
+                    member["max_source"] = "sheet_parent_rate" if constraint.get("source") == "sheet_rate" else "sheet_max"
                     member["max_score"] = float(member["suggested_max"])
             section_checks.append({
                 "label": constraint["label"], "total": constraint["total"],
-                "sum": total_sum, "status": "ok",
+                "sum": total_sum, "status": "ok", **source_info,
             })
             continue
+        total_origin = "由整题均分÷得分率推算共" if constraint.get("source") == "sheet_rate" else "原卷共"
         diff = constraint["total"] - total_sum
         if suggestion_used:
             status = "short" if diff > 0 else "over"
             detail = (
                 "有题无人得满分时表中最高分偏低，请在下表填写这些题的满分。"
                 if status == "short"
-                else "超过原卷合计，请核对成绩列对应或已填满分。"
+                else "超过整题或大题合计，请核对成绩列对应或已填满分。"
             )
             issues.append(_issue(
                 "block", "section_total_mismatch",
-                f"{constraint['label']}原卷共 {constraint['total']:g} 分，"
+                f"{constraint['label']}{total_origin} {constraint['total']:g} 分，"
                 f"按成绩表最高分合计 {total_sum:g} 分（相差 {diff:+g}）。{detail}",
             ))
             section_blocked.update(
@@ -939,12 +946,12 @@ def build_import_plan(
             status = "mismatch"
             issues.append(_issue(
                 "warn", "section_total_mismatch",
-                f"{constraint['label']}原卷共 {constraint['total']:g} 分，"
+                f"{constraint['label']}{total_origin} {constraint['total']:g} 分，"
                 f"已确定满分合计 {total_sum:g} 分（相差 {diff:+g}），请核对已填满分或成绩列对应。",
             ))
         section_checks.append({
             "label": constraint["label"], "total": constraint["total"],
-            "sum": total_sum, "status": status,
+            "sum": total_sum, "status": status, **source_info,
         })
 
     for item in planned_items:
@@ -967,7 +974,7 @@ def build_import_plan(
     adopted_max = {
         item["item_id"]: float(item["max_score"])
         for item in planned_items
-        if item["max_source"] in {"sheet_rate", "sheet_max"}
+        if item["max_source"] in {"sheet_rate", "sheet_max", "sheet_parent_rate"}
     }
     for plan in question_plans:
         plan["items"] = [
@@ -1004,15 +1011,14 @@ def build_import_plan(
         sid = entry["student_id"]
         row = entry["row"]
         sheet_qcols = _question_columns(sheet)
-        score_cols = [
-            c for c in sheet.columns
-            if c.role in {"question", "sub", "combined"}
-            or (c.role == "summary" and c.key in _GROUP_SUMMARY_TYPES)
-        ]
+        score_cols = [c for c in sheet.columns if c.role in {"question", "sub", "combined"}]
+        score_cols += [col for spec in combined_group_specs for source, col in spec["columns"]
+                       if source is sheet and col.role == "summary"]
         all_blank = bool(score_cols) and all(
             parse_score(row.cells.get(col.index)) is None for col in score_cols
         )
-        unscanned = any(str(value).strip() in {'未扫', '未扫描', '未阅', '未批改'} for value in row.cells.values())
+        unscanned = any(re.match(r'^(?:未扫描?|未阅|未批改)(?:$|[，,；;（(\s])', str(value).strip())
+                        for value in row.cells.values())
         if entry["class_digits"]:
             imported_classes.add(str(entry["class_digits"]))
         if all_blank or unscanned:

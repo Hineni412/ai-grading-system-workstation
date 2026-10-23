@@ -1009,17 +1009,28 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert created_missing.status_code == 201, created_missing.json()
     missing_session = int(created_missing.json()['id'])
 
-    def build_missing_workbook(*, stats: bool, scores=((3, 5), (2, 4))) -> bytes:
+    def build_missing_workbook(*, stats: bool | str, scores=((3, 5), (2, 4))) -> bytes:
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = '小题得分明细'
         sheet.append(['Synthetic Missing Max 1班'])
-        sheet.append(['姓名', '班级', '1(1)', '1(2)'])
-        for student, pair in zip(['Synthetic Student A', 'Synthetic Student B'], scores):
-            sheet.append([student, '1', *pair])
-        if stats:
-            sheet.append(['班级均分', '', '2.51', '4.11'])
-            sheet.append(['班级得分率%', '', '83.72', '82.2'])
+        if stats == 'parent':
+            sheet.append(['姓名', '班级', '1', '1(1)', '1(2)', '总分', '单选题'])
+            for student, pair in zip(['Synthetic Student A', 'Synthetic Student B'], scores):
+                sheet.append([student, '1', sum(pair), *pair, sum(pair), 0])
+            sheet.append(['Synthetic Student C', '1', '-', '-', '-', '未扫，不计排名', 0])
+            sheet.append(['班级均分', '', '6.00', '-', '-', '', ''])
+            sheet.append(['班级得分率%', '', '75.00', '-', '-', '', ''])
+            summary = workbook.create_sheet('成绩简表')
+            summary.append(['姓名', '班级', '得分'])
+            summary.append(['Synthetic Student A', '1', 8])
+        else:
+            sheet.append(['姓名', '班级', '1(1)', '1(2)'])
+            for student, pair in zip(['Synthetic Student A', 'Synthetic Student B'], scores):
+                sheet.append([student, '1', *pair])
+            if stats:
+                sheet.append(['班级均分', '', '2.51', '4.11'])
+                sheet.append(['班级得分率%', '', '83.72', '82.2'])
         buffer = BytesIO()
         workbook.save(buffer)
         workbook.close()
@@ -1057,6 +1068,26 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     short_blocks = [i for i in short_plan['issues'] if i['level'] == 'block']
     assert [i['code'] for i in short_blocks] == ['section_total_mismatch']
 
+    # 实际导出格式仅有整题统计，小问统计为空；总表无逐题分的未扫行不当零分。
+    missing_rubric['import_section_totals'] = []
+    missing_rubric_path.write_text(json.dumps(missing_rubric), encoding='utf-8')
+    parent_id, parent_plan = missing_preview(build_missing_workbook(stats='parent'), 'parent-stats.xlsx')
+    assert [i for i in parent_plan['issues'] if i['level'] == 'block'] == []
+    assert [item['max_score'] for item in parent_plan['questions'][0]['items']] == [3.0, 5.0]
+    assert [item['max_source'] for item in parent_plan['questions'][0]['items']] == ['sheet_parent_rate', 'sheet_parent_rate']
+    assert parent_plan['students']['matched'] == 2
+    assert [(s['name'], s['reason']) for s in parent_plan['students']['absent']] == [('Synthetic Student C', 'unscanned')]
+    assert parent_plan['section_checks'] == [{'label': 'Q1', 'total': 8.0, 'sum': 8.0, 'status': 'ok', 'source': 'sheet_rate'}]
+    _, parent_short = missing_preview(build_missing_workbook(stats='parent', scores=((3, 4), (2, 4))), 'parent-short.xlsx')
+    assert [i['code'] for i in parent_short['issues'] if i['level'] == 'block'] == ['section_total_mismatch']
+    # 移除未采用的上传文件可重复操作，不影响其他文件；已采用来源禁止删除。
+    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
+    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
+    remaining = client.get(f'/api/sessions/{missing_session}/score-import').json()['uploads']
+    assert _short_id not in {u['upload_id'] for u in remaining}
+    assert parent_id in {u['upload_id'] for u in remaining}
+    stats_upload_id, stats_plan = parent_id, parent_plan
+
     confirmed_missing = client.post(
         f'/api/sessions/{missing_session}/score-import/confirm',
         json={
@@ -1071,3 +1102,9 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert saved_rubric['questions'][0]['max_score'] == 8.0
     assert [part['part_score'] for part in saved_rubric['questions'][0]['parts']] == [3.0, 5.0]
     assert saved_rubric['total_score'] == 8.0
+
+    assert confirmed_missing.json()['absent_students'] == 1
+    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{parent_id}').status_code == 409
+    retained = client.get(f'/api/sessions/{missing_session}/score-import').json()
+    assert retained['has_results'] is True
+    assert parent_id in {u['upload_id'] for u in retained['uploads']}

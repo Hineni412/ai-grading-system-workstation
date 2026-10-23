@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Query
+from fastapi import APIRouter, Depends, Request, Query, Path as ApiPath
 from fastapi.responses import FileResponse
 
 from backend.api.app import ApiError, ErrorResponse
@@ -313,6 +313,23 @@ async def upload_score_import_file(
     return meta
 
 
+@router.delete("/sessions/{session_id}/score-import/uploads/{upload_id}", responses=SCORE_IMPORT_ERROR_RESPONSES)
+def delete_score_import_file(
+    session_id: int,
+    upload_id: str = ApiPath(pattern=r"^[0-9a-f]{64}$"),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    templates_dir: Path = Depends(get_templates_dir),
+    data_root: Path = Depends(get_data_root),
+) -> dict[str, Any]:
+    _require_import_session(db, templates_dir, session_id)
+    receipt = read_receipt(data_root, session_id)
+    if upload_id in (receipt or {}).get("upload_ids", []):
+        raise ApiError(409, "score_import_upload_in_use", "此文件是已导入成绩的来源，请保留。可取消勾选，使其不参与本次预览。")
+    upload_path(data_root, session_id, upload_id).unlink(missing_ok=True)
+    upload_meta_path(data_root, session_id, upload_id).unlink(missing_ok=True)
+    return {"deleted": True}
+
+
 def _load_uploads(
     data_root: Path,
     session_id: int,
@@ -360,13 +377,18 @@ def _build_plan_or_raise(
         )
     uploads = _load_uploads(data_root, int(session_id), params["upload_ids"], params.get("sheet_mappings"))
     try:
-        return build_import_plan(
+        plan = build_import_plan(
             session_id=int(session_id),
             db=db,
             data_root=data_root,
             uploads=uploads,
             raw_params=params,
         )
+        plan["sheets"] = {u.upload_id: [
+            {key: value for key, value in sheet.items() if key != "preview_rows"}
+            for sheet in sheet_inventory(u.sheets)
+        ] for u in uploads}
+        return plan
     except FileNotFoundError as exc:
         raise ApiError(
             409,

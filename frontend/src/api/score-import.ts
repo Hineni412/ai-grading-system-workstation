@@ -9,7 +9,8 @@ export interface ScoreImportSheetInfo {
   class_hint: string | null
   row_count: number
   header_row?: number
-  columns?: { index: number; header: string; role: string }[]
+  header_rows?: number
+  columns?: { index: number; header: string; role: string; key?: string }[]
   preview_rows?: { row: number; cells: string[] }[]
 }
 
@@ -58,6 +59,7 @@ export type ScoreImportMaxSource =
   | 'teacher'
   | 'sheet_rate'
   | 'sheet_max'
+  | 'sheet_parent_rate'
   | 'missing'
 
 export interface ScoreImportPlanItem {
@@ -73,6 +75,7 @@ export interface ScoreImportSectionCheck {
   total: number
   sum: number | null
   status: 'ok' | 'short' | 'over' | 'mismatch' | 'unknown'
+  source?: 'paper' | 'sheet_rate'
 }
 
 export type ScoreImportChoice =
@@ -141,6 +144,7 @@ export interface ScoreImportDiffEntry {
 }
 
 export interface ScoreImportPreview {
+  sheets?: Record<string, ScoreImportSheetInfo[]>
   questions: ScoreImportQuestionPlan[]
   groups: ScoreImportGroup[]
   students: ScoreImportStudents
@@ -253,7 +257,7 @@ function isScoreImportIssueLevel(value: unknown): value is ScoreImportIssueLevel
 
 function isScoreImportMaxSource(value: unknown): value is ScoreImportMaxSource {
   return value === 'paper' || value === 'teacher' || value === 'sheet_rate'
-    || value === 'sheet_max' || value === 'missing'
+    || value === 'sheet_max' || value === 'sheet_parent_rate' || value === 'missing'
 }
 
 function decodeSheet(value: unknown): ScoreImportSheetInfo {
@@ -456,6 +460,7 @@ export function decodeScoreImportPreview(value: unknown): ScoreImportPreview {
     throw new Error('invalid score import preview')
   }
   return {
+    sheets: isRecord(value.sheets) ? Object.fromEntries(Object.entries(value.sheets).map(([id, sheets]) => [id, Array.isArray(sheets) ? sheets.map(decodeSheet) : []])) : {},
     questions: value.questions.map(decodeQuestionPlan),
     groups: value.groups.map(decodeGroup),
     students: decodeStudents(value.students),
@@ -558,4 +563,13 @@ export function confirmScoreImport(
       },
     },
   )
+}
+
+export function deleteScoreImportFile(sessionId: number, uploadId: string): Promise<void> {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/score-import/uploads/${uploadId}`, {
+    method: 'DELETE',
+    decode(value) {
+      if (!isRecord(value) || value.deleted !== true) throw new Error('invalid deletion response')
+    },
+  })
 }
