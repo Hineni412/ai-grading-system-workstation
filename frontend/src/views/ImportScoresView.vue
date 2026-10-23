@@ -713,9 +713,17 @@ watch(sessionId, () => {
                   </tbody>
                 </table></div>
                 <div class="import-question-notes">
-                  <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
-                  <p v-if="parentCheckColumns(entry.question)" class="import-question-note">整题列 {{ parentCheckColumns(entry.question) }} 仅用于核对小问合计。</p>
-                  <p v-if="entry.question.status === 'needs_confirm'" class="import-question-note import-question-attention">这些列若是步骤分，请选「按整题」。</p>
+                  <details v-if="entry.question.choice === 'parts'" class="import-question-evidence">
+                    <summary :aria-label="`第 ${questionNumber(entry.question.question_id)} 题满分依据与校验`">满分依据与校验</summary>
+                    <div class="import-question-evidence-lines">
+                      <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
+                      <p v-if="parentCheckColumns(entry.question)" class="import-question-note">整题列 {{ parentCheckColumns(entry.question) }} 仅用于核对小问合计。</p>
+                    </div>
+                  </details>
+                  <template v-else>
+                    <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
+                  </template>
+                  <p v-if="entry.question.status === 'needs_confirm'" class="import-question-note import-question-attention">步骤分请选择「按整题」。</p>
                 </div>
               </template>
             </section>
@@ -783,7 +791,7 @@ watch(sessionId, () => {
 .import-upload-bar { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .import-radio { display: inline-flex; align-items: center; gap: 4px; margin-right: var(--space-3); white-space: nowrap; }
 .import-replace { display: flex; align-items: flex-start; margin-top: var(--space-3); white-space: normal; }
-.import-max__input { width: 4.25rem; max-width: 100%; min-height: var(--control-height-small); text-align: end; }
+.import-max__input { --app-control-height: var(--control-height-small); width: 4.25rem; max-width: 100%; min-height: var(--control-height-small); text-align: end; }
 .import-observed--over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 .import-tag { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
 .import-links { display: flex; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
@@ -869,9 +877,9 @@ watch(sessionId, () => {
 .import-section-checks .import-note { margin: 0; }
 .import-override { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-size-caption); }
 .import-override > span { flex: 1; overflow-wrap: anywhere; }
-.import-question-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4) var(--space-6); align-items: start; margin-bottom: var(--space-4); }
-.import-question-group { min-width: 0; padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-strong); }
-.import-question-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-2); }
+.import-question-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3) var(--space-6); align-items: start; margin-bottom: var(--space-3); }
+.import-question-group { min-width: 0; padding-top: var(--space-2); border-top: var(--border-width) solid var(--color-border-strong); }
+.import-question-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin-bottom: var(--space-1); }
 .import-question-heading h4 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
 .import-question-heading .import-note { margin: 0; }
 .import-question-choices { display: flex; gap: var(--space-3); font-size: var(--font-size-caption); }
@@ -880,12 +888,17 @@ watch(sessionId, () => {
 .import-question-table-wrap { width: 100%; overflow-x: auto; }
 .import-section :is(.import-question-table, .import-combined-table) { table-layout: fixed; min-width: 22rem; }
 .import-section :is(.import-question-table, .import-combined-table) :is(th, td) { padding: var(--space-1) var(--space-2); }
+.import-section .import-question-table tbody :is(th, td) { padding-block: 0; }
 .import-question-table .import-column-source { width: 28%; }
 .import-question-table .import-column-item { width: 18%; }
 .import-question-table .import-column-max { width: 24%; }
 .import-question-table .import-column-observed { width: 30%; }
 .import-question-table tbody th { font-weight: var(--font-weight-medium); }
-.import-question-notes { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-2); }
+.import-question-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin-top: var(--space-1); }
+.import-question-evidence { min-width: 0; font-size: var(--font-size-caption); }
+.import-question-evidence[open] { flex-basis: 100%; }
+.import-question-evidence summary { min-height: var(--control-height-small); line-height: var(--control-height-small); color: var(--color-accent); cursor: pointer; }
+.import-question-evidence-lines { display: grid; gap: var(--space-1); margin-block: var(--space-1); }
 .import-question-note, .import-group-members { color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: var(--line-height-body); margin: 0; }
 .import-question-note.import-question-attention { color: var(--color-warning); }
 .import-group-members { margin-bottom: var(--space-2); }
