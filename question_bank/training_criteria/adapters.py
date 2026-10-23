@@ -890,6 +890,97 @@ def question_analysis_input_from_config_source(
     )
 
 
+_KNOWLEDGE_TREE_FORMAT = (
+    "knowledge 候选按“章→节→细项”分层列出，与逐条列表等价，下级条目放在 items。"
+    "无说明的条目写成 [id, 本级名称, roles]，其余写成对象。完整名称为各级名称用“｜”依次相连。"
+    "roles 是 allowed_roles 的简写：D=只可 direct，P=只可 supporting_prerequisite，DP=两者皆可；"
+    "未写 roles 表示不限角色，对象另写 allowed_roles 时以其为准。"
+    "core=true 表示 usage 为 direct_core；写出 usage 时按其原值理解，未写为普通可关联条目。"
+    "对象未写 include_scope 或 observable_evidence 时与 definition 相同。"
+    "fine_term_links 的 fine_term_id 逐字照抄 id，fine_term_name 照抄该条本级名称。"
+)
+_ROLE_CODES = {("direct", "supporting_prerequisite"): "DP", ("supporting_prerequisite",): "P", ("direct",): "D"}
+
+
+def _knowledge_tree(items: list[dict[str, Any]]) -> list[Any]:
+    """Emit a flat knowledge list as a 章→节→细项 tree with shortened names."""
+    by_id = {item["id"]: item for item in items}
+    children: dict[str, list[dict[str, Any]]] = {}
+    roots: list[dict[str, Any]] = []
+    for item in items:
+        parent_id = str(item.get("parent_id") or "")
+        if parent_id and parent_id in by_id and parent_id != item["id"]:
+            children.setdefault(parent_id, []).append(item)
+        else:
+            roots.append(item)
+
+    placed: set[str] = set()
+
+    def node(item: dict[str, Any], parent_full_name: str) -> Any:
+        placed.add(item["id"])
+        full_name = str(item.get("name") or "")
+        prefix = parent_full_name + "｜" if parent_full_name else ""
+        short_name = (
+            full_name[len(prefix):]
+            if prefix and full_name.startswith(prefix) and full_name[len(prefix):]
+            else full_name
+        )
+        fields: dict[str, Any] = {}
+        roles = item.get("allowed_roles")
+        if isinstance(roles, list):
+            if roles and set(roles) <= {"direct", "supporting_prerequisite"}:
+                fields["roles"] = _ROLE_CODES[
+                    tuple(r for r in ("direct", "supporting_prerequisite") if r in roles)
+                ]
+            else:
+                fields["allowed_roles"] = roles
+        usage = item.get("usage")
+        if usage == "direct_core":
+            fields["core"] = True
+        elif usage not in (None, "", "mapped"):
+            fields["usage"] = usage
+        definition = item.get("definition")
+        for key in ("definition", "include_scope", "exclude_scope", "observable_evidence", "anchors"):
+            value = item.get(key)
+            if not value:
+                continue
+            if key in ("include_scope", "observable_evidence") and value == definition:
+                continue
+            fields[key] = value
+        child_nodes = [
+            node(child, full_name)
+            for child in children.get(item["id"], [])
+            if child["id"] not in placed
+        ]
+        if not child_nodes and set(fields) <= {"roles"}:
+            leaf = [item["id"], short_name]
+            if "roles" in fields:
+                leaf.append(fields["roles"])
+            return leaf
+        result: dict[str, Any] = {"id": item["id"], "name": short_name, **fields}
+        if child_nodes:
+            result["items"] = child_nodes
+        return result
+
+    tree = [node(item, "") for item in roots if item["id"] not in placed]
+    for item in items:
+        if item["id"] not in placed:
+            tree.append(node(item, ""))
+    return tree
+
+
+def _order_free(value: Any) -> Any:
+    """Normalize a value for order-insensitive equality keys only."""
+    if isinstance(value, Mapping):
+        return {str(key): _order_free(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return sorted(
+            (_order_free(item) for item in value),
+            key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True),
+        )
+    return value
+
+
 def _prompt_candidate_contract(
     contract: Mapping[str, Any],
     *,
@@ -915,8 +1006,15 @@ def _prompt_candidate_contract(
             compact[key] = contract[key]
     candidates = contract.get("candidates")
     if isinstance(candidates, Mapping):
-        compact["candidates"] = {
-            str(dimension): [
+        prompt_candidates: dict[str, Any] = {}
+        for dimension, items in candidates.items():
+            if not isinstance(items, list) or (
+                not include_knowledge
+                and str(dimension) == "knowledge"
+                and contract.get("question_type_mode") is not True
+            ):
+                continue
+            filtered = [
                 {
                     "id": str(item.get("id") or ""),
                     "name": str(item.get("name") or ""),
@@ -928,10 +1026,14 @@ def _prompt_candidate_contract(
                 if isinstance(item, Mapping) and str(item.get("id") or "").strip()
                 and (include_knowledge or str(dimension) != "knowledge" or is_type_key(item.get("id")))
             ]
-            for dimension, items in candidates.items()
-            if isinstance(items, list)
-            and (include_knowledge or str(dimension) != "knowledge" or contract.get("question_type_mode") is True)
-        }
+            if str(dimension) == "knowledge" and filtered:
+                prompt_candidates[str(dimension)] = {
+                    "format": _KNOWLEDGE_TREE_FORMAT,
+                    "chapters": _knowledge_tree(filtered),
+                }
+            else:
+                prompt_candidates[str(dimension)] = filtered
+        compact["candidates"] = prompt_candidates
     volume = contract.get("curriculum_volume")
     if not include_knowledge:
         volume = None
@@ -1170,6 +1272,8 @@ def _combined_prompt(
     # Identical catalogs belong to the batch, while each question keeps an
     # explicit reference. Distinct scopes must never borrow another catalog.
     if len(questions) > 1:
+        knowledge_refs: dict[str, str] = {}
+        shares_knowledge = False
         for question in questions:
             contract = question.pop("candidate_contract")
             key = json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1177,21 +1281,42 @@ def _combined_prompt(
             if reference is None:
                 reference = f"catalog-{len(contracts) + 1}"
                 contract_refs[key] = reference
+                knowledge = (contract.get("candidates") or {}).get("knowledge")
+                if isinstance(knowledge, Mapping):
+                    knowledge_key = json.dumps(
+                        _order_free(knowledge),
+                        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                    )
+                    shared = knowledge_refs.setdefault(knowledge_key, reference)
+                    if shared != reference:
+                        contract = {
+                            **contract,
+                            "candidates": {
+                                **contract["candidates"],
+                                "knowledge": {"same_as": shared},
+                            },
+                        }
+                        shares_knowledge = True
                 contracts[reference] = contract
             question["candidate_contract_ref"] = reference
         instructions += (
             "题目的 candidate_contract_ref 指向顶层 candidate_contracts 中同名目录；"
             "规则中的该题 candidate_contract 均指此目录。只使用该题引用的目录，不得跨目录混用。"
         )
+        if shares_knowledge:
+            instructions += (
+                "若某目录的 candidates.knowledge 写为 {\"same_as\": 目录名}，"
+                "表示该目录的知识候选与所指目录的 knowledge 完全相同。"
+            )
     task_payload: dict[str, Any] = {
         "task": "初中数学题联合分析（标签、解题证据与训练判定点）",
         "rules": instructions,
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v8-feature-derived-difficulty"
+        task_payload["prompt_version"] = "combined-v9-knowledge-tree"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
-        task_payload["prompt_version"] = "combined-v5-defined-labels"
+        task_payload["prompt_version"] = "combined-v6-knowledge-tree"
     if contracts:
         task_payload["candidate_contracts"] = contracts
     if include_evidence:
