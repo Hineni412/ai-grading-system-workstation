@@ -9,10 +9,15 @@ import tempfile
 import textwrap
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree
+
+from docx.oxml import parse_xml
+from docx.oxml.ns import qn
+from lxml.etree import XMLSyntaxError
 
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline.contracts import TextLayerState
@@ -81,7 +86,7 @@ _PAGE_NUMBER_NOISE = re.compile(r"^[（(]\s*\d+\s*[）)]$|^第\s*\d+\s*页$|^共
 _COPYRIGHT_META_NOISE = re.compile(r"声明\s*：\s*试题解析著作权属|著作权属|菁优网|发布日期\s*：|声明\s*:\s*试题解析著作权属")
 # Teacher-edition answer blocks carry explicit labels; used as anchors when
 # validating numbered boundaries inside the answer section.
-_ANSWER_BLOCK_LABEL = re.compile(r"【(?:答案|分析|解答|点评|解析)】")
+_ANSWER_BLOCK_LABEL = re.compile(r"【(?:答案|分析|解答|点评|解析|详解|点睛)】")
 _MARKDOWN_HEADING = re.compile(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+")
 # MinerU 裁图固定 200dpi；落盘时给 JPEG/PNG 补上 dpi 元数据。
 _MINERU_IMAGE_DPI = 200
@@ -608,7 +613,8 @@ def parse_paper_text(
 
     for block in _split_numbered_blocks(
         question_text,
-        keep_image_markers=keep_image_markers,
+        # Keep markers until the stem/answer boundary has assigned image roles.
+        keep_image_markers=True,
         source_file=source_file,
         doc_title=doc_title,
         ocr_noise=ocr_noise,
@@ -616,11 +622,19 @@ def parse_paper_text(
         all_block_numbers.append(block.number)
         if not _is_in_range(block.number, range_filter):
             continue
+        stem_text, inline_answer = _split_inline_answer_text(block.text)
+        question_image_paths = [m.group("path").strip() for m in _IMAGE_MARKER.finditer(stem_text)]
+        if not keep_image_markers:
+            stem_text = "\n".join(
+                line.strip() for line in _IMAGE_MARKER.sub("", stem_text).splitlines() if line.strip()
+            )
+        if not stem_text and question_image_paths:
+            stem_text = "（图片题，需人工查看图像）"
         # 对于小于6个字符的题目，自动排除不入库（忽略HTML标签和图片标记）
         # 单元测试文件除外，防止测试用例被错误拦截
         is_test_file = source_file and ("sample" in str(source_file).lower() or "temp" in str(source_file).lower() or "tmp" in str(source_file).lower() or "renamed" in str(source_file).lower())
 
-        clean_content = re.sub(r"<[^>]+>", "", block.text)
+        clean_content = re.sub(r"<[^>]+>", "", stem_text)
         clean_content = _IMAGE_MARKER.sub("", clean_content)
         if not is_test_file and len(clean_content.strip()) < 6:
             LOGGER.info(
@@ -629,10 +643,9 @@ def parse_paper_text(
                 clean_content.strip(),
             )
             continue
-        answer = answers.get(block.number)
+        answer = inline_answer or answers.get(block.number)
         if answer:
             answer_match_count += 1
-        question_image_paths = block.image_paths
         # Teacher/LLM-governed types from the grading rubric win over the
         # local heuristic when the session sync supplied them.
         # 兼容输入：旧任务负载里的六值子类题型拆成归一大类 + 子类标签。
@@ -640,18 +653,16 @@ def parse_paper_text(
             (type_overrides or {}).get(block.number)
         )
         q_type = override_type or detect_question_type(
-            block.text, section_type=question_section_type(block.section_hint) if block.section_hint else None,
+            stem_text, section_type=question_section_type(block.section_hint) if block.section_hint else None,
         )
-        question_text = block.text
+        question_text = stem_text
         if ocr_noise and q_type == "选择题":
             # 教辅括号里的红色答案字母被擦除后留下 "（____"，选择题恢复成空括号。
             question_text = _CHOICE_BLANK_PAREN.sub("（　）", question_text)
         essay_subtype = override_subtype
         if q_type == "解答题" and essay_subtype is None:
-            essay_subtype = detect_essay_subtype(block.text)
+            essay_subtype = detect_essay_subtype(stem_text)
         question_has_images = bool(question_image_paths)
-        # 题干里出现【答案】/【分析】等标签，说明答案区漏切进了题干，需复核。
-        stem_has_answer_label = bool(_ANSWER_BLOCK_LABEL.search(block.text))
         if block.merged_marker_count:
             merged_anomaly_count += 1
         questions.append(
@@ -665,7 +676,7 @@ def parse_paper_text(
                 essay_subtype=essay_subtype,
                 needs_review=not bool(answer) or (
                     needs_image_review and question_has_images
-                ) or block.merged_marker_count > 0 or stem_has_answer_label,
+                ) or block.merged_marker_count > 0,
                 has_images=question_has_images,
                 needs_image_review=needs_image_review and question_has_images,
                 image_paths=question_image_paths,
@@ -1472,6 +1483,13 @@ def _import_status(needs_ocr: bool, parsed: ParsedPaperText) -> str:
     return "imported"
 
 
+def _split_inline_answer_text(text: str) -> tuple[str, str]:
+    marker = _ANSWER_BLOCK_LABEL.search(text)
+    if marker is None:
+        return text, ""
+    return text[:marker.start()].rstrip(), text[marker.start():].strip()
+
+
 def _split_answer_text(text: str) -> tuple[str, str]:
     cleaned = textwrap.dedent(str(text or "")).strip()
     heading = _ANSWER_HEADING.search(cleaned)
@@ -1593,7 +1611,89 @@ def map_rich_content_by_number(
         if current_number:
             content[section].setdefault(current_number, []).append(paragraph)
 
+    for number, paragraphs in content["question"].items():
+        stem_blocks: list[dict[str, object]] = []
+        inline_blocks: list[dict[str, object]] = []
+        in_inline_answer = False
+        for paragraph in paragraphs:
+            text = str(paragraph.get("text") or "")
+            marker = _ANSWER_BLOCK_LABEL.search(text)
+            if not in_inline_answer and marker is not None:
+                in_inline_answer = True
+                if marker.start():
+                    stem, answer = _split_rich_answer_paragraph(paragraph, marker)
+                    stem_blocks.append(stem)
+                    inline_blocks.append(answer)
+                    continue
+            (inline_blocks if in_inline_answer else stem_blocks).append(paragraph)
+        if inline_blocks:
+            content["question"][number] = stem_blocks
+            content["answer"][number] = [
+                {**block, "inline_answer": True} for block in inline_blocks
+            ] + content["answer"].get(number, [])
     return content
+
+
+def _split_rich_answer_paragraph(
+    paragraph: dict[str, object], marker: re.Match[str],
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Split one Word paragraph without retaining the opposite role's XML."""
+    xml_parts = ["", ""]
+    raw_xml = str(paragraph.get("xml") or "")
+    if raw_xml:
+        try:
+            root = parse_xml(raw_xml)
+            text_tags = {qn("w:t"), qn("m:t")}
+            visible = "".join(node.text or "" for node in root.iter() if node.tag in text_tags)
+            boundary = visible.find(marker.group())
+            if boundary >= 0:
+                for side in range(2):
+                    cursor = 0
+
+                    def trim(node) -> bool:
+                        nonlocal cursor
+                        if node.tag in text_tags:
+                            value = node.text or ""
+                            cut = max(0, min(len(value), boundary - cursor))
+                            cursor += len(value)
+                            node.text = value[:cut] if side == 0 else value[cut:]
+                            return bool(node.text)
+                        if not len(node):
+                            # A drawing immediately before the label has the
+                            # same text offset; it still belongs to the stem.
+                            return (cursor <= boundary) if side == 0 else (cursor > boundary)
+                        has_content = False
+                        for child in list(node):
+                            # Paragraph/run/math properties belong to both fragments.
+                            if str(child.tag).split("}")[-1].endswith("Pr"):
+                                continue
+                            if trim(child):
+                                has_content = True
+                            else:
+                                node.remove(child)
+                        return has_content
+
+                    fragment = deepcopy(root)
+                    trim(fragment)
+                    xml_parts[side] = fragment.xml
+        except (XMLSyntaxError, ValueError):
+            # Text and image markers remain usable for unsupported source XML.
+            pass
+    text = str(paragraph.get("text") or "")
+    parts = []
+    for side, segment in enumerate((text[:marker.start()].rstrip(), text[marker.start():].strip())):
+        paths = {m.group("path") for m in _IMAGE_MARKER.finditer(segment)}
+        parts.append({
+            **paragraph,
+            "text": segment,
+            "xml": xml_parts[side],
+            "image_relationships": {
+                key: path for key, path in (paragraph.get("image_relationships") or {}).items()
+                if path in paths
+            },
+            "floating_image_paths": [path for path in paragraph.get("floating_image_paths", []) if path in paths],
+        })
+    return parts[0], parts[1]
 
 
 def _boundary_text(text: str) -> str:

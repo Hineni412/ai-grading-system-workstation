@@ -977,8 +977,18 @@ def parse_rich_question_blocks(
     *,
     section_type: str = "",
 ) -> dict[str, Any] | None:
+    # The mapper assigns inline answers their own stored/display role. Parse
+    # their labels through the original inline path, including sub-answers.
+    inline_answers = [
+        block for block in answer_blocks or []
+        if isinstance(block, dict) and block.get("inline_answer")
+    ]
+    answer_blocks = [
+        block for block in answer_blocks or []
+        if not isinstance(block, dict) or not block.get("inline_answer")
+    ]
     lines: list[str] = []
-    for block in question_blocks:
+    for block in [*question_blocks, *inline_answers]:
         text = _rich_block_text(block)
         lines.extend(text.splitlines() if "\n" in text else [text])
     bucket = "stem"

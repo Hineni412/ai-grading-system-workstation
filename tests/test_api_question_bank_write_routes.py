@@ -1260,6 +1260,10 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     from docx.opc.part import Part
     from docx.opc.constants import RELATIONSHIP_TYPE
     from question_bank.importers import mathtype
+    from PIL import Image
+
+    drawing = BytesIO()
+    Image.new("RGB", (48, 40), "black").save(drawing, format="PNG")
 
     # Exercise the real Word import and persistence. Only the installed native
     # translator is replaced; the saved answer must remain searchable text.
@@ -1269,7 +1273,7 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         for key, value in values.items()
     })
 
-    def word_with_formula_answer(answer: str) -> bytes:
+    def word_with_formula_answer(answer: str, *, inline: bool = False) -> bytes:
         document = Document()
 
         def add_formula(paragraph, value):
@@ -1285,9 +1289,16 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
             ))
 
         document.add_paragraph(f"1. {question_import_duplicates_QUESTION_TEXT}")
-        add_formula(document.add_paragraph(), "102.56")
-        document.add_paragraph("答案：")
-        add_formula(document.add_paragraph("1. "), answer)
+        formula_paragraph = document.add_paragraph()
+        add_formula(formula_paragraph, "102.56")
+        formula_paragraph.add_run().add_picture(BytesIO(drawing.getvalue()))
+        if inline:
+            formula_paragraph.add_run("【答")
+            formula_paragraph.add_run("案】")
+            add_formula(formula_paragraph, answer)
+        else:
+            document.add_paragraph("答案：")
+            add_formula(document.add_paragraph("1. "), answer)
         output = BytesIO()
         document.save(output)
         return output.getvalue()
@@ -1303,7 +1314,7 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     changed = f"1. {question_import_duplicates_QUESTION_TEXT}\n答案：\n1. 43"
     second = question_import_duplicates__import_paper(
         tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"],
-        name="b.docx", text=changed, content=word_with_formula_answer("43"),
+        name="b.docx", text=changed, content=word_with_formula_answer("43", inline=True),
     )
 
     assert second.question_count == 1
@@ -1340,11 +1351,26 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         imported = conn.execute(
             "SELECT q.answer_text,q.needs_review FROM questions q JOIN papers p ON q.paper_id=p.id WHERE p.title='b'"
         ).fetchone()
-        assert tuple(imported) == ("43", 1)
+        assert tuple(imported) == ("【答案】43", 1)
     assert (tmp_path / "a.docx").read_bytes() == first_content
     reopened = QuestionBankReadService(question_import_duplicates_bank["db"],
                                       data_root=question_import_duplicates_bank["data_root"])
     assert reopened.get_question_for_preview(source_id)["answer_text"] == "42"
+    imported_question = reopened.get_question_for_preview(new_id)
+    assert imported_question["question_text"] == question_import_duplicates_QUESTION_TEXT + "\n102.56"
+    assert imported_question["answer_text"] == "【答案】43"
+    from question_bank.services.rich_content_service import load_question_rich_content
+    rich = load_question_rich_content(
+        new_id, root=question_import_duplicates_bank["data_root"] / "question_bank" / "rich_content",
+    )
+    assert len(rich["question_blocks"]) == 2
+    assert rich["question_blocks"][0]["text"] == "1. " + question_import_duplicates_QUESTION_TEXT
+    assert rich["question_blocks"][1]["text"].startswith("102.56[[IMAGE:")
+    assert len(parse_xml(rich["question_blocks"][1]["xml"]).xpath('.//*[local-name()="blip"]')) == 1
+    assert not parse_xml(rich["answer_blocks"][0]["xml"]).xpath('.//*[local-name()="blip"]')
+    assert [block["text"] for block in rich["answer_blocks"]] == ["【答案】43"]
+    assert "<m:t>43</m:t>" not in rich["question_blocks"][1]["xml"]
+    assert "<m:t>102.56</m:t>" not in rich["answer_blocks"][0]["xml"]
     from question_bank.services.question_read_service import QuestionReadFilters
     matches = reopened.list_questions(QuestionReadFilters(keyword="102.56"))
     assert {item["id"] for item in matches.items} == {source_id, new_id}
