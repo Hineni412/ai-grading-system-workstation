@@ -420,6 +420,30 @@ def _run_deferred_adoption(
         curriculum_volume_id="bnu24-math-g7-upper", local_only=True, saved_response=journal.saved_response,
     )
     assert bundle.status == "succeeded"
+    from types import SimpleNamespace
+    latex_journal = JsonlDiagnosticJournal(tmp_path / "TEST-diagnostics-latex.jsonl")
+    latex_text = json.dumps({"parts": [{"a": "-1+\\sqrt{5}", "b": "\\frac{14}{3}\\sqrt{3}",
+                                       "c": "\\left\\{x=1\\right.", "d": "2\\cdot\\sqrt{3}"}]},
+                            ensure_ascii=False)
+    latex_journal.record_response(
+        operation_id=previous.operation_id, request_id="TEST-latex-request", attempt=1,
+        request_kind="combined", protocol="responses", model="TEST-model",
+        endpoint_host="TEST-host", response=SimpleNamespace(output_text=latex_text),
+        elapsed_ms=1)
+    assert latex_journal.saved_response("TEST-latex-request", previous.operation_id) == latex_text
+    path_text = json.dumps({"a": "D:\\TEST-data\\user_data\\a.json", "b": "\\\\TEST-host\\share\\a.json"})
+    path_journal = JsonlDiagnosticJournal(tmp_path / "TEST-diagnostics-paths.jsonl")
+    path_journal.record_response(
+        operation_id=previous.operation_id, request_id="TEST-path-request", attempt=1,
+        request_kind="combined", protocol="responses", model="TEST-model",
+        endpoint_host="TEST-host", response=SimpleNamespace(output_text=path_text),
+        elapsed_ms=1)
+    assert path_journal.saved_response("TEST-path-request", previous.operation_id) is None
+    path_call = path_journal.get_call(
+        hashlib.sha256(b"TEST-path-request\x001").hexdigest()[:24])
+    path_call_text = json.dumps(path_call, ensure_ascii=False)
+    assert "[LOCAL_PATH_REDACTED]" in path_call_text
+    assert "TEST-data" not in path_call_text and "TEST-host\\share" not in path_call_text
     artifact = artifact_store.save(
         artifact_id=artifact_id,
         session_id=session_id,

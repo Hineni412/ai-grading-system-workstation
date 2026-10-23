@@ -54,7 +54,17 @@ _DATA_URL = re.compile(
     re.DOTALL,
 )
 _WINDOWS_PATH = re.compile(
-    r"(?<![\w])(?:[A-Za-z]:[\\/]|\\\\)[^\r\n\t<>|\"']+"
+    r"(?<![\w])(?:"
+    r"[A-Za-z]:(?:\\{1,2}|/)(?:[^\\/\r\n\t<>|\"':*?{}]+(?:\\{1,2}|/)"
+    r"|[^\\/\r\n\t<>|\"':*?{}\s]+\.[A-Za-z0-9]{1,8}\b)"
+    r"|(?:\\){2,4}[A-Za-z0-9][\w.$-]*\\{1,2}[\w.$-]+(?:\\{1,2}|/)"
+    r")[^\r\n\t<>|\"']*"
+)
+_REDACTION_MARKERS = (
+    "[REDACTED]",
+    "[LOCAL_PATH_REDACTED]",
+    "[URL_REDACTED]",
+    "[BASE64_REDACTED",
 )
 _FILE_URL = re.compile(r"(?i)\bfile://[^\s<>\"']+")
 _HTTP_URL = re.compile(r"(?i)\bhttps?://[^\s<>\"']+")
@@ -996,6 +1006,8 @@ class JsonlDiagnosticJournal:
         if not raw or len(raw) != call.get("response_chars"):
             return None
         if hashlib.sha256(raw.encode("utf-8")).hexdigest() != call.get("response_sha256"):
+            return None
+        if any(marker in raw for marker in _REDACTION_MARKERS):
             return None
         return raw
 
