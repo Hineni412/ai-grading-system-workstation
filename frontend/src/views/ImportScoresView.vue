@@ -297,7 +297,31 @@ function partLabel(itemId: string): string {
 
 function itemLabel(itemId: string): string {
   const part = /^Q?(\d+)\s*[（(]\s*P?(\d+)\s*[)）]$/i.exec(itemId)
-  return part ? `${part[1]}（${part[2]}）` : questionNumber(itemId)
+  return part ? `${Number(part[1])}（${Number(part[2])}）` : questionNumber(itemId)
+}
+
+function itemColumns(question: ScoreImportPreview['questions'][number], itemId: string): string {
+  const columns = question.choice === 'parts'
+    ? question.columns.filter(column => itemLabel(column) === itemLabel(itemId))
+    : question.columns
+  return columns.join('、') || (question.choice === 'derive_options' ? '作答选项' : '—')
+}
+
+function parentCheckColumns(question: ScoreImportPreview['questions'][number]): string {
+  if (question.choice !== 'parts') return ''
+  return question.columns.filter(column => partLabel(column) === '整题').join('、')
+}
+
+function maxSourceNotes(question: ScoreImportPreview['questions'][number]): string[] {
+  const sources = new Map<string, string[]>()
+  for (const item of question.items) {
+    const source = MAX_SOURCE_TAGS[item.max_source] ?? (item.max_source === 'teacher' ? '手动填写' : '原卷分值')
+    if (!sources.has(source)) sources.set(source, [])
+    sources.get(source)!.push(partLabel(item.item_id))
+  }
+  return [...sources].map(([source, parts]) => (
+    sources.size === 1 ? `满分依据：${source}` : `${parts.join('、')}：${source}`
+  ))
 }
 
 function diffItemLabel(itemId: string): string {
@@ -627,106 +651,55 @@ watch(sessionId, () => {
 
           <section id="import-questions" class="import-mapping-section" aria-labelledby="import-questions-title">
             <header class="import-mapping-heading"><div><h3 id="import-questions-title">题目对应</h3><p class="import-note">共 {{ mappingQuestions.length }} 题 · {{ attentionQuestions.length ? `${attentionQuestions.length} 题需核对处理方式或满分依据` : '均已按列对应' }}</p></div><AppButton variant="ghost" size="small" @click="showAllMapping = !showAllMapping">{{ showAllMapping ? '只看需核对的题' : `查看全部 ${mappingQuestions.length} 题` }}</AppButton></header>
-          <template v-if="preview.groups.length">
-            <h3>合并给分</h3>
-            <p class="import-note">满分和0分的学生计入掌握度，中间分只计入总分和排名。</p>
-            <div class="import-table-wrap"><table class="app-table">
-              <thead>
-                <tr><th>组</th><th>包含题目</th><th>满分</th><th>满分人数</th><th>0分人数</th><th>中间分人数</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="group in preview.groups" :key="group.group_id">
-                  <th scope="row">{{ group.label }}</th>
-                  <td>{{ group.question_ids.map(questionNumber).join('、') }}</td>
-                  <td class="is-num">{{ group.max_score }}</td>
-                  <td class="is-num">{{ group.counts.full }}</td>
-                  <td class="is-num">{{ group.counts.zero }}</td>
-                  <td class="is-num">{{ group.counts.intermediate + group.counts.derived }}</td>
-                </tr>
-              </tbody>
-            </table></div>
-          </template>
+          <div v-if="preview.groups.length || visibleQuestions.length" class="import-question-groups">
+            <section v-for="group in preview.groups" :key="group.group_id" class="import-question-group" :aria-labelledby="`import-group-${group.group_id}`">
+              <header class="import-question-heading"><h4 :id="`import-group-${group.group_id}`">{{ group.label }}</h4><span class="import-note">合并给分</span></header>
+              <p class="import-group-members">包含 {{ group.question_ids.map(questionNumber).join('、') }} 题</p>
+              <div class="import-question-table-wrap"><table class="app-table import-combined-table" :aria-label="`${group.label} 合并给分统计`">
+                <thead><tr><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">满分人数</th><th scope="col" class="is-num">0 分人数</th><th scope="col" class="is-num">中间分人数</th></tr></thead>
+                <tbody><tr><td class="is-num">{{ group.max_score }}</td><td class="is-num">{{ group.counts.full }}</td><td class="is-num">{{ group.counts.zero }}</td><td class="is-num">{{ group.counts.intermediate + group.counts.derived }}</td></tr></tbody>
+              </table></div>
+              <p class="import-question-note">满分和 0 分计入掌握度，中间分只计入总分和排名。</p>
+            </section>
 
-
-          <div v-if="visibleQuestions.length" class="import-table-wrap"><table class="app-table import-question-table">
-            <thead>
-              <tr><th>题号</th><th>本场评分项</th><th>表中列</th><th>处理方式</th><th>满分</th></tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="question in visibleQuestions"
-                :key="question.question_id"
-                :class="{ 'import-row--confirm': question.status === 'needs_confirm' }"
-              >
-                <th scope="row">{{ questionNumber(question.question_id) }}</th>
-                <td>
-                  <template v-if="question.choice === 'combined'">
-                    并入 {{ question.group_label }}（合并给分）
-                  </template>
-                  <template v-else-if="question.items.length === 1">
-                    整题
-                  </template>
-                  <template v-else>
-                    {{ question.items.map((item) => partLabel(item.item_id)).join(' ') }}
-                  </template>
-                </td>
-                <td>{{ question.columns.join('、') || '—' }}</td>
-                <td>
-                  <template v-if="question.choice === 'parts' || (question.choice === 'whole' && canChooseParts(question.columns))">
-                    <label class="import-radio">
+            <section v-for="question in visibleQuestions" :key="question.question_id" class="import-question-group" :aria-labelledby="`import-question-${question.question_id}`">
+              <header class="import-question-heading">
+                <h4 :id="`import-question-${question.question_id}`">第 {{ questionNumber(question.question_id) }} 题</h4>
+                <div v-if="question.choice === 'parts' || (question.choice === 'whole' && canChooseParts(question.columns))" class="import-question-choices" role="group" :aria-label="`第 ${questionNumber(question.question_id)} 题导入方式`">
+                  <label class="import-radio"><input type="radio" :name="`part-${question.question_id}`" :checked="question.choice === 'parts'" @change="partChoices = { ...partChoices, [question.question_id]: 'parts' }">按小问</label>
+                  <label class="import-radio"><input type="radio" :name="`part-${question.question_id}`" :checked="question.choice === 'whole'" @change="partChoices = { ...partChoices, [question.question_id]: 'whole' }">按整题</label>
+                </div>
+                <span v-else class="import-note">{{ CHOICE_LABELS[question.choice] ?? question.choice }}</span>
+                <span v-if="question.status === 'needs_confirm'" class="import-question-attention">待核对</span>
+              </header>
+              <div class="import-question-table-wrap"><table class="app-table import-question-table" :aria-label="`第 ${questionNumber(question.question_id)} 题对应明细`">
+                <colgroup><col class="import-column-source"><col class="import-column-item"><col class="import-column-max"><col class="import-column-observed"></colgroup>
+                <thead><tr><th scope="col">成绩表列</th><th scope="col">评分项</th><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">表中最高（分）</th></tr></thead>
+                <tbody>
+                  <tr v-for="item in question.items" :key="item.item_id">
+                    <td>{{ itemColumns(question, item.item_id) }}</td>
+                    <th scope="row">{{ partLabel(item.item_id).replace(/^（(.+)）$/, '小问$1') }}</th>
+                    <td class="is-num">
                       <input
-                        type="radio"
-                        :name="`part-${question.question_id}`"
-                        :checked="question.choice === 'parts'"
-                        @change="partChoices = { ...partChoices, [question.question_id]: 'parts' }"
-                      >按小问
-                    </label>
-                    <label class="import-radio">
-                      <input
-                        type="radio"
-                        :name="`part-${question.question_id}`"
-                        :checked="question.choice === 'whole'"
-                        @change="partChoices = { ...partChoices, [question.question_id]: 'whole' }"
-                      >按整题
-                    </label>
-                    <p v-if="question.status === 'needs_confirm'" class="import-note">
-                      表中列数与小问一致，已默认按小问；这些列也可能是老师自设的步骤分，请核对。
-                    </p>
-                  </template>
-                  <template v-else>{{ CHOICE_LABELS[question.choice] ?? question.choice }}</template>
-                </td>
-                <td>
-                  <div v-for="item in question.items" :key="item.item_id" class="import-max">
-                    <span v-if="question.items.length > 1" class="import-part-tag">{{ partLabel(item.item_id) }}</span>
-                    <input
-                      v-if="question.choice !== 'combined'"
-                      class="app-input import-max__input"
-                      type="number"
-                      min="0.5"
-                      step="0.5"
-                      :aria-label="`第 ${questionNumber(question.question_id)} 题${partLabel(item.item_id) === '整题' ? '' : partLabel(item.item_id)} 满分`"
-                      :value="itemMaxInputs[item.item_id] ?? (item.max_score > 0 ? String(item.max_score) : '')"
-                      :placeholder="itemMaxInputs[item.item_id] === undefined && item.suggested_max !== null ? `表中最高 ${item.suggested_max}` : ''"
-                      @change="itemMaxInputs = { ...itemMaxInputs, [item.item_id]: ($event.target as HTMLInputElement).value }"
-                    >
-                    <span v-else>{{ item.max_score }}</span>
-                    <span
-                      v-if="item.observed_max !== null"
-                      class="import-observed"
-                      :class="{ 'import-observed--over': item.observed_max > (itemMax[item.item_id] ?? item.max_score) }"
-                    >表中最高 {{ item.observed_max }}</span>
-                  </div>
-                  <p v-for="source in [...new Set(question.items.map(item => item.max_source))].filter(source => MAX_SOURCE_TAGS[source])" :key="source" class="import-max-source">{{ MAX_SOURCE_TAGS[source] }}</p>
-                </td>
-              </tr>
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colspan="4">评分依据满分合计 / 表中最高分合计</td>
-                <td class="is-num">{{ preview.proposed_rubric_total }} / {{ observedTotal }}</td>
-              </tr>
-            </tfoot>
-          </table></div>
+                        class="app-input import-max__input" type="number" min="0.5" step="0.5"
+                        :aria-label="`第 ${questionNumber(question.question_id)} 题${partLabel(item.item_id) === '整题' ? '' : partLabel(item.item_id)} 满分`"
+                        :value="itemMaxInputs[item.item_id] ?? (item.max_score > 0 ? String(item.max_score) : '')"
+                        :placeholder="itemMaxInputs[item.item_id] === undefined && item.suggested_max !== null ? `最高 ${item.suggested_max}` : ''"
+                        @change="itemMaxInputs = { ...itemMaxInputs, [item.item_id]: ($event.target as HTMLInputElement).value }"
+                      >
+                    </td>
+                    <td class="is-num" :class="{ 'import-observed--over': item.observed_max !== null && item.observed_max > (itemMax[item.item_id] ?? item.max_score) }">{{ item.observed_max ?? '—' }}</td>
+                  </tr>
+                </tbody>
+              </table></div>
+              <div class="import-question-notes">
+                <p v-for="note in maxSourceNotes(question)" :key="note" class="import-question-note">{{ note }}</p>
+                <p v-if="parentCheckColumns(question)" class="import-question-note">整题列 {{ parentCheckColumns(question) }} 仅用于核对小问合计。</p>
+                <p v-if="question.status === 'needs_confirm'" class="import-question-note import-question-attention">这些列若是步骤分，请选「按整题」。</p>
+              </div>
+            </section>
+          </div>
+          <div class="import-mapping-totals"><span>评分依据满分合计 <strong>{{ preview.proposed_rubric_total }}</strong> 分</span><span>表中最高分合计 <strong>{{ observedTotal }}</strong> 分</span></div>
           <div v-if="preview.section_checks.length" class="import-section-checks">
             <p v-for="check in preview.section_checks" :key="check.label" class="import-note">{{ sectionCheckText(check) }}</p>
           </div>
@@ -785,17 +758,13 @@ watch(sessionId, () => {
 .import-upload-bar { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .import-radio { display: inline-flex; align-items: center; gap: 4px; margin-right: var(--space-3); white-space: nowrap; }
 .import-replace { display: flex; align-items: flex-start; margin-top: var(--space-3); white-space: normal; }
-.import-row--confirm { background: var(--color-warning-subtle); }
-.import-max { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
-.import-max__input { width: 76px; }
-.import-observed { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-max__input { width: 4.25rem; max-width: 100%; min-height: var(--control-height-small); text-align: end; }
 .import-observed--over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 .import-tag { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
 .import-links { display: flex; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
 .import-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .import-link { border: none; background: none; padding: 0; color: var(--color-primary); cursor: pointer; font: inherit; }
 .import-link:hover { text-decoration: underline; }
-.import-part-tag { align-self: center; min-width: 2.5em; color: var(--color-text-muted); }
 .import-confirm {
   position: sticky;
   bottom: 0;
@@ -875,10 +844,29 @@ watch(sessionId, () => {
 .import-section-checks .import-note { margin: 0; }
 .import-override { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-size-caption); }
 .import-override > span { flex: 1; overflow-wrap: anywhere; }
-.import-question-table th:first-child { width: 4rem; }
-.import-question-table th:nth-child(4) { width: 26%; }
-.import-question-table th:last-child { width: 35%; }
-.import-max-source { font-size: var(--font-size-caption); color: var(--color-warning); margin: var(--space-1) 0 0; }
+.import-question-groups { columns: 26rem 3; column-gap: var(--space-6); }
+.import-question-group { display: inline-block; vertical-align: top; width: 100%; break-inside: avoid; margin-bottom: var(--space-4); padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-strong); }
+.import-question-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-2); }
+.import-question-heading h4 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
+.import-question-heading .import-note { margin: 0; }
+.import-question-choices { display: flex; gap: var(--space-3); font-size: var(--font-size-caption); }
+.import-question-choices .import-radio { margin: 0; }
+.import-question-attention { color: var(--color-warning); font-size: var(--font-size-caption); }
+.import-question-table-wrap { width: 100%; overflow-x: auto; }
+.import-section :is(.import-question-table, .import-combined-table) { table-layout: fixed; min-width: 22rem; }
+.import-section :is(.import-question-table, .import-combined-table) :is(th, td) { padding: var(--space-1) var(--space-2); }
+.import-question-table .import-column-source { width: 28%; }
+.import-question-table .import-column-item { width: 18%; }
+.import-question-table .import-column-max { width: 24%; }
+.import-question-table .import-column-observed { width: 30%; }
+.import-question-table tbody th { font-weight: var(--font-weight-medium); }
+.import-question-notes { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-2); }
+.import-question-note, .import-group-members { color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: var(--line-height-body); margin: 0; }
+.import-question-note.import-question-attention { color: var(--color-warning); }
+.import-group-members { margin-bottom: var(--space-2); }
+.import-question-table-wrap + .import-question-note { margin-top: var(--space-2); }
+.import-mapping-totals { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-default); font-size: var(--font-size-dense); }
+.import-mapping-totals strong { font-variant-numeric: tabular-nums; }
 @media (max-width: 1100px) {
   .import-student-headings { display: none; }
   .import-student-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-4); }
