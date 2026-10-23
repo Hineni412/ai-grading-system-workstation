@@ -927,6 +927,15 @@ def _import_scanned_paper(
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
+    warned_numbers = {
+        number for section in rich_content.values() for number, paragraphs in section.items()
+        if any(paragraph.get("parse_warnings") for paragraph in paragraphs)
+    }
+    if warned_numbers:
+        questions = [replace(item, needs_review=True) if item.question_number in warned_numbers else item
+                     for item in parsed.questions]
+        parsed = replace(parsed, questions=questions,
+                         review_count=sum(item.needs_review for item in questions) + len(parsed.review_reasons))
     if duplicate_index is None:
         duplicate_index = _load_duplicate_index(db_path, data_root=(rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
     exact_keys: dict[str, str] = {}

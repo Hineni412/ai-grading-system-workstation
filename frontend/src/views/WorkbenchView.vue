@@ -136,6 +136,7 @@ watch(() => curriculumScope.selectedVolumeId, async volumeId => {
 onBeforeUnmount(() => { disposed = true; generation += 1; readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
 function openPath(path: string) { void router.push(path) }
+function startExistingExam() { sessionStore.clearSelection(); openPath('/sessions?kind=zhixue_import') }
 function retry(source: string) {
   const id = sessionStore.selectedSessionId
   if (source === '训练回收待办') void loadTraining()
@@ -161,7 +162,7 @@ async function selectExam(id: number, results: boolean) {
   <section class="workbench-view fx-enter" aria-labelledby="workbench-title">
     <PageHeader title="工作台" title-id="workbench-title">
       <template #meta>{{ greeting }} · {{ todayLabel }} · {{ currentTermLabel }}</template>
-      <template #actions><AppButton @click="openPath('/sessions')">新建考试</AppButton></template>
+      <template #actions><AppButton variant="secondary" @click="startExistingExam">导入已有考试</AppButton><AppButton @click="openPath('/sessions')">新建考试</AppButton></template>
     </PageHeader>
     <div class="workbench-content">
       <FeedbackBanner v-if="workbenchStore.overviewState === 'stale-error'" tone="warning" title="考试数据可能不是最新" :description="`上次更新 ${workbenchStore.overviewUpdatedAt?.replace('T', ' ').replace('Z', '') ?? '时间暂不可用'}`" action-label="重新加载" @action="loadExam" />

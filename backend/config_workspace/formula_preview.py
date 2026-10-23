@@ -35,8 +35,10 @@ from question_bank.services.preview_html import (
 
 _IMAGE_MARKER = re.compile(r"\[\[IMAGE:[^\]\r\n]+\]\]", re.IGNORECASE)
 _WHITESPACE = re.compile(r"\s+")
-_LEADING_NUMBER_PREFIX = re.compile(
-    r"^(?:\[\[IMAGE:[^\r\n]+?\]\]\s*)*(?P<number>\d{1,3}\s*[.．、]\s*)"
+_PREVIEW_PREFIX = re.compile(
+    r"^(?:\[\[IMAGE:[^\r\n]+?\]\]\s*)*"
+    r"(?:\d{1,3}\s*[.．、](?!\d)\s*)?"
+    r"(?:【(?:答案|分析|解答|详解|点评|点睛|解析)】\s*)*"
 )
 _HTML_TOKEN = re.compile(r"<[^>]*>|[^<]+")
 
@@ -49,21 +51,21 @@ def _normalized_key(text: str) -> str:
     return _WHITESPACE.sub("", _IMAGE_MARKER.sub("", str(text or "")))
 
 
-def _split_leading_number(text: str) -> tuple[str, str]:
-    """Split ``6. body`` into the html-removable prefix and the remainder."""
+def _split_preview_prefix(text: str) -> tuple[str, str]:
+    """Split a question number/answer label removed by the text parser."""
     stripped = str(text or "").lstrip()
-    match = _LEADING_NUMBER_PREFIX.match(stripped)
+    match = _PREVIEW_PREFIX.match(stripped)
     if not match:
         return "", stripped
-    return match.group("number"), stripped[match.end():]
+    return match.group(0), stripped[match.end():]
 
 
 def load_paragraph_xml_index(source_docx: bytes) -> dict[str, str]:
     """Map normalized paragraph/table text → its frozen Word XML.
 
     Every record contributes two keys: its full normalized text and the same
-    text with a leading question number stripped (``6. body`` → ``body``),
-    mirroring how ``question_html`` drops the number before projection.
+    text with a leading question number or answer label stripped,
+    mirroring how question/answer parsing removes these before projection.
     Stripped keys never override a direct key, and the first record wins on
     duplicate text so the index stays deterministic.
     """
@@ -97,7 +99,7 @@ def _index_paragraphs(records: Sequence[Mapping[str, Any]]) -> dict[str, str]:
         key = _normalized_key(text)
         if key and key not in index:
             index[key] = xml
-        _number, remainder = _split_leading_number(text)
+        _prefix, remainder = _split_preview_prefix(text)
         stripped_key = _normalized_key(remainder)
         if stripped_key and stripped_key != key:
             stripped_entries.append((stripped_key, xml))
@@ -148,7 +150,7 @@ def preview_html_for_text(
     """Render the stored XML for one projected block, else ``""``.
 
     ``text`` is the block's authoritative text.  When the block text lacks the
-    leading question number the record kept, the rendered prefix is removed as
+    question number or answer label the record kept, the prefix is removed as
     plain text (never inside ``.qm`` formula spans) and the result is
     re-verified against the block text before it is returned.
     """
@@ -164,8 +166,8 @@ def preview_html_for_text(
     if _normalize(_plain_text(rendered)) == expected:
         return rendered
     plain = _plain_text(rendered)
-    match = _LEADING_NUMBER_PREFIX.match(plain)
-    if not match:
+    match = _PREVIEW_PREFIX.match(plain)
+    if not match or not match.end():
         return ""
     if _normalize(plain[match.end():]) != expected:
         return ""

@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Query
+from fastapi.responses import FileResponse
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
@@ -27,6 +28,7 @@ from backend.api.routers.sessions import _require_active_session
 from backend.api.schemas.score_import import (
     ScoreImportConfirmRequest,
     ScoreImportPlanRequest,
+    ImportCardMapping, ImportDiagnosisStart,
 )
 from backend.config_workspace.publish import ConfigRevisionConflict
 from backend.config_workspace.editor import ConfigEditorValidationError
@@ -48,8 +50,121 @@ from backend.score_import.context import (
 from backend.score_import.parsing import parse_upload, sheet_inventory
 from backend.score_import.planning import build_import_plan
 from backend.score_import.writer import ScoreImportWriteError, confirm_import
+from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, DiagnosisConflict
+from backend.score_import.diagnosis import load_exam, diagnosis_plan
 
 router = APIRouter(prefix="/api", tags=["score-import"])
+
+
+@router.get('/sessions/{session_id}/score-import/cards')
+def list_import_cards(session_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir)):
+    _require_import_session(db, templates_dir, session_id)
+    pages = ImportDiagnosisRepository(db.db_path).pages(session_id)
+    for page in pages:
+        page['image_url'] = f"/api/sessions/{session_id}/score-import/cards/{page['id']}/image"
+    return {'items': pages}
+
+
+@router.post('/sessions/{session_id}/score-import/cards')
+async def upload_import_cards(session_id: int, request: Request, db=Depends(get_grading_db),
+                              templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root)):
+    import asyncio
+    from backend.config_workspace.sources import decode_upload_filename
+    from backend.score_import.cards import attach_cards
+    _require_import_session(db, templates_dir, session_id)
+    filename = decode_upload_filename(request.headers.get('x-upload-filename'))
+    if Path(filename).suffix.lower() not in {'.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.webp'}:
+        raise ApiError(422, 'invalid_card_file', '请上传答题卡图片或扫描 PDF')
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > 200 * 1024 * 1024:
+            raise ApiError(413, 'card_too_large', '单个答题卡文件不能超过 200 MiB')
+    try:
+        await asyncio.to_thread(attach_cards, db.db_path, data_root, session_id, filename, bytes(content))
+    except (ValueError, OSError) as exc:
+        raise ApiError(422, 'invalid_card_file', str(exc)) from exc
+    return list_import_cards(session_id, db, templates_dir)
+
+
+@router.get('/sessions/{session_id}/score-import/cards/{page_id}/image')
+def import_card_image(session_id: int, page_id: int, db=Depends(get_grading_db),
+                      templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root)):
+    _require_import_session(db, templates_dir, session_id)
+    page = ImportDiagnosisRepository(db.db_path).page(session_id, page_id)
+    if page is None:
+        raise ApiError(404, 'card_not_found', '原卷页面不存在')
+    if not (Path(data_root) / page['image_path']).is_file():
+        raise ApiError(410, 'original_unavailable', '原卷已清理或文件不存在，诊断记录仍保留')
+    return FileResponse(Path(data_root) / page['image_path'], media_type='image/png')
+
+
+@router.post('/sessions/{session_id}/score-import/cards/{page_id}/proposal')
+def propose_import_card(session_id: int, page_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir),
+                        data_root=Depends(get_data_root), upload_config_dir=Depends(get_upload_config_dir)):
+    from backend.score_import.cards import propose_page
+    _require_import_session(db, templates_dir, session_id)
+    page = ImportDiagnosisRepository(db.db_path).page(session_id, page_id)
+    if page is None:
+        raise ApiError(404, 'card_not_found', '原卷页面不存在')
+    rubric, _, _ = load_exam(db, session_id, data_root, upload_config_dir)
+    return propose_page(page, rubric, db.students.list_students(), data_root)
+
+
+@router.put('/sessions/{session_id}/score-import/cards/{page_id}')
+def map_import_card(session_id: int, page_id: int, request: ImportCardMapping, db=Depends(get_grading_db),
+                    templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root),
+                    upload_config_dir=Depends(get_upload_config_dir)):
+    from backend.score_import.cards import validate_regions
+    _require_import_session(db, templates_dir, session_id)
+    repository = ImportDiagnosisRepository(db.db_path)
+    page = repository.page(session_id, page_id)
+    if page is None:
+        raise ApiError(404, 'card_not_found', '原卷页面不存在')
+    rubric, _, _ = load_exam(db, session_id, data_root, upload_config_dir)
+    try:
+        if request.student_id is not None and request.student_id not in {s['id'] for s in db.students.list_students()}:
+            raise ValueError('学生不在当前名单中')
+        regions = [r.model_dump() for r in request.regions]
+        validate_regions(regions, page, {q['question_id'] for q in rubric.get('questions', [])})
+        repository.update_page(session_id, page_id, request.revision, request.student_id, regions)
+    except DiagnosisConflict as exc:
+        raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(422, 'invalid_card_mapping', str(exc)) from exc
+    return list_import_cards(session_id, db, templates_dir)
+
+
+@router.post('/sessions/{session_id}/score-import/diagnosis/preview')
+def preview_import_diagnosis(session_id: int, request: ImportDiagnosisStart, db=Depends(get_grading_db),
+                            templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root),
+                            upload_config_dir=Depends(get_upload_config_dir)):
+    _require_import_session(db, templates_dir, session_id)
+    plan = diagnosis_plan(db, session_id, data_root, upload_config_dir, request.student_ids, request.retry_items)
+    return {k: v for k, v in plan.items() if k != 'tasks'}
+
+
+@router.post('/sessions/{session_id}/score-import/diagnosis/start')
+def start_import_diagnosis(session_id: int, request: ImportDiagnosisStart, db=Depends(get_grading_db),
+                          templates_dir=Depends(get_templates_dir), manager=Depends(get_job_manager)):
+    from backend.jobs.manager import ActiveJobExistsError
+    _require_import_session(db, templates_dir, session_id)
+    if not request.confirmed or not request.fingerprint or request.request_limit <= 0:
+        raise ApiError(422, 'diagnosis_authorization_required', '请先预览并确认本次原卷诊断请求数量')
+    try:
+        job = manager.submit_unique_active('import_diagnosis', {'session_id': session_id, **request.model_dump()})
+    except ActiveJobExistsError as exc:
+        raise ApiError(409, 'diagnosis_running', '本场作答诊断正在运行，请查看已有任务') from exc
+    return {'job_id': job.id}
+
+
+@router.get('/sessions/{session_id}/score-import/diagnoses')
+def list_import_diagnoses(session_id: int, student_id: int | None = None, pending_only: bool = False,
+                         limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                         db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir)):
+    _require_import_session(db, templates_dir, session_id)
+    return ImportDiagnosisRepository(db.db_path).list(session_id, student_id=student_id,
+        pending_only=pending_only, limit=limit, offset=offset)
 
 MAX_IMPORT_UPLOAD_BYTES = 50 * 1024 * 1024
 
@@ -67,7 +182,7 @@ def reject_if_import_session(templates_dir: Path, session_id: int) -> None:
         raise ApiError(
             422,
             "session_kind_import",
-            "这是智学网成绩导入考试，没有扫描和 AI 批改环节；成绩请通过 Excel 导入。",
+            "这是已有考试成绩导入考试，请在导入成绩页上传成绩表和答题卡。",
             {"session_id": int(session_id)},
         )
 
@@ -146,11 +261,11 @@ async def upload_score_import_file(
     from backend.config_workspace.sources import decode_upload_filename
 
     filename = decode_upload_filename(request.headers.get("x-upload-filename"))
-    if not str(filename).lower().endswith(".xlsx"):
+    if Path(str(filename)).suffix.lower() not in {".xlsx", ".xls", ".csv"}:
         raise ApiError(
             422,
             "score_import_invalid_upload",
-            "只支持 .xlsx 格式的智学网导出表。",
+            "请上传 .xlsx、.xls 或 .csv 成绩表。",
         )
     try:
         declared = int(request.headers.get("content-length") or 0)
@@ -202,6 +317,7 @@ def _load_uploads(
     data_root: Path,
     session_id: int,
     upload_ids: list[str],
+    sheet_mappings: dict[str, Any] | None = None,
 ) -> list[Any]:
     uploads = []
     for upload_id in upload_ids:
@@ -219,7 +335,7 @@ def _load_uploads(
         meta = read_upload_meta(data_root, int(session_id), upload_id)
         filename = str((meta or {}).get("filename") or f"{upload_id[:12]}.xlsx")
         try:
-            uploads.append(parse_upload(upload_id, filename, path))
+            uploads.append(parse_upload(upload_id, filename, path, (sheet_mappings or {}).get(upload_id)))
         except Exception as exc:
             raise ApiError(
                 422,
@@ -242,7 +358,7 @@ def _build_plan_or_raise(
             "score_import_no_uploads",
             "请先上传智学网成绩 Excel。",
         )
-    uploads = _load_uploads(data_root, int(session_id), params["upload_ids"])
+    uploads = _load_uploads(data_root, int(session_id), params["upload_ids"], params.get("sheet_mappings"))
     try:
         return build_import_plan(
             session_id=int(session_id),

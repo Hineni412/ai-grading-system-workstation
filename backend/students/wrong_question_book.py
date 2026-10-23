@@ -76,10 +76,14 @@ def build_wrong_question_books(
     scope = set(scope_keys)
     for row in rows:
         awarded, maximum = row.get("score_awarded"), row.get("max_score")
-        if awarded is None or maximum is None:
-            continue
-        if not math.isfinite(float(awarded)) or not math.isfinite(float(maximum)) or float(awarded) >= float(maximum):
-            continue
+        if row.get('diagnosis_source') == 'import_diagnosis':
+            if not row.get('diagnosis_is_wrong'):
+                continue
+        else:
+            if awarded is None or maximum is None:
+                continue
+            if not math.isfinite(float(awarded)) or not math.isfinite(float(maximum)) or float(awarded) >= float(maximum):
+                continue
         student_id, session_id = int(row["student_id"]), int(row["session_id"])
         parent_id = _parent_id(str(row["question_id"]))
         source_key = student_id, session_id, parent_id

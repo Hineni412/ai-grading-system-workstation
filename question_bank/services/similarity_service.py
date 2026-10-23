@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -157,19 +157,23 @@ class WordingCandidateIndex:
         self.size = len(profiles)
         self.lengths = np.array([len(p.normalized) for p in profiles], dtype=np.int64)
         self.gram_sizes = np.array([len(p.ngrams) for p in profiles], dtype=np.int64)
-        characters: dict[str, list[tuple[int, int]]] = {}
-        grams: dict[str, list[int]] = {}
+        character_positions: dict[str, list[int]] = defaultdict(list)
+        character_counts: dict[str, list[int]] = defaultdict(list)
+        grams: dict[str, list[int]] = defaultdict(list)
         for position, profile in enumerate(profiles):
             for char, count in profile.char_counts.items():
-                characters.setdefault(char, []).append((position, count))
+                character_positions[char].append(position)
+                character_counts[char].append(count)
             for gram in profile.ngrams:
-                grams.setdefault(gram, []).append(position)
+                grams[gram].append(position)
         self.characters = {
-            char: (np.array([p for p, _ in rows], dtype=np.intp),
-                   np.array([n for _, n in rows], dtype=np.int64))
-            for char, rows in characters.items()
+            char: (np.array(positions, dtype=np.intp),
+                   np.array(character_counts[char], dtype=np.int64))
+            for char, positions in character_positions.items()
         }
-        self.grams = {gram: np.array(rows, dtype=np.intp) for gram, rows in grams.items()}
+        # NumPy accepts integer lists as positions. Keep the postings as lists
+        # so a short paper does not allocate arrays for every bank-only ngram.
+        self.grams = grams
 
     def candidates(self, profile: QuestionTextProfile, threshold: float = 0.7) -> list[tuple[int, float]]:
         import numpy as np

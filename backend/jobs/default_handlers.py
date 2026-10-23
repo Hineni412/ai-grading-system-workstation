@@ -125,6 +125,11 @@ def register_default_job_handlers(
 ) -> None:
     base_data_root = Path(data_root) if data_root is not None else _infer_data_root(Path(db_path))
     scan_llm_client_factory = llm_client_factory or _active_llm_client
+    from backend.jobs.import_diagnosis import run_import_diagnosis
+    manager.register('import_diagnosis', lambda context: run_import_diagnosis(
+        context=context, db_path=db_path, data_root=base_data_root,
+        upload_config_dir=upload_config_dir or base_data_root / 'config' / 'uploaded',
+        solution_client_factory=scan_llm_client_factory))
     resolved_question_bank_db = (
         Path(question_bank_db_path)
         if question_bank_db_path is not None

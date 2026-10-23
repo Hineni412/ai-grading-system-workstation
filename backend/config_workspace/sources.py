@@ -416,10 +416,9 @@ class ConfigSourceService:
         clean_session_id = _positive_session_id(session_id)
         safe_filename, suffix = _safe_filename(filename)
         answer_safe_filename: str | None = None
+        answer_suffix: str | None = None
         if answer_filename is not None:
             answer_safe_filename, answer_suffix = _safe_filename(answer_filename)
-            if suffix != ".pdf" or answer_suffix != ".pdf":
-                raise ConfigSourceTypeUnsupportedError()
         clean_source_id = uuid.uuid4().hex
         source_dir = self._source_dir(clean_session_id, clean_source_id)
         self._prepare_source_dir(source_dir)
@@ -457,8 +456,8 @@ class ConfigSourceService:
                 staged = self._files.read_bytes(temporary_path)
                 paper_content = staged[: size_bytes - answer_size]
                 answer_bytes = staged[size_bytes - answer_size :]
-                _validate_magic(paper_content[:1024], ".pdf")
-                _validate_magic(answer_bytes[:1024], ".pdf")
+                _validate_magic(paper_content[:1024], suffix)
+                _validate_magic(answer_bytes[:1024], answer_suffix)
                 self._files.atomic_write_bytes(temporary_path, paper_content)
                 size_bytes = len(paper_content)
                 digest = hashlib.sha256(paper_content)
@@ -478,6 +477,7 @@ class ConfigSourceService:
                     source_dir,
                     registry,
                     answer_bytes,
+                    answer_suffix,
                 )
             )
             try:
@@ -617,6 +617,7 @@ class ConfigSourceService:
         source_dir: Path,
         registry: _OwnedFileRegistry,
         answer_bytes: bytes | None = None,
+        answer_suffix: str | None = None,
     ) -> tuple[list[dict[str, Any]], str, dict[str, dict[str, str | None]], list[str]]:
         key = (os.path.normcase(str(self.upload_config_dir)), int(session_id))
         with _PARSE_LOCKS_GUARD:
@@ -629,13 +630,76 @@ class ConfigSourceService:
                 else:
                     result = self._parse_pdf(
                         source_path, source_dir, registry,
-                        answer_bytes=answer_bytes,
+                        answer_bytes=answer_bytes if answer_suffix != ".docx" else None,
                     )
+                if answer_bytes is not None and (suffix == ".docx" or answer_suffix == ".docx"):
+                    self._attach_separate_answers(result, answer_bytes, answer_suffix or ".pdf", source_dir, registry)
             except RepeatedQuestionNumberError:
                 raise ConfigSourceParseError("repeated_numbering") from None
             if not result[0]:
                 raise ConfigSourceParseError("no_questions")
             return result
+
+    def _attach_separate_answers(self, result, content, suffix, source_dir, registry) -> None:
+        """Reuse the same rich Word reader and PDF answer cropper for separate sources."""
+        blocks, _text, assets, _pages = result
+        if suffix == ".pdf":
+            from backend.document_parsing.rubric_auto_cropper import extract_pdf_question_images
+            from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
+            from question_bank.importers.batch_importer import _extract_paper
+            with tempfile.TemporaryDirectory(prefix="config-answer-") as temporary:
+                root = Path(temporary)
+                path = root / "answer.pdf"
+                path.write_bytes(content)
+                extracted = _extract_paper(path, asset_root=root / "images",
+                    document_pipeline=QuestionDocumentPipeline(root / "ocr"),
+                    operation_id="config-source-answer", colored_layers=False)
+                raw = extract_pdf_question_images(content, blocks, include_answer=False,
+                    whole_document_is_answer=True, layout_pages=(extracted.pdf_layout or {}).get("pages"))
+            for block in blocks:
+                qid = str(block["question_id"])
+                image = raw.get(qid, {}).get("question")
+                if image:
+                    ext, _ = _image_type(image)
+                    output = source_dir / f"asset-{qid}-answer{ext}"
+                    _write_bytes_atomic(output, image, registry=registry, filesystem=self._files)
+                    assets.setdefault(qid, {"question": None})["answer"] = output.name
+                else:
+                    block["needs_review"] = True
+            if not any(raw.get(str(block['question_id']), {}).get('question') for block in blocks):
+                raise ConfigSourceParseError('answer_unmatched')
+            return
+        from backend.document_parsing.docx import separate_docx_answer_blocks
+        _validate_docx_archive(content, max_member_bytes=self.max_docx_member_bytes,
+            max_expanded_bytes=self.max_docx_expanded_bytes)
+        parser_root = source_dir / "a"
+        self._files.ensure_directory(parser_root)
+        parser_registry = _OwnedFileRegistry(self._files)
+        def write_asset(path, data):
+            parser_registry.register(path)
+            self._files.ensure_directory(path.parent)
+            self._files.atomic_write_bytes(path, data)
+        try:
+            answer_blocks = separate_docx_answer_blocks(content, blocks,
+                asset_root=parser_root, write_created_file=write_asset)
+            copied, answer_assets = _copy_docx_assets(answer_blocks, source_dir=source_dir,
+                parser_root=parser_root, registry=registry, filesystem=self._files)
+            by_id = {b["question_id"]: b for b in copied}
+            for block in blocks:
+                answer = by_id.get(block["question_id"], {})
+                block['answer_semantic_source'] = 'text'
+                for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted"):
+                    if key in answer:
+                        block[key] = answer[key]
+                qid = str(block["question_id"])
+                if answer_assets.get(qid, {}).get("answer"):
+                    assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
+                if not answer.get("answer_text") and not answer.get("answer_html"):
+                    block["needs_review"] = True
+            if not any(b.get('answer_text') or b.get('answer_html') or b.get('canonical_answer') for b in copied):
+                raise ConfigSourceParseError('answer_unmatched')
+        finally:
+            parser_registry.cleanup()
 
     def _enforce_asset_budget(
         self,
@@ -805,6 +869,47 @@ class ConfigSourceService:
                 raise ConfigSourceChangedError()
         return metadata
 
+    def _asset_manifest(self, session_id: int, source_id: str) -> tuple[Path, dict[str, Any]]:
+        """Read the asset directory only; do not rebuild every question preview."""
+        clean_session_id = _positive_session_id(session_id)
+        clean_source_id = str(source_id or "").strip()
+        if not _SOURCE_ID.fullmatch(clean_source_id):
+            raise ConfigSourceNotFoundError()
+        source_dir = self._source_dir(clean_session_id, clean_source_id)
+        try:
+            manifest = self._read_json_object(source_dir / "manifest.json")
+            if (
+                manifest.get("parse_state") != "ready"
+                or manifest.get("session_id") != clean_session_id
+                or manifest.get("source_id") != clean_source_id
+            ):
+                raise ConfigSourceInvalidError()
+        except ConfigSourceError:
+            raise
+        except Exception:
+            raise ConfigSourceNotFoundError() from None
+        return source_dir, manifest
+
+    def _read_manifest_asset(
+        self, source_dir: Path, manifest: dict[str, Any], filename: str,
+        expected_role: dict[str, str],
+    ) -> tuple[bytes, str]:
+        try:
+            inventory_entry = manifest["file_inventory"][filename]
+            if (
+                filename not in manifest["owned_files"]
+                or not isinstance(inventory_entry, dict)
+                or any(inventory_entry.get(key) != value for key, value in expected_role.items())
+            ):
+                raise ConfigSourceInvalidError()
+            content = self._files.read_bytes(self._owned_path(source_dir, filename))
+            if len(content) != inventory_entry.get("size_bytes"):
+                raise ConfigSourceInvalidError()
+            _suffix, media_type = _image_type(content)
+        except Exception:
+            raise ConfigAssetNotFoundError() from None
+        return content, media_type
+
     def read_asset(
         self,
         *,
@@ -820,12 +925,8 @@ class ConfigSourceService:
             clean_question_id
         ):
             raise ConfigAssetNotFoundError()
-        metadata = self._load_metadata(
-            session_id=session_id,
-            source_id=source_id,
-            require_active=False,
-        )
-        entry = metadata.asset_files.get(clean_question_id)
+        source_dir, manifest = self._asset_manifest(session_id, source_id)
+        entry = manifest.get("asset_files", {}).get(clean_question_id)
         legacy_filename = entry.get(kind) if isinstance(entry, dict) else None
         if asset_index is None:
             filename = legacy_filename
@@ -838,7 +939,9 @@ class ConfigSourceService:
                 raise ConfigAssetNotFoundError()
             try:
                 filenames = _question_asset_filenames(
-                    metadata,
+                    source_dir=source_dir,
+                    blocks=manifest["private_blocks"],
+                    asset_files=manifest["asset_files"],
                     question_id=clean_question_id,
                     asset_kind=kind,
                 )
@@ -851,22 +954,9 @@ class ConfigSourceService:
             )
         if not isinstance(filename, str) or not filename:
             raise ConfigAssetNotFoundError()
-        try:
-            path = self._owned_path(metadata.manifest_path.parent, filename)
-            content = self._files.read_bytes(path)
-            self._validate_inventory_content(metadata, filename, content)
-            inventory_entry = metadata.file_inventory.get(filename)
-            if (
-                not isinstance(inventory_entry, dict)
-                or inventory_entry.get("role") != "question_asset"
-                or inventory_entry.get("question_id") != clean_question_id
-                or inventory_entry.get("asset_kind") != kind
-            ):
-                raise ConfigSourceInvalidError()
-            _suffix, media_type = _image_type(content)
-        except Exception:
-            raise ConfigAssetNotFoundError() from None
-        return content, media_type
+        return self._read_manifest_asset(source_dir, manifest, filename, {
+            "role": "question_asset", "question_id": clean_question_id, "asset_kind": kind,
+        })
 
     def read_ambiguous_asset(
         self,
@@ -878,15 +968,11 @@ class ConfigSourceService:
         clean_candidate_id = str(candidate_id or "").strip()
         if not re.fullmatch(r"A[1-9]\d{0,3}", clean_candidate_id):
             raise ConfigAssetNotFoundError()
-        metadata = self._load_metadata(
-            session_id=session_id,
-            source_id=source_id,
-            require_active=False,
-        )
+        source_dir, manifest = self._asset_manifest(session_id, source_id)
         candidate = next(
             (
                 item
-                for item in _ambiguous_assets_from_blocks(metadata.private_blocks)
+                for item in _ambiguous_assets_from_blocks(manifest["private_blocks"])
                 if item["candidate_id"] == clean_candidate_id
             ),
             None,
@@ -894,21 +980,9 @@ class ConfigSourceService:
         if candidate is None:
             raise ConfigAssetNotFoundError()
         filename = str(candidate["filename"])
-        try:
-            path = self._owned_path(metadata.manifest_path.parent, filename)
-            content = self._files.read_bytes(path)
-            self._validate_inventory_content(metadata, filename, content)
-            inventory_entry = metadata.file_inventory.get(filename)
-            if (
-                not isinstance(inventory_entry, dict)
-                or inventory_entry.get("role") != "ambiguous_asset"
-                or inventory_entry.get("candidate_id") != clean_candidate_id
-            ):
-                raise ConfigSourceInvalidError()
-            _suffix, media_type = _image_type(content)
-        except Exception:
-            raise ConfigAssetNotFoundError() from None
-        return content, media_type
+        return self._read_manifest_asset(source_dir, manifest, filename, {
+            "role": "ambiguous_asset", "candidate_id": clean_candidate_id,
+        })
 
     def apply_teacher_decisions(
         self,
@@ -1545,10 +1619,7 @@ class ConfigSourceService:
         answer_safe_filename = manifest.get("answer_safe_filename")
         if answer_safe_filename is not None:
             try:
-                valid_answer_name = _safe_filename(answer_safe_filename) == (
-                    answer_safe_filename,
-                    ".pdf",
-                )
+                valid_answer_name = _safe_filename(answer_safe_filename)[0] == answer_safe_filename
             except ConfigSourceError:
                 valid_answer_name = False
             if not isinstance(answer_safe_filename, str) or not valid_answer_name:
@@ -1728,7 +1799,9 @@ class ConfigSourceService:
             for kind in ("question", "answer"):
                 values: list[str] = []
                 for filename in _question_asset_filenames(
-                    metadata,
+                    source_dir=metadata.manifest_path.parent,
+                    blocks=metadata.private_blocks,
+                    asset_files=metadata.asset_files,
                     question_id=question_id,
                     asset_kind=kind,
                 ):
@@ -2074,7 +2147,6 @@ def _copy_docx_assets(
         if not _QUESTION_ID.fullmatch(question_id):
             raise ConfigSourceInvalidError()
         entry: dict[str, str | None] = {"question": None, "answer": None}
-        replacements: dict[str, str] = {}
         raw_candidates = block.get("_ambiguous_assets")
         copied_candidates: list[dict[str, str]] = []
         if raw_candidates is not None:
@@ -2134,6 +2206,9 @@ def _copy_docx_assets(
             "answer": _block_image_paths(block, "answer"),
         }
         for kind, raw_paths in by_kind.items():
+            # Word can reuse one embedded image in both the question and its
+            # answer. Keep replacements scoped to the role being copied.
+            replacements: dict[str, str] = {}
             copied_index = 0
             for raw_path in raw_paths:
                 path = Path(raw_path)
@@ -2162,9 +2237,9 @@ def _copy_docx_assets(
                     entry[kind] = output.name
             if copied_index == 0:
                 entry[kind] = None
+            _replace_block_paths(block, replacements, kind=kind)
         if entry["question"] or entry["answer"]:
             asset_files[question_id] = entry
-        _replace_block_paths(block, replacements)
     return private_blocks, asset_files
 
 
@@ -2333,15 +2408,17 @@ def _block_image_paths(block: dict[str, Any], kind: str) -> list[str]:
 
 
 def _question_asset_filenames(
-    metadata: _ConfigSourceMetadata,
     *,
+    source_dir: Path,
+    blocks: Sequence[dict[str, Any]],
+    asset_files: dict[str, Any],
     question_id: str,
     asset_kind: str,
 ) -> list[str]:
     block = next(
         (
             item
-            for item in metadata.private_blocks
+            for item in blocks
             if str(item.get("question_id") or "").strip() == question_id
         ),
         None,
@@ -2349,23 +2426,26 @@ def _question_asset_filenames(
     filenames: list[str] = []
     if isinstance(block, dict):
         filenames.extend(
-            _semantic_owned_name(raw_path, metadata.manifest_path.parent)
+            _semantic_owned_name(raw_path, source_dir)
             for raw_path in _block_image_paths(block, asset_kind)
         )
-    entry = metadata.asset_files.get(question_id)
+    entry = asset_files.get(question_id)
     legacy_filename = entry.get(asset_kind) if isinstance(entry, dict) else None
     if isinstance(legacy_filename, str) and legacy_filename:
         filenames.append(legacy_filename)
     return list(dict.fromkeys(filenames))
 
 
-def _replace_block_paths(block: dict[str, Any], replacements: dict[str, str]) -> None:
+def _replace_block_paths(
+    block: dict[str, Any], replacements: dict[str, str], *, kind: str,
+) -> None:
     raw_paths = block.get("image_paths")
-    if isinstance(raw_paths, list):
+    if kind == "question" and isinstance(raw_paths, list):
         block["image_paths"] = [
             replacements[str(path)] for path in raw_paths if str(path) in replacements
         ]
-    for field in ("question_html", "answer_html", "analysis_html"):
+    fields = ("question_html",) if kind == "question" else ("answer_html", "analysis_html")
+    for field in fields:
         if field not in block:
             continue
         text = str(block.get(field) or "")
@@ -2427,11 +2507,14 @@ def _public_questions_with_rich_content(
             and str(block.get("semantic_source") or "").strip() == "images"
         )
         if image_semantic_source:
+            answer_text = str((block or {}).get('answer_html') or (block or {}).get('answer_text')
+                              or (block or {}).get('analysis_html') or (block or {}).get('analysis')
+                              or (block or {}).get('canonical_answer') or '')
             payload.update(
                 {
                     "question_preview": "",
-                    "answer_preview": "",
-                    "answer_present": question.has_answer_asset,
+                    "answer_preview": _public_preview(answer_text),
+                    "answer_present": bool(question.has_answer_asset or answer_text),
                     "needs_review": bool(question.needs_review or not question.has_question_asset),
                     "local_answer_trusted": False,
                 }
@@ -2514,6 +2597,7 @@ def _config_rich_content(
             ),
             formula_index=formula_index,
         )
+    if isinstance(block, dict) and (not image_semantic_source or block.get('answer_semantic_source') == 'text'):
         answer_blocks = _deduplicate_config_rich_blocks(
             _project_config_rich_blocks(
                 block.get("answer_html")
@@ -2777,11 +2861,9 @@ def _question_previews(
                 question_preview=(
                     "" if image_semantic_source else _public_preview(question_value)
                 ),
-                answer_preview=("" if image_semantic_source else _answer_summary(block)),
+                answer_preview=_answer_summary(block),
                 answer_present=(
-                    bool(assets.get("answer"))
-                    if image_semantic_source
-                    else bool(
+                    bool(
                         str(block.get("answer_text") or "").strip()
                         or str(block.get("canonical_answer") or "").strip()
                         or str(block.get("analysis") or "").strip()

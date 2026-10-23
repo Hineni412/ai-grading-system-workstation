@@ -8,6 +8,9 @@
     "CREATE TABLE grading_run_items (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_id INTEGER NOT NULL,\n    paper_id INTEGER,\n    student_id INTEGER NOT NULL,\n    source_label TEXT NOT NULL,\n    paper_fingerprint TEXT NOT NULL,\n    config_fingerprint TEXT NOT NULL,\n    status TEXT NOT NULL CHECK (\n        status IN (\n            'pending','grading','graded','failed',\n            'skipped_existing','skipped_duplicate','conflict'\n        )\n    ),\n    disposition_reason TEXT,\n    result_id INTEGER,\n    attempt_count INTEGER NOT NULL DEFAULT 0,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(run_id, source_label),\n    FOREIGN KEY(run_id) REFERENCES grading_runs(id),\n    FOREIGN KEY(paper_id) REFERENCES exam_papers(id),\n    FOREIGN KEY(student_id) REFERENCES students(id),\n    FOREIGN KEY(result_id) REFERENCES session_results(id)\n)",
     "CREATE TABLE grading_runs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_token TEXT NOT NULL UNIQUE,\n    session_id INTEGER NOT NULL,\n    config_fingerprint TEXT NOT NULL,\n    grading_mode TEXT NOT NULL,\n    state TEXT NOT NULL CHECK (\n        state IN ('running','pause_requested','paused','completed','failed')\n    ),\n    started_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT,\n    FOREIGN KEY(session_id) REFERENCES grading_sessions(id)\n)",
     "CREATE TABLE \"grading_sessions\" (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_name TEXT NOT NULL,\n    rubric_path TEXT NOT NULL,\n    answer_key_path TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'created'\n        CHECK (status IN ('created', 'running', 'completed', 'failed')),\n    is_deleted INTEGER NOT NULL DEFAULT 0,\n    deleted_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    template_config_path TEXT,\n    source_paper_path TEXT,\n    source_paper_sha256 TEXT,\n    question_bank_sync_state TEXT NOT NULL DEFAULT 'not_started',\n    question_bank_sync_details_json TEXT NOT NULL DEFAULT '{}',\n    question_bank_sync_error TEXT,\n    question_bank_sync_updated_at TEXT\n, curriculum_volume_id TEXT\nCHECK (\n    curriculum_volume_id IS NULL\n    OR (\n        LENGTH(TRIM(curriculum_volume_id)) BETWEEN 1 AND 80\n        AND curriculum_volume_id NOT GLOB '*[^A-Za-z0-9_-]*'\n    )\n))",
+    "CREATE TABLE import_answer_diagnostics (\n    session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,\n    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,\n    question_id TEXT NOT NULL,\n    question_type TEXT NOT NULL,\n    source_revision TEXT NOT NULL,\n    source_json TEXT NOT NULL,\n    criteria_json TEXT NOT NULL,\n    candidate_json TEXT,\n    teacher_json TEXT,\n    state TEXT NOT NULL DEFAULT 'pending',\n    usable INTEGER NOT NULL DEFAULT 0,\n    is_wrong INTEGER NOT NULL DEFAULT 0,\n    review_reason TEXT NOT NULL DEFAULT '',\n    job_id INTEGER,\n    revision INTEGER NOT NULL DEFAULT 1,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(session_id, student_id, question_id)\n)",
+    "CREATE TABLE import_answer_pages (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,\n    upload_id TEXT NOT NULL,\n    filename TEXT NOT NULL,\n    page_number INTEGER NOT NULL,\n    image_path TEXT NOT NULL,\n    width INTEGER NOT NULL,\n    height INTEGER NOT NULL,\n    student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,\n    regions_json TEXT NOT NULL DEFAULT '[]',\n    revision INTEGER NOT NULL DEFAULT 1,\n    UNIQUE(session_id, upload_id, page_number)\n)",
+    "CREATE TABLE import_fill_checks (\n    session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,\n    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,\n    scope_id TEXT NOT NULL,\n    question_ids_json TEXT NOT NULL,\n    official_score REAL,\n    check_score REAL,\n    difference REAL,\n    source_revision TEXT NOT NULL DEFAULT '',\n    state TEXT NOT NULL,\n    revision INTEGER NOT NULL DEFAULT 1,\n    confirmed_revision INTEGER,\n    PRIMARY KEY(session_id, student_id, scope_id)\n)",
     "CREATE TABLE jobs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    job_type TEXT NOT NULL,\n    payload_json TEXT NOT NULL DEFAULT '{}',\n    result_json TEXT NOT NULL DEFAULT '{}',\n    status TEXT NOT NULL CHECK (\n        status IN ('queued','running','paused','succeeded','failed','cancelled')\n    ),\n    progress REAL NOT NULL DEFAULT 0,\n    stage TEXT NOT NULL DEFAULT 'queued',\n    detail TEXT NOT NULL DEFAULT '',\n    error TEXT,\n    cancel_requested INTEGER NOT NULL DEFAULT 0,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    started_at TEXT,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT\n)",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
     "CREATE TABLE session_attendance (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    session_id INTEGER NOT NULL,\n                    student_id INTEGER NOT NULL,\n                    attendance_status TEXT NOT NULL,\n                    source_reason TEXT,\n                    matched_paper_id INTEGER,\n                    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                    UNIQUE(session_id, student_id),\n                    FOREIGN KEY(session_id) REFERENCES grading_sessions(id),\n                    FOREIGN KEY(student_id) REFERENCES students(id),\n                    FOREIGN KEY(matched_paper_id) REFERENCES exam_papers(id)\n                )",
@@ -46,6 +49,15 @@
     "CREATE TRIGGER dv_grading_sessions_del AFTER DELETE ON grading_sessions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
     "CREATE TRIGGER dv_grading_sessions_ins AFTER INSERT ON grading_sessions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
     "CREATE TRIGGER dv_grading_sessions_upd AFTER UPDATE ON grading_sessions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_diagnostics_del AFTER DELETE ON import_answer_diagnostics FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_diagnostics_ins AFTER INSERT ON import_answer_diagnostics FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_diagnostics_upd AFTER UPDATE ON import_answer_diagnostics FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_pages_del AFTER DELETE ON import_answer_pages FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_pages_ins AFTER INSERT ON import_answer_pages FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_answer_pages_upd AFTER UPDATE ON import_answer_pages FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_fill_checks_del AFTER DELETE ON import_fill_checks FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_fill_checks_ins AFTER INSERT ON import_fill_checks FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
+    "CREATE TRIGGER dv_import_fill_checks_upd AFTER UPDATE ON import_fill_checks FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
     "CREATE TRIGGER dv_session_attendance_del AFTER DELETE ON session_attendance FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
     "CREATE TRIGGER dv_session_attendance_ins AFTER INSERT ON session_attendance FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
     "CREATE TRIGGER dv_session_attendance_upd AFTER UPDATE ON session_attendance FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'results';\nEND",
@@ -71,6 +83,9 @@
     "CREATE INDEX idx_grading_runs_session_state\nON grading_runs(session_id, state, id)",
     "CREATE INDEX idx_grading_sessions_active\nON grading_sessions(is_deleted, status, updated_at)",
     "CREATE INDEX idx_grading_sessions_curriculum_volume\nON grading_sessions(curriculum_volume_id, is_deleted, updated_at DESC)",
+    "CREATE INDEX idx_import_diagnosis_evidence ON import_answer_diagnostics(student_id, session_id, usable, is_wrong)",
+    "CREATE INDEX idx_import_diagnosis_queue ON import_answer_diagnostics(session_id, state, student_id, question_id)",
+    "CREATE INDEX idx_import_pages_student ON import_answer_pages(session_id, student_id, id)",
     "CREATE INDEX idx_jobs_status_created\nON jobs(status, created_at, id)",
     "CREATE INDEX idx_jobs_type_created\nON jobs(job_type, created_at, id)",
     "CREATE INDEX idx_session_attendance_session_status ON session_attendance(session_id, attendance_status)",
@@ -149,6 +164,14 @@
     [
       "014_data_version_triggers",
       "f642c39e6df2550a1fbd40e301f4139b"
+    ],
+    [
+      "015_import_answer_diagnostics",
+      "79c9c8aab24cca903d35d6a5b0c8390e"
+    ],
+    [
+      "016_import_data_version_triggers",
+      "15e81105ee9deb4e6171089da7f9ddde"
     ]
   ],
   "schema": {
@@ -187,6 +210,21 @@
         "index",
         "idx_grading_sessions_curriculum_volume",
         "create index idx_grading_sessions_curriculum_volume on grading_sessions(curriculum_volume_id, is_deleted, updated_at desc)"
+      ],
+      [
+        "index",
+        "idx_import_diagnosis_evidence",
+        "create index idx_import_diagnosis_evidence on import_answer_diagnostics(student_id, session_id, usable, is_wrong)"
+      ],
+      [
+        "index",
+        "idx_import_diagnosis_queue",
+        "create index idx_import_diagnosis_queue on import_answer_diagnostics(session_id, state, student_id, question_id)"
+      ],
+      [
+        "index",
+        "idx_import_pages_student",
+        "create index idx_import_pages_student on import_answer_pages(session_id, student_id, id)"
       ],
       [
         "index",
@@ -367,6 +405,51 @@
         "trigger",
         "dv_grading_sessions_upd",
         "create trigger dv_grading_sessions_upd after update on grading_sessions for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_diagnostics_del",
+        "create trigger dv_import_answer_diagnostics_del after delete on import_answer_diagnostics for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_diagnostics_ins",
+        "create trigger dv_import_answer_diagnostics_ins after insert on import_answer_diagnostics for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_diagnostics_upd",
+        "create trigger dv_import_answer_diagnostics_upd after update on import_answer_diagnostics for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_pages_del",
+        "create trigger dv_import_answer_pages_del after delete on import_answer_pages for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_pages_ins",
+        "create trigger dv_import_answer_pages_ins after insert on import_answer_pages for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_answer_pages_upd",
+        "create trigger dv_import_answer_pages_upd after update on import_answer_pages for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_fill_checks_del",
+        "create trigger dv_import_fill_checks_del after delete on import_fill_checks for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_fill_checks_ins",
+        "create trigger dv_import_fill_checks_ins after insert on import_fill_checks for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "dv_import_fill_checks_upd",
+        "create trigger dv_import_fill_checks_upd after update on import_fill_checks for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
       ],
       [
         "trigger",
@@ -1218,6 +1301,365 @@
         },
         "foreign_keys": [],
         "unique_constraints": []
+      },
+      "import_answer_diagnostics": {
+        "checks": [],
+        "columns": {
+          "candidate_json": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "criteria_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "is_wrong": [
+            "integer",
+            1,
+            "0",
+            0,
+            0
+          ],
+          "job_id": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "question_type": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "review_reason": [
+            "text",
+            1,
+            "''",
+            0,
+            0
+          ],
+          "revision": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "source_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "source_revision": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "state": [
+            "text",
+            1,
+            "'pending'",
+            0,
+            0
+          ],
+          "student_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "teacher_json": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "updated_at": [
+            "text",
+            1,
+            "datetime('now','localtime')",
+            0,
+            0
+          ],
+          "usable": [
+            "integer",
+            1,
+            "0",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "grading_sessions",
+            "session_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ],
+          [
+            "students",
+            "student_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "session_id",
+              "student_id",
+              "question_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "import_answer_pages": {
+        "checks": [],
+        "columns": {
+          "filename": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "height": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "id": [
+            "integer",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "image_path": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "page_number": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "regions_json": [
+            "text",
+            1,
+            "'[]'",
+            0,
+            0
+          ],
+          "revision": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "student_id": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "upload_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "width": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "grading_sessions",
+            "session_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ],
+          [
+            "students",
+            "student_id",
+            "id",
+            "NO ACTION",
+            "SET NULL"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "session_id",
+              "upload_id",
+              "page_number"
+            ],
+            0
+          ]
+        ]
+      },
+      "import_fill_checks": {
+        "checks": [],
+        "columns": {
+          "check_score": [
+            "real",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "confirmed_revision": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "difference": [
+            "real",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "official_score": [
+            "real",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_ids_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "revision": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "scope_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "source_revision": [
+            "text",
+            1,
+            "''",
+            0,
+            0
+          ],
+          "state": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "student_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "grading_sessions",
+            "session_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ],
+          [
+            "students",
+            "student_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "session_id",
+              "student_id",
+              "scope_id"
+            ],
+            0
+          ]
+        ]
       },
       "jobs": {
         "checks": [

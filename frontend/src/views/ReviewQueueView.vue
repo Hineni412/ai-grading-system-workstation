@@ -16,6 +16,7 @@ import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import ReviewBatchWorkspace from '../components/review/ReviewBatchWorkspace.vue'
+import ImportDiagnosisWorkspace from '../components/review/ImportDiagnosisWorkspace.vue'
 import ReviewDeepWorkspace from '../components/review/ReviewDeepWorkspace.vue'
 import ReviewFeedbackToast from '../components/review/ReviewFeedbackToast.vue'
 import ReviewStudentStrip from '../components/review/ReviewStudentStrip.vue'
@@ -346,6 +347,7 @@ onBeforeUnmount(() => {
       title="请先选择考试"
       description="在左侧栏“当前考试”中选择。"
     />
+    <ImportDiagnosisWorkspace v-else-if="isImportSession" :key="sessionStore.selectedSessionId" :session-id="sessionStore.selectedSessionId" />
     <StatePanel
       v-else-if="initialLoading"
       kind="loading"
@@ -363,23 +365,8 @@ onBeforeUnmount(() => {
     <StatePanel
       v-else-if="noQuestions"
       kind="empty"
-      :title="isImportSession ? '导入的考试没有可干预的评分题目' : '当前考试还没有可干预的评分题目'"
-      :description="isImportSession ? '智学网成绩已是教师最终分，无需人工干预。' : undefined"
-    >
-      <template v-if="isImportSession" #actions>
-        <a class="import-link" :href="`/sessions/${sessionStore.selectedSessionId}/import`">去导入成绩 →</a>
-      </template>
-    </StatePanel>
-    <StatePanel
-      v-else-if="isImportSession && !hasValidatedQuestion"
-      kind="empty"
-      title="这是智学网成绩导入考试"
-      description="这场考试通过上传智学网成绩表录入成绩，没有人工干预队列。"
-    >
-      <template #actions>
-        <a class="import-link" :href="`/sessions/${sessionStore.selectedSessionId}/import`">去导入成绩 →</a>
-      </template>
-    </StatePanel>
+      title="当前考试还没有可干预的评分题目"
+    />
 
     <ReviewDeepWorkspace
       v-else-if="hasValidatedQuestion && deepItem"

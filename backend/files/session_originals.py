@@ -272,6 +272,10 @@ def originals_blocked_reason(
     with closing(db._connect()) as conn:
         unmatched = conn.execute("SELECT COUNT(*) FROM exam_papers WHERE session_id = ? AND COALESCE(match_status, '') != 'matched'", (session_id,)).fetchone()[0]
         latest_paper = conn.execute("SELECT MAX(created_at) FROM exam_papers WHERE session_id = ?", (session_id,)).fetchone()[0]
+        import_pending = conn.execute("SELECT COUNT(*) FROM import_answer_diagnostics WHERE session_id=? "
+            "AND state IN ('pending','running','review','stale','unknown_result','failed')", (session_id,)).fetchone()[0]
+        import_pending += conn.execute("SELECT COUNT(*) FROM import_fill_checks WHERE session_id=? AND state='review'",
+                                       (session_id,)).fetchone()[0]
     reason = None
     if impact["active_jobs"] or impact["active_grading_runs"]:
         reason = "这场考试还有正在运行的任务"
@@ -282,6 +286,8 @@ def originals_blocked_reason(
         reason = "还没有批改结果"
     elif unmatched:
         reason = "还有答卷没有对应到学生"
+    elif check_review and import_pending:
+        reason = "作答诊断与填空分差复核完成后可清理"
     elif check_review:
         questions = review_service.list_questions(session_id, session, scope=None, manual_context=current_manual_context(session_id, workspace, read_only=True) if workspace._manifest_path(session_id).exists() else None)
         if any(q.needs_review_count + q.ungraded_count + q.failed_count for q in questions):

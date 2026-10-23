@@ -181,4 +181,65 @@ test('batch step confirmation saves complete teacher attribution and reopening r
   })])
   await expect(card.getByRole('textbox', { name: '本步扣分原因' })).toHaveValue('TEST-review：教师确认计算错误')
   await page.screenshot({ path: testInfo.outputPath('batch-review-reopened.png') })
+
+  await test.step('imported diagnostics save independently from final scores and survive reopening', async () => {
+    const ordinary = await (await page.request.get('/api/sessions/1')).json()
+    const created = await page.request.post('/api/sessions', { data: {
+      name: 'TEST imported answer diagnosis', kind: 'zhixue_import', exam_date: '2026-10-21',
+      rubric_path: ordinary.rubric_path, answer_key_path: ordinary.answer_key_path,
+    } })
+    expect(created.status()).toBe(201)
+    const importedId = (await created.json()).id as number
+    const uploaded = await page.request.post(`/api/sessions/${importedId}/score-import/uploads`, {
+      headers: { 'x-upload-filename': 'other-system.csv', 'content-type': 'application/octet-stream' },
+      data: Buffer.from('学生姓名,总分,第1题,第2题,第3题,第4题,第5题,第6题\nSynthetic Student A,85,12,15,15,14,14,15\n'),
+    })
+    expect(uploaded.status()).toBe(201)
+    const uploadId = (await uploaded.json()).upload_id
+    const preview = await page.request.post(`/api/sessions/${importedId}/score-import/preview`, { data: { upload_ids: [uploadId] } })
+    const imported = await page.request.post(`/api/sessions/${importedId}/score-import/confirm`, { data: {
+      upload_ids: [uploadId], preview_revision: (await preview.json()).preview_revision,
+    } })
+    expect(imported.ok()).toBe(true)
+    // Seed only the model result in the runner's synthetic database. The browser
+    // reads and confirms through production APIs, with no model configuration.
+    const seed = `import os,json,io
+from pathlib import Path
+from PIL import Image
+from backend.score_import.cards import attach_cards
+from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+root=Path(os.environ['AI_GRADING_WORKTREE_DATA_DIR']).resolve()/'synthetic_data'
+assert '.test-runs' in root.parts
+repo=ImportDiagnosisRepository(root/'databases'/'grading_system.db')
+with repo.factory.session(read_only=True) as s:
+    student=s.connection.execute("SELECT id FROM students WHERE student_code='SYN-001'").fetchone()[0]
+b=io.BytesIO(); Image.new('RGB',(300,400),'white').save(b,format='PNG')
+page=attach_cards(root/'databases'/'grading_system.db',root,${importedId},'TEST-card.png',b.getvalue())[0]
+repo.update_page(${importedId},page['id'],page['revision'],student,[dict(question_id='Q1',x=0,y=0,w=200,h=200)])
+criteria={'evidence':{'parts':[{'part_id':'Q1','evidence_points':[{'evidence_point_id':'P1','target':'TEST visible step','depends_on':[]}]}]}}
+repo.prepare(${importedId},student,'Q1','calculation','TEST-browser',[dict(id=page['id'],width=300,height=400)],criteria)
+repo.claim(${importedId},student,'Q1',9999)
+repo.save_candidate(${importedId},student,'Q1','TEST-browser',dict(recognized_answer='TEST ambiguous writing',points=[dict(evidence_point_id='P1',state='uncertain',error_kind='none',depends_on=[],evidence='',page=1,bbox=[10,10,80,80])],needs_review=True,is_wrong=False))
+`
+    execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, ['-c', seed], { cwd: process.cwd().replace(/[\\/]frontend$/, ''), stdio: 'pipe' })
+    await page.evaluate(([key, id]) => localStorage.setItem(key!, id!), [SESSION_STORAGE_KEY, String(importedId)])
+    await page.goto(`/sessions/${importedId}/import`)
+    await expect(page.getByRole('heading', { name: '答题卡与作答诊断' })).toBeVisible()
+    await page.getByLabel('选择原卷页面').selectOption({ index: 1 })
+    await expect(page.getByRole('button', { name: '保存本页对应' })).toBeVisible()
+    await page.goto(`/grading?session=${importedId}`)
+    await expect(page.getByRole('heading', { name: '作答诊断复核' })).toBeVisible()
+    await page.getByLabel('达成状态').selectOption('not_met')
+    await page.getByLabel('错误类型').selectOption('independent')
+    await page.getByLabel('原卷依据').fill('TEST teacher checked the visible expression')
+    await page.getByRole('button', { name: '确认诊断', exact: true }).click()
+    await expect(page.locator('.import-diagnosis [role="status"]')).toContainText('诊断已保存')
+    await page.reload()
+    await page.getByLabel('只看待处理').uncheck()
+    await page.getByRole('button', { name: /Synthetic Student A.*第 1 题/ }).click()
+    await expect(page.getByLabel('原卷依据')).toHaveValue('TEST teacher checked the visible expression')
+    const scores = await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()
+    expect(scores.students[0].current_score).toBe(85)
+    await page.screenshot({ path: testInfo.outputPath('import-diagnosis-reopened.png') })
+  })
 })

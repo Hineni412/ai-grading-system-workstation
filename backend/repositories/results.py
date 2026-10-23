@@ -1414,11 +1414,13 @@ class ResultRepositoryGateway:
                 full_score = scores[int(row["session_id"])].get(str(row["question_id"]))
                 row["full_score"] = (_safe_float(full_score, 0.0) if full_score is not None
                                      else _safe_float(row.get("score_awarded"), 0.0))
-            return rows
+            from backend.score_import.evidence import attach_import_diagnoses
+            return attach_import_diagnoses(self._db_path, rows, session_ids=normalized_sessions, student_ids=normalized_students)
         enriched = self._enrich_detail_rows(rows)
         for row in enriched:
             row["full_score"] = _safe_float(row.get("max_score"), 0.0)
-        return enriched
+        from backend.score_import.evidence import attach_import_diagnoses
+        return attach_import_diagnoses(self._db_path, enriched, session_ids=normalized_sessions, student_ids=normalized_students)
 
     def get_active_global_error_points(
         self,

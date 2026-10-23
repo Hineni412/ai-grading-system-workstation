@@ -91,7 +91,7 @@ def source_duplicate_preview(
     # Deferred imports keep the heavy matching pipeline out of the request
     # module's import graph.
     from backend.jobs.config_generation import config_analysis_source_questions
-    from question_bank.database.schema import connect, initialize_database
+    from question_bank.database.schema import connect
     from question_bank.importers.batch_importer import (
         ParsedQuestion,
         _DuplicateIndex,
@@ -145,7 +145,8 @@ def source_duplicate_preview(
     if not keys:
         return result
 
-    initialize_database(bank_path)
+    # Application startup checks the schema. A preview must not repeat database
+    # initialization, integrity checks or knowledge-tag backfills on every read.
     with connect(bank_path) as conn:
         ensure_content_index(conn, data_root=data_root)
         # Same stem text, options and formulas merge at import even when the

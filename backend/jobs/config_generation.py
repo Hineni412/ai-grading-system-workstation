@@ -406,6 +406,8 @@ def _run_config_generation_job_impl(
     question_bank_intake_runner: Callable[..., dict[str, object]] | None = None,
 ) -> dict[str, object]:
     session_id = _required_int(context.payload, "session_id")
+    from backend.score_import.context import is_import_session_data_root
+    import_mode = is_import_session_data_root(data_root, session_id)
     session = db.sessions.get_grading_session(session_id)
     if session is None or bool(int(session.get("is_deleted") or 0)):
         raise ValueError("grading session is unavailable")
@@ -1178,14 +1180,15 @@ def _run_config_generation_job_impl(
                     if not isinstance(meta, dict):
                         structure["meta"] = meta = {}
                     meta["structure_source"] = "judgment_points"
-                    payload = allocate_grading_config_scores(
-                        structure,
-                        confirmed_blocks,
-                        document_text,
-                        report=report,
-                        q_images=question_images or None,
-                        checkpoint=checkpoint,
-                    )
+                    if import_mode:
+                        from backend.score_import.source_scores import preserve_source_scores
+                        payload = preserve_source_scores(structure, confirmed_blocks, document_text)
+                        checkpoint(payload)
+                    else:
+                        payload = allocate_grading_config_scores(
+                            structure, confirmed_blocks, document_text, report=report,
+                            q_images=question_images or None, checkpoint=checkpoint,
+                        )
     if not targeted_mode:
         normalize_new_generated_config_payload(payload)
     refresh_generated_config_quality_warnings(payload)
@@ -1445,7 +1448,7 @@ def _run_config_generation_job_impl(
                     Path(upload_config_dir),
                     payload,
                     job_id=context.job_id,
-                    preserve_scores=targeted_mode,
+                    preserve_scores=targeted_mode or import_mode,
                 )
                 context.raise_if_cancelled()
                 context.report(0.98, "config_generation", "binding")

@@ -344,7 +344,7 @@ def get_student_exam_results(
                 detail_id=detail_id,
                 question_id=str(row.get("question_id") or ""),
                 bank_question_id=row.get("bank_question_id"),
-                score_awarded=float(row.get("score_awarded") or 0.0),
+                score_awarded=float(row['score_awarded']) if row.get('score_awarded') is not None else None,
                 max_score=row.get("max_score"),
                 deduction_amount=row.get("deduction_amount"),
                 deduction_reason=row.get("deduction_reason"),
@@ -352,7 +352,7 @@ def get_student_exam_results(
                     display_error_category(row.get("error_category")) or None
                 ),
                 error_summary=row.get("error_summary"),
-                evidence_url=(
+                evidence_url=row.get('diagnosis_evidence_url') or (
                     f"/api/sessions/{session_id}/results/{result_id}"
                     f"/details/{detail_id}/crop"
                 ) if originals_state(db.db_path.parent.parent, session_id) not in {"clearing", "cleared"} else None,

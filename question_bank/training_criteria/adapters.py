@@ -801,6 +801,10 @@ def question_analysis_input_from_config_source(
     if image_semantics:
         if not any(image.role == "question" for image in images):
             raise ValueError("PDF 题目缺少题干裁图，不能用识别文字代替完整题面分析")
+        word_answer = {key: source[key] for key in (
+            'answer_text', 'reference_answer', 'answer', 'canonical_answer',
+            'rich_answer_blocks', 'answer_blocks', 'reference_solution') if key in source
+        } if source.get('answer_semantic_source') == 'text' else {}
         source = {
             **source,
             "question_text": "题目内容以随附的题干图像为准，请从图像读取完整题目、选项、公式与小问。",
@@ -809,6 +813,7 @@ def question_analysis_input_from_config_source(
             "reference_answer": "", "answer": "", "canonical_answer": "",
             "rich_question_blocks": (), "question_blocks": (),
             "rich_answer_blocks": (), "answer_blocks": (), "reference_solution": {},
+            **word_answer,
         }
     question_text = _first_source_text(
         source,

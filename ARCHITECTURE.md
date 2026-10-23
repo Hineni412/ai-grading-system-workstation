@@ -8,6 +8,8 @@
 
 前端依赖要求和完整命令以 `frontend/package.json` 为准。在 frontend 目录安装依赖后，`npm run dev` 启动开发页面；`npm run build` 执行类型检查和构建，`npm run build-only` 仅构建及检查包体积。针对性验证入口见测试文档。共享构建产物和运行服务会影响其他任务，修改前先协调。
 
+考试拆题的单图接口从来源清单定位当前图片，仅核对并读取该文件，不为每张图重建整卷预览或检查其余文件。来源保存和完整读取仍沿用原有完整性检查。拆题查重复用启动时已核对的数据库和既有题目内容索引，不在请求内重复初始化数据库；近似题匹配沿用相同阈值、候选范围与同分顺序。
+
 `运行.bat` 通过 `tools/ensure_frontend.py` 检查上次成功构建记录。前端源码、外部题框编辑器、构建配置、依赖安装状态和产物文件状态均未变化时复用 `frontend/dist`；缺少记录、输入变化或产物缺失时执行原有完整构建。构建失败或构建中源码再次变化时停止启动，不使用过期产物。仅含预构建产物的工作机包仍沿用现有产物校验。 `运行.bat` 只启动一个 Python 进程：`backend.api.launcher --startup-checks` 在同一进程内按原顺序依次执行前端构建检查、端口占用检查、本机词表存储检查、前端产物校验和待执行受保护操作，全部通过后启动服务；各步失败的提示与原来相同。
 
 | 位置 | 职责 |
@@ -27,7 +29,9 @@
 | `backend/files/session_originals.py` | 原卷空间统计、文件清理及回执；复用考试生命周期锁和已有评分、复核状态，不修改分数归属 |
 | `backend/files/page_archive.py` | 显式预览与压缩满 60 天的答卷 JPEG 页面；原图由备份保留，批改准备恢复原图字节，不参与评分 |
 | `backend/ops/incremental.py` | 普通 Ops 备份的文件去重与完整清单；把依赖还原为普通 ZIP 后复用已有校验、离线应用和回退 |
-| `backend/score_import/` | 智学网成绩导入：`context.py` 考试方式与受控路径，`parsing.py` 成绩表解析，`planning.py` 题目对应、学生匹配与校验，`writer.py` 确认写入；接口在 `backend/api/routers/score_import.py` |
+| `backend/score_import/` | 已有考试导入：`parsing.py`、`planning.py`、`writer.py` 解析、校验并写入原成绩；`source_scores.py` 保留原卷满分；`cards.py` 保存实际答卷页面；`diagnosis.py` 复用本次入库快照及客观题判定；`diagnosis_repository.py` 独立保存诊断、教师确认与题组核对；`evidence.py` 将当前诊断投影到既有只读证据能力 |
+
+导入考试的正式分数仍由成绩与教师分锁表负责。`import_answer_pages`、`import_answer_diagnostics`、`import_fill_checks` 由阅卷数据库保存，均归属考试场次；原图保存在本场 `score_import/cards/`。诊断任务由 `backend/jobs/import_diagnosis.py` 执行，复核沿用 `/grading` 页面并经专用确认接口保存，不调用普通分数确认或个人报告流水线。诊断写入更新 `results` 数据版本，学期掌握度沿用现有更新任务；题库只通过本场冻结快照和既有知识关联参与，不写入考试分数。
 
 核心业务包括考试配置、学生、扫描、阅卷、复核、结果、题库、组卷、知识图谱与训练。
 
@@ -68,7 +72,7 @@ SQLite 当前结构由 `backend/current_schema/` 定义，包含当前 DDL、稳
 
 逐个解题证据点的可选 `answer_kind` 区分 `fixed` 与 `conditions`，只用于结果作答。数学条件继续保存在现有目标和可观察作答字段；训练转换、考试评分投影、编辑保存与批改上下文传递同一点的口径。证据序列化省略默认 `fixed`，旧输入的正文和摘要保持原样；未标记旧填空的批改继续依据完整题意。评分页复用原编辑器与参考答案面板的展开区域，完整规则仍送入批改，不因默认折叠减少字段。没有新增数据库表或迁移。
 
-Word 内容解析复用现有 `ResultCache`，按完整 XML 与对应纯文本区分输入。最多保存 128 项，序列化结果预算为 8 MiB；键的总输入超过 64 Ki 个字符时照常解析并跳过缓存，因此该结果预算不代表整个缓存的总内存。每次返回独立的嵌套值，损坏内容的解析失败不缓存。该复用不改变内容指纹、公式、表格或上下标的解析规则。
+Word 导入由 `question_bank/importers/docx_importer.py` 供考试与题库复用。旧式 MathType 嵌入公式由同目录的 `mathtype.py` 在独立子进程调用本机 MathType 转为 MathML，再转为 Word 原生公式 XML；转换失败保留原图及核对提示。拆题文字、答案提取、预览和 Word 导出沿用现有通路，转换结果随来源清单或题目富文本保存，原文件不变。Word 内容解析复用现有 `ResultCache`，按完整 XML 与对应纯文本区分输入。最多保存 128 项，序列化结果预算为 8 MiB；键的总输入超过 64 Ki 个字符时照常解析并跳过缓存，因此该结果预算不代表整个缓存的总内存。每次返回独立的嵌套值，损坏内容的解析失败不缓存。该复用不改变内容指纹、公式、表格或上下标的解析规则。
 
 题型身份和训练目标判断集中在 `question_bank/question_types.py`，发布加载器读取随代码分发的标准，以及活动标准内嵌的配对词表。已有发布分类缓存同时保存每册章节别名和类型表，同一有效版本复用目录查询；公开类型表仍返回独立字典，知识内容或回退规则变化后重新判断，无版本输入不跨调用复用。`integration/question_tag_projection_service.py` 经已确认考试题库关联按章覆盖当前主题型或补充当前知识点，知识点换算校验题面来源和逐点身份、义务；未确认关联不推断。已发布训练证据在 `question_bank/mastery/current.py` 读取时换算，原记录与冻结训练卷不改写。
 

@@ -180,7 +180,7 @@ class StudentExamResultItem(BaseModel):
     detail_id: int
     question_id: str
     bank_question_id: int | None = None
-    score_awarded: float
+    score_awarded: float | None
     max_score: float | None = None
     deduction_amount: float | None = None
     deduction_reason: str | None = None

@@ -44,6 +44,7 @@ const props = defineProps<{
   readOnly?: boolean
   saveStatus?: string
   activePage?: 'front' | 'back'
+  singlePage?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -89,6 +90,9 @@ function initialize(): void {
       if (name === 'exit_requested') emit('exit', value)
     },
   })
+  if (props.singlePage) {
+    host.value.querySelectorAll<HTMLElement>('[data-page]').forEach(node => { node.hidden = true })
+  }
 }
 
 onMounted(initialize)

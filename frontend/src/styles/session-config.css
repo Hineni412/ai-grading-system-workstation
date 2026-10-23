@@ -604,7 +604,8 @@
   -webkit-line-clamp: 2;
 }
 
-.rubric-unit-card__goal .question-html--inline {
+.rubric-unit-card__goal .question-html--inline,
+.rubric-unit-card__preview-conditions .question-html--inline {
   white-space: normal;
 }
 
@@ -1073,7 +1074,9 @@
 
 .scoring-unit-editor__step-card textarea {
   width: 100%;
-  min-height: var(--control-height-large);
+  field-sizing: content;
+  min-block-size: var(--control-height-large);
+  max-block-size: calc(6lh + var(--space-4));
   resize: vertical;
 }
 

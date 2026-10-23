@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -64,11 +65,14 @@ def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
         if not question_id or qno is None:
             continue
         parts = [p for p in question.get("parts") or [] if isinstance(p, dict)]
+        # 原卷只标注整题满分、未分配小问满分时，每个小问满分都未知（0）；
+        # 整题满分作为约束项随成绩导入核对。
+        unassigned = bool(question.get("import_parts_unassigned"))
         items = [
             {
                 "item_id": str(part.get("part_id") or "").strip(),
                 "part_index": index,
-                "max_score": float(part.get("part_score") or part.get("max_score") or 0),
+                "max_score": 0.0 if unassigned else float(part.get("part_score") or part.get("max_score") or 0),
                 "step_count": len(part.get("steps") or []),
             }
             for index, part in enumerate(parts)
@@ -89,6 +93,8 @@ def rubric_questions(rubric: dict[str, Any]) -> list[dict[str, Any]]:
                 "qno": qno,
                 "question_type": str(question.get("question_type") or ""),
                 "max_score": float(question.get("max_score") or 0),
+                "question_max": float(question.get("max_score") or 0),
+                "import_parts_unassigned": unassigned,
                 "parts": items,
                 "multi_part": len(items) > 1,
             }
@@ -136,6 +142,7 @@ def normalize_params(raw: dict[str, Any] | None) -> dict[str, Any]:
         "part_choices": part_choices,
         "item_max": item_max,
         "student_overrides": student_overrides,
+        "sheet_mappings": raw.get('sheet_mappings') or {},
     }
 
 
@@ -196,6 +203,80 @@ def _column_observed_max(columns: list[Any]) -> float | None:
             if value is not None:
                 values.append(value)
     return max(values) if values else None
+
+
+def _half_unit(text: str) -> float:
+    """Half of the last written unit: '2.51' → 0.005, '3' → 0.5."""
+    decimals = len(text.partition(".")[2])
+    return 0.5 * (10 ** -decimals)
+
+
+def _single_unit_in(lo: float, hi: float) -> float | None:
+    """The single integer in [lo, hi], else the single multiple of 0.5."""
+    integers = [n for n in range(math.ceil(lo - 1e-9), math.floor(hi + 1e-9) + 1)]
+    if len(integers) == 1:
+        return float(integers[0])
+    halves = [n / 2 for n in range(math.ceil(2 * (lo - 1e-9)), math.floor(2 * (hi + 1e-9)) + 1)]
+    if len(halves) == 1:
+        return float(halves[0])
+    return None
+
+
+def _derived_max(
+    columns: list[Any],
+    observed: float | None,
+    issues: list[dict[str, Any]],
+    item_id: str,
+    conflict_warned: set[str],
+) -> float | None:
+    """Derive a column's original maximum from 均分÷得分率 stat rows.
+
+    Every (sheet, column) × (class, grade) scope with both stat rows gives an
+    interval from the written precision of mean and rate; the candidate is the
+    single integer (or half-integer) inside it. All candidates must agree and
+    cover the observed maximum, otherwise the item is left for the teacher.
+    """
+    candidates: list[float] = []
+    for sheet, col in columns:
+        stat_rows = getattr(sheet, "stat_rows", None) or {}
+        for scope in ("class", "grade"):
+            mean_row = stat_rows.get(f"{scope}:mean")
+            rate_row = stat_rows.get(f"{scope}:rate")
+            if mean_row is None or rate_row is None:
+                continue
+            mean_text = str(mean_row["cells"].get(col.index, "") or "").strip().rstrip("%％").strip()
+            rate_text = str(rate_row["cells"].get(col.index, "") or "").strip().rstrip("%％").strip()
+            mean = parse_score(mean_text)
+            rate = parse_score(rate_text)
+            if mean is None or rate is None or mean <= 0 or rate <= 0:
+                continue
+            scale = 1.0 if rate_row.get("percent") else 100.0
+            rate_pct = rate * scale
+            e_mean = _half_unit(mean_text)
+            e_rate = _half_unit(rate_text) * scale
+            lo = (mean - e_mean) / (rate_pct + e_rate) * 100
+            hi = (
+                (mean + e_mean) / (rate_pct - e_rate) * 100
+                if rate_pct - e_rate > 0
+                else float("inf")
+            )
+            candidate = _single_unit_in(lo, hi)
+            if candidate is not None:
+                candidates.append(candidate)
+    if not candidates:
+        return None
+    if len(set(candidates)) != 1 or (
+        observed is not None and candidates[0] + 1e-9 < observed
+    ):
+        if item_id not in conflict_warned:
+            conflict_warned.add(item_id)
+            issues.append(_issue(
+                "warn", "derived_max_conflict",
+                f"{item_id} 由成绩表均分÷得分率推算的满分不一致或低于表中最高分，请核对后在下表填写。",
+                column=item_id,
+            ))
+        return None
+    return candidates[0]
 
 
 def _plan_combined_groups(
@@ -393,6 +474,11 @@ def build_import_plan(
         exam_no = str(_row_value(sheet, row, ident["exam_no"]) or "").strip()
         if exam_no and exam_no in exam_no_to_student:
             return exam_no_to_student[exam_no], digits
+        code_matches = [sid for sid, student in roster.by_id.items() if exam_no
+            and str(student.get('student_code') or '').strip() == exam_no
+            and (not name or normalize_name(student.get('name')) == name)]
+        if len(code_matches) == 1:
+            return code_matches[0], digits
         candidates = roster.candidates(name, digits)
         info = {
             "row_key": row_key,
@@ -420,10 +506,15 @@ def build_import_plan(
     # Pass 1: score sheets first so exam_no links exist for the options sheets.
     pairs = [(u, s) for u in uploads for s in u.sheets]
     for upload, sheet in sorted(pairs, key=lambda pair: pair[1].kind != "scores"):
+        for warning in sheet.warnings:
+            issues.append(_issue('block', 'sheet_scope_ambiguous', warning, sheet=sheet.name))
         if sheet.kind == "unrecognized":
+            if ((raw_params or {}).get("sheet_mappings", {}).get(upload.upload_id, {}).get(sheet.name, {}).get("ignore")
+                    or any(c.key == "total" for c in sheet.columns)):
+                continue
             issues.append(_issue(
                 "block", "sheet_unrecognized",
-                f"工作表「{sheet.name}」在前几行中找不到「姓名」表头，无法识别。",
+                f"工作表「{sheet.name}」未识别出学生和题目列，请校正表头、列对应，或忽略本表。",
                 sheet=sheet.name,
             ))
             continue
@@ -445,7 +536,7 @@ def build_import_plan(
                     "sheet": sheet,
                     "row": row,
                     "student_id": student_id,
-                    "class_digits": class_flag or "",
+                    "class_digits": class_flag or class_digits(roster.by_id[student_id].get('class_name')) or "",
                 }
             )
             ident = _sheet_identity(sheet)
@@ -607,7 +698,13 @@ def build_import_plan(
                 grade_wide_parts
                 and all(
                     (v := _column_observed_max(cols["sub"][index + 1])) is None
-                    or v <= question["parts"][index]["max_score"]
+                    or (
+                        limit := float(item_max_overrides.get(
+                            question["parts"][index]["item_id"],
+                            question["parts"][index]["max_score"],
+                        ))
+                    ) <= 0
+                    or v <= limit
                     for index in range(len(question["parts"]))
                     if (index + 1) in cols["sub"]
                 )
@@ -625,9 +722,13 @@ def build_import_plan(
                     issues.append(_issue(
                         "warn", "parts_request_rejected",
                         f"{question['question_id']} 无法按小问导入："
-                        f"按小问导入要求每个班的成绩表都包含全部 "
-                        f"{len(question['parts'])} 个小问列，至少一张表只有整题分或缺少小问列，"
-                        "本场已按整题给分处理。",
+                        + (
+                            "表中小问最高分超过小问满分，请核对满分或成绩列。"
+                            if grade_wide_parts
+                            else f"按小问导入要求每个班的成绩表都包含全部 "
+                            f"{len(question['parts'])} 个小问列，至少一张表只有整题分或缺少小问列，"
+                            "本场已按整题给分处理。"
+                        ),
                     ))
             if choice == "whole":
                 collapses.add(question["question_id"])
@@ -698,6 +799,193 @@ def build_import_plan(
             ))
         question_plans.append(plan)
 
+    # ---------- 原卷满分落实 ----------
+    # 顺序：教师填写 > 原卷/默认 > 均分÷得分率推算 > 大题合计核对采用表中最高分；
+    # 都落不下的保持「原卷未标注」，由教师在预览表中填写。
+    items_by_question: dict[str, list[dict[str, Any]]] = {}
+    for item in planned_items:
+        items_by_question.setdefault(item["question_id"], []).append(item)
+
+    conflict_warned: set[str] = set()
+    for plan in question_plans:
+        qno = _question_number(plan["question_id"])
+        cols = (
+            all_score_columns.get(qno, {"parent": [], "sub": {}})
+            if qno is not None
+            else {"parent": [], "sub": {}}
+        )
+        for item in items_by_question.get(plan["question_id"], []):
+            observed = item.get("observed_max")
+            if plan["choice"] == "parts":
+                derived = _derived_max(
+                    cols["sub"].get(item["part_index"] + 1, []),
+                    observed, issues, item["item_id"], conflict_warned,
+                )
+            elif cols["parent"]:
+                derived = _derived_max(
+                    cols["parent"], observed, issues, item["item_id"], conflict_warned,
+                )
+            elif cols["sub"]:
+                per_sub = [
+                    _derived_max(
+                        cols["sub"][key], _column_observed_max(cols["sub"][key]),
+                        issues, item["item_id"], conflict_warned,
+                    )
+                    for key in sorted(cols["sub"])
+                ]
+                derived = (
+                    sum(value for value in per_sub if value is not None)
+                    if per_sub and all(value is not None for value in per_sub)
+                    else None
+                )
+            else:
+                derived = None
+            if item["item_id"] in item_max_overrides:
+                item["max_source"] = "teacher"
+                item["max_score"] = float(item_max_overrides[item["item_id"]])
+            elif item["max_score"] > 0:
+                item["max_source"] = "paper"
+                if derived is not None and abs(derived - item["max_score"]) > 1e-6:
+                    issues.append(_issue(
+                        "warn", "derived_max_differs",
+                        f"{item['item_id']} 原卷/默认 {item['max_score']:g} 分，"
+                        f"成绩表均分÷得分率推算为 {derived:g} 分，请核对；需要改用请在下表填写。",
+                        column=item["item_id"],
+                    ))
+            elif derived is not None:
+                item["max_source"] = "sheet_rate"
+                item["max_score"] = float(derived)
+            else:
+                item["max_source"] = "missing"
+            item["suggested_max"] = observed
+
+    # 约束：原卷大题合计（如「三、解答题 共61分」）与已知整题满分、未分配
+    # 小问的题（question_max）。成员满分 = 已落实值，未落实项用表中最高分试探。
+    constraints: list[dict[str, Any]] = []
+    for entry in (rubric.get("import_section_totals") or []):
+        if not isinstance(entry, dict):
+            continue
+        members = [
+            item
+            for question_id in (entry.get("question_ids") or [])
+            for item in items_by_question.get(str(question_id), [])
+        ]
+        if members:
+            constraints.append({
+                "label": str(entry.get("label") or ""),
+                "total": float(entry.get("total") or 0),
+                "items": members,
+            })
+    for question in questions:
+        if question.get("import_parts_unassigned") and float(
+            question.get("question_max") or 0
+        ) > 0:
+            members = items_by_question.get(question["question_id"], [])
+            if members:
+                constraints.append({
+                    "label": question["question_id"],
+                    "total": float(question["question_max"]),
+                    "items": members,
+                })
+
+    section_checks: list[dict[str, Any]] = []
+    section_blocked: set[str] = set()
+    for constraint in constraints:
+        effective_values: list[float] = []
+        suggestion_used = False
+        complete = True
+        for member in constraint["items"]:
+            if member["max_source"] != "missing":
+                effective_values.append(float(member["max_score"]))
+            elif member.get("suggested_max") is not None:
+                effective_values.append(float(member["suggested_max"]))
+                suggestion_used = True
+            else:
+                complete = False
+        if not complete:
+            section_checks.append({
+                "label": constraint["label"], "total": constraint["total"],
+                "sum": None, "status": "unknown",
+            })
+            continue
+        total_sum = sum(effective_values)
+        if abs(total_sum - constraint["total"]) <= 1e-6:
+            for member in constraint["items"]:
+                if member["max_source"] == "missing":
+                    member["max_source"] = "sheet_max"
+                    member["max_score"] = float(member["suggested_max"])
+            section_checks.append({
+                "label": constraint["label"], "total": constraint["total"],
+                "sum": total_sum, "status": "ok",
+            })
+            continue
+        diff = constraint["total"] - total_sum
+        if suggestion_used:
+            status = "short" if diff > 0 else "over"
+            detail = (
+                "有题无人得满分时表中最高分偏低，请在下表填写这些题的满分。"
+                if status == "short"
+                else "超过原卷合计，请核对成绩列对应或已填满分。"
+            )
+            issues.append(_issue(
+                "block", "section_total_mismatch",
+                f"{constraint['label']}原卷共 {constraint['total']:g} 分，"
+                f"按成绩表最高分合计 {total_sum:g} 分（相差 {diff:+g}）。{detail}",
+            ))
+            section_blocked.update(
+                member["item_id"] for member in constraint["items"]
+            )
+        else:
+            status = "mismatch"
+            issues.append(_issue(
+                "warn", "section_total_mismatch",
+                f"{constraint['label']}原卷共 {constraint['total']:g} 分，"
+                f"已确定满分合计 {total_sum:g} 分（相差 {diff:+g}），请核对已填满分或成绩列对应。",
+            ))
+        section_checks.append({
+            "label": constraint["label"], "total": constraint["total"],
+            "sum": total_sum, "status": status,
+        })
+
+    for item in planned_items:
+        if item["max_source"] != "missing" or item["item_id"] in section_blocked:
+            continue
+        observed = item.get("suggested_max")
+        if observed is not None:
+            message = (
+                f"{item['item_id']} 原卷未标注满分（表中最高 {observed:g}），"
+                "成绩表也无均分与得分率可推算，请填写本题满分。"
+            )
+        else:
+            message = f"{item['item_id']} 未读到原卷满分，请核对材料或填写本题满分。"
+        issues.append(_issue(
+            "block", "original_maximum_missing", message, column=item["item_id"],
+        ))
+
+    # 落实后的满分回写计划项、公开项、合并给分组与总分。
+    resolved_max = {item["item_id"]: float(item["max_score"]) for item in planned_items}
+    adopted_max = {
+        item["item_id"]: float(item["max_score"])
+        for item in planned_items
+        if item["max_source"] in {"sheet_rate", "sheet_max"}
+    }
+    for plan in question_plans:
+        plan["items"] = [
+            {
+                "item_id": item["item_id"],
+                "max_score": item["max_score"],
+                "observed_max": item.get("observed_max"),
+                "max_source": item["max_source"],
+                "suggested_max": item.get("suggested_max"),
+            }
+            for item in items_by_question.get(plan["question_id"], [])
+        ]
+    for spec in combined_group_specs:
+        spec["max_score"] = float(sum(
+            resolved_max.get(question["question_id"], float(question["max_score"]))
+            for question in spec["questions"]
+        ))
+
     # ---------- per-student score assignment ----------
     planned_by_question: dict[str, dict[str, Any]] = {}
     for plan in question_plans:
@@ -724,13 +1012,15 @@ def build_import_plan(
         all_blank = bool(score_cols) and all(
             parse_score(row.cells.get(col.index)) is None for col in score_cols
         )
-        if all_blank:
-            absent_rows.append(
-                {"student_id": sid, "reason": "blank_row", "row_key": entry["row_key"]}
-            )
-            continue
+        unscanned = any(str(value).strip() in {'未扫', '未扫描', '未阅', '未批改'} for value in row.cells.values())
         if entry["class_digits"]:
             imported_classes.add(str(entry["class_digits"]))
+        if all_blank or unscanned:
+            explicit_absent = any(str(value).strip() in {'缺考', '缺', '未考'} for value in row.cells.values())
+            absent_rows.append(
+                {"student_id": sid, "reason": 'unscanned' if unscanned else 'absent' if explicit_absent else 'missing_score', "row_key": entry["row_key"]}
+            )
+            continue
         record = scores.setdefault(sid, {})
         for plan in question_plans:
             qno = _question_number(plan["question_id"])
@@ -877,7 +1167,7 @@ def build_import_plan(
                     f"{roster.describe(sid)}的 {item['item_id']} 得分 {value:g} 不能为负。",
                     student_id=sid, column=item["item_id"],
                 ))
-            elif value > item["max_score"] + 1e-6:
+            elif value > item["max_score"] + 1e-6 and item.get("max_source") != "missing":
                 issues.append(_issue(
                     "block", "score_above_max",
                     f"{roster.describe(sid)}的 {item['item_id']} 得分 {value:g} 超过满分 {item['max_score']:g}。",
@@ -993,7 +1283,7 @@ def build_import_plan(
                 "student_id": row["student_id"],
                 "name": str(student.get("name") or ""),
                 "class_name": str(student.get("class_name") or ""),
-                "reason": "blank_row",
+                "reason": row['reason'],
             }
         )
 
@@ -1035,6 +1325,7 @@ def build_import_plan(
         },
         "issues": issues,
         "diff": diff,
+        "section_checks": section_checks,
         "proposed_rubric_total": float(sum(item["max_score"] for item in planned_items)),
         "preview_revision": preview_revision,
         "has_results": has_results,
@@ -1054,7 +1345,7 @@ def build_import_plan(
         "_options": observed_options,
         "_items": planned_items,
         "_collapses": sorted(collapses),
-        "_item_max": item_max_overrides,
+        "_item_max": {**adopted_max, **item_max_overrides},
         "_absent": absent,
         "_imported_classes": sorted(imported_classes),
     }

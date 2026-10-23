@@ -6,12 +6,16 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+import csv
+import io
+import math
+import unicodedata
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-_SHEET_NAME_IDENTITY = {"姓名"}
-_EXAM_NO_HEADERS = {"准考证号", "考号", "考生号", "学籍号"}
+_SHEET_NAME_IDENTITY = {"姓名", "学生姓名", "考生姓名", "学生", "名字"}
+_EXAM_NO_HEADERS = {"准考证号", "考号", "考生号", "学籍号", "学号", "学生编号"}
 _SUMMARY_HEADERS = {
     "客观分": "objective",
     "主观分": "subjective",
@@ -30,8 +34,20 @@ _SUB_COL_RE = re.compile(r"^(\d+)\s*[(（]\s*(\d+)\s*[)）]$")
 _COMBINED_COL_RE = re.compile(r"^(\d+)\s*[-~～—–]+\s*(\d+)$")
 _QUESTION_COL_RE = re.compile(r"^\d{1,3}$")
 _OPTION_LETTERS_RE = re.compile(r"^[A-Fa-f]{1,6}$")
+_STAT_LABEL_RE = re.compile(
+    r"(?:全班|本班|班级|全年级|年级|全校|学校)?"
+    r"(?:平均分?|均分|合计|总计|得分率|最高分|最低分|标准差|人数)"
+    r"(?:[%％]|[（(][%％][)）])?"
+)
+_STAT_SCOPE_RE = re.compile(r"全年级|年级|全校|学校")
+_STAT_MEAN_RE = re.compile(
+    r"(?:全班|本班|班级|全年级|年级|全校|学校)?(?:平均分?|均分)(?:[%％]|[（(][%％][)）])?"
+)
+_STAT_RATE_RE = re.compile(
+    r"(?:全班|本班|班级|全年级|年级|全校|学校)?得分率(?:[%％]|[（(][%％][)）])?"
+)
 
-_HEADER_SEARCH_ROWS = 5
+_HEADER_SEARCH_ROWS = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +78,9 @@ class ParsedSheet:
     rows: list[ParsedRow] = field(default_factory=list)
     answer_key_row: int | None = None
     answer_key_cells: dict[int, str] = field(default_factory=dict)
+    stat_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    preview_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -81,7 +99,9 @@ def class_digits(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
-    match = re.search(r"(\d+)", text)
+    match = re.search(r"(?:\(|（)?(\d+)(?:\)|）)?\s*班", text)
+    if match is None:
+        match = re.search(r"(\d+)\s*$", text)
     return match.group(1) if match else None
 
 
@@ -90,12 +110,13 @@ def parse_score(value: Any) -> float | None:
     if value is None:
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        return float(value) if math.isfinite(value) else None
     text = str(value).strip()
     if not text or text in _ABSENT_MARKERS:
         return None
     try:
-        return float(text)
+        result = float(text)
+        return result if math.isfinite(result) else None
     except ValueError:
         return None
 
@@ -114,17 +135,24 @@ def normalize_option_letters(value: Any) -> str | None:
 
 
 def _classify_column(header: str) -> ParsedColumn:
-    clean = str(header or "").strip()
+    clean = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(header or "")))
     if not clean:
         return ParsedColumn(0, header, "unknown")
     if clean in _SHEET_NAME_IDENTITY:
         return ParsedColumn(0, clean, "identity", key="name")
     if clean in _EXAM_NO_HEADERS:
         return ParsedColumn(0, clean, "identity", key="exam_no")
-    if clean == "班级":
+    if clean in {"班级", "班别", "行政班", "教学班"}:
         return ParsedColumn(0, clean, "identity", key="class")
-    if clean in ("序号", "座号", "科目", "场次"):
+    if clean in {'科目', '学科'}:
+        return ParsedColumn(0, clean, 'identity', key='subject')
+    if clean in {'卷别', '试卷类型', '试卷版本', '场次'}:
+        return ParsedColumn(0, clean, 'identity', key='version')
+    if clean in ("序号", "座号"):
         return ParsedColumn(0, clean, "identity", key="other")
+    clean = re.sub(r"(?:得分|分数|成绩)$", "", clean) or clean
+    if clean in {'总', '总计'}:
+        clean = '总分'
     summary_key = _SUMMARY_HEADERS.get(clean)
     if summary_key is not None:
         return ParsedColumn(0, clean, "summary", key=summary_key)
@@ -133,6 +161,9 @@ def _classify_column(header: str) -> ParsedColumn:
         for token in ("排名", "名次", "占比", "得分率", "学情", "均分")
     ):
         return ParsedColumn(0, clean, "summary", key="other")
+    clean = re.sub(r"^(?:第|Q|q|题号)", "", clean)
+    clean = re.sub(r"题", "", clean).replace("至", "-").replace("到", "-")
+    clean = re.sub(r"\(P(\d+)\)", r"(\1)", clean, flags=re.I)
     if _QUESTION_COL_RE.fullmatch(clean):
         return ParsedColumn(0, clean, "question", question_no=int(clean))
     sub = _SUB_COL_RE.match(clean)
@@ -157,12 +188,33 @@ def _classify_column(header: str) -> ParsedColumn:
 
 
 def _row_texts(row: tuple[Any, ...]) -> list[str]:
-    return [str(cell).strip() if cell is not None else "" for cell in row]
+    return [str(int(cell)) if isinstance(cell, float) and math.isfinite(cell) and cell.is_integer()
+            else str(cell).strip() if cell is not None else "" for cell in row]
+
+
+def _pivot_long(columns: list[ParsedColumn], rows: list[ParsedRow], question_index: int,
+                score_index: int) -> tuple[list[ParsedColumn], list[ParsedRow]]:
+    """Reshape observations without guessing scores or resolving conflicting repeats."""
+    identities = [c for c in columns if c.role == "identity" and c.header not in {"序号", "座号"}]
+    question_headers = list(dict.fromkeys(row.cells.get(question_index, "") for row in rows))
+    output_columns = identities + [replace(_classify_column(h), index=len(columns) + i, header=h)
+                                   for i, h in enumerate(question_headers)]
+    question_columns = {c.header: c.index for c in output_columns[len(identities):]}
+    grouped: dict[tuple[str, ...], ParsedRow] = {}
+    for row in rows:
+        key = tuple(row.cells.get(c.index, "") for c in identities)
+        result = grouped.setdefault(key, ParsedRow(row.excel_row, {c.index: row.cells.get(c.index, "") for c in identities}))
+        index = question_columns[row.cells.get(question_index, "")]
+        value = row.cells.get(score_index, "")
+        if index in result.cells and result.cells[index] != value:
+            raise ValueError(f"第 {row.excel_row} 行与前面的同一学生、同一题得分冲突，请保留正确的一条")
+        result.cells[index] = value
+    return output_columns, list(grouped.values())
 
 
 def _find_header(rows: list[tuple[int, list[str]]]) -> int:
     for index, (_excel_row, texts) in enumerate(rows[:_HEADER_SEARCH_ROWS]):
-        if "姓名" in texts:
+        if any(_classify_column(text).key in {"name", "exam_no"} for text in texts):
             return index
     return -1
 
@@ -174,11 +226,37 @@ def _first_text(texts: list[str]) -> str:
     return ""
 
 
-def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]]) -> ParsedSheet:
-    header_index = _find_header(raw_rows)
+def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]], mapping: dict[str, Any] | None = None) -> ParsedSheet:
+    mapping = mapping or {}
+    sample = [{"row": row, "cells": cells} for row, cells in raw_rows[:80]]
+    if mapping.get("ignore"):
+        return ParsedSheet(name=name, kind="unrecognized", preview_rows=sample)
+    header_index = next((i for i, (row, _) in enumerate(raw_rows)
+                         if row == mapping.get("header_row")), _find_header(raw_rows))
     if header_index < 0:
-        return ParsedSheet(name=name, kind="unrecognized")
+        return ParsedSheet(name=name, kind="unrecognized", preview_rows=sample)
     header_excel_row, header_texts = raw_rows[header_index]
+    header_texts = list(header_texts)
+    depth = max(1, min(4, int(mapping.get("header_rows") or 1)))
+    if not mapping.get("header_rows") and header_index + 1 < len(raw_rows):
+        next_texts = raw_rows[header_index + 1][1]
+        if any(re.fullmatch(r"[(（]\d+[)）]", cell) for cell in next_texts):
+            depth = 2
+    for _, lower in raw_rows[header_index + 1:header_index + depth]:
+        parent = ""
+        for i, value in enumerate(lower):
+            if i >= len(header_texts):
+                header_texts.append("")
+            if header_texts[i]:
+                parent = header_texts[i]
+            if value:
+                combined = f"{parent}{value}" if re.fullmatch(r"[(（]\d+[)）]", value) else value
+                if _classify_column(header_texts[i]).role != "identity":
+                    header_texts[i] = combined
+    for key, value in (mapping.get("columns") or {}).items():
+        index = int(key)
+        if 0 <= index < len(header_texts):
+            header_texts[index] = str(value)
     title = ""
     for _excel_row, texts in raw_rows[:header_index]:
         first = _first_text(texts)
@@ -202,7 +280,7 @@ def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]]) -> ParsedSheet
         )
     data_rows = [
         ParsedRow(excel_row=excel_row, cells={i: t for i, t in enumerate(texts) if t != ""})
-        for excel_row, texts in raw_rows[header_index + 1 :]
+        for excel_row, texts in raw_rows[header_index + depth :]
         if any(texts)
     ]
     answer_key_row: int | None = None
@@ -214,8 +292,59 @@ def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]]) -> ParsedSheet
             answer_key_row = row.excel_row
             answer_key_cells = dict(row.cells)
             break
-    kind = "options" if answer_key_row is not None else "scores"
-    rows = [row for row in data_rows if row.excel_row != answer_key_row]
+    kind = str(mapping.get("kind") or ("options" if answer_key_row is not None else "scores"))
+    identity_indexes = [col.index for col in columns if col.role == "identity"]
+    first_score_index = min(
+        (col.index for col in columns if col.role in {"question", "sub", "combined"}),
+        default=len(header_texts),
+    )
+    label_indexes = sorted(
+        set(range(min(first_score_index, len(header_texts))))
+        | {index for index in identity_indexes if index < len(header_texts)}
+    )
+    stat_rows: dict[str, dict[str, Any]] = {}
+    rows: list[ParsedRow] = []
+    for row in data_rows:
+        if row.excel_row == answer_key_row:
+            continue
+        label = ""
+        for index in label_indexes:
+            label = re.sub(
+                r"\s+", "", unicodedata.normalize("NFKC", row.cells.get(index, ""))
+            )
+            if label:
+                break
+        if label and _STAT_LABEL_RE.fullmatch(label):
+            metric = (
+                "mean" if _STAT_MEAN_RE.fullmatch(label)
+                else "rate" if _STAT_RATE_RE.fullmatch(label)
+                else None
+            )
+            if metric is not None:
+                key = f"{'grade' if _STAT_SCOPE_RE.search(label) else 'class'}:{metric}"
+                if key not in stat_rows:
+                    percent = "%" in label or any(
+                        (value := parse_score(str(cell).rstrip("%％")))
+                        is not None and value > 1
+                        for cell in row.cells.values()
+                    )
+                    stat_rows[key] = {"cells": row.cells, "percent": percent}
+            continue
+        rows.append(row)
+    filters = {int(key): str(value).strip() for key, value in (mapping.get('filters') or {}).items() if str(value).strip()}
+    rows = [row for row in rows if all(row.cells.get(index, '').strip() == value for index, value in filters.items())]
+    warnings = []
+    for col in columns:
+        if col.key in {'subject', 'version'}:
+            values = {row.cells.get(col.index, '') for row in rows} - {''}
+            if len(values) > 1:
+                warnings.append(f'{col.header}含多个值（{"、".join(sorted(values))}），请在列筛选中指定本次科目或卷别')
+    long_question = next((i for i, h in enumerate(header_texts) if h in {"题号", "小题号", "试题号"}), None)
+    long_score = next((i for i, h in enumerate(header_texts) if h in {"得分", "分数", "成绩", "作答", "学生答案"}), None)
+    if long_question is not None and long_score is not None:
+        columns, rows = _pivot_long(columns, rows, long_question, long_score)
+    if not any(col.role in {"question", "sub", "combined"} or col.key.endswith("_total") for col in columns):
+        kind = "unrecognized"
     return ParsedSheet(
         name=name,
         kind=kind,
@@ -226,10 +355,39 @@ def parse_sheet(name: str, raw_rows: list[tuple[int, list[str]]]) -> ParsedSheet
         rows=rows,
         answer_key_row=answer_key_row,
         answer_key_cells=answer_key_cells,
+        stat_rows=stat_rows,
+        preview_rows=sample,
+        warnings=warnings,
     )
 
 
-def parse_upload(upload_id: str, filename: str, path: Path) -> ParsedUpload:
+def parse_upload(upload_id: str, filename: str, path: Path, mappings: dict[str, Any] | None = None) -> ParsedUpload:
+    mappings = mappings or {}
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".csv":
+        content = path.read_bytes()
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = content.decode("gb18030")
+        try:
+            dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t")
+        except csv.Error:
+            dialect = csv.excel
+        rows = [(i, _row_texts(tuple(row))) for i, row in enumerate(csv.reader(io.StringIO(text), dialect), 1)]
+        return ParsedUpload(upload_id, filename, [parse_sheet("CSV", rows, mappings.get("CSV"))])
+    if suffix == ".xls":
+        try:
+            import xlrd
+        except ImportError as exc:
+            raise ValueError("本机缺少旧版 Excel 读取组件，请将文件另存为 .xlsx 或 .csv") from exc
+        workbook = xlrd.open_workbook(file_contents=path.read_bytes(), on_demand=True)
+        try:
+            sheets = [parse_sheet(sheet.name, [(i + 1, _row_texts(tuple(sheet.row_values(i))))
+                      for i in range(sheet.nrows)], mappings.get(sheet.name)) for sheet in workbook.sheets()]
+            return ParsedUpload(upload_id, filename, sheets)
+        finally:
+            workbook.release_resources()
     from openpyxl import load_workbook
 
     workbook = load_workbook(path, read_only=True, data_only=True)
@@ -237,11 +395,12 @@ def parse_upload(upload_id: str, filename: str, path: Path) -> ParsedUpload:
         sheets: list[ParsedSheet] = []
         for sheet_name in workbook.sheetnames:
             sheet = workbook[sheet_name]
+            sheet.reset_dimensions()
             raw_rows: list[tuple[int, list[str]]] = [
                 (index, _row_texts(row))
                 for index, row in enumerate(sheet.iter_rows(values_only=True), start=1)
             ]
-            sheets.append(parse_sheet(str(sheet_name), raw_rows))
+            sheets.append(parse_sheet(str(sheet_name), raw_rows, mappings.get(str(sheet_name))))
         return ParsedUpload(upload_id=upload_id, filename=filename, sheets=sheets)
     finally:
         workbook.close()
@@ -254,6 +413,9 @@ def sheet_inventory(sheets: list[ParsedSheet]) -> list[dict[str, Any]]:
             "kind": sheet.kind,
             "class_hint": sheet.class_hint,
             "row_count": len(sheet.rows),
+            "header_row": sheet.header_row,
+            "columns": [{"index": c.index, "header": c.header, "role": c.role} for c in sheet.columns],
+            "preview_rows": sheet.preview_rows,
         }
         for sheet in sheets
     ]

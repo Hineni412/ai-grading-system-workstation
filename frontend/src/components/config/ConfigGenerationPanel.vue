@@ -31,9 +31,12 @@ import { useJobStore } from '../../stores/jobs'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
+import { FileText, Layers, Info } from '@lucide/vue'
 
 const props = withDefaults(defineProps<{
   sessionName?: string
+  curriculumVolumeId?: string | null
+  importLayout?: boolean
   submitter?: (sessionId: number, request: ConfigGenerationRequest) => Promise<JobResponse>
   retryer?: (
     sessionId: number,
@@ -56,6 +59,7 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits<{
   continue: []
+  review: [questionId: string]
 }>()
 
 const configStore = useConfigWorkspaceStore()
@@ -100,6 +104,9 @@ const generationBlockReason = computed(() => {
 
 // 默认册别：优先顶部全局教学学期（需在已加载目录中），全局未选时再按考试名推断。
 function resolveDefaultVolumeId(sessionName: string): string {
+  if (props.importLayout && curriculum.value?.volumes.some(item => item.id === props.curriculumVolumeId)) {
+    return props.curriculumVolumeId!
+  }
   const globalId = curriculumScope.selectedVolumeId
   if (globalId !== null && curriculum.value?.volumes.some((item) => item.id === globalId)) {
     return globalId
@@ -446,6 +453,10 @@ function continueToEditor(): void {
 const { requestQuestionFocus } = useConfigQuestionFocus()
 
 function locateQuestion(questionId: string): void {
+  if (props.importLayout) {
+    emit('review', questionId)
+    return
+  }
   requestQuestionFocus(questionId)
 }
 
@@ -680,9 +691,9 @@ watch(
 </script>
 
 <template>
-  <section class="config-generation" aria-labelledby="config-generation-title">
+  <section class="config-generation" :class="{ 'import-generation': importLayout }" aria-labelledby="config-generation-title">
     <header class="config-generation__header">
-      <h2 id="config-generation-title" :class="{ 'sr-only': completeSuccess }">分析并入库</h2>
+      <h2 id="config-generation-title" :class="{ 'sr-only': completeSuccess }">{{ importLayout ? '准备分析本次试卷' : '分析并入库' }}</h2>
     </header>
 
     <p
@@ -691,15 +702,21 @@ watch(
       role="status"
     >
       {{ sourceDiffersFromPublishedConfig ? '当前上传的是新的候选试卷。' : '当前正式评分依据仍然有效。' }}
-      新评分依据完整成功后才替换正式版；替换后需重新确认样卷题框和扫描预检。
+      <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后重新核对原卷分值。</template>
+      <template v-else>新评分依据完整成功后才替换正式版；替换后需重新确认样卷题框和扫描预检。</template>
     </p>
 
-    <div v-if="job === null" class="config-generation__flow" role="note">
+    <div v-if="importLayout && job === null" class="import-facts">
+      <div><FileText aria-hidden="true" /><div><strong>本次范围：{{ configStore.source?.questions.filter(q => !configStore.decisions.some(d => d.question_id === q.question_id && d.excluded)).length ?? 0 }} 道题</strong><p>使用已核对的题干、参考答案和图片归属。</p></div></div>
+      <div><Layers aria-hidden="true" /><div><strong>题库关联与判定点</strong><p>分析题目并入库，完成后核对原卷分值。</p></div></div>
+      <div><Info aria-hidden="true" /><div><strong>开始前确认费用</strong><p>点击开始后查看费用预览，确认后才发送模型请求。</p></div></div>
+    </div>
+    <div v-else-if="job === null" class="config-generation__flow" role="note">
       <strong>先分析并完整入库，再为本场赋分。</strong>
       <span>系统会按题分析标签和详细判定点并写入题库。只有全部题目入库成功后，才会给本场考试挂分。入库失败时会留下失败类别和题号。</span>
     </div>
 
-    <Teleport :to="volumeTeleportTarget ?? 'body'" :disabled="volumeTeleportTarget === null">
+    <Teleport :to="volumeTeleportTarget ?? 'body'" :disabled="importLayout || volumeTeleportTarget === null">
       <div
         class="config-generation__console"
         role="group"
@@ -768,7 +785,7 @@ watch(
           variant="primary"
           class="config-generation__primary"
           @click="continueToEditor"
-        >检查本场赋分</AppButton>
+        >{{ importLayout ? '核对原卷分值' : '检查本场赋分' }}</AppButton>
       </div>
       <div v-else class="config-generation__status-line">
         <strong>{{ statusCopy(job) }}</strong>
@@ -783,7 +800,7 @@ watch(
       </details>
       <p v-else-if="chapterTypeSummary" class="config-generation__retained" role="status">{{ chapterTypeSummary.note }}</p>
       <progress class="sr-only" :value="progress" max="1" aria-label="评分依据生成进度" />
-      <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="intakeTeleportTarget === null">
+      <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="importLayout || intakeTeleportTarget === null">
       <div v-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
         <p><strong>题库入库未完成，统一赋分尚未开始。</strong></p>
         <p>{{ intakeProgressCopy }}</p>
@@ -828,7 +845,7 @@ watch(
         variant="primary"
         class="config-generation__primary"
         @click="continueToEditor"
-      >检查本场赋分</AppButton>
+      >{{ importLayout ? '核对原卷分值' : '检查本场赋分' }}</AppButton>
 
       <div
         v-if="terminal && outcome === 'partial' && uncertainQuestionIds.length > 0"

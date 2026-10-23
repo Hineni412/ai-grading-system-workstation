@@ -9,6 +9,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 const props = withDefaults(defineProps<{
   rows: ConfigEditorRow[]
   totalScore: number
+  originalScores?: boolean
   issues?: ConfigEditorIssue[]
   disabled?: boolean
   showRegenerationActions?: boolean
@@ -21,6 +22,7 @@ const props = withDefaults(defineProps<{
   regenerationError?: string
 }>(), {
   issues: () => [],
+  originalScores: false,
   disabled: false,
   showRegenerationActions: false,
   canRegenerateBatched: false,
@@ -60,8 +62,9 @@ const warningIssues = computed(() => [
   ...props.issues.filter((issue) => issue.severity !== 'error' && !issue.code.startsWith('manual_')),
   ...scoreWarnings.value,
 ])
-const totalWarning = computed(() => Math.abs(props.totalScore - 100) > 0.000001)
+const totalWarning = computed(() => !props.originalScores && Math.abs(props.totalScore - 100) > 0.000001)
 const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
+  if (props.originalScores) return []
   const warnings: ConfigEditorIssue[] = []
   const warn = (code: string, message: string, rowId: string | null = null) => warnings.push({
     code, message: `${message}；可以按当前人工设置保存。`, severity: 'warning', row_id: rowId, field: 'score',
@@ -177,6 +180,44 @@ function applyBulkScore(questionType: 'choice' | 'fill_blank', rawScore: number 
 function isObjective(row: ConfigEditorRow): boolean {
   return row.response_mode === 'exact_objective' || objectiveQuestionTypes.has(row.question_type)
 }
+
+// 原卷分值核对（导入考试）：解答题判定点只读，步骤分在导入成绩时确定。
+function scoreLocked(row: ConfigEditorRow): boolean {
+  return props.originalScores && !['choice', 'fill_blank'].includes(row.question_type)
+}
+
+function groupLocked(group: { objective: boolean }): boolean {
+  return props.originalScores && !group.objective
+}
+
+function groupTotal(group: { rows: ConfigEditorRow[] }): number {
+  return group.rows.reduce((sum, row) => sum + row.score, 0)
+}
+
+function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] }): string {
+  const count = group.objective
+    ? `${group.rows.length} 题`
+    : props.originalScores ? `${group.rows.length} 个判定点` : `${group.rows.length} 个评分点`
+  const total = groupTotal(group)
+  const score = groupLocked(group)
+    ? (total > 0 ? `共 ${total} 分` : '原卷未标注')
+    : `共 ${total} 分`
+  return `${count} · ${score}`
+}
+
+const unknownQuestionNumbers = computed(() => {
+  if (!props.originalScores) return []
+  const totals = new Map<string, number>()
+  for (const row of props.rows) {
+    if (!scoreLocked(row)) continue
+    totals.set(row.question_id, (totals.get(row.question_id) ?? 0) + row.score)
+  }
+  return [...totals.entries()]
+    .filter(([, total]) => total <= 0)
+    .map(([id]) => Number(id.replace(/^Q/i, '')))
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => a - b)
+})
 
 function compactPreview(value: string | readonly string[], fallback = '未填写'): string {
   const source = typeof value === 'string' ? value : value.join('\n')
@@ -482,17 +523,20 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             aria-label="有需核对项"
           >●</span>
           <span class="rubric-ledger__outline-score">
-            {{ group.rows.reduce((sum, row) => sum + row.score, 0) }} 分
+            {{ originalScores && groupTotal(group) <= 0 ? '未标注' : `${groupTotal(group)} 分` }}
           </span>
         </button>
       </nav>
       <div class="rubric-ledger__main">
     <header ref="toolbar" class="rubric-ledger__toolbar">
-      <h2 id="rubric-ledger-title" tabindex="-1">本场赋分</h2>
+      <h2 id="rubric-ledger-title" tabindex="-1">{{ originalScores ? '原卷分值' : '本场赋分' }}</h2>
       <strong
         class="rubric-ledger__total"
         :class="{ 'rubric-ledger__total--warning': totalWarning }"
-      >总分 {{ totalScore }} 分</strong>
+      >{{ originalScores && unknownQuestionNumbers.length ? `已标注 ${totalScore} 分 · ${unknownQuestionNumbers.length} 题待导入成绩时确定` : `总分 ${totalScore} 分` }}</strong>
+      <p v-if="originalScores && unknownQuestionNumbers.length" class="rubric-ledger__import-note">
+        第 {{ unknownQuestionNumbers.join('、') }} 题原卷未标注分值，导入成绩时按成绩表均分与得分率推算，并与原卷大题合计核对；推算不出的题由你填写。
+      </p>
       <div class="rubric-ledger__bulk-scores" aria-label="统一修改客观题分值">
         <label>
           <span>选择题每题</span>
@@ -568,8 +612,8 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
       <section v-for="group in scoringGroups" :key="group.key" class="rubric-part" :class="{ 'rubric-part--objective': group.objective }" :aria-label="`${group.title}评分标准`" :data-part-key="group.key">
         <header class="rubric-part__heading">
           <h3>{{ group.title }}</h3>
-          <span>{{ group.objective ? `${group.rows.length} 题` : `${group.rows.length} 个评分点` }} · 共 {{ group.rows.reduce((sum, row) => sum + row.score, 0) }} 分</span>
-          <span v-if="!group.objective" class="rubric-part__mode">
+          <span>{{ groupHeaderMeta(group) }}</span>
+          <span v-if="!group.objective && !groupLocked(group)" class="rubric-part__mode">
             {{ requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
           </span>
         </header>
@@ -578,7 +622,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         </div>
         <details v-else class="rubric-part__reference">
           <summary>参考解答与补充规则</summary>
-          <div class="rubric-part__rules">
+          <div v-if="!groupLocked(group)" class="rubric-part__rules">
             <template v-if="requiresProcess(group.reference)">
               <strong>按完成程度给整数分</strong>
               <span>完整或等价完成得本块满分；部分完成保留有效成果，同一错误不重复扣分。</span>
@@ -591,7 +635,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           <div v-if="group.reference.standard_answer"><strong>{{ group.rows.some(item => item.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</strong><QuestionHtmlBlock :text="group.reference.standard_answer" /></div>
           <QuestionHtmlBlock v-for="rule in group.reference.part_deduction_rules" :key="rule" :text="rule" />
           <QuestionHtmlBlock v-if="group.reference.require_final_answer" :text="group.reference.final_answer_rule ?? ''" />
-          <details class="rubric-part__common-editor" :data-common-row-id="group.reference.row_id">
+          <details v-if="!groupLocked(group)" class="rubric-part__common-editor" :data-common-row-id="group.reference.row_id">
             <summary>编辑参考解答与小问规则</summary>
             <div class="rubric-unit-card__fields">
               <label>
@@ -683,7 +727,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         <span v-if="group.objective">标准答案</span>
         <span v-if="group.objective">接受答案</span>
         <span v-if="group.objective">也算达成</span>
-        <span>分值</span>
+        <span v-if="!groupLocked(group)">分值</span>
       </div>
       <article
         v-for="row in group.rows"
@@ -701,7 +745,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           class="rubric-unit-card__preview"
           :aria-controls="editorId(row.row_id)"
           aria-expanded="false"
-          :aria-label="`${identity(row)}，${row.score} 分，${disabled ? '点击查看' : '点击编辑'}`"
+          :aria-label="`${identity(row)}，${row.score} 分，${disabled || scoreLocked(row) ? '点击查看' : '点击编辑'}`"
           @click="openEditor(row.row_id)"
         >
           <span class="rubric-unit-card__preview-header">
@@ -712,12 +756,12 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
             </span>
             <span v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-kind">按条件判对</span>
-            <strong class="rubric-unit-card__score-badge">{{ group.objective ? '' : '最高 ' }}{{ row.score }} 分</strong>
+            <strong v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ scoreLocked(row) ? (row.score > 0 ? `${row.score} 分` : '未标注') : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
             <span
               v-if="!group.objective && row.required_elements.length"
               class="rubric-unit-card__preview-conditions"
               :title="compactPreview(row.required_elements)"
-            >{{ row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成' }}：{{ compactPreview(row.required_elements) }}</span>
+            >{{ row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成' }}：<QuestionHtmlBlock :text="compactPreview(row.required_elements)" inline /></span>
             <span
               v-if="!group.objective && ((row.equivalent_rules?.length ?? 0) > 0 || row.deduction_rules.length > 0)"
               class="rubric-unit-card__preview-counts"
@@ -771,7 +815,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${identity(row)} 评分点`"
                 :value="goalDrafts[row.row_id] ?? row.core_goal"
                 :aria-invalid="scoreErrors[`${row.row_id}:goal`] ? 'true' : 'false'"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @input="goalEdit(row, $event)"
                 @change="goalEdit(row, $event)"
               />
@@ -782,7 +826,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             <span v-else class="rubric-unit-card__goal" :title="compactPreview(row.core_goal, '未提供评分点')">
               <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
             </span>
-            <label class="rubric-unit-card__score">
+            <label v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score">
               <span>分值</span>
               <input class="app-input"
                 type="number"
@@ -791,7 +835,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${identity(row)} 分值`"
                 :value="scoreDrafts[row.row_id] ?? row.score"
                 :aria-invalid="scoreErrors[row.row_id] ? 'true' : 'false'"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @input="numberEdit(row, $event)"
                 @change="numberEdit(row, $event)"
               >
@@ -811,7 +855,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 data-edit-field="standard_answer"
                 :aria-label="`${identity(row)} 标准答案`"
                 :value="row.standard_answer"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @input="textEdit(row, 'standard_answer', $event)"
                 @change="textEdit(row, 'standard_answer', $event)"
               />
@@ -824,7 +868,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${identity(row)} ${row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成'}`"
                 placeholder="卷面上写出什么就算做到这一步"
                 :value="row.required_elements.join('\n')"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="listEdit(row, 'required_elements', $event)"
               />
             </label>
@@ -836,7 +880,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${identity(row)} 也算达成`"
                 placeholder="其他也给分的写法，每行一条"
                 :value="(row.equivalent_rules ?? []).join('\n')"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="listEdit(row, 'equivalent_rules', $event)"
               />
             </label>
@@ -848,7 +892,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${identity(row)} 不算达成`"
                 placeholder="看起来像但不给分的写法，每行一条"
                 :value="row.deduction_rules.join('\n')"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="listEdit(row, 'deduction_rules', $event)"
               />
             </label>
@@ -859,7 +903,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 data-edit-field="accepted_answers"
                 :aria-label="`${identity(row)} 等价答案`"
                 :value="row.accepted_answers.join('\n')"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="acceptedEdit(row, $event)"
               />
             </label>
@@ -870,7 +914,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 data-edit-field="part_deduction_rules"
                 :aria-label="`${row.question_id} ${row.part_id} 小问统一扣分规则`"
                 :value="row.part_deduction_rules.join('\n')"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="listEdit(row, 'part_deduction_rules', $event)"
               />
             </label>
@@ -888,7 +932,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 data-edit-field="require_final_answer"
                 :aria-label="`${row.question_id} ${row.part_id} 要求最终答案`"
                 :checked="row.require_final_answer === true"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="policyRequiredEdit(row, $event)"
               >
               要求最终答案
@@ -902,7 +946,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 :aria-label="`${row.question_id} ${row.part_id} 仅答案最高分`"
                 :value="row.answer_only_max_score ?? ''"
                 :aria-invalid="scoreErrors[`${row.row_id}:policy`] ? 'true' : 'false'"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="policyNumberEdit(row, $event)"
               >
               <small v-if="scoreErrors[`${row.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
@@ -916,7 +960,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 data-edit-field="final_answer_rule"
                 :aria-label="`${row.question_id} ${row.part_id} 最终答案规则`"
                 :value="row.final_answer_rule"
-                :disabled="disabled"
+                :disabled="disabled || scoreLocked(row)"
                 @change="policyRuleEdit(row, $event)"
               />
             </label>

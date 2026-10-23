@@ -544,6 +544,7 @@ export async function fetchActiveSourceDuplicates(
   return apiClient.request(`/api/sessions/${id}/config/sources/active/duplicates`, {
     decode: decodeConfigSourceDuplicates,
     signal,
+    timeoutMs: 60_000,
   })
 }
 

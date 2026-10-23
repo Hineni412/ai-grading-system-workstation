@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>已有考试成绩导入 · 交互原型</title>
+  <link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+  <aside class="app-rail" aria-label="现有应用侧栏示意">
+    <div class="brand" title="AI 阅卷系统"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2v7M16 23v7M2 16h7M23 16h7M6 6l5 5M21 21l5 5M26 6l-5 5M11 21l-5 5"/></svg></div>
+    <span data-icon="clipboard" title="工作台"></span><span data-icon="search" title="查找"></span><hr>
+    <span data-icon="file" class="active" title="考试配置"></span><span data-icon="check" title="批改与复核"></span><span data-icon="chart" title="成绩"></span><hr>
+    <span data-icon="book" title="题库"></span><span data-icon="layers" title="组卷"></span>
+    <div class="rail-bottom" data-icon="settings" title="设置"></div>
+  </aside>
+  <div class="app-shell">
+    <header class="page-header"><h1>考试配置</h1><nav id="steps" aria-label="考试配置步骤"></nav></header>
+    <main id="app"></main>
+  </div>
+  <div class="prototype-toolbar" aria-label="原型演示控制">
+    <span class="proto-label">交互原型</span><span class="toolbar-divider"></span>
+    <button data-action="prev-variant" class="arrow" aria-label="上一版"></button>
+    <div class="variant-title"><strong id="variant-name"></strong><small id="variant-note"></small></div>
+    <button data-action="next-variant" class="arrow" aria-label="下一版"></button>
+    <span class="toolbar-divider"></span><button data-action="sample" class="toolbar-link">填入示例文件</button>
+    <button data-action="fail" class="toolbar-link">查看失败状态</button><button data-action="reset" class="toolbar-link">重置</button>
+    <span class="prototype-state" id="prototype-state"></span>
+  </div>
+  <div id="notice" class="toast" role="status" aria-live="polite"></div>
+  <script src="views.js"></script><script src="prototype.js"></script>
+</body>
+</html>

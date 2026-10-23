@@ -8,6 +8,9 @@ export interface ScoreImportSheetInfo {
   kind: ScoreImportSheetKind
   class_hint: string | null
   row_count: number
+  header_row?: number
+  columns?: { index: number; header: string; role: string }[]
+  preview_rows?: { row: number; cells: string[] }[]
 }
 
 export interface ScoreImportUploadMeta {
@@ -25,6 +28,7 @@ export interface ScoreImportReceipt {
     part_choices: Record<string, 'parts' | 'whole'>
     item_max: Record<string, number>
     student_overrides?: Record<string, number | null>
+    sheet_mappings?: Record<string, Record<string, ScoreSheetMapping>>
   }
   counts: { students: number; items: number; absent: number }
 }
@@ -49,10 +53,26 @@ export interface ScoreImportIssue {
   student_id?: number
 }
 
+export type ScoreImportMaxSource =
+  | 'paper'
+  | 'teacher'
+  | 'sheet_rate'
+  | 'sheet_max'
+  | 'missing'
+
 export interface ScoreImportPlanItem {
   item_id: string
   max_score: number
   observed_max: number | null
+  max_source: ScoreImportMaxSource
+  suggested_max: number | null
+}
+
+export interface ScoreImportSectionCheck {
+  label: string
+  total: number
+  sum: number | null
+  status: 'ok' | 'short' | 'over' | 'mismatch' | 'unknown'
 }
 
 export type ScoreImportChoice =
@@ -126,6 +146,7 @@ export interface ScoreImportPreview {
   students: ScoreImportStudents
   issues: ScoreImportIssue[]
   diff: ScoreImportDiffEntry[] | null
+  section_checks: ScoreImportSectionCheck[]
   proposed_rubric_total: number
   preview_revision: string
   has_results: boolean
@@ -137,6 +158,67 @@ export interface ScoreImportPlanRequest {
   part_choices: Record<string, 'parts' | 'whole'>
   item_max: Record<string, number>
   student_overrides: Record<string, number | null>
+  sheet_mappings?: Record<string, Record<string, ScoreSheetMapping>>
+}
+
+export interface ScoreSheetMapping {
+  header_row?: number
+  header_rows?: number
+  columns?: Record<number, string>
+  filters?: Record<number, string>
+  kind?: 'scores' | 'options'
+  ignore?: boolean
+}
+
+export interface ImportCardRegion { question_id: string; x: number; y: number; w: number; h: number }
+export interface ImportCardPage {
+  id: number; filename: string; page_number: number; revision: number
+  width: number; height: number; student_id: number | null; student_name?: string
+  image_url: string; regions: ImportCardRegion[]
+}
+export interface ImportPointResult {
+  evidence_point_id: string; part_id?: string; state: 'met' | 'not_met' | 'uncertain' | 'unreadable'
+  error_kind: string; depends_on: string[]; evidence: string; page?: number; bbox?: number[] | null
+}
+export interface ImportDiagnosisValue {
+  recognized_answer: string; answer_state?: string; is_correct?: boolean | null; check_score?: number | null
+  is_wrong?: boolean; evidence?: string; points: ImportPointResult[]
+}
+export interface ImportDiagnosis {
+  student_id: number; student_name: string; class_name: string; question_id: string; question_type: string
+  revision: number; state: string; usable: number; review_reason: string
+  candidate: ImportDiagnosisValue | null; teacher: ImportDiagnosisValue | null
+  source: { id: number; width: number; height: number }[]
+  criteria: { evidence: { parts: { evidence_points: { evidence_point_id: string; target: string; depends_on?: string[] }[] }[] } }
+}
+export interface ImportCheck {
+  student_id: number; scope_id: string; question_ids: string[]; official_score: number | null
+  check_score: number | null; difference: number | null; state: string; revision: number
+}
+export interface ImportDiagnosisList { items: ImportDiagnosis[]; checks: ImportCheck[]; total: number }
+export interface ImportDiagnosisPreview { request_count: number; fingerprint: string; blocked: { student_id: number; question_id: string; reason: string }[] }
+
+function importRequest<T>(path: string, options: Omit<import('./client').ApiRequestOptions<T>, 'decode'> = {}): Promise<T> {
+  return apiClient.request(path, { ...options, decode(value) {
+    if (!isRecord(value)) throw new Error('invalid import response')
+    return value as T
+  } })
+}
+export const importCards = {
+  list: (id: number) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`),
+  upload: (id: number, file: File) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`, {
+    method: 'POST', rawBody: file, headers: { 'x-upload-filename': encodeURIComponent(file.name), 'content-type': 'application/octet-stream' }, timeoutMs: 120000,
+  }),
+  propose: (id: number, page: number) => importRequest<{ regions: ImportCardRegion[]; student_id: number | null }>(`/api/sessions/${id}/score-import/cards/${page}/proposal`, { method: 'POST', timeoutMs: 120000 }),
+  save: (id: number, page: ImportCardPage) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards/${page.id}`, {
+    method: 'PUT', body: { revision: page.revision, student_id: page.student_id, regions: page.regions },
+  }),
+  preview: (id: number, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<ImportDiagnosisPreview>(`/api/sessions/${id}/score-import/diagnosis/preview`, { method: 'POST', body: { retry_items } }),
+  start: (id: number, plan: ImportDiagnosisPreview, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<{ job_id: number }>(`/api/sessions/${id}/score-import/diagnosis/start`, {
+    method: 'POST', body: { confirmed: true, fingerprint: plan.fingerprint, request_limit: plan.request_count, retry_items },
+  }),
+  diagnoses: (id: number, offset = 0) => importRequest<ImportDiagnosisList>(`/api/sessions/${id}/score-import/diagnoses?offset=${offset}`),
+  confirm: (id: number, items: object[], checks: object[] = []) => importRequest(`/api/sessions/${id}/review/diagnoses/confirm`, { method: 'POST', body: { items, checks } }),
 }
 
 export interface ScoreImportConfirmRequest extends ScoreImportPlanRequest {
@@ -167,6 +249,11 @@ function isNullableNonnegativeNumber(value: unknown): value is number | null {
 
 function isScoreImportIssueLevel(value: unknown): value is ScoreImportIssueLevel {
   return value === 'block' || value === 'warn'
+}
+
+function isScoreImportMaxSource(value: unknown): value is ScoreImportMaxSource {
+  return value === 'paper' || value === 'teacher' || value === 'sheet_rate'
+    || value === 'sheet_max' || value === 'missing'
 }
 
 function decodeSheet(value: unknown): ScoreImportSheetInfo {
@@ -225,7 +312,9 @@ function decodePlanItem(value: unknown): ScoreImportPlanItem {
   if (!isRecord(value)
     || !isText(value.item_id)
     || !isNonnegativeNumber(value.max_score)
-    || !isNullableNonnegativeNumber(value.observed_max)) {
+    || !isNullableNonnegativeNumber(value.observed_max)
+    || !isScoreImportMaxSource(value.max_source)
+    || !isNullableNonnegativeNumber(value.suggested_max)) {
     throw new Error('invalid score import plan item')
   }
   return value as unknown as ScoreImportPlanItem
@@ -345,6 +434,17 @@ function decodeDiffEntry(value: unknown): ScoreImportDiffEntry {
   return value as unknown as ScoreImportDiffEntry
 }
 
+function decodeSectionCheck(value: unknown): ScoreImportSectionCheck {
+  if (!isRecord(value)
+    || !isText(value.label)
+    || !isNonnegativeNumber(value.total)
+    || !isNullableNonnegativeNumber(value.sum)
+    || !isText(value.status)) {
+    throw new Error('invalid score import section check')
+  }
+  return value as unknown as ScoreImportSectionCheck
+}
+
 export function decodeScoreImportPreview(value: unknown): ScoreImportPreview {
   if (!isRecord(value)
     || !Array.isArray(value.questions)
@@ -365,6 +465,9 @@ export function decodeScoreImportPreview(value: unknown): ScoreImportPreview {
       : Array.isArray(value.diff)
         ? value.diff.map(decodeDiffEntry)
         : (() => { throw new Error('invalid score import diff') })(),
+    section_checks: Array.isArray(value.section_checks)
+      ? value.section_checks.map(decodeSectionCheck)
+      : [],
     proposed_rubric_total: value.proposed_rubric_total,
     preview_revision: value.preview_revision,
     has_results: value.has_results,

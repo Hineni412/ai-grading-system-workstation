@@ -16,6 +16,7 @@ from backend.api.dependencies import (
     get_reports_dir,
     get_review_application_service,
     get_scan_grading_workspace,
+    get_data_root, get_templates_dir, get_upload_config_dir,
 )
 from backend.api.routers.sessions import _require_session
 from backend.api.schemas.media import ReviewMediaLinksResponse
@@ -46,6 +47,58 @@ from backend.scan_grading.workspace import ScanGradingWorkspace
 from backend.files.session_originals import originals_state
 
 router = APIRouter(prefix="/api", tags=["review"])
+
+
+from backend.api.schemas.score_import import ImportDiagnosisConfirmation
+
+
+@router.post('/sessions/{session_id}/review/diagnoses/confirm')
+def confirm_import_answer_diagnoses(session_id: int, request: ImportDiagnosisConfirmation,
+        db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir),
+        data_root=Depends(get_data_root), upload_config_dir=Depends(get_upload_config_dir)):
+    from backend.api.routers.score_import import _require_import_session
+    from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, DiagnosisConflict
+    from backend.score_import.diagnosis import load_exam, validate_solution, CHOICE_TYPES, FILL_TYPES
+    _require_import_session(db, templates_dir, session_id)
+    repository = ImportDiagnosisRepository(db.db_path)
+    rubric, _, _ = load_exam(db, session_id, data_root, upload_config_dir)
+    questions = {q['question_id']: q for q in rubric.get('questions', [])}
+    try:
+        if request.items and request.checks:
+            raise ValueError('请先保存作答判定，再确认更新后的题组差异')
+        validated = []
+        for item in request.items:
+            sid, qid = int(item['student_id']), str(item['question_id'])
+            row = next((r for r in repository.list(session_id, student_id=sid, limit=200)['items'] if r['question_id'] == qid), None)
+            if row is None:
+                raise ValueError('诊断记录不存在')
+            value = dict(item['diagnosis'])
+            if row['question_type'] in CHOICE_TYPES | FILL_TYPES:
+                correct = value.get('is_correct')
+                if correct is not None and not isinstance(correct, bool):
+                    raise ValueError('作答判定必须为正确、错误或未知')
+                value = {'recognized_answer': str(value.get('recognized_answer', '')),
+                    'answer_state': value.get('answer_state', 'clear'), 'is_correct': correct,
+                    'is_wrong': correct is False, 'needs_review': False, 'points': [],
+                    'evidence': str(value.get('evidence', '教师核对原卷'))}
+                if row['question_type'] in FILL_TYPES:
+                    value['check_score'] = None if correct is None else float(questions[qid].get('max_score') or 3) if correct else 0.0
+            else:
+                value = validate_solution(value, {'criteria': row['criteria'], 'sources': row['source']})
+                value['needs_review'] = False
+            validated.append({**item, 'student_id': sid, 'question_id': qid, 'diagnosis': value})
+        if validated:
+            repository.confirm(session_id, validated)
+            repository.recheck(session_id, rubric, student_ids=list({v['student_id'] for v in validated}),
+                               question_ids=list({v['question_id'] for v in validated}))
+        if request.checks:
+            repository.acknowledge_checks(session_id, request.checks)
+    except DiagnosisConflict as exc:
+        raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ApiError(422, 'invalid_diagnosis', str(exc)) from exc
+    # This branch intentionally has no report trigger and no score confirmation.
+    return {'status': 'confirmed'}
 
 LOGGER = logging.getLogger(__name__)
 

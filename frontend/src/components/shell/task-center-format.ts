@@ -9,7 +9,7 @@ const names: Record<string, string> = {
   ops_transfer_export: '导出迁机数据', ops_transfer_import_prepare: '准备导入迁机数据',
   ops_migration_prepare: '准备升级数据', scan_analysis: '扫描预检',
   grading_run: '答卷批改', grading: '答卷批改',
-  config_generation: '试卷分析与本场赋分', config_generate: '生成评分依据',
+  config_generation: '试卷分析与本场赋分', config_generate: '生成评分依据', import_diagnosis: '已有考试作答诊断',
   class_analysis_generate: 'AI 整理（错因、班级与个人报告）', class_analysis: '生成班级分析',
   individual_report: '生成学生个人报告', question_bank_sync: '考试试题入库与分析',
   question_import: '试卷导入', tagging_sync: '题目标签与判定点分析',

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from question_bank.knowledge_graph_release.contracts import (
@@ -43,6 +44,17 @@ def validate_release(
 
     issues: list[ValidationIssue] = []
     payload = release.payload
+    # Validate the same catalog that application startup will actually load.
+    from question_bank.taxonomy.governance import (
+        TaxonomyValidationError,
+        _validate_catalog,
+    )
+
+    try:
+        _validate_catalog(taxonomy_catalog, source=Path(release.release_id))
+    except TaxonomyValidationError as exc:
+        _error(issues, "invalid_taxonomy_catalog", "$.taxonomy_catalog", str(exc))
+
     if release.schema_version != SCHEMA_VERSION:
         _error(
             issues,

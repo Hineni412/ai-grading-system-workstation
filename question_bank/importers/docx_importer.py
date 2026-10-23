@@ -17,6 +17,7 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from question_bank.database.paths import project_data_root
+from question_bank.importers.mathtype import read_equations, replace_equations
 from question_bank.importers.types import ExtractedDocument
 
 _IMAGE_REL_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
@@ -129,7 +130,7 @@ def import_docx(
         else _image_output_dir(path, asset_root=asset_root)
     )
     saved_images: dict[str, str] = {}
-    state: dict = {"counters": {}}
+    state: dict = {"counters": {}, "mathtype": read_equations(document)}
     rich_paragraphs = [
         record
         for record in _iter_document_records(
@@ -175,7 +176,7 @@ def _paragraph_record(
     display_paragraph = Paragraph(display_element, paragraph._parent)
     image_relationships: dict[str, str] = {}
     floating_paths: list[str] = []
-    warnings: list[str] = []
+    warnings = replace_equations(display_element, (state or {}).get("mathtype", {}))
 
     def render_image(element) -> str:
         relationship_id = _image_relationship_id(element)

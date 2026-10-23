@@ -42,11 +42,11 @@ const steps = computed<StepProgressStep[]>(() => {
       id: 'generation', label: '分析并入库',
       status: props.editorReady ? 'done' : props.generationSubmitted ? 'in_progress' : 'todo',
       available: props.sourceReady || props.generationSubmitted || props.editorReady,
-      hint: props.editorReady ? '已入库并赋分'
+      hint: props.editorReady ? (props.importSession ? '已取得判定依据' : '已入库并赋分')
         : props.generationSubmitted ? '任务已提交' : '待提交',
     },
     {
-      id: 'editor', label: '本场赋分',
+      id: 'editor', label: props.importSession ? '原卷分值核对' : '本场赋分',
       status: props.editorReady ? 'done' : 'todo',
       available: props.editorReady,
       hint: props.editorReady ? '可检查分值' : '待入库成功',
@@ -58,7 +58,7 @@ const steps = computed<StepProgressStep[]>(() => {
       status: props.importDone ? 'done' : props.editorReady ? 'todo' : 'todo',
       available: props.editorReady,
       hint: props.importDone ? '已导入'
-        : props.editorReady ? '可开始' : '待本场赋分',
+        : props.editorReady ? '可开始' : '待原卷分值核对',
     })
     return shared
   }

@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
                 :data-key-step-qref="`${session.session_id}|${item.question_id}`"
               >
                 <td>{{ item.question_id }}</td>
-                <td class="is-num">{{ formatScore(item.score_awarded) }} / {{ item.max_score === null ? '—' : formatScore(item.max_score) }}</td>
+                <td class="is-num">{{ item.score_awarded === null ? '未单独给分' : formatScore(item.score_awarded) }} / {{ item.max_score === null ? '—' : formatScore(item.max_score) }}</td>
                 <td class="is-num">{{ item.deduction_amount === null ? '—' : formatScore(item.deduction_amount) }}</td>
                 <td>
                   {{ reasonText(item) }}

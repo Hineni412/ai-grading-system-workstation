@@ -130,7 +130,7 @@ export interface StudentExamResultItem {
   detail_id: number
   question_id: string
   bank_question_id: number | null
-  score_awarded: number
+  score_awarded: number | null
   max_score: number | null
   deduction_amount: number | null
   deduction_reason: string | null
@@ -180,11 +180,11 @@ function isStudentExamResultItem(value: unknown): value is StudentExamResultItem
       ...('step_diagnosis' in value ? ['step_diagnosis'] : []),
     ]) &&
     (value.step_diagnosis === undefined || value.step_diagnosis === null || isStepDiagnosis(value.step_diagnosis)) &&
-    isInteger(value.detail_id, 1) &&
+    isInteger(value.detail_id, 0) &&
     typeof value.question_id === 'string' &&
     value.question_id.length > 0 &&
     (value.bank_question_id === null || isInteger(value.bank_question_id, 1)) &&
-    isFiniteNumber(value.score_awarded) &&
+    isNullableNumber(value.score_awarded) &&
     isNullableNumber(value.max_score) &&
     (value.max_score === null || value.max_score >= 0) &&
     isNullableNumber(value.deduction_amount) &&

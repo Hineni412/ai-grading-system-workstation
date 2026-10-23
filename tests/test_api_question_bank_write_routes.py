@@ -1189,9 +1189,10 @@ def question_import_duplicates__import_paper(
     *,
     name: str,
     text: str,
+    content: bytes | None = None,
 ) -> batch_importer.PaperImportFileResult:
     source = tmp_path / name
-    source.write_bytes(f"content-of-{name}".encode("utf-8"))
+    source.write_bytes(content if content is not None else f"content-of-{name}".encode("utf-8"))
     result = batch_importer.import_scanned_papers(
         [
             ScannedPaper(
@@ -1252,17 +1253,57 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(batch_importer, "_extract_paper", question_import_duplicates__fake_extract(question_import_duplicates_PAPER_TEXT))
+    from io import BytesIO
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from question_bank.importers import mathtype
+
+    # Exercise the real Word import and persistence. Only the installed native
+    # translator is replaced; the saved answer must remain searchable text.
+    monkeypatch.setattr(mathtype, "_mtef", lambda blob: blob)
+    monkeypatch.setattr(mathtype, "_translate_batch", lambda values: {
+        key: f'<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>{value.decode()}</mn></math>'
+        for key, value in values.items()
+    })
+
+    def word_with_formula_answer(answer: str) -> bytes:
+        document = Document()
+
+        def add_formula(paragraph, value):
+            part = Part(PackURI(f"/word/embeddings/equation{len(document.part.rels)}.bin"),
+                        "application/vnd.openxmlformats-officedocument.oleObject", value.encode())
+            relationship_id = document.part.relate_to(part, RELATIONSHIP_TYPE.OLE_OBJECT)
+            paragraph.add_run()._r.append(parse_xml(
+                '<w:object xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:o="urn:schemas-microsoft-com:office:office" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                f'<o:OLEObject ProgID="Equation.DSMT4" r:id="{relationship_id}"/>'
+                '</w:object>'
+            ))
+
+        document.add_paragraph(f"1. {question_import_duplicates_QUESTION_TEXT}")
+        add_formula(document.add_paragraph(), "102.56")
+        document.add_paragraph("答案：")
+        add_formula(document.add_paragraph("1. "), answer)
+        output = BytesIO()
+        document.save(output)
+        return output.getvalue()
+
+    first_content = word_with_formula_answer("42")
     question_import_duplicates__import_paper(
-        tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"], name="a.docx", text=question_import_duplicates_PAPER_TEXT
+        tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"],
+        name="a.docx", text=question_import_duplicates_PAPER_TEXT, content=first_content,
     )
     source_id = question_import_duplicates__single_question_id(question_import_duplicates_bank["db"], "a")
     question_import_duplicates__seed_tags(question_import_duplicates_bank["db"], source_id)
 
     changed = f"1. {question_import_duplicates_QUESTION_TEXT}\n答案：\n1. 43"
-    monkeypatch.setattr(batch_importer, "_extract_paper", question_import_duplicates__fake_extract(changed))
     second = question_import_duplicates__import_paper(
-        tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"], name="b.docx", text=changed
+        tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"],
+        name="b.docx", text=changed, content=word_with_formula_answer("43"),
     )
 
     assert second.question_count == 1
@@ -1300,6 +1341,13 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
             "SELECT q.answer_text,q.needs_review FROM questions q JOIN papers p ON q.paper_id=p.id WHERE p.title='b'"
         ).fetchone()
         assert tuple(imported) == ("43", 1)
+    assert (tmp_path / "a.docx").read_bytes() == first_content
+    reopened = QuestionBankReadService(question_import_duplicates_bank["db"],
+                                      data_root=question_import_duplicates_bank["data_root"])
+    assert reopened.get_question_for_preview(source_id)["answer_text"] == "42"
+    from question_bank.services.question_read_service import QuestionReadFilters
+    matches = reopened.list_questions(QuestionReadFilters(keyword="102.56"))
+    assert {item["id"] for item in matches.items} == {source_id, new_id}
 
 
 def test_exact_duplicate_entries_report_matched_paper_and_number(

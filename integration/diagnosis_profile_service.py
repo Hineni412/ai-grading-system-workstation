@@ -1769,7 +1769,14 @@ class DiagnosisProfileService:
                 teacher_final=row.get("teacher_final_revision") is not None,
                 teacher_score=float(row["score_awarded"]) if row.get("teacher_final_revision") is not None else None)
             teacher_records = _teacher_step_records(projected, row)
-            if row.get("teacher_final_revision") is None or teacher_records is not None:
+            if row.get('diagnosis_source') == 'import_diagnosis':
+                from backend.score_import.evidence import projected_observations
+                observations = projected_observations(projected, row)
+                enriched['point_observations'] = observations
+                enriched['target_contributions'] = _step_target_contributions(projected, [], observations=observations)
+                enriched['assessment'].update(granularity='step', reason='import_answer_diagnosis',
+                    eligible=bool(observations), evidence_weight=1.0)
+            elif row.get("teacher_final_revision") is None or teacher_records is not None:
                 records = teacher_records if teacher_records is not None else (row.get("assessment_state") or {}).get("step_assessments")
                 observations = _step_point_observations(projected, records)
                 contributions = _step_target_contributions(projected, records, observations=observations)

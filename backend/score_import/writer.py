@@ -32,6 +32,7 @@ from backend.repositories.results import ResultRepository
 from backend.repositories.review import ReviewRepository
 from backend.repositories.sessions import SessionRepository
 from backend.scan_grading.grading_completeness import audit_grading_details
+from backend.score_import.parsing import class_digits
 from backend.score_import.context import (
     _atomic_write_json,
     receipt_path,
@@ -520,9 +521,6 @@ def confirm_import(
         job_store=job_store,
     )
 
-    if plan.get("has_results"):
-        db.sessions.reset_session_for_scan_replacement(int(session_id))
-
     roster_by_id = {int(s["id"]): s for s in roster}
     imported_students = [
         roster_by_id[sid]
@@ -534,7 +532,7 @@ def confirm_import(
         templates_dir=templates_dir,
         session_id=int(session_id),
         students=imported_students,
-        absent=list(plan.get("_absent") or []),
+        absent=[item for item in plan.get('_absent', []) if item.get('reason') == 'absent'],
     )
 
     session = db.sessions.get_grading_session(int(session_id))
@@ -550,6 +548,7 @@ def confirm_import(
     options = plan.get("_options") or {}
     imported_classes = set(plan.get("_imported_classes") or [])
     absent_ids = {int(item["student_id"]) for item in plan.get("_absent") or []}
+    missing_reasons = {int(item['student_id']): item['reason'] for item in plan.get('_absent', [])}
 
     factory = SQLiteConnectionFactory(Path(db.db_path))
     imported_count = 0
@@ -561,12 +560,24 @@ def confirm_import(
             reviews = ReviewRepository(repository_session)
             sessions_repo = SessionRepository(repository_session)
             connection = repository_session.connection
+            active = sessions_repo.session_active_work_counts(int(session_id))
+            if active['active_jobs'] or active['active_grading_runs']:
+                from backend.repositories.sessions import SessionDeletionActiveWork
+                raise SessionDeletionActiveWork(**active)
+            existing_papers = {int(row['student_id']): int(row['id']) for row in connection.execute(
+                'SELECT id,student_id FROM exam_papers WHERE session_id=? AND student_id IS NOT NULL', (session_id,)).fetchall()}
+            if plan.get('has_results'):
+                reviews.delete_session_teacher_score_locks(session_id)
+                result_ids = results.get_session_result_ids(session_id)
+                results.delete_result_details(result_ids)
+                reviews.delete_session_annotations(session_id, result_ids)
+                results.delete_session_results(session_id)
             combined_by_student = plan.get("_combined_scores") or {}
             for student in imported_students:
                 sid = int(student["id"])
                 record = plan["_scores"][sid]
                 combined = dict(combined_by_student.get(sid) or {})
-                paper_id = papers.create_exam_paper(
+                paper_id = existing_papers.get(sid) or papers.create_exam_paper(
                     int(session_id),
                     "",
                     "",
@@ -665,21 +676,19 @@ def confirm_import(
                 imported_count += 1
             attendance = []
             for sid, student in roster_by_id.items():
-                digits = "".join(
-                    ch for ch in str(student.get("class_name") or "") if ch.isdigit()
-                )
+                digits = class_digits(student.get('class_name'))
                 if digits not in imported_classes:
                     continue
                 attendance.append(
                     {
                         "student_id": sid,
                         "attendance_status": (
-                            "present" if sid in plan["_scores"] else "absent"
+                            "present" if sid in plan["_scores"] else 'absent' if missing_reasons.get(sid) == 'absent' else 'unscanned' if missing_reasons.get(sid) == 'unscanned' else 'unknown'
                         ),
                         "source_reason": (
                             "成绩导入已写入"
                             if sid in plan["_scores"]
-                            else "成绩表中无有效成绩（智学网导入）"
+                            else {'absent': '成绩表明确标记缺考', 'unscanned': '成绩表标记未扫，尚无成绩', 'missing_score': '成绩表缺少有效成绩'}.get(missing_reasons.get(sid), '未在本次成绩表中找到')
                         ),
                     }
                 )
@@ -698,6 +707,7 @@ def confirm_import(
         "imported_at": datetime.now().isoformat(timespec="seconds"),
         "upload_ids": sorted(str(v) for v in params.get("upload_ids") or []),
         "parameters": {
+            "sheet_mappings": params.get("sheet_mappings") or {},
             "sheet_classes": params.get("sheet_classes") or {},
             "part_choices": params.get("part_choices") or {},
             "item_max": params.get("item_max") or {},
@@ -711,6 +721,8 @@ def confirm_import(
         "scan_batch_id": batch_id,
     }
     _atomic_write_json(receipt_path(data_root, int(session_id)), receipt)
+    from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+    ImportDiagnosisRepository(db.db_path).recheck(int(session_id), rubric)
     return {
         "batch_id": batch_id,
         "imported_students": imported_count,

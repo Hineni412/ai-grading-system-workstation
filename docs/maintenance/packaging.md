@@ -7,6 +7,7 @@
 - 桌面交付是一个便携文件夹:`运行.bat` 启动、`关闭系统.bat` 停止,服务只监听 `127.0.0.1`;目标机器不需要安装 Python 和 Node。
 - 便携 Python 位于 `runtime/python`;前端以 `frontend/dist` 成品随包分发,包内不含前端工程文件,启动时不触发前端构建。
 - 业务数据始终位于 `user_data/`;应用代码与用户数据分离是更新安全的前提。
+- 旧式 Word 嵌入公式转换需要目标机在标准程序目录安装可用的 MathType，复用其与 Python 位数一致的 `System/<位数>/MT6.dll` 和 MathML 转换器。便携包不分发 MathType 程序或许可；未安装或不可用时保留原图并提示核对。普通 Word 原生公式不依赖 MathType。
 
 ## 完整安装包
 

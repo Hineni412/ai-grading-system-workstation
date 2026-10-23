@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
+import StatusBadge from '@/components/design-system/StatusBadge.vue'
+import { FileText, Table2, ScanLine } from '@lucide/vue'
 
 import { computed, ref, watch } from 'vue'
 
@@ -9,6 +11,8 @@ import { SessionDraftOutcomeUnknownError, useSessionStore } from '../../stores/s
 import { ApiError } from '../../api/errors'
 import type { SessionKind } from '../../api/sessions'
 
+const props = defineProps<{ importLayout?: boolean }>()
+const emit = defineEmits<{ continue: [] }>()
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
 const name = ref('')
@@ -26,6 +30,7 @@ watch(
     name.value = value?.name ?? ''
     curriculumVolumeId.value = value?.curriculum_volume_id
       ?? curriculumScope.selectedVolumeId
+    examDate.value = value?.exam_date ?? ''
     if (value) kind.value = 'scan'
   },
   { immediate: true },
@@ -67,6 +72,7 @@ async function createDraft(): Promise<void> {
       examDate: kind.value === 'zhixue_import' ? examDate.value : null,
     })
     message.value = '考试草稿已创建。'
+    if (props.importLayout) emit('continue')
   } catch (error) {
     message.value = error instanceof SessionDraftOutcomeUnknownError
       ? '创建结果未知，暂时无法核对考试列表。为避免重复创建，请恢复连接后刷新页面确认。'
@@ -98,10 +104,61 @@ async function renameDraft(): Promise<void> {
   <section
     id="session-draft-title"
     class="session-draft-panel"
+    :class="{ 'import-draft': importLayout }"
     tabindex="-1"
     aria-label="考试草稿"
   >
-    <form
+    <form v-if="importLayout" class="import-draft__form"
+      @submit.prevent="sessionStore.currentSession ? renameDraft() : createDraft()">
+      <header class="import-section-heading">
+        <div><h2>考试信息</h2><p>填写本次考试的名称、教学学期和日期。</p></div>
+        <label v-if="!sessionStore.currentSession" class="import-draft__kind">
+          <span class="sr-only">考试方式</span>
+          <select v-model="kind" class="app-input" :disabled="busy">
+            <option value="scan">扫描批改（周测等）</option>
+            <option value="zhixue_import">导入已有考试成绩</option>
+          </select>
+        </label>
+        <StatusBadge v-else tone="neutral" label="已有成绩导入" />
+      </header>
+      <div class="import-draft__fields">
+        <label>考试名称
+          <input id="session-draft-name" v-model="name" class="app-input" :disabled="busy"
+            required maxlength="200" placeholder="例如：第七周月考" autocomplete="off">
+        </label>
+        <label>所属教学学期
+          <select id="session-draft-curriculum" v-model="curriculumVolumeId" class="app-input"
+            :disabled="busy || curriculumScope.loadState === 'loading'" @change="volumeManuallyChanged = true">
+            <option :value="null">暂不归类</option>
+            <option v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id">{{ volume.label }}</option>
+          </select>
+        </label>
+        <label>考试日期
+          <input id="session-draft-exam-date" v-model="examDate" type="date" class="app-input"
+            required :disabled="busy || sessionStore.currentSession !== null">
+        </label>
+      </div>
+      <div class="import-materials">
+        <h3>这次需要准备的材料</h3>
+        <div class="import-facts">
+          <div><FileText aria-hidden="true" /><div><strong>试卷与参考答案</strong><p>Word（.docx）或 PDF，可合并或分开。</p></div></div>
+          <div><Table2 aria-hidden="true" /><div><strong>学生成绩表</strong><p>Excel 或 CSV，核对原卷分值后导入。</p></div></div>
+          <div><ScanLine aria-hidden="true" /><div><strong>答题卡 · 可选</strong><p>可同时上传或稍后补传，用于作答诊断。</p></div></div>
+        </div>
+      </div>
+      <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
+      <footer class="import-actions-bar">
+        <p>下一步：上传本次试卷与参考答案</p>
+        <div>
+          <AppButton v-if="isDirty" type="submit" variant="primary"
+            :loading="busy" :disabled="!name.trim() || (!sessionStore.currentSession && !examDate)">
+            {{ sessionStore.currentSession ? '保存考试信息' : '创建草稿并继续' }}
+          </AppButton>
+          <AppButton v-if="sessionStore.currentSession" :disabled="busy || isDirty" @click="emit('continue')">继续上传试卷</AppButton>
+        </div>
+      </footer>
+    </form>
+    <form v-else
       class="session-draft-panel__form"
       @submit.prevent="sessionStore.currentSession ? renameDraft() : createDraft()"
     >
@@ -135,10 +192,10 @@ async function renameDraft(): Promise<void> {
           :disabled="busy"
         >
           <option value="scan">扫描批改（周测等）</option>
-          <option value="zhixue_import">智学网成绩导入</option>
+          <option value="zhixue_import">导入已有考试成绩</option>
         </select>
         <p v-if="kind === 'zhixue_import'" class="session-draft-panel__hint">
-          导入智学网导出的成绩表（月考、期中、期末等已批改完的考试），不需要扫描答卷。
+          上传本次试卷、参考答案和成绩表。答题卡可同时上传或稍后补传，用于作答诊断。
         </p>
         <template v-if="kind === 'zhixue_import'">
           <label class="sr-only" for="session-draft-exam-date">考试日期</label>

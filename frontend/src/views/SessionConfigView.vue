@@ -34,10 +34,13 @@ import { fetchScoreImportState } from '../api/score-import'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
 import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
+import { useConfigQuestionFocus } from '../composables/useConfigQuestionFocus'
+import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useJobStore } from '../stores/jobs'
 import { useSessionStore } from '../stores/session'
 import '../styles/session-config.css'
+import '../styles/import-exam.css'
 
 const props = withDefaults(defineProps<{
   workspaceHydrating?: boolean
@@ -58,6 +61,8 @@ const props = withDefaults(defineProps<{
 })
 
 const sessionStore = useSessionStore()
+const curriculumScope = useCurriculumScopeStore()
+const { requestQuestionFocus } = useConfigQuestionFocus()
 const configStore = useConfigWorkspaceStore()
 const jobStore = useJobStore()
 const workspace = ref<HTMLElement | null>(null)
@@ -89,11 +94,27 @@ const templateReady = ref(false)
 const importDone = ref(false)
 let templateLoadGeneration = 0
 
-const draftKind = ref<SessionKind>('scan')
+const draftKind = ref<SessionKind>(new URLSearchParams(window.location.search).get('kind') === 'zhixue_import' ? 'zhixue_import' : 'scan')
 const isImportSession = computed(
-  () => draftKind.value === 'zhixue_import'
-    || sessionStore.currentSession?.kind === 'zhixue_import',
+  () => (sessionStore.currentSession?.kind ?? draftKind.value) === 'zhixue_import',
 )
+const importVolumeLabel = computed(() => curriculumScope.volumes.find(
+  volume => volume.id === sessionStore.currentSession?.curriculum_volume_id,
+)?.label ?? '暂不归类')
+const importStageCopy = computed(() => ({
+  draft: ['导入已有考试成绩', '先建立考试，再准备试卷、核对原卷分值和导入成绩。'],
+  source: ['准备本次试卷', '上传后核对题干、参考答案和图片归属。'],
+  generation: ['分析并入库', '确认范围与费用后开始分析，进度与失败恢复留在当前步骤。'],
+  editor: ['核对原卷分值', '按照原卷确认各题满分，学生已有成绩保持原值。'],
+  template: ['', ''],
+  import: ['导入已有成绩', '先核对成绩列与学生对应，再确认保存。'],
+})[activeStage.value])
+
+async function reviewImportQuestion(questionId: string): Promise<void> {
+  await selectStage('source')
+  await nextTick()
+  requestQuestionFocus(questionId)
+}
 
 const saving = computed(() => configStore.saveStatus === 'saving')
 const saveUnknown = computed(() => configStore.saveStatus === 'unknown')
@@ -186,7 +207,8 @@ watch([() => configStore.phase, pageLoading], ([phase, loading]) => {
   }
   if (activePanel.value !== 'source') transitionName.value = 'fx-stage-back'
   activePanel.value = 'source'
-  sourceStage.value = phase
+  sourceStage.value = phase === 'draft' && isImportSession.value && sessionStore.currentSession
+    ? 'source' : phase
 }, { immediate: true })
 
 watch(
@@ -203,6 +225,9 @@ watch(
 )
 
 async function selectStage(stage: StageId): Promise<void> {
+  if (!sessionStore.currentSession) stage = 'draft'
+  if (stage === 'generation' && !configStore.source && configStore.jobId === null
+    && configStore.pendingJobRequestToken === null) stage = 'source'
   if (stage === 'import') {
     const sessionId = sessionStore.currentSession?.id
     if (sessionId !== undefined && configStore.editor?.configured) {
@@ -677,6 +702,7 @@ watch(
   <article
     ref="workspace"
     class="session-config-view config-workspace"
+    :class="{ 'import-workspace': isImportSession }"
     :style="{ '--config-page-header-height': `${pageHeaderHeight}px` }"
   >
     <PageHeader title="考试配置">
@@ -717,24 +743,36 @@ watch(
       @retry="sessionStore.initialize()"
     />
     <template v-else>
+      <div v-if="isImportSession" class="import-work-head">
+        <div><h2>{{ importStageCopy[0] }}</h2><p>{{ importStageCopy[1] }}</p></div>
+        <div v-if="sessionStore.currentSession && activeStage !== 'draft'" class="import-exam-summary">
+          <strong>{{ sessionStore.currentSession.name }}</strong>
+          <span>{{ importVolumeLabel }} · {{ sessionStore.currentSession.exam_date || '未记录日期' }}</span>
+          <AppButton variant="ghost" size="small" @click="selectStage('draft')">编辑考试信息</AppButton>
+        </div>
+      </div>
       <div id="config-intake-status-slot" />
-      <StatePanel v-if="sessionStore.sessions.length === 0" kind="empty" title="还没有考试" description="先创建草稿。" />
+      <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
       <Transition :name="transitionName" mode="out-in" @after-enter="focusPendingStage">
         <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
-          <div id="config-source-stage" tabindex="-1">
+          <div v-show="!isImportSession || sourceStage !== 'generation'" id="config-source-stage" tabindex="-1">
             <div class="config-intake-bar">
-              <SessionDraftPanel v-model:kind="draftKind" />
+              <SessionDraftPanel v-show="!isImportSession || sourceStage === 'draft'" v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
               <ConfigSourceUpload
                 v-if="sessionStore.currentSession"
+                v-show="!isImportSession || sourceStage === 'source'"
+                :import-layout="isImportSession"
                 :session-id="sessionStore.currentSession.id"
                 :source="configStore.source"
                 :before-upload="confirmSourceUpload"
                 @uploaded="configStore.acceptUploadedSource"
+                @back="selectStage('draft')"
               />
             </div>
             <template v-if="sessionStore.currentSession">
               <QuestionBlockReview
                 v-if="configStore.source"
+                v-show="!isImportSession || sourceStage === 'source'"
                 :source="configStore.source"
                 :decisions="configStore.decisions"
                 :asset-decisions="configStore.assetDecisions"
@@ -744,18 +782,27 @@ watch(
                 @update:decisions="configStore.updateDecisions"
                 @update:asset-decisions="configStore.updateAssetDecisions"
               />
-              <div v-if="configStore.source" id="config-curriculum-volume-slot" />
+              <div v-if="configStore.source && !isImportSession" id="config-curriculum-volume-slot" />
+              <footer v-if="isImportSession && sourceStage === 'source' && configStore.source" class="import-actions-bar import-review-actions">
+                <p>{{ configStore.canGenerate ? '确认题干、答案和图片归属后继续。' : '请先处理未归属图片，并至少保留一道题。' }}</p>
+                <AppButton variant="primary" :disabled="!configStore.canGenerate" @click="selectStage('generation')">确认题目，继续</AppButton>
+              </footer>
             </template>
           </div>
           <div
             v-if="sessionStore.currentSession && (configStore.source || configStore.pendingJobRequestToken !== null || configStore.jobId !== null)"
+            v-show="!isImportSession || sourceStage === 'generation'"
             id="config-generation-stage"
             tabindex="-1"
           >
             <ConfigGenerationPanel
               :session-name="sessionStore.currentSession.name"
+              :curriculum-volume-id="sessionStore.currentSession.curriculum_volume_id"
+              :import-layout="isImportSession"
               @continue="selectStage('editor')"
+              @review="reviewImportQuestion"
             />
+            <AppButton v-if="isImportSession" variant="ghost" @click="selectStage('source')">返回核对题目</AppButton>
           </div>
         </section>
         <section
@@ -774,6 +821,7 @@ watch(
           <RubricEditorTable
             :rows="configStore.effectiveEditorRows"
             :total-score="configStore.effectiveTotalScore"
+            :original-scores="isImportSession"
             :issues="editorIssues"
             :disabled="saving || configJobActive || submissionPending"
             :show-regeneration-actions="saveBlocked"
@@ -789,7 +837,7 @@ watch(
             @regenerate="regenerateBlockedEditor"
           />
 
-          <details v-if="scoringQuestions.length" class="config-editor__units">
+          <details v-if="scoringQuestions.length && !isImportSession" class="config-editor__units">
             <summary>调整解答题小问与步骤点</summary>
             <label class="config-editor__question-picker">
               <span>选择题号</span>

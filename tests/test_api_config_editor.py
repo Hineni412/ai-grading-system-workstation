@@ -418,6 +418,98 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         not item["has_answer_asset"] for item in grid_only.json()["questions"]
     )
 
+    # Separate Word answers use the same ingestion source and survive reload.
+    from io import BytesIO
+    from docx import Document
+    from PIL import Image
+
+    # A Word drawing reused in both the stem and answer must survive upload,
+    # reopening, and both public image previews without a role collision.
+    picture = BytesIO()
+    Image.new("RGB", (32, 32), "white").save(picture, format="PNG")
+    illustrated = Document()
+    title = illustrated.add_paragraph("数学测试试卷")
+    placeholder = BytesIO()
+    Image.new("RGB", (36, 35), (255, 255, 254)).save(placeholder, format="PNG")
+    title.add_run().add_picture(BytesIO(placeholder.getvalue()))
+    illustrated.add_paragraph("1. 看图计算。")
+    illustrated.add_picture(BytesIO(picture.getvalue()))
+    illustrated.add_paragraph("参考答案")
+    illustrated.add_paragraph("1. 【答案】2")
+    illustrated.add_picture(BytesIO(picture.getvalue()))
+    illustrated.add_paragraph("【解析】根据图形可得。")
+    combined = BytesIO()
+    illustrated.save(combined)
+    shared_image = client.post(f"/api/sessions/{session_id}/config/sources",
+        content=combined.getvalue(), headers={"x-upload-filename": "shared-image.docx"})
+    assert shared_image.status_code == 201, shared_image.json()
+    reopened_image = client.get(f"/api/sessions/{session_id}/config/sources/active")
+    assert reopened_image.status_code == 200
+    assert reopened_image.json() == shared_image.json()
+    image_question = reopened_image.json()["questions"][0]
+    assert reopened_image.json()["ambiguous_assets"] == []
+    assert not image_question["parse_warnings"]
+    assert image_question["has_question_asset"] and image_question["has_answer_asset"]
+    image_url = f"/api/sessions/{session_id}/config/sources/{shared_image.json()['source_id']}/questions/Q1/assets"
+    stem_image = client.get(f"{image_url}/question")
+    answer_image = client.get(f"{image_url}/answer")
+    assert stem_image.status_code == answer_image.status_code == 200
+    assert stem_image.content == answer_image.content == picture.getvalue()
+
+    def word_bytes(lines):
+        document = Document()
+        for line in lines:
+            document.add_paragraph(line)
+        buffer = BytesIO()
+        document.save(buffer)
+        return buffer.getvalue()
+    word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
+                             '3. Compute 3+3.', '4. Prove that x=x.'])
+    word_answer = word_bytes(['参考答案', '1. A', '2. B', '3. 6', '4. 解：由题意得 x=x。'])
+    from backend.score_import.source_scores import preserve_source_scores
+    original = preserve_source_scores({'rubric': {'questions': [
+        {'question_id': 'Q1', 'question_type': 'fill_blank', 'parts': []},
+        {'question_id': 'Q2', 'question_type': 'calculation', 'parts': [
+            {'part_id': 'Q2-1', 'steps': [{}]}, {'part_id': 'Q2-2', 'steps': [{}]}]}]},
+        'answer_key': {'questions': []}}, [
+            {'question_id': 'Q1', 'question_text': '1. x=____'},
+            {'question_id': 'Q2', 'question_text': '2.（本小题满分8分）计算\n（1）（3分）x\n（2）（5分）y'}],
+        '一、填空题（本大题共1小题，共3分）\n1. x=____\n'
+        '二、解答题（本大题共1小题，共8分）\n2.（本小题满分8分）计算\n（1）（3分）x\n（2）（5分）y')
+    assert original['rubric']['total_score'] == 11
+    assert original['rubric']['questions'][0]['max_score'] == 3
+    assert [p['part_score'] for p in original['rubric']['questions'][1]['parts']] == [3, 5]
+    expected_sections = [
+        {'label': '一、填空题', 'total': 3.0, 'question_ids': ['Q1']},
+        {'label': '二、解答题', 'total': 8.0, 'question_ids': ['Q2']},
+    ]
+    assert original['meta']['import_section_totals'] == expected_sections
+    assert original['rubric']['import_section_totals'] == expected_sections
+    for paper_name, paper_data, answer_name, answer_data in (
+        ('paper.docx', word_paper, 'answer.docx', word_answer),
+        ('paper.pdf', paper_bytes, 'answer.docx', word_answer),
+        ('paper.docx', word_paper, 'answer.pdf', answer_bytes),
+    ):
+        mixed = client.post(f'/api/sessions/{session_id}/config/sources',
+            content=paper_data + answer_data, headers={'x-upload-filename': paper_name,
+                'x-answer-filename': answer_name, 'x-answer-size': str(len(answer_data))})
+        assert mixed.status_code == 201, mixed.json()
+        snapshot = service.load_active_public(session_id=session_id)
+        assert snapshot['answer_filename'] == answer_name
+        assert len(snapshot['questions']) == 4
+        assert all(item['answer_present'] for item in snapshot['questions'])
+        if paper_name == 'paper.pdf' and answer_name == 'answer.docx':
+            import base64
+            from question_bank.training_criteria.adapters import question_analysis_input_from_config_source
+            from question_bank.training_criteria.analysis import QuestionAnalysisImage
+            record = service.load_active_record(session_id=session_id)
+            prepared = service.apply_teacher_decisions(record, [])
+            block = next(b for b in prepared.confirmed_blocks if b['question_id'] == 'Q1')
+            image = base64.b64decode(prepared.question_images['Q1']['question'])
+            analysis_input = question_analysis_input_from_config_source(block, question_id=1,
+                curriculum_volume_id='math-8-up', images=[QuestionAnalysisImage('question', 'image/png', image)])
+            assert 'A' in analysis_input.tagging_context.answer_text
+            assert analysis_input.semantic_source == 'images'
 
     # A stem starting with a digit ("4．9的平方根"), a decimal-looking answer-area
     # line ("102.56…"), a stem section label (【问题情境】) and a numbering gap

@@ -29,6 +29,32 @@ class ControlledDocxWriteError(RuntimeError):
     """A caller-owned asset write failed and must not be hidden by fallback."""
 
 
+def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_created_file):
+    """Map a separate answer document through the existing rich-content parser."""
+    from question_bank.importers.docx_importer import import_docx
+    from question_bank.importers.batch_importer import map_rich_content_by_number
+    extracted = import_docx(io.BytesIO(file_bytes), source_name="answer.docx",
+        asset_root=asset_root, asset_root_is_output_dir=True, write_created_file=write_created_file)
+    mapped = map_rich_content_by_number(split_inline_main_question_paragraphs(extracted.rich_paragraphs), source_file="answer.docx")
+    answers = mapped.get("answer") or mapped.get("question") or {}
+    numbers = [str(b["question_id"]).lstrip("Qq") for b in paper_blocks]
+    choices = _extract_choice_answer_sequence(rich_blocks_plain_text(extracted.rich_paragraphs), question_numbers=numbers)
+    result = []
+    for block in paper_blocks:
+        number = int(str(block["question_id"]).lstrip("Qq"))
+        answer = parse_rich_question_blocks(number, [{"text": f"{number}. 题目", "html": f"{number}. 题目"}],
+            answers.get(str(number)) or answers.get(number), choices,
+            section_type=str(block.get("question_type") or ""))
+        if answer:
+            # An answer-only file may contain bare numbered solutions without
+            # an explicit "answer" marker; the rich parser puts them in analysis.
+            if not answer.get('answer_text') and (answer.get('analysis') or answer.get('canonical_answer')):
+                answer['answer_text'] = answer.get('canonical_answer') or answer['analysis']
+                answer['answer_html'] = answer.get('analysis_html') or answer['answer_text']
+            result.append(answer)
+    return result
+
+
 def parse_docx_question_blocks(
     file_bytes: bytes,
     *,
@@ -187,7 +213,7 @@ def _extract_rich_question_blocks(
     # Unassigned pictures use the existing manual image review lane.
     assigned = {path for b in blocks for key in ("question_html", "answer_html", "analysis_html") for path in image_paths_from_rich_text(b.get(key, ""))}
     assigned.update(str(a["path"]) for a in ambiguous_assets)
-    missing = [p for p in extracted.image_paths if p not in assigned]
+    missing = [p for p in extracted.image_paths if p not in assigned and _unassigned_image_has_content(p)]
     if blocks and missing:
         for path in missing:
             if len(blocks) == 1:
@@ -209,3 +235,19 @@ def _extract_rich_question_blocks(
             if p.get("xml")
         ]
     return blocks or None
+
+
+def _unassigned_image_has_content(path: str) -> bool:
+    """Ignore white placeholders outside questions; keep uncertain formats."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as source:
+            picture = source.convert("RGBA")
+            visible = Image.new("RGB", picture.size, "white")
+            visible.paste(picture, mask=picture.getchannel("A"))
+            # Word's blank title placeholders can have one-level RGB rounding.
+            # Any darker pixel preserves the image for teacher review.
+            return any(low < 254 for low, _high in visible.getextrema())
+    except (OSError, ValueError):
+        return True

@@ -111,6 +111,15 @@ def _columns(candidates: list[dict[str, Any]], width: int) -> list[tuple[int, in
         else:
             clusters.append([x])
     left_groups = [group for group in clusters if median(group) <= width * 0.25]
+    three = [next((g for g in clusters if low * width <= median(g) <= high * width), None)
+             for low, high in ((0, .18), (.28, .45), (.60, .78))]
+    if all(three) and all(len(g) >= 2 for g in three):
+        margin = min(median(three[0]), width * .06)
+        cuts = [0, round(median(three[1]) - margin), round(median(three[2]) - margin), width]
+        if not any(item['x'] + item['w'] > cuts[column + 1] + width * .04
+                   for column in range(2) for item in candidates
+                   if abs(item['x'] - median(three[column])) < width * .06):
+            return list(zip(cuts, cuts[1:]))
     right_groups = [group for group in clusters if width * 0.42 <= median(group) <= width * 0.75]
     if left_groups and right_groups:
         left = max(left_groups, key=len)

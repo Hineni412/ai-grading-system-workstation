@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { Upload } from '@lucide/vue'
+import ConfigStageRail from '../components/config/ConfigStageRail.vue'
+import { useSessionStore } from '../stores/session'
+import { useConfigWorkspaceStore } from '../stores/config-workspace'
+import { sessionRouteDefinition } from '../navigation'
+import { fetchConfigEditor } from '../api/config-workspace'
+import '../styles/import-exam.css'
 
 import { ApiError } from '../api/errors'
 import {
@@ -14,7 +21,10 @@ import {
   type ScoreImportSheetInfo,
   type ScoreImportState,
   type ScoreImportUploadMeta,
+  type ScoreSheetMapping,
 } from '../api/score-import'
+import ScoreSheetMappingEditor from '../components/config/ScoreSheetMapping.vue'
+import ImportAnswerCards from '../components/config/ImportAnswerCards.vue'
 import { fetchStudents, type StudentSummary } from '../api/students'
 import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
@@ -23,6 +33,14 @@ import StatePanel from '../components/design-system/StatePanel.vue'
 
 const route = useRoute()
 const sessionId = computed(() => Number(route.params.sessionId))
+const sessionStore = useSessionStore()
+const configStore = useConfigWorkspaceStore()
+const currentSession = computed(() => sessionStore.sessions.find(session => session.id === sessionId.value))
+const editorReady = ref(false)
+const sourceReady = ref(false)
+function selectConfigStage(stage: string): void {
+  if (stage !== 'import') window.location.assign(`${sessionRouteDefinition.path}?stage=${stage}`)
+}
 
 const state = ref<ScoreImportState | null>(null)
 const uploads = ref<ScoreImportUploadMeta[]>([])
@@ -41,6 +59,10 @@ const staleNotice = ref('')
 const replaceExisting = ref(false)
 
 const sheetClasses = ref<Record<string, Record<string, string>>>({})
+const sheetMappings = ref<Record<string, Record<string, ScoreSheetMapping>>>({})
+function setSheetMapping(uploadId: string, name: string, value: ScoreSheetMapping) {
+  sheetMappings.value = { ...sheetMappings.value, [uploadId]: { ...sheetMappings.value[uploadId], [name]: value } }
+}
 const partChoices = ref<Record<string, 'parts' | 'whole'>>({})
 const itemMaxInputs = ref<Record<string, string>>({})
 const studentOverrides = ref<Record<string, number | null>>({})
@@ -89,6 +111,7 @@ function buildRequest(): ScoreImportPlanRequest {
     part_choices: partChoices.value,
     item_max: itemMax.value,
     student_overrides: studentOverrides.value,
+    sheet_mappings: sheetMappings.value,
   }
 }
 
@@ -110,14 +133,27 @@ const observedTotal = computed(() => (preview.value?.questions ?? []).reduce(
   ), 0,
 ))
 
+const MAX_SOURCE_TAGS: Record<string, string> = {
+  sheet_rate: '均分÷得分率推算',
+  sheet_max: '表中最高分，与原卷合计一致',
+  missing: '原卷未标注，请填写',
+}
+
 function questionNeedsAttention(question: ScoreImportPreview['questions'][number]): boolean {
   if (question.status === 'needs_confirm') return true
   if (question.choice === 'whole' || question.choice === 'combined') return true
   return question.items.some((item) => (
     itemMaxInputs.value[item.item_id] !== undefined
+    || item.max_source in MAX_SOURCE_TAGS
     || (item.observed_max !== null
       && item.observed_max > (itemMax.value[item.item_id] ?? item.max_score))
   ))
+}
+
+function sectionCheckText(check: { label: string; total: number; sum: number | null; status: string }): string {
+  if (check.status === 'ok') return `${check.label}原卷共 ${check.total} 分，与成绩表核对一致`
+  if (check.sum === null) return `${check.label}原卷共 ${check.total} 分，部分题满分未定，暂未核对`
+  return `${check.label}原卷共 ${check.total} 分，成绩表合计 ${check.sum} 分，相差 ${check.total - check.sum} 分`
 }
 
 const mappingQuestions = computed(() => preview.value?.questions ?? [])
@@ -205,7 +241,14 @@ async function refresh(): Promise<void> {
       return
     }
     state.value = next
+    // The score page also opens directly; the shell hydrates editor rows only on /sessions.
+    void fetchConfigEditor(id).then(editor => {
+      if (sessionId.value !== id) return
+      editorReady.value = editor.configured
+      sourceReady.value = editor.source !== null
+    }).catch(() => { /* keep stages unavailable until their readiness is known */ })
     uploads.value = next.uploads
+    sheetMappings.value = next.receipt?.parameters.sheet_mappings ?? {}
     const usedIds = new Set(next.receipt?.upload_ids ?? [])
     includedUploadIds.value = new Set(
       next.uploads
@@ -285,7 +328,7 @@ function schedulePreview(): void {
 }
 
 watch(
-  [uploadIds, sheetClasses, partChoices, itemMax, studentOverrides],
+  [uploadIds, sheetClasses, partChoices, itemMax, studentOverrides, sheetMappings],
   schedulePreview,
   { deep: true },
 )
@@ -330,6 +373,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { if (previewTimer !== undefined) clearTimeout(previewTimer) })
 watch(sessionId, () => {
+  editorReady.value = false
+  sourceReady.value = false
   uploads.value = []
   preview.value = null
   confirmResult.value = null
@@ -344,40 +389,48 @@ watch(sessionId, () => {
 </script>
 
 <template>
-  <article class="import-scores" aria-labelledby="import-scores-title">
-    <PageHeader title="导入成绩" title-id="import-scores-title">
-      <template #meta>
-        <span v-if="state?.exam_date">考试日期 {{ state.exam_date }}</span>
-        <span v-if="state?.receipt">
-          上次导入 {{ state.receipt.imported_at.replace('T', ' ') }} ·
-          {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.counts.items }} 个评分项
-        </span>
+  <article class="import-scores import-workspace" aria-labelledby="import-scores-title">
+    <PageHeader title="考试配置" title-id="import-scores-title">
+      <template v-if="loadState === 'ready'" #actions>
+        <ConfigStageRail phase="editor" active-stage="import" :session-ready="true"
+          :source-ready="sourceReady" :generation-submitted="configStore.sessionId === sessionId && configStore.jobId !== null"
+          :editor-ready="editorReady" :import-session="true"
+          :import-done="state?.has_results" @select="selectConfigStage" />
       </template>
     </PageHeader>
 
     <StatePanel v-if="loadState === 'loading'" kind="loading" title="正在读取导入状态…" />
     <StatePanel v-else-if="loadState === 'not-import'" kind="empty"
-      title="这场考试不是智学网成绩导入考试"
+      title="这场考试不是已有成绩导入考试"
       description="扫描批改的考试请上传答卷，不走成绩导入。" />
     <StatePanel v-else-if="loadState === 'error'" kind="error"
       title="导入状态暂时无法读取" :description="loadError"
       retry-label="重新加载" @retry="refresh" />
 
     <template v-else>
+      <div class="import-work-head">
+        <div><h2>导入已有成绩</h2><p>先核对成绩列与学生对应，再确认保存。</p></div>
+        <div class="import-exam-summary">
+          <strong>{{ currentSession?.name }}</strong><span>{{ state?.exam_date || '未记录日期' }}</span>
+          <AppButton variant="ghost" size="small" @click="selectConfigStage('editor')">返回原卷分值核对</AppButton>
+        </div>
+      </div>
       <section class="import-section" aria-labelledby="import-upload-title">
-        <h2 id="import-upload-title">上传成绩表</h2>
-        <p class="import-hint">
-          使用智学网导出的「小题得分明细」和「客观题作答明细」（.xlsx，可按班一个文件或用年级总表）。
-        </p>
-        <div class="import-upload-bar">
+        <header class="import-section-heading">
+          <div><h2 id="import-upload-title">学生成绩表</h2><p>上传题目得分或学生选项表，先预览列对应和学生成绩。</p></div>
+          <span v-if="state?.receipt" class="import-note">上次导入 {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.imported_at.replace('T', ' ') }}</span>
+        </header>
+        <div class="import-file-picker" @dragover.prevent @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
+          <Upload aria-hidden="true" />
+          <div><strong>{{ uploads.length ? '添加本次考试的其他成绩表' : '上传本次考试成绩表' }}</strong><p>拖入文件或点击选择 · XLSX、XLS、CSV · 可多选</p></div>
           <input
             ref="fileInput"
             type="file"
             multiple
-            accept=".xlsx"
+            accept=".xlsx,.xls,.csv"
             class="import-file-input"
             :disabled="uploadBusy"
-            aria-label="选择智学网成绩表"
+            aria-label="选择成绩表"
             @change="uploadFiles(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''"
           >
           <AppButton variant="secondary" :disabled="uploadBusy" @click="fileInput?.click()">
@@ -386,7 +439,7 @@ watch(sessionId, () => {
         </div>
         <p v-if="uploadMessage" class="import-warn" role="alert">{{ uploadMessage }}</p>
 
-        <table v-if="uploads.length" class="app-table">
+        <div v-if="uploads.length" class="import-table-wrap"><table class="app-table">
           <thead>
             <tr><th>使用</th><th>文件 / 工作表</th><th>识别类型</th><th>行数</th><th>班级</th></tr>
           </thead>
@@ -404,6 +457,7 @@ watch(sessionId, () => {
                 <th scope="row">
                   <strong v-if="index === 0">{{ upload.filename }}</strong>
                   <div>{{ sheet.name }}</div>
+                  <ScoreSheetMappingEditor :sheet="sheet" :model-value="sheetMappings[upload.upload_id]?.[sheet.name] ?? {}" @update:model-value="setSheetMapping(upload.upload_id, sheet.name, $event)" />
                 </th>
                 <td>{{ SHEET_KIND_LABELS[sheet.kind] }}</td>
                 <td class="is-num">{{ sheet.row_count }}</td>
@@ -427,10 +481,10 @@ watch(sessionId, () => {
               </tr>
             </template>
           </tbody>
-        </table>
+        </table></div>
       </section>
 
-      <section class="import-section" aria-labelledby="import-preview-title">
+      <section v-if="uploads.length" class="import-section" aria-labelledby="import-preview-title">
         <h2 id="import-preview-title">导入预览</h2>
         <p v-if="previewLoading" role="status" class="import-hint">正在核对成绩表…</p>
         <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
@@ -449,7 +503,7 @@ watch(sessionId, () => {
 
           <template v-if="preview.diff && preview.diff.length">
             <h3>重新导入的变化</h3>
-            <table class="app-table">
+            <div class="import-table-wrap"><table class="app-table">
               <thead>
                 <tr><th>学生</th><th>题</th><th>原分 → 新分</th><th></th></tr>
               </thead>
@@ -461,24 +515,44 @@ watch(sessionId, () => {
                   <td><span v-if="entry.teacher_edited" class="import-tag">导入后教师改过</span></td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </template>
           <label v-if="preview.has_results" class="import-radio import-replace">
             <input v-model="replaceExisting" type="checkbox">
             覆盖已有成绩（重新导入会替换本场上次导入的全部成绩）
           </label>
 
+          <div class="import-preview-summary">
+            <div>
           <h3>学生对应</h3>
           <p class="import-hint">
             已对应 {{ preview.students.matched }} 人 ·
-            缺考 {{ preview.students.absent.length }} 人 ·
+            无有效成绩 {{ preview.students.absent.length }} 人 ·
             按班级跳过 {{ Object.values(preview.students.skipped_by_class).reduce((a, b) => a + b, 0) }} 行<template v-if="preview.students.skipped_rows">
               · 手动跳过 {{ preview.students.skipped_rows }} 行</template>
           </p>
           <p v-if="preview.students.absent.length" class="import-note">
-            缺考：{{ preview.students.absent.map((entry) => entry.name).join('、') }}
+            {{ preview.students.absent.map((entry) => `${entry.name}（${entry.reason === 'absent' ? '缺考' : entry.reason === 'unscanned' ? '未扫' : '成绩缺失'}）`).join('、') }}
           </p>
-          <table v-if="unresolvedRows.length" class="app-table">
+            </div>
+            <div>
+          <h3>题目对应</h3>
+          <p v-if="!attentionQuestions.length && !showAllMapping" class="import-note">
+            {{ mappingQuestions.length }} 道题均按列导入，无需处理。
+            <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
+          </p>
+          <template v-else>
+            <p v-if="!showAllMapping && attentionQuestions.length" class="import-note">
+              只显示需要处理的 {{ attentionQuestions.length }} 题。
+              <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
+            </p>
+            <p v-else-if="showAllMapping && attentionQuestions.length" class="import-note">
+              <button type="button" class="import-link" @click="showAllMapping = false">只看需要处理的 {{ attentionQuestions.length }} 题</button>
+            </p>
+          </template>
+            </div>
+          </div>
+          <div v-if="unresolvedRows.length" class="import-table-wrap"><table class="app-table">
             <thead>
               <tr><th>表中姓名</th><th>工作表</th><th>行</th><th>对应学生</th></tr>
             </thead>
@@ -505,12 +579,12 @@ watch(sessionId, () => {
                 </td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
 
           <template v-if="preview.groups.length">
             <h3>合并给分</h3>
             <p class="import-note">满分和0分的学生计入掌握度，中间分只计入总分和排名。</p>
-            <table class="app-table">
+            <div class="import-table-wrap"><table class="app-table">
               <thead>
                 <tr><th>组</th><th>包含题目</th><th>满分</th><th>满分人数</th><th>0分人数</th><th>中间分人数</th></tr>
               </thead>
@@ -524,24 +598,11 @@ watch(sessionId, () => {
                   <td class="is-num">{{ group.counts.intermediate + group.counts.derived }}</td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </template>
 
-          <h3>题目对应</h3>
-          <p v-if="!attentionQuestions.length && !showAllMapping" class="import-note">
-            {{ mappingQuestions.length }} 道题均按列导入，无需处理。
-            <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
-          </p>
-          <template v-else>
-            <p v-if="!showAllMapping && attentionQuestions.length" class="import-note">
-              只显示需要处理的 {{ attentionQuestions.length }} 题。
-              <button type="button" class="import-link" @click="showAllMapping = true">显示全部 {{ mappingQuestions.length }} 题</button>
-            </p>
-            <p v-else-if="showAllMapping && attentionQuestions.length" class="import-note">
-              <button type="button" class="import-link" @click="showAllMapping = false">只看需要处理的 {{ attentionQuestions.length }} 题</button>
-            </p>
-          </template>
-          <table v-if="visibleQuestions.length" class="app-table">
+          <h3 v-if="visibleQuestions.length">题目对应明细</h3>
+          <div v-if="visibleQuestions.length" class="import-table-wrap"><table class="app-table">
             <thead>
               <tr><th>题号</th><th>本场评分项</th><th>表中列</th><th>处理方式</th><th>满分</th></tr>
             </thead>
@@ -598,7 +659,8 @@ watch(sessionId, () => {
                       min="0.5"
                       step="0.5"
                       :aria-label="`第 ${questionNumber(question.question_id)} 题${partLabel(item.item_id) === '整题' ? '' : partLabel(item.item_id)} 满分`"
-                      :value="itemMaxInputs[item.item_id] ?? String(item.max_score)"
+                      :value="itemMaxInputs[item.item_id] ?? (item.max_score > 0 ? String(item.max_score) : '')"
+                      :placeholder="itemMaxInputs[item.item_id] === undefined && item.suggested_max !== null ? `表中最高 ${item.suggested_max}` : ''"
                       @change="itemMaxInputs = { ...itemMaxInputs, [item.item_id]: ($event.target as HTMLInputElement).value }"
                     >
                     <span v-else>{{ item.max_score }}</span>
@@ -607,6 +669,7 @@ watch(sessionId, () => {
                       class="import-observed"
                       :class="{ 'import-observed--over': item.observed_max > (itemMax[item.item_id] ?? item.max_score) }"
                     >表中最高 {{ item.observed_max }}</span>
+                    <span v-if="MAX_SOURCE_TAGS[item.max_source]" class="import-tag">{{ MAX_SOURCE_TAGS[item.max_source] }}</span>
                   </div>
                 </td>
               </tr>
@@ -617,20 +680,16 @@ watch(sessionId, () => {
                 <td class="is-num">{{ preview.proposed_rubric_total }} / {{ observedTotal }}</td>
               </tr>
             </tfoot>
-          </table>
+          </table></div>
+          <p v-for="check in preview.section_checks" :key="check.label" class="import-note">
+            {{ sectionCheckText(check) }}
+          </p>
         </template>
       </section>
 
-      <section class="import-section import-confirm" aria-labelledby="import-confirm-title">
-        <h2 id="import-confirm-title">确认导入</h2>
-        <FeedbackBanner v-if="confirmResult" tone="success"
-          :description="`已导入 ${confirmResult.imported_students} 名学生、${confirmResult.teacher_final_items} 个评分项${confirmResult.absent_students ? `，缺考 ${confirmResult.absent_students} 人` : ''}。`" />
-        <div v-if="confirmResult" class="import-links">
-          <a href="/results">去成绩中心查看 →</a>
-          <a href="/knowledge-overview">去学情总览 →</a>
-        </div>
-        <FeedbackBanner v-if="staleNotice" tone="warning" :description="staleNotice" />
-        <FeedbackBanner v-if="confirmError" tone="error" :description="confirmError" />
+      <section v-if="uploads.length" class="import-section import-confirm" aria-labelledby="import-confirm-title">
+        <header class="import-confirm__heading">
+          <h2 id="import-confirm-title">确认导入</h2>
         <div class="import-confirm__bar">
           <AppButton
             variant="primary"
@@ -639,16 +698,43 @@ watch(sessionId, () => {
           >{{ confirming ? '正在导入…' : '确认导入' }}</AppButton>
           <span v-if="confirmBlockedReason && !confirming" class="import-note">{{ confirmBlockedReason }}</span>
         </div>
+        </header>
+        <FeedbackBanner v-if="confirmResult" tone="success"
+          :description="`已导入 ${confirmResult.imported_students} 名学生、${confirmResult.teacher_final_items} 个评分项${confirmResult.absent_students ? `，另有 ${confirmResult.absent_students} 人无有效成绩` : ''}。`" />
+        <div v-if="confirmResult" class="import-links">
+          <a href="/results">去成绩中心查看 →</a>
+          <a href="/knowledge-overview">去学情总览 →</a>
+        </div>
+        <FeedbackBanner v-if="staleNotice" tone="warning" :description="staleNotice" />
+        <FeedbackBanner v-if="confirmError" tone="error" :description="confirmError" />
+
       </section>
+      <details class="import-section import-cards">
+        <summary>答题卡与作答诊断 <span>可选 · 可同时上传或稍后补传</span></summary>
+        <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
+      </details>
     </template>
   </article>
 </template>
 
 <style scoped>
 .import-scores { padding-bottom: var(--space-8); }
-.import-section { margin: 0 var(--space-6) var(--space-5); }
+.import-work-head { margin-inline: var(--page-inset-x); }
+.import-section { margin: 0 var(--page-inset-x) var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-surface); }
+.import-section .import-section-heading h2 { margin: 0; }
+.import-section .import-file-picker { margin-bottom: var(--space-4); }
+.import-table-wrap { width: 100%; overflow-x: auto; }
+.import-section .app-table { width: 100%; min-width: 640px; }
+.import-section .app-table :is(th, td) { overflow-wrap: anywhere; }
+.import-cards summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); cursor: pointer; font-weight: var(--font-weight-medium); }
+.import-cards summary span { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
+.import-cards :deep(.import-originals) { margin: 0; border: 0; }
+.import-cards :deep(.import-originals > h2) { display: none; }
 .import-section h2 { margin: 0 0 var(--space-3); }
 .import-section h3 { margin: var(--space-4) 0 var(--space-2); }
+.import-preview-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); margin-bottom: var(--space-3); }
+.import-preview-summary h3 { margin-top: var(--space-3); }
+.import-preview-summary > div + div { padding-left: var(--space-5); border-left: var(--border-width) solid var(--color-border-subtle); }
 .import-hint { color: var(--color-text-secondary); margin: 0 0 var(--space-2); }
 .import-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin: 4px 0 0; }
 .import-warn { color: #a05a12; margin: var(--space-2) 0 0; }
@@ -658,7 +744,7 @@ watch(sessionId, () => {
 .import-issue--block { background: #fdecec; color: #a33; }
 .import-issue--warn { background: #fdf3df; color: #8a5a10; }
 .import-radio { display: inline-flex; align-items: center; gap: 4px; margin-right: var(--space-3); white-space: nowrap; }
-.import-replace { display: flex; margin-top: var(--space-3); }
+.import-replace { display: flex; align-items: flex-start; margin-top: var(--space-3); white-space: normal; }
 .import-row--confirm { background: #fdf3df; }
 .import-max { display: flex; align-items: center; gap: 6px; }
 .import-max__input { width: 76px; }
@@ -674,10 +760,20 @@ watch(sessionId, () => {
   position: sticky;
   bottom: 0;
   z-index: 10;
-  margin-bottom: 0;
+  margin-bottom: var(--space-5);
   padding: var(--space-3) var(--space-4);
   border-top: var(--border-width-thin) solid var(--color-border-subtle);
   background: var(--color-bg-surface);
 }
-.import-confirm__bar { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
+.import-confirm__heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.import-confirm__heading h2 { margin: 0; font-size: var(--font-size-h3); }
+.import-confirm__bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.import-confirm__bar .import-note { order: -1; }
+.import-confirm :deep(.feedback-banner) { margin-top: var(--space-3); }
+@media (max-width: 720px) {
+  .import-section { padding: var(--space-4); }
+  .import-preview-summary { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .import-preview-summary > div + div { padding-left: 0; border-left: 0; }
+  .import-links { flex-wrap: wrap; }
+}
 </style>

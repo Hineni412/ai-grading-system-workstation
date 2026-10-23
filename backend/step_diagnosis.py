@@ -32,6 +32,7 @@ STEP_STATE_LABELS = {
     "uncertain": "AI 判不准", "blank": "整题未作答", "unknown": "无逐步记录",
 }
 STEP_SOURCE_LABELS = {
+    "import_diagnosis": "原卷作答诊断（不赋分）",
     "teacher": "教师逐步确认", "ai": "AI 步骤判断",
     "teacher_confirmed_ai": "教师确认总分，步骤为 AI 判断",
 }
@@ -328,7 +329,11 @@ def _build_session_step_diagnosis_uncached(
             source = "teacher" if teacher is not None else "ai"
             records = teacher if teacher is not None else state.get("step_assessments")
             student_items = result.students.setdefault(student_id, {})
-            if teacher is None and row.get("teacher_final_revision") is not None:
+            if row.get('diagnosis_source') == 'import_diagnosis':
+                from backend.score_import.evidence import diagnostic_step_records
+                records = diagnostic_step_records(item, row)
+                source = 'import_diagnosis'
+            elif teacher is None and row.get("teacher_final_revision") is not None:
                 ai = ai_scores.get(int(row["detail_id"]))
                 if ai is None or abs(float(ai) - float(row["score_awarded"])) > 1e-9:
                     result.summary["excluded_teacher_total_only"] += 1
@@ -342,6 +347,10 @@ def _build_session_step_diagnosis_uncached(
                 result.summary["confirmed_ai_rows"] += 1
             observed_students.add(student_id)
             states = step_states(item, records)
+            if source == 'import_diagnosis':
+                for record in records:
+                    if record.get('import_state') == 'blank':
+                        states[str(record['step_id'])] = 'blank'
             if teacher is None and state.get("answer_is_blank_or_no_valid_work"):
                 states = {str(step["step_id"]): "blank" for step in item.steps}
             by_step = {str(record.get("step_id")): record for record in records if isinstance(record, Mapping)}

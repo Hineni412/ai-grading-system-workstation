@@ -1,0 +1,171 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { importCards, type ImportDiagnosis, type ImportDiagnosisList, type ImportDiagnosisValue, type ImportCheck } from '../../api/score-import'
+import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import { useConfirm } from '../../composables/useConfirm'
+import { useJobStore } from '../../stores/jobs'
+import { jobApi } from '../../api/jobs'
+const props = defineProps<{ sessionId: number }>()
+const data = ref<ImportDiagnosisList>({ items: [], total: 0, checks: [] })
+const selected = ref<ImportDiagnosis | null>(null)
+const draft = ref<ImportDiagnosisValue | null>(null)
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const offset = ref(0)
+const onlyPending = ref(true)
+const imagePage = ref(0)
+const zoom = ref(100)
+const { confirm } = useConfirm()
+const jobs = useJobStore()
+const activeBox = ref<number[] | null>(null)
+const states: Record<string, string> = { pending: '尚未诊断', running: '诊断中', usable: '可用', review: '待复核', confirmed: '已复核', stale: '原卷已变', unknown_result: '请求结果待核对', failed: '诊断失败' }
+const pointStates = { met: '达成', not_met: '未达成', uncertain: '不确定', unreadable: '无法辨认' }
+const checks = computed(() => data.value.checks.filter(c => c.state === 'review'))
+const rows = computed(() => data.value.items.filter(r => !onlyPending.value || r.state === 'review' || r.state === 'stale' || r.state === 'unknown_result' || checks.value.some(c => c.student_id === r.student_id && c.question_ids.includes(r.question_id))))
+const canConfirm = computed(() => selected.value && !['running', 'pending', 'stale'].includes(selected.value.state))
+const criteriaPoints = computed(() => (selected.value?.criteria?.evidence?.parts ?? []).flatMap(part => part.evidence_points))
+const pointNames = computed(() => Object.fromEntries((selected.value?.criteria?.evidence?.parts ?? []).flatMap(part => part.evidence_points.map(p => [p.evidence_point_id, p.target]))))
+const selectedChecks = computed(() => checks.value.filter(c => c.student_id === selected.value?.student_id && c.question_ids.includes(selected.value?.question_id ?? '')))
+async function run(action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true; error.value = ''
+  try { await action() } catch (e) { error.value = e instanceof Error ? e.message : '操作失败，请刷新后重试' }
+  finally { busy.value = false }
+}
+function select(row: ImportDiagnosis) {
+  selected.value = row
+  const value = JSON.parse(JSON.stringify(row.state === 'confirmed' ? row.teacher : row.candidate)) as ImportDiagnosisValue | null
+  draft.value = { recognized_answer: '', is_correct: null, ...value, points: value?.points ?? [] }
+  if (!['choice', 'single_choice', 'multi_choice', 'multiple_choice', 'fill_blank', 'direct_answer', 'judgement', 'true_false'].includes(row.question_type) && !draft.value?.points?.length) {
+    draft.value = { recognized_answer: '', points: criteriaPoints.value.map(p => ({ evidence_point_id: p.evidence_point_id, state: 'uncertain', error_kind: 'none', depends_on: [], evidence: '' })) }
+  }
+  imagePage.value = 0; zoom.value = 100; activeBox.value = null
+}
+async function load() {
+  data.value = await importCards.diagnoses(props.sessionId, offset.value)
+  const previous = data.value.items.find(r => r.student_id === selected.value?.student_id && r.question_id === selected.value.question_id)
+  if (previous) select(previous)
+  else if (rows.value[0]) select(rows.value[0])
+  else { selected.value = null; draft.value = null }
+}
+async function save() {
+  const row = selected.value
+  if (!row || !draft.value) return
+  await run(async () => {
+    await importCards.confirm(props.sessionId, [{ student_id: row.student_id, question_id: row.question_id, revision: row.revision, diagnosis: draft.value }])
+    await load(); notice.value = '诊断已保存，教师原分保持不变。'
+  })
+}
+async function acknowledge(check: ImportCheck) {
+  await run(async () => {
+    await importCards.confirm(props.sessionId, [], [{ student_id: check.student_id, scope_id: check.scope_id, revision: check.revision }])
+    await load(); notice.value = '已确认本次差异并保留原成绩。原卷或判定依据变化后会重新核对。'
+  })
+}
+function unknown() {
+  if (!draft.value) return
+  draft.value.is_correct = null
+  draft.value.points.forEach(p => { p.state = 'uncertain'; p.error_kind = 'none'; p.depends_on = [] })
+}
+async function retry() {
+  const row = selected.value
+  if (!row || busy.value) return
+  await run(async () => {
+    const targets = [{ student_id: row.student_id, question_id: row.question_id, revision: row.revision }]
+    const plan = await importCards.preview(props.sessionId, targets)
+    if (!plan.request_count) { notice.value = '当前题目尚不具备重新诊断条件，请检查原卷和入库依据。'; return }
+    if (!await confirm({ title: '重新诊断本题', message: `本次额外发送 ${plan.request_count} 次模型请求，会产生费用。若上次请求结果未知，上次也可能已计费。`, confirmLabel: '确认重新发送' })) return
+    const result = await importCards.start(props.sessionId, plan, targets)
+    jobs.track(await jobApi.getJob(result.job_id))
+    notice.value = '已提交，请在任务完成后刷新结果。'
+  })
+}
+watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immediate: true })
+</script>
+<template>
+  <section class="import-diagnosis" aria-label="已有考试作答诊断复核">
+    <div class="diagnosis-toolbar">
+      <h2>作答诊断复核</h2>
+      <label><input v-model="onlyPending" type="checkbox"> 只看待处理</label>
+      <AppButton variant="secondary" :disabled="busy" @click="run(load)">刷新结果</AppButton>
+      <a :href="`/sessions/${sessionId}/import`">补传或校正答题卡</a>
+    </div>
+    <p>填空按题或题组合计核对；解答题只核对判定点。确认诊断不会修改原成绩，也不会发送模型请求。</p>
+    <p v-if="error" role="alert">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
+    <StatePanel v-if="busy && !data.total" kind="loading" title="正在读取作答诊断" />
+    <StatePanel v-else-if="!data.total" kind="empty" title="还没有作答诊断" description="在导入成绩页补传答题卡、确认学生和题区后，开始诊断。" />
+    <template v-else>
+      <div class="diagnosis-layout">
+        <nav class="diagnosis-nav" aria-label="选择学生与题目">
+          <p v-if="!rows.length">本页没有待处理项。可取消“只看待处理”查看已保存结果。</p>
+          <button v-for="row in rows" :key="`${row.student_id}-${row.question_id}`" type="button"
+            :aria-current="selected === row ? 'true' : undefined" :disabled="busy" @click="select(row)">
+            {{ row.class_name }}班 {{ row.student_name }} · 第 {{ row.question_id.replace(/^Q/, '') }} 题
+            <small>{{ states[row.state] ?? row.state }}{{ row.usable ? '' : ' · 暂不用于学情' }}</small>
+          </button>
+        </nav>
+        <div v-if="selected && draft" class="diagnosis-content">
+          <h3>{{ selected.student_name }} · 第 {{ selected.question_id.replace(/^Q/, '') }} 题</h3>
+          <p v-if="selected.review_reason">{{ selected.review_reason }}</p>
+          <div v-for="check in selectedChecks" :key="check.scope_id" class="diagnosis-check">
+            <p>{{ check.question_ids.join('、') }}：人工合计 {{ check.official_score ?? '未知' }} 分；核对合计 {{ check.check_score ?? '未知' }} 分；差值 {{ check.difference ?? '未知' }} 分。</p>
+            <p>请逐题核对本组答案。修改判定后保存，再确认仍存在的分差。</p>
+            <AppButton variant="secondary" :disabled="busy" @click="acknowledge(check)">已核对本组，保留原成绩</AppButton>
+          </div>
+          <div class="diagnosis-columns">
+            <div class="diagnosis-image">
+              <div class="diagnosis-toolbar"><label>原卷页 <select v-model="imagePage" class="app-input"><option v-for="(_, index) in selected.source" :key="index" :value="index">第 {{ index + 1 }} 页</option></select></label>
+                <label>缩放 <input v-model="zoom" type="range" min="50" max="250" aria-label="原图缩放"></label></div>
+              <div class="diagnosis-image-scroll"><div v-if="selected.source[imagePage]" class="diagnosis-image-canvas" :style="{ width: `${zoom}%` }">
+                <img :src="`/api/sessions/${sessionId}/score-import/cards/${selected.source[imagePage]!.id}/image`" alt="本题学生原卷，可用缩放检查笔迹">
+                <svg v-if="activeBox" :viewBox="`0 0 ${selected.source[imagePage]!.width} ${selected.source[imagePage]!.height}`" aria-hidden="true"><rect :x="activeBox[0]" :y="activeBox[1]" :width="activeBox[2]! - activeBox[0]!" :height="activeBox[3]! - activeBox[1]!" fill="none" stroke="#b45309" stroke-width="3" /></svg>
+              </div></div>
+            </div>
+            <div class="diagnosis-editor">
+              <label>识别作答 <textarea v-model="draft.recognized_answer" class="app-input" rows="4" :disabled="busy || !canConfirm" /></label>
+              <details v-if="selected.state === 'confirmed' && selected.candidate"><summary>查看本次模型原候选</summary>
+                <p>{{ selected.candidate.recognized_answer }}</p>
+                <p v-for="point in selected.candidate.points ?? []" :key="point.evidence_point_id">{{ pointNames[point.evidence_point_id] ?? point.evidence_point_id }}：{{ pointStates[point.state] }}。{{ point.evidence }}</p>
+                <p v-if="selected.candidate.is_correct !== undefined">原候选：{{ selected.candidate.is_correct === true ? '正确' : selected.candidate.is_correct === false ? '错误' : '未知' }}</p>
+              </details>
+              <label v-if="!draft.points.length">作答判定 <select v-model="draft.is_correct" class="app-input" :disabled="busy || !canConfirm"><option :value="true">正确</option><option :value="false">错误</option><option :value="null">未知</option></select></label>
+              <div v-for="point in draft.points" :key="point.evidence_point_id" class="diagnosis-point">
+                <strong>{{ pointNames[point.evidence_point_id] ?? point.evidence_point_id }}</strong>
+                <label>达成状态 <select v-model="point.state" class="app-input" :disabled="busy || !canConfirm"><option v-for="(label, value) in pointStates" :key="value" :value="value">{{ label }}</option></select></label>
+                <label>错误类型 <select v-model="point.error_kind" class="app-input" :disabled="busy || !canConfirm"><option value="none">无</option><option value="independent">独立错误</option><option value="carried">前面错误导致</option><option value="blank">空白</option></select></label>
+                <label v-if="point.error_kind === 'carried'">导致本步错误的前置点 <select v-model="point.depends_on" multiple class="app-input" :disabled="busy || !canConfirm"><option v-for="pid in criteriaPoints.find(p => p.evidence_point_id === point.evidence_point_id)?.depends_on ?? []" :key="pid" :value="pid">{{ pointNames[pid] ?? pid }}</option></select></label>
+                <label>原卷依据 <textarea v-model="point.evidence" class="app-input" rows="2" :disabled="busy || !canConfirm" /></label>
+                <button v-if="point.page" type="button" @click="imagePage = point.page - 1; activeBox = point.bbox ?? null">查看证据所在页</button>
+              </div>
+              <div class="diagnosis-toolbar"><AppButton :disabled="busy || !canConfirm" @click="save">确认诊断</AppButton>
+                <AppButton variant="secondary" :disabled="busy || !canConfirm" @click="unknown">设为未知</AppButton>
+                <AppButton variant="secondary" :disabled="busy || selected.state === 'running'" @click="retry">重新诊断本题…</AppButton></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="diagnosis-toolbar"><AppButton variant="secondary" :disabled="busy || offset === 0" @click="offset -= 50; run(load)">上一页</AppButton><span>第 {{ Math.floor(offset / 50) + 1 }} 页 · 共 {{ data.total }} 条诊断</span><AppButton variant="secondary" :disabled="busy || offset + 50 >= data.total" @click="offset += 50; run(load)">下一页</AppButton></div>
+    </template>
+  </section>
+</template>
+<style scoped>
+.import-diagnosis { margin: var(--space-4); }
+.diagnosis-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-3); }
+.diagnosis-layout { display: grid; grid-template-columns: minmax(12rem, 19rem) minmax(0, 1fr); gap: var(--space-4); }
+.diagnosis-nav { max-height: 70vh; overflow: auto; }
+.diagnosis-nav button { display: block; width: 100%; padding: var(--space-3); text-align: left; border-bottom: 1px solid var(--color-border-default); }
+.diagnosis-nav button[aria-current=true] { background: var(--color-bg-surface); font-weight: 700; }
+.diagnosis-nav small { display: block; margin-top: var(--space-1); }
+.diagnosis-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr); gap: var(--space-4); }
+.diagnosis-image-scroll { overflow: auto; max-height: 75vh; background: var(--color-bg-surface); }
+.diagnosis-image-canvas { position: relative; }
+.diagnosis-image img { display: block; width: 100%; height: auto; }
+.diagnosis-image svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.diagnosis-editor label { display: grid; gap: var(--space-1); margin-block: var(--space-2); }
+.diagnosis-point { border-block-end: 1px solid var(--color-border-default); padding-block: var(--space-3); }
+.diagnosis-check { border: 1px solid var(--color-border-default); padding: var(--space-3); margin-block: var(--space-3); }
+@media (max-width: 1000px) { .diagnosis-columns { grid-template-columns: 1fr; } }
+@media (max-width: 650px) { .diagnosis-layout { grid-template-columns: 1fr; } .diagnosis-nav { max-height: 15rem; } }
+</style>

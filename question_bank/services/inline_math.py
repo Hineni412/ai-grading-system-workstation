@@ -97,7 +97,7 @@ def _omml_tree(
     if name == "t":
         text = element.text or ""
         return {"kind": "text", "text": text} if text else None
-    if name in ("oMath", "oMathPara", "e", "num", "den", "deg", "sub", "sup", "lim"):
+    if name in ("oMath", "oMathPara", "e", "num", "den", "deg", "sub", "sup", "lim", "box"):
         return _row([_omml_tree(child, depth + 1, budget) for child in element])
     if name == "r":
         return _row([_omml_tree(child, depth + 1, budget) for child in element])
@@ -171,6 +171,12 @@ def _omml_tree(
         if not rows:
             return None
         return {"kind": "eqarray", "children": rows}
+    if name == "m":
+        rows = [
+            [_omml_tree(cell, depth + 1, budget) for cell in _children(row, "e")]
+            for row in _children(element, "mr")
+        ]
+        return {"kind": "matrix", "rows": rows} if rows else None
     if name in ("limLow", "limUpp"):
         base = _omml_tree(_child(element, "e"), depth + 1, budget)
         limit = _omml_tree(_child(element, "lim"), depth + 1, budget)
@@ -270,6 +276,8 @@ def _tree_plain_text(node: dict | None) -> str:
         return str(node.get("text") or "")
     if kind in ("row", "eqarray"):
         return "".join(_tree_plain_text(child) for child in node.get("children") or [])
+    if kind == "matrix":
+        return "".join(_tree_plain_text(cell) for row in node.get("rows") or [] for cell in row)
     if kind == "fraction":
         return f"({_tree_plain_text(node.get('numerator'))})/({_tree_plain_text(node.get('denominator'))})"
     if kind == "radical":
@@ -315,6 +323,12 @@ def _tree_to_latex(node: dict | None) -> str:
             _tree_to_latex(child) for child in node.get("children") or []
         ]
         return "\\begin{array}{l}" + " \\\\ ".join(rows) + "\\end{array}"
+    if kind == "matrix":
+        rows = [
+            " & ".join(_tree_to_latex(cell) for cell in row)
+            for row in node.get("rows") or []
+        ]
+        return "\\begin{matrix}" + " \\\\ ".join(rows) + "\\end{matrix}"
     if kind == "fraction":
         return (
             "\\frac{"

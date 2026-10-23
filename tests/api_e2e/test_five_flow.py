@@ -769,6 +769,140 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         "2026-07-01 08:00:00"
     }
 
+    # Originals and unscored evidence share this import lifecycle, while the
+    # existing final-score assertions continue to guard formal results.
+    import fitz
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from backend.score_import.diagnosis import diagnosis_plan, load_exam, validate_solution, solution_prompt
+    from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+    from backend.jobs.import_diagnosis import run_import_diagnosis
+    from backend.score_import.evidence import attach_import_diagnoses
+    from backend.score_import.parsing import parse_sheet
+
+    long_sheet = parse_sheet('different-system', [
+        (1, ['期末考试']), (2, ['学生姓名', '班级', '题号', '得分']),
+        (3, ['A', '八年级1班', '第1题', '3']), (4, ['A', '八年级1班', '第2题', '0']),
+        (5, ['平均分', '', '', '1.5']),
+    ])
+    assert len(long_sheet.rows) == 1
+    assert {c.question_no for c in long_sheet.columns if c.role == 'question'} == {1, 2}
+    multi_header = parse_sheet('different-header', [
+        (1, ['姓名', '第14题', '']), (2, ['', '(1)', '(2)']),
+        (3, ['A', '3', '4'])], {'header_rows': None})
+    assert [c.sub_index for c in multi_header.columns if c.role == 'sub'] == [1, 2]
+    mixed_rows = [(1, ['姓名', '科目', '卷别', '1']), (2, ['A', '数学', 'A', '3']), (3, ['A', '英语', 'B', '0'])]
+    assert parse_sheet('mixed', mixed_rows).warnings
+    selected_sheet = parse_sheet('mixed', mixed_rows, {'filters': {1: '数学', 2: 'A'}})
+    assert not selected_sheet.warnings and len(selected_sheet.rows) == 1
+
+    # 统计行（均分/得分率）不进入学生行，供满分推算；标签可带 %，也可
+    # 落在题号列之前的非身份列。
+    stat_sheet = parse_sheet('stat-rows', [
+        (1, ['组号', '姓名', '1(1)', '1(2)']),
+        (2, ['1', 'Synthetic Student A', '3', '5']),
+        (3, ['班级均分', '', '2.51', '4.11']),
+        (4, ['班级得分率%', '', '83.72', '82.2']),
+        (5, ['', '年级均分', '2.5', '4.1']),
+        (6, ['年级得分率', '', '0.84', '0.82']),
+    ])
+    assert len(stat_sheet.rows) == 1
+    assert stat_sheet.stat_rows['class:mean']['cells'][2] == '2.51'
+    assert stat_sheet.stat_rows['class:rate']['percent'] is True
+    assert stat_sheet.stat_rows['grade:mean']['cells'][3] == '4.1'
+    assert stat_sheet.stat_rows['grade:rate']['percent'] is False
+
+    paper = fitz.open()
+    for page_number in range(3):
+        page = paper.new_page(width=200, height=200)
+        page.insert_text((20, 30), f'SYNTHETIC CARD {page_number + 1}')
+    card_bytes = paper.tobytes()
+    paper.close()
+    card_response = client.post(f'/api/sessions/{session_id}/score-import/cards',
+        content=card_bytes, headers={'x-upload-filename': 'three-page-card.pdf'})
+    assert card_response.status_code == 200, card_response.json()
+    cards = card_response.json()['items']
+    assert len(cards) == 3
+    repeated_cards = client.post(f'/api/sessions/{session_id}/score-import/cards',
+        content=card_bytes, headers={'x-upload-filename': 'renamed-card.pdf'})
+    assert [p['id'] for p in repeated_cards.json()['items']] == [p['id'] for p in cards]
+    student_c_id = student_ids['SYN-003']
+    for i, page in enumerate(cards):
+        qids = ['Q3', 'Q4'] if i == 0 else [f'Q{i + 4}']
+        mapped = client.put(f"/api/sessions/{session_id}/score-import/cards/{page['id']}", json={
+            'revision': page['revision'], 'student_id': student_c_id,
+            'regions': [{'question_id': qid, 'x': 0, 'y': 0, 'w': 100, 'h': 100} for qid in qids]})
+        assert mapped.status_code == 200, mapped.json()
+    repository = ImportDiagnosisRepository(api_e2e.db.db_path)
+    # Inject a frozen ingestion snapshot, never a real question bank or model.
+    exam = load_exam(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)
+    snapshots = {qid: {'usable': True, 'source_evidence_version_id': f'synthetic-{qid}',
+        'evidence': {'parts': [{'part_id': qid, 'evidence_points': [
+            {'evidence_point_id': f'{qid}:P1', 'target': 'visible answer', 'depends_on': []}]}]}}
+        for qid in ('Q3', 'Q4', 'Q5', 'Q6')}
+    frozen = (exam[0], exam[1], snapshots)
+    calls = []
+    def recognize_import(task, images, _client):
+        calls.append(task['question_id'])
+        assert images
+        if task['question_id'] == 'Q3':
+            assert 'max_score' not in solution_prompt(task)
+            return validate_solution({'answer_state': 'clear', 'recognized_answer': 'synthetic work',
+                'points': [{'evidence_point_id': 'Q3:P1', 'state': 'not_met', 'error_kind': 'independent',
+                            'evidence': 'visible incorrect expression', 'page': 1, 'bbox': [1, 1, 20, 20]}]}, task)
+        correct = task['question_id'] != 'Q6'
+        return {'points': [], 'recognized_answer': 'synthetic', 'answer_state': 'clear',
+                'is_correct': correct, 'is_wrong': not correct, 'needs_review': False,
+                'check_score': 16.0 if correct else 0.0}
+    with patch('backend.score_import.diagnosis.load_exam', return_value=frozen), \
+         patch('backend.jobs.import_diagnosis.load_exam', return_value=frozen), \
+         patch('backend.jobs.import_diagnosis.recognize', side_effect=recognize_import):
+        scope = diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)
+        assert scope['request_count'] == 4
+        context = SimpleNamespace(job_id=10001, payload={'session_id': session_id, 'confirmed': True,
+            'fingerprint': scope['fingerprint'], 'request_limit': 4},
+            raise_if_cancelled=lambda: None, report=lambda *args: None)
+        outcome = run_import_diagnosis(context=context, db_path=api_e2e.db.db_path,
+            data_root=api_e2e.paths.data_root, upload_config_dir=api_e2e.paths.upload_config_dir,
+            solution_client_factory=object, objective_client_factory=object)
+        assert outcome['completed'] == 4 and outcome['failed'] == 0
+        assert diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)['request_count'] == 0
+    assert len(calls) == 4
+    diagnoses = repository.list(session_id)
+    group_check = next(c for c in diagnoses['checks'] if c['scope_id'] == 'G4-6')
+    assert (group_check['official_score'], group_check['check_score'], group_check['difference']) == (30, 32, 2)
+    assert all(not r['usable'] for r in diagnoses['items'] if r['question_id'] in {'Q4', 'Q5', 'Q6'})
+    q6 = next(r for r in diagnoses['items'] if r['question_id'] == 'Q6')
+    confirmed_answer = client.post(f'/api/sessions/{session_id}/review/diagnoses/confirm', json={
+        'items': [{'student_id': student_c_id, 'question_id': 'Q6', 'revision': q6['revision'],
+                   'diagnosis': {'is_correct': True, 'recognized_answer': 'teacher checked'}}]})
+    assert confirmed_answer.status_code == 200, confirmed_answer.json()
+    stale_confirm = client.post(f'/api/sessions/{session_id}/review/diagnoses/confirm', json={
+        'items': [{'student_id': student_c_id, 'question_id': 'Q6', 'revision': q6['revision'],
+                   'diagnosis': {'is_correct': False}}]})
+    assert stale_confirm.status_code == 409
+    check = next(c for c in repository.list(session_id)['checks'] if c['scope_id'] == 'G4-6')
+    assert check['check_score'] == 48
+    acknowledged = client.post(f'/api/sessions/{session_id}/review/diagnoses/confirm', json={
+        'checks': [{'student_id': student_c_id, 'scope_id': 'G4-6', 'revision': check['revision']}]})
+    assert acknowledged.status_code == 200
+    assert all(r['usable'] for r in repository.list(session_id)['items'])
+    observations = attach_import_diagnoses(api_e2e.db.db_path, assessment_rows, session_ids=[session_id])
+    member = next(r for r in observations if r['student_id'] == student_c_id and r['question_id'] == 'Q6')
+    assert member['score_awarded'] is None and member['student_code'] == 'SYN-003'
+    from backend.score_import.evidence import projected_observations
+    projected = SimpleNamespace(evidence_points={'P1': {}, 'P2': {}},
+        steps=[{'evidence_point_ids': ['P1']}], is_single_result=False,
+        tags={'knowledge_point': ['target']}, point_links={pid: [{'role': 'direct',
+            'resolution_status': 'resolved', 'stable_key': 'target', 'weight': 1}] for pid in ['P1', 'P2']})
+    row = {'import_diagnosis_usable': True, 'import_diagnosis': {'points': [
+        {'evidence_point_id': 'P1', 'state': 'not_met', 'error_kind': 'independent'},
+        {'evidence_point_id': 'P2', 'state': 'met', 'error_kind': 'none'}]}}
+    assert [p['point_id'] for p in projected_observations(projected, row)] == ['P1']
+    row['import_diagnosis']['points'][0]['error_kind'] = 'carried'
+    assert projected_observations(projected, row) == []
+    assert api_e2e.result_scores(session_id)['SYN-003'] == 71.0
+
     changed = client.post(
         f"/api/sessions/{session_id}/score-import/uploads",
         content=build_scores_workbook(student_b_q1=16),
@@ -816,3 +950,124 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         "SYN-003": 71.0,
     }
     assert api_e2e.controls.fake_llm_calls == []
+    assert len(repository.pages(session_id)) == 3
+    assert len(repository.list(session_id)['items']) == 4
+    q6_after = next(r for r in repository.list(session_id)['items'] if r['question_id'] == 'Q6')
+    assert q6_after['state'] == 'confirmed' and q6_after['teacher']['is_correct'] is True
+    interrupted = api_e2e.manager.store.create_job('import_diagnosis', {'session_id': session_id})
+    repository.prepare(session_id, student_c_id, 'Q6', 'fill_blank', q6_after['source_revision'],
+        q6_after['source'], q6_after['criteria'], retry=True)
+    assert repository.claim(session_id, student_c_id, 'Q6', interrupted.id)
+    active_page = repository.pages(session_id)[0]
+    during_request = client.put(f"/api/sessions/{session_id}/score-import/cards/{active_page['id']}", json={
+        'revision': active_page['revision'], 'student_id': student_c_id, 'regions': active_page['regions']})
+    assert during_request.status_code == 409
+    api_e2e.manager.store.fail_interrupted_jobs()
+    recovered = next(r for r in repository.list(session_id)['items'] if r['question_id'] == 'Q6')
+    assert recovered['state'] == 'unknown_result' and not recovered['usable']
+    assert recovered['teacher'] == q6_after['teacher']
+
+    # 原卷未标注满分：小问满分在导入成绩时按均分÷得分率推算，或与原卷
+    # 大题合计核对采用表中最高分，都推不出则阻断待教师填写。
+    missing_rubric = {
+        'exam_title': 'Synthetic Missing Max',
+        'total_score': 0.0,
+        'import_section_totals': [
+            {'label': '三、解答题', 'total': 8.0, 'question_ids': ['Q1']},
+        ],
+        'questions': [{
+            'question_id': 'Q1', 'question_type': 'comprehensive',
+            'max_score': 0.0, 'import_max_source': 'missing',
+            'import_parts_unassigned': True,
+            'parts': [
+                {'part_id': 'Q1(P1)', 'part_score': 0.0, 'steps': [
+                    {'step_id': 'S1', 'step_score': 0.0, 'core_goal': 'synthetic goal',
+                     'required_elements': ['synthetic evidence'], 'allow_alternative_methods': True}]},
+                {'part_id': 'Q1(P2)', 'part_score': 0.0, 'steps': [
+                    {'step_id': 'S1', 'step_score': 0.0, 'core_goal': 'synthetic goal',
+                     'required_elements': ['synthetic evidence'], 'allow_alternative_methods': True}]},
+            ],
+        }],
+    }
+    missing_rubric_path = api_e2e.paths.upload_config_dir / 'rubric_missing_max.json'
+    missing_rubric_path.write_text(json.dumps(missing_rubric, ensure_ascii=False), encoding='utf-8')
+    missing_answer_path = api_e2e.paths.upload_config_dir / 'answer_key_missing_max.json'
+    missing_answer_path.write_text(json.dumps({'questions': [{
+        'question_id': 'Q1', 'max_score': 0.0,
+        'canonical_answer': 'synthetic', 'accepted_forms': [], 'method_variants': [],
+        'parts': [
+            {'part_id': 'Q1(P1)', 'answer': 'synthetic', 'accepted_forms': [],
+             'analysis': '', 'step_milestones': []},
+            {'part_id': 'Q1(P2)', 'answer': 'synthetic', 'accepted_forms': [],
+             'analysis': '', 'step_milestones': []},
+        ],
+    }]}, ensure_ascii=False), encoding='utf-8')
+    created_missing = client.post('/api/sessions', json={
+        'name': 'Synthetic Missing Max Exam', 'kind': 'zhixue_import',
+        'exam_date': '2026-07-01',
+        'rubric_path': str(missing_rubric_path), 'answer_key_path': str(missing_answer_path)})
+    assert created_missing.status_code == 201, created_missing.json()
+    missing_session = int(created_missing.json()['id'])
+
+    def build_missing_workbook(*, stats: bool, scores=((3, 5), (2, 4))) -> bytes:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = '小题得分明细'
+        sheet.append(['Synthetic Missing Max 1班'])
+        sheet.append(['姓名', '班级', '1(1)', '1(2)'])
+        for student, pair in zip(['Synthetic Student A', 'Synthetic Student B'], scores):
+            sheet.append([student, '1', *pair])
+        if stats:
+            sheet.append(['班级均分', '', '2.51', '4.11'])
+            sheet.append(['班级得分率%', '', '83.72', '82.2'])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        workbook.close()
+        return buffer.getvalue()
+
+    def missing_preview(content: bytes, filename: str) -> tuple[str, dict]:
+        uploaded = client.post(
+            f'/api/sessions/{missing_session}/score-import/uploads',
+            content=content, headers={'x-upload-filename': filename})
+        assert uploaded.status_code == 201, uploaded.json()
+        response = client.post(f'/api/sessions/{missing_session}/score-import/preview',
+            json={'upload_ids': [uploaded.json()['upload_id']]})
+        assert response.status_code == 200, response.json()
+        return uploaded.json()['upload_id'], response.json()
+
+    # (a) 均分÷得分率推算：2.51/83.72→3、4.11/82.2→5，合计与原卷大题分一致。
+    stats_upload_id, stats_plan = missing_preview(
+        build_missing_workbook(stats=True), 'missing-stats.xlsx')
+    assert [i for i in stats_plan['issues'] if i['level'] == 'block'] == []
+    stats_q1 = stats_plan['questions'][0]
+    assert stats_q1['choice'] == 'parts'
+    assert [item['max_source'] for item in stats_q1['items']] == ['sheet_rate', 'sheet_rate']
+    assert [item['max_score'] for item in stats_q1['items']] == [3.0, 5.0]
+    assert stats_plan['section_checks'] == [
+        {'label': '三、解答题', 'total': 8.0, 'sum': 8.0, 'status': 'ok'}]
+
+    # (b) 无统计行时表中最高分与原卷大题合计相符才采用，不符阻断。
+    _match_id, match_plan = missing_preview(
+        build_missing_workbook(stats=False), 'missing-match.xlsx')
+    match_items = match_plan['questions'][0]['items']
+    assert [item['max_source'] for item in match_items] == ['sheet_max', 'sheet_max']
+    assert [item['max_score'] for item in match_items] == [3.0, 5.0]
+    _short_id, short_plan = missing_preview(
+        build_missing_workbook(stats=False, scores=((3, 4), (2, 4))), 'missing-short.xlsx')
+    short_blocks = [i for i in short_plan['issues'] if i['level'] == 'block']
+    assert [i['code'] for i in short_blocks] == ['section_total_mismatch']
+
+    confirmed_missing = client.post(
+        f'/api/sessions/{missing_session}/score-import/confirm',
+        json={
+            'upload_ids': [stats_upload_id],
+            'preview_revision': stats_plan['preview_revision'],
+            'replace_existing': False,
+        })
+    assert confirmed_missing.status_code == 200, confirmed_missing.json()
+    saved_rubric = json.loads(Path(
+        api_e2e.db.sessions.get_grading_session(missing_session)['rubric_path']
+    ).read_text(encoding='utf-8'))
+    assert saved_rubric['questions'][0]['max_score'] == 8.0
+    assert [part['part_score'] for part in saved_rubric['questions'][0]['parts']] == [3.0, 5.0]
+    assert saved_rubric['total_score'] == 8.0
