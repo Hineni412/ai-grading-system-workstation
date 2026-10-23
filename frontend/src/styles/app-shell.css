@@ -2,7 +2,8 @@
   display: grid;
   min-width: 0;
   height: 100vh;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
   grid-template-columns: var(--shell-navigation-collapsed-width) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
@@ -66,6 +67,7 @@
   width: var(--shell-navigation-width);
   min-width: 0;
   height: 100vh;
+  height: 100dvh;
   min-height: 0;
   flex-direction: column;
   gap: var(--space-3);
@@ -126,7 +128,7 @@
 }
 
 .app-sidebar__brand-copy strong {
-  font-size: var(--font-size-body);
+  font-size: var(--font-size-h2);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -159,7 +161,7 @@
   padding: 2px 10px 4px;
   color: var(--sidebar-ink-3);
   font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 
@@ -316,7 +318,10 @@
 
 /* 侧栏考试切换卡（深色卡片，展开/抽屉模式） */
 .exam-switcher {
-  display: block;
+  display: flex;
+  align-items: center;
+  min-height: 96px;
+  flex: none;
   min-width: 0;
 }
 
@@ -324,8 +329,8 @@
   display: grid;
   width: 100%;
   min-width: 0;
-  gap: 2px;
-  padding: 8px 10px;
+  gap: var(--space-1);
+  padding: var(--space-3) 10px;
   border: var(--border-width) solid var(--sidebar-card-border);
   border-radius: var(--radius-control);
   background: var(--sidebar-card-bg);
@@ -351,6 +356,7 @@
 .exam-switcher__label-row {
   display: flex;
   min-width: 0;
+  overflow: hidden;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -360,6 +366,7 @@
   color: var(--sidebar-ink-3);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
 }
 
 /* 状态文字：标签行右侧，按色调着色（文字本身即语义，不靠颜色单独表达） */
@@ -367,6 +374,7 @@
   flex: none;
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
 }
 
 .exam-switcher__status[data-tone='done'] { color: var(--sidebar-status-done); }
@@ -786,11 +794,10 @@
   display: none !important;
 }
 
-/* 移动顶栏内图标按钮统一为 34px 控件高度；
- * 需压过 shadcn Button size-9（36px）的未分层工具类，故用双类具体度。 */
+/* 导航开关保持 44px 点击区域，适应窄窗口与触控。 */
 .app-topbar .app-icon-button {
-  width: var(--control-height-default);
-  height: var(--control-height-default);
+  width: 44px;
+  height: 44px;
 }
 
 .app-topbar__page-copy {
@@ -839,15 +846,8 @@
   /* 内容高度变化时纵向滚动条时隐时现会引起视口宽度变化、页面横移；
    * 预留滚动条槽位保持内容宽度稳定。 */
   scrollbar-gutter: stable;
-  /* 顶部一层极轻的品牌色晕染，随内容一起滚走 */
-  background:
-    radial-gradient(
-      1200px 360px at 30% -120px,
-      color-mix(in srgb, var(--color-accent) 6%, transparent),
-      transparent 70%
-    ) no-repeat,
-    var(--color-bg-app);
-  background-attachment: local;
+  background: var(--color-bg-app);
+  scroll-padding-block: var(--space-6);
 }
 
 .main-workspace h1[tabindex='-1']:focus {
@@ -1119,7 +1119,7 @@
   }
 
   .app-sidebar.is-open {
-    max-height: min(70vh, 560px);
+    max-height: min(70dvh, 560px);
     padding-block: var(--space-3) var(--space-4);
     overflow-y: auto;
     border-block-end-color: var(--color-border-default);

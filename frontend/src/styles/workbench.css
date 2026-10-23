@@ -1,12 +1,12 @@
 .workbench-view { min-width: 0; }
 .workbench-content { max-width: 1280px; margin: 0 auto; padding: var(--page-inset-top) var(--page-inset-x) var(--page-inset-bottom); }
 .workbench-content > .feedback-banner { margin-bottom: var(--space-3); }
-.workbench-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: max-content minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.workbench-sidebar { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: var(--space-4); display: grid; gap: var(--space-4); min-width: 0; }
+.workbench-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: max-content minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.workbench-sidebar { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: var(--space-6); display: grid; gap: var(--space-6); min-width: 0; }
 .workbench-recent { grid-column: 1; }
-.workbench-panel { min-width: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-panel); background: var(--color-bg-surface); box-shadow: var(--shadow-raised); }
-.workbench-panel-heading { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-1); }
-.workbench-panel-heading h2 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.workbench-panel { min-width: 0; padding: var(--space-5); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-panel); background: var(--color-bg-surface); box-shadow: var(--shadow-raised); }
+.workbench-panel-heading { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-3); }
+.workbench-panel-heading h2 { margin: 0; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
 .workbench-panel-heading > span, .workbench-meta { color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .workbench-meta { margin: var(--space-1) 0 var(--space-2); }
 .workbench-group-title { margin: var(--space-3) 0 0; font-size: var(--font-size-caption); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
@@ -43,10 +43,10 @@
 .workbench-link-btn:hover { text-decoration: underline; }
 .workbench-view .workbench-footer-link.app-button { padding-left: 0; margin-top: var(--space-1); min-height: var(--control-height-small); height: auto; font-size: var(--font-size-caption); }
 .workbench-insight-stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2); margin: var(--space-3) 0; }
-.workbench-insight-stats > div { padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
-.workbench-insight-stats > div:last-child { background: var(--color-accent-subtle); }
+.workbench-insight-stats > div { padding: var(--space-2) 0; }
+.workbench-insight-stats > div:last-child { padding-left: var(--space-4); border-left: 1px solid var(--color-border-default); }
 .workbench-insight-stats dt { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.workbench-insight-stats dd { margin: var(--space-1) 0 0; font-size: var(--font-size-h1); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+.workbench-insight-stats dd { margin: var(--space-1) 0 0; font-size: var(--font-size-display); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; letter-spacing: -0.025em; }
 .workbench-insight-stats dd small { margin-left: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
 .workbench-insight-stats > div:last-child dd { color: var(--color-accent); }
 .workbench-insight-caption, .workbench-insight-source { margin: var(--space-2) 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
@@ -89,7 +89,8 @@
 }
 @media (max-width: 600px) {
   .workbench-sidebar { grid-template-columns: minmax(0, 1fr); }
-  .workbench-content { padding: var(--space-3); }
+  .workbench-content { padding: var(--page-inset-top) var(--page-inset-x) var(--page-inset-bottom); }
+  .workbench-panel { padding: var(--space-4); }
   .workbench-todo-row { flex-wrap: wrap; }
   .workbench-todo-copy { flex-basis: calc(100% - 60px); }
   .workbench-todo-row > .app-button { margin-left: auto; }

@@ -6,7 +6,7 @@
 .settings-ai-data > .settings-data { margin-top: 12px; }
 .settings-hub .page-header { border-bottom-color: var(--color-border-subtle); }
 .settings-hub .page-tabs { align-self: stretch; gap: 2px; }
-.settings-hub .page-tabs button { position: relative; min-height: 56px; padding: 0 12px; }
+.settings-hub .page-tabs button { position: relative; min-height: 44px; padding: 0 var(--space-3); }
 .settings-hub .page-tabs button.is-active { box-shadow: none; color: var(--color-accent); font-weight: var(--font-weight-medium); }
 .settings-hub .page-tabs button.is-active::after { content: ''; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 1px; background: var(--color-accent); }
 .settings-panel { min-width: 0; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); box-shadow: var(--shadow-raised); margin-bottom: 14px; overflow: hidden; }

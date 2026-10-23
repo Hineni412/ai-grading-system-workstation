@@ -1,5 +1,5 @@
 /*
- * 科技感微特效：只在现有界面上叠加动画、过渡与投影。
+ * 共用交互反馈：只在现有界面上叠加动画、过渡与投影。
  * 不改变布局、配色、按钮形状、文案与 DOM；颜色全部来自 tokens.css 变量。
  * 持续动画只保留「进行中」语义：进度条与骨架屏的流光。
  * 静态的待处理/失败状态不再循环闪烁。
@@ -116,7 +116,7 @@
 .hybrid-run-board__phases li.is-current > span,
 .config-stage-rail__item--active .config-stage-rail__number {
   box-shadow: 0 0 0 4px var(--fx-pulse-accent);
-  animation: fx-step-pulse 600ms var(--ease-out) 1;
+  animation: fx-step-pulse var(--duration-page) var(--ease-out) 1;
 }
 
 /* ===== Tab：激活下划线 scaleX 滑动 ===== */
@@ -176,18 +176,10 @@
   animation: fx-enter var(--duration-drawer) var(--ease-out) backwards;
 }
 
-.fx-stagger > :nth-child(2) { animation-delay: 30ms; }
-.fx-stagger > :nth-child(3) { animation-delay: 60ms; }
-.fx-stagger > :nth-child(4) { animation-delay: 90ms; }
-.fx-stagger > :nth-child(5) { animation-delay: 120ms; }
-.fx-stagger > :nth-child(6) { animation-delay: 150ms; }
-.fx-stagger > :nth-child(7) { animation-delay: 180ms; }
-.fx-stagger > :nth-child(8) { animation-delay: 210ms; }
-.fx-stagger > :nth-child(9) { animation-delay: 240ms; }
-.fx-stagger > :nth-child(10) { animation-delay: 270ms; }
-.fx-stagger > :nth-child(11) { animation-delay: 300ms; }
-.fx-stagger > :nth-child(12) { animation-delay: 330ms; }
-.fx-stagger > :nth-child(n + 13) { animation-delay: 330ms; }
+.fx-stagger > :nth-child(2) { animation-delay: 20ms; }
+.fx-stagger > :nth-child(3) { animation-delay: 40ms; }
+.fx-stagger > :nth-child(4) { animation-delay: 60ms; }
+.fx-stagger > :nth-child(n + 5) { animation-delay: 80ms; }
 
 @keyframes fx-overlay-in {
   from { opacity: 0; }
@@ -195,7 +187,7 @@
 }
 
 .fx-overlay {
-  animation: fx-overlay-in 160ms ease-out backwards;
+  animation: fx-overlay-in var(--duration-base) var(--ease-out) backwards;
 }
 
 @keyframes fx-drawer-in-right {
@@ -204,7 +196,7 @@
 }
 
 .fx-drawer-right {
-  animation: fx-drawer-in-right 260ms var(--ease-drawer) backwards;
+  animation: fx-drawer-in-right var(--duration-drawer) var(--ease-drawer) backwards;
 }
 
 @keyframes fx-dialog-in {
@@ -213,7 +205,7 @@
 }
 
 .fx-dialog {
-  animation: fx-dialog-in 180ms var(--ease-out) backwards;
+  animation: fx-dialog-in var(--duration-page) var(--ease-out) backwards;
 }
 
 /* ===== 阶段面板切换：前进右滑、回退左滑（考试配置/考试批改共用） ===== */
@@ -221,7 +213,7 @@
 .fx-stage-forward-enter-active,
 .fx-stage-forward-leave-active,
 .fx-stage-back-enter-active,
-.fx-stage-back-leave-active { transition: opacity 180ms ease, transform 220ms cubic-bezier(.2, .75, .25, 1); }
+.fx-stage-back-leave-active { transition: opacity var(--duration-base) ease, transform var(--duration-drawer) var(--ease-drawer); }
 .fx-stage-forward-enter-from,
 .fx-stage-back-leave-to { opacity: 0; transform: translateX(32px); }
 .fx-stage-forward-leave-to,
@@ -234,7 +226,7 @@
 
 /* reka Popover 内容由 --reka-popover-content-transform-origin 给出触发点方位 */
 .fx-popover {
-  animation: fx-popover-in 160ms var(--ease-out) backwards;
+  animation: fx-popover-in var(--duration-base) var(--ease-out) backwards;
   transform-origin: var(--reka-popover-content-transform-origin, 50% 0);
 }
 

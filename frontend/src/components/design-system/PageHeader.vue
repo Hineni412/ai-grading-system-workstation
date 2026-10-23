@@ -70,17 +70,19 @@ onBeforeUnmount(() => {
   z-index: var(--shell-topbar-z-index);
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  min-height: 56px;
-  padding: 0 var(--page-inset-x);
-  background: color-mix(in srgb, var(--color-bg-app) 88%, transparent);
-  backdrop-filter: blur(8px);
+  gap: var(--space-6);
+  min-height: 72px;
+  padding: var(--space-3) var(--page-inset-x);
+  background: var(--color-bg-app);
   border-bottom: 1px solid transparent;
-  transition: border-color var(--duration-base) var(--ease-out);
+  transition:
+    border-color var(--duration-base) ease,
+    box-shadow var(--duration-base) ease;
 }
 
 .page-header--scrolled {
   border-bottom-color: var(--color-border-subtle);
+  box-shadow: var(--shadow-raised);
 }
 
 .page-header__lead {
@@ -97,10 +99,12 @@ onBeforeUnmount(() => {
 
 .page-header__title {
   margin: 0;
-  font-size: var(--font-size-h2);
+  font-size: var(--font-size-h1);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
-  line-height: 1.2;
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 
 .page-header__meta {
@@ -108,8 +112,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  flex-wrap: wrap;
   font-size: var(--font-size-dense);
   color: var(--color-text-secondary);
+  text-wrap: pretty;
 }
 
 .page-header__actions {
@@ -127,9 +133,23 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: stretch;
   margin-inline-start: auto;
+  min-width: 0;
 }
 
 .page-header__navigation + .page-header__actions {
   margin-inline-start: 0;
+}
+
+@media (max-width: 1100px) {
+  .page-header { flex-wrap: wrap; gap: var(--space-3) var(--space-4); }
+  .page-header__navigation { flex: 1 0 100%; order: 3; overflow-x: auto; }
+}
+
+@media (max-width: 600px) {
+  .page-header { min-height: 64px; }
+  .page-header__title { font-size: var(--font-size-h2); }
+  .page-header__lead { flex: 1 1 100%; gap: var(--space-1) var(--space-2); }
+  .page-header__meta { flex-basis: 100%; }
+  .page-header__actions { margin-inline-start: 0; justify-content: flex-start; }
 }
 </style>

@@ -57,7 +57,7 @@ const tabs = [
   position: relative;
   display: inline-flex;
   flex-shrink: 0;
-  min-height: 56px;
+  min-height: 44px;
   align-items: center;
   padding-inline: var(--space-3);
   color: var(--color-text-secondary);
@@ -86,7 +86,7 @@ const tabs = [
 }
 
 .knowledge-training-tabs a:focus-visible {
-  outline: var(--border-width) solid var(--color-accent);
+  outline: 2px solid var(--color-accent);
   outline-offset: -3px;
   border-radius: var(--radius-control);
   box-shadow: var(--focus-ring);
@@ -101,13 +101,12 @@ const tabs = [
 .knowledge-training-page > .knowledge-training-header {
   flex: none;
   min-width: 0;
-  min-height: 56px;
+  min-height: 72px;
   gap: var(--space-4);
   border-bottom-color: var(--color-border-subtle);
 }
 
 .knowledge-training-header .page-header__title {
-  font-size: var(--font-size-h2);
   white-space: nowrap;
 }
 

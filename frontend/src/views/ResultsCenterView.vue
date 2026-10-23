@@ -1136,59 +1136,58 @@ function closeStudentDrawer(restoreFocus = true): void {
         </template>
       </template>
     </template>
+    <Sheet :open="selectedStudent !== null" @update:open="(value: boolean) => { if (!value) closeStudentDrawer() }">
+      <SheetContent
+        class="results-drawer"
+        :aria-describedby="undefined"
+        @open-auto-focus="focusDrawerClose"
+      >
+        <template v-if="selectedStudent">
+          <SheetHeader class="results-drawer__header">
+            <div class="results-drawer__headline">
+              <SheetTitle as="h2">{{ selectedStudent.student_name }}</SheetTitle>
+              <p>
+                {{ selectedStudent.student_code || '未填写学号' }}
+                <template v-if="selectedStudent.class_name"> · {{ selectedStudent.class_name }}</template>
+              </p>
+            </div>
+            <div class="results-drawer__total">
+              <span>{{ currentTotalPrefix(selectedStudent) }}总分</span>
+              <strong>
+                {{ formatScore(selectedStudent.current_score) }}
+                <small>/ {{ formatScore(selectedStudent.max_score) }}</small>
+              </strong>
+              <em>{{ studentIssueText(selectedStudent) }}</em>
+            </div>
+            <div class="personal-report-drawer">
+            <b>个人报告</b>
+            <p v-if="reportState(selectedStudent)?.read_error">{{ reportState(selectedStudent)?.read_error }}</p>
+            <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
+            <template v-else-if="reportState(selectedStudent)?.status === 'old_prompt'"><p>已保存，可直接查看。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
+            <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
+            <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent, true)">查看报告（数据版） ›</AppButton></template>
+            <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
+            </div>
+          </SheetHeader>
+          <StudentPaperPanel
+            v-if="results"
+            :session-id="results.session_id"
+            :results="results"
+            :student="selectedStudent"
+            :items="orderedDrawerItems"
+            :editable="!isImportSession"
+            @review="reviewFromPaperPanel"
+            @saved="onPaperPanelSaved"
+          />
+        </template>
+      </SheetContent>
+    </Sheet>
+    <PersonalReportReader v-if="readerStudentId !== null && sessionStore.selectedSessionId !== null"
+      :students="readerStudents" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
+      :report-session-id="readerReportSessionId" :volume-id="sessionStore.currentSession?.curriculum_volume_id"
+      :import-session="isImportSession"
+      :initially-data-only="readerDataOnly" @close="closePersonalReport" @review="reviewFromPersonalReport" @refreshed="refreshPersonalStates" />
   </section>
-
-  <Sheet :open="selectedStudent !== null" @update:open="(value: boolean) => { if (!value) closeStudentDrawer() }">
-    <SheetContent
-      class="results-drawer"
-      :aria-describedby="undefined"
-      @open-auto-focus="focusDrawerClose"
-    >
-      <template v-if="selectedStudent">
-        <SheetHeader class="results-drawer__header">
-          <div class="results-drawer__headline">
-            <SheetTitle as="h2" id="student-result-title">{{ selectedStudent.student_name }}</SheetTitle>
-            <p>
-              {{ selectedStudent.student_code || '未填写学号' }}
-              <template v-if="selectedStudent.class_name"> · {{ selectedStudent.class_name }}</template>
-            </p>
-          </div>
-          <div class="results-drawer__total">
-            <span>{{ currentTotalPrefix(selectedStudent) }}总分</span>
-            <strong>
-              {{ formatScore(selectedStudent.current_score) }}
-              <small>/ {{ formatScore(selectedStudent.max_score) }}</small>
-            </strong>
-            <em>{{ studentIssueText(selectedStudent) }}</em>
-          </div>
-          <div class="personal-report-drawer">
-          <b>个人报告</b>
-          <p v-if="reportState(selectedStudent)?.read_error">{{ reportState(selectedStudent)?.read_error }}</p>
-          <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
-          <template v-else-if="reportState(selectedStudent)?.status === 'old_prompt'"><p>已保存，可直接查看。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
-          <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
-          <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent, true)">查看报告（数据版） ›</AppButton></template>
-          <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
-          </div>
-        </SheetHeader>
-        <StudentPaperPanel
-          v-if="results"
-          :session-id="results.session_id"
-          :results="results"
-          :student="selectedStudent"
-          :items="orderedDrawerItems"
-          :editable="!isImportSession"
-          @review="reviewFromPaperPanel"
-          @saved="onPaperPanelSaved"
-        />
-      </template>
-    </SheetContent>
-  </Sheet>
-  <PersonalReportReader v-if="readerStudentId !== null && sessionStore.selectedSessionId !== null"
-    :students="readerStudents" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
-    :report-session-id="readerReportSessionId" :volume-id="sessionStore.currentSession?.curriculum_volume_id"
-    :import-session="isImportSession"
-    :initially-data-only="readerDataOnly" @close="closePersonalReport" @review="reviewFromPersonalReport" @refreshed="refreshPersonalStates" />
 </template>
 
 <style scoped>
