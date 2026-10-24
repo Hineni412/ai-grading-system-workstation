@@ -78,6 +78,23 @@ class ReviewMediaService:
         if context is None or int(context["session_id"]) != int(session_id):
             raise ReviewMediaNotFound("Review media resource was not found.")
 
+        from backend.score_import.context import is_import_session_data_root
+
+        if is_import_session_data_root(self.data_root, session_id):
+            from backend.score_import.cards import filename_metadata
+            from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+
+            pages = ImportDiagnosisRepository(self.db.db_path).pages(
+                session_id, int(context["student_id"]),
+            )
+            matching = [item for item in pages if filename_metadata(item)["card_side"] == normalized_page]
+            if len(matching) != 1:
+                raise ReviewMediaNotFound("该学生的这一面答题卡尚未唯一归卷，请到导入成绩页面核对。")
+            return resolve_controlled_file(
+                matching[0]["image_path"], root=self.exams_dir,
+                data_root=self.data_root, allowed_suffixes=IMAGE_SUFFIXES,
+            )
+
         return resolve_controlled_file(
             context[f"{normalized_page}_image"],
             root=self.exams_dir,

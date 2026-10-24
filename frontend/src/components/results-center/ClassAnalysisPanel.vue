@@ -775,6 +775,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   :session-id="props.sessionId"
                   :question-id="selectedQuestion.question_id"
                   embedded
+                  :import-session="importSession"
                   :step-stats="selectedQuestion.key_steps"
                   @select-key-step="selectKeyStep"
                   class="class-analysis__embedded-panel"

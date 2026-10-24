@@ -24,6 +24,7 @@ class ResultsCenterItem:
     detail_id: int | None
     alternative_solution_detected: bool = False
     combined_group: bool = False
+    combined_group_members: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +203,7 @@ def _public_item(item: ReviewItem) -> ResultsCenterItem:
             and item.metadata.get("alternative_solution_detected") is True
         ),
         combined_group=item.metadata.get("combined_group_id") is not None,
+        combined_group_members=list(item.metadata.get("combined_group_members") or []),
     )
 
 

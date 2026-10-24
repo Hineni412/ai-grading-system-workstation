@@ -101,6 +101,7 @@ export interface ScoreImportGroup {
   label: string
   question_ids: string[]
   max_score: number | null
+  observed_max: number | null
   counts: { full: number; zero: number; intermediate: number; derived: number }
 }
 
@@ -210,7 +211,7 @@ function importRequest<T>(path: string, options: Omit<import('./client').ApiRequ
   } })
 }
 export const importCards = {
-  list: (id: number) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`),
+  list: (id: number, studentId?: number) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards${studentId === undefined ? '' : `?student_id=${studentId}`}`),
   upload: (id: number, file: File, filename = file.webkitRelativePath || file.name) => importRequest<{ items: ImportCardPage[] }>(`/api/sessions/${id}/score-import/cards`, {
     method: 'POST', rawBody: file, headers: { 'x-upload-filename': encodeURIComponent(filename), 'content-type': 'application/octet-stream' }, timeoutMs: 120000,
   }),
@@ -372,6 +373,7 @@ function decodeGroup(value: unknown): ScoreImportGroup {
     label: value.label,
     question_ids: value.question_ids as string[],
     max_score: value.max_score,
+    observed_max: isNullableNonnegativeNumber(value.observed_max) ? value.observed_max : null,
     counts: {
       full: counts.full,
       zero: counts.zero,

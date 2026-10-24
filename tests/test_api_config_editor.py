@@ -588,6 +588,21 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     assert any('缺第 6 题' in warning for warning in gap_warnings)
     assert marked_questions['Q7']['needs_review'] is True
 
+    # Task-local numbering must not merge distinct headings into two parts.
+    from question_bank.training_criteria.adapters import question_analysis_input_from_config_source
+    headed_input = question_analysis_input_from_config_source({
+        'question_id': 'Q20', 'question_type': 'comprehensive', 'answer_text': '见解析',
+        'question_text': '【问题情境】阅读材料。\n【探索新知】说明理由。\n'
+                         '【知识迁移】（1）求AB。（2）求CD。\n【拓展延伸】求EF。',
+    }, question_id=20, curriculum_volume_id='math-8-up')
+    assert headed_input.explicit_part_labels == ('探索新知', '知识迁移（1）', '知识迁移（2）', '拓展延伸')
+    from question_bank.training_criteria.analysis import source_content_hash_matches
+    # Supported stored hashes keep their original numeric-only structure facts.
+    assert source_content_hash_matches(headed_input,
+        'dde9f5d565eaac394c3085b65e0db2d0c98144a82f80ef8444ec4c13325567e8', kind='training_criteria')
+    assert source_content_hash_matches(headed_input,
+        'cef645764ab64522a08fd2db0c5f9ff425def6e7332b6fd6d5b10571515e63df', kind='tag')
+
     saved_source = client.get(f'/api/sessions/{session_id}/config/sources/active')
     assert saved_source.status_code == 200
     repeated_upload = client.post(f'/api/sessions/{session_id}/config/sources',

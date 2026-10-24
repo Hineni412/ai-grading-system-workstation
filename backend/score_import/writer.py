@@ -469,27 +469,7 @@ def write_frozen_scan_context(
         / "scan_batches" / batch_id / "files"
     )
     batch_files.mkdir(parents=True, exist_ok=True)
-    _write_cleared_receipt(data_root, session_id, now)
     return batch_id
-
-
-def _write_cleared_receipt(data_root: Path, session_id: int, now: str) -> None:
-    from backend.files.session_originals import _write_receipt
-
-    _write_receipt(
-        data_root,
-        session_id,
-        {
-            "version": 1,
-            "session_id": int(session_id),
-            "state": "cleared",
-            "scans_released_at": now,
-            "cleared_at": now,
-            "freed_bytes": {"scans": 0, "pages": 0, "annotations": 0},
-            "deleted_files": 0,
-            "kept_unrendered": 0,
-        },
-    )
 
 
 def confirm_import(

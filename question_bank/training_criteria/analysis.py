@@ -36,6 +36,7 @@ from question_bank.models.tag_schema import (
 from question_bank.parsers.type_detector import (
     ESSAY_SUBTYPES,
     QUESTION_TYPES,
+    headed_task_labels,
     subq_mark_labels,
 )
 from question_bank.question_types import is_type_key
@@ -92,6 +93,15 @@ _BANNED_SCORE_KEYS = frozenset(
         "full_score",
     }
 )
+
+
+def _numbered_part_labels(text: object) -> tuple[str, ...]:
+    """Keep numeric-only labels stable for supported stored analysis hashes."""
+    ordered = subq_mark_labels(text)
+    if len(ordered) < 2:
+        return ()
+    expected = tuple(str(index) for index in range(1, len(ordered) + 1))
+    return ordered if ordered == expected else ()
 
 
 class AnalysisConflictError(RuntimeError):
@@ -306,16 +316,16 @@ class QuestionAnalysisInput:
 
     @property
     def explicit_part_labels(self) -> tuple[str, ...]:
-        """Return only an objective, sequential (1)(2)... structure fact."""
+        """Return explicit task headings or a sequential (1)(2)... structure."""
+
+        headed = headed_task_labels(self.tagging_context.question_text)
+        if headed:
+            return headed
 
         # subq_mark_labels 与 parsers/type_detector 的排除语义一致：
         # 公式下标 S_(1)、指数 x^(1)、分数 (1)/(2)、函数参数 f(1) 和
         # 图(1)/式(1) 等编号引用都不算小问；真实小问标记不受影响。
-        ordered = subq_mark_labels(self.tagging_context.question_text)
-        if len(ordered) < 2:
-            return ()
-        expected = tuple(str(index) for index in range(1, len(ordered) + 1))
-        return ordered if ordered == expected else ()
+        return _numbered_part_labels(self.tagging_context.question_text)
 
     @property
     def question_type_group(self) -> str:
@@ -3019,7 +3029,7 @@ def _legacy_tag_source_content_hash(
                 if question.semantic_source == "images"
                 else {}
             ),
-            "explicit_part_labels": list(question.explicit_part_labels),
+            "explicit_part_labels": list(_numbered_part_labels(question.tagging_context.question_text)),
             "rich_question_blocks": question.rich_question_blocks,
             "rich_answer_blocks": question.rich_answer_blocks,
             "image_hashes": [
@@ -3068,7 +3078,7 @@ def _legacy_criterion_source_content_hash(question: QuestionAnalysisInput) -> st
         "question_type": context.question_type,
         "question_type_confirmed": question.question_type_confirmed,
         **({"semantic_source": "images"} if question.semantic_source == "images" else {}),
-        "explicit_part_labels": list(question.explicit_part_labels),
+        "explicit_part_labels": list(_numbered_part_labels(context.question_text)),
         "has_images": context.has_images,
         "rich_question_blocks": question.rich_question_blocks,
         "rich_answer_blocks": question.rich_answer_blocks,

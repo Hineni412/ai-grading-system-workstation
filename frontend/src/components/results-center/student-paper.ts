@@ -9,6 +9,7 @@ import {
   type RegionWorkspace,
 } from '../../api/template-regions'
 import { resolvedItemScore, subQuestionOf } from './results-overview'
+import type { ImportCardPage } from '../../api/score-import'
 
 export type PaperMarkState = 'full' | 'partial' | 'zero' | 'pending'
 
@@ -83,6 +84,46 @@ export function itemMarkState(item: ResultsCenterItem): PaperMarkState {
   if (score === null) return 'pending'
   if (score >= item.max_score) return 'full'
   return score === 0 ? 'zero' : 'partial'
+}
+
+export function importedPaperMarks(
+  cards: readonly ImportCardPage[],
+  items: readonly ResultsCenterItem[],
+): PaperMark[] {
+  return cards.flatMap((card) => {
+    const role = card.card_side
+    if (!role || cards.filter((other) => other.card_side === role).length !== 1) return []
+    const regions: Region[] = card.regions.map((region, index) => ({
+      ...region,
+      region_uuid: `import-${card.id}-${index}`,
+      page: role,
+      region_order: index,
+      mapped_question_id: items.find((item) =>
+        item.combined_group_members?.includes(region.question_id),
+      )?.question_id ?? region.question_id,
+      mapping_status: 'mapped',
+      is_confirmed: true,
+      multi_region_confirmed: true,
+    }))
+    const size = { width: card.width, height: card.height }
+    return paperMarks(regions, { front: size, back: size }, items)
+  })
+}
+
+export function paperPageTotal(marks: readonly PaperMark[], role: 'front' | 'back'): number | null {
+  const onPage = marks.filter((mark) => mark.page === role)
+  if (!onPage.length) return null
+  const items = new Map(onPage.flatMap((mark) => mark.items).map((item) => [item.review_item_id, item]))
+  // A score spanning both faces cannot be split into per-face scores.
+  if (marks.some((mark) => mark.page !== role
+    && mark.items.some((item) => items.has(item.review_item_id)))) return null
+  let total = 0
+  for (const item of items.values()) {
+    const score = resolvedItemScore(item)
+    if (score === null) return null
+    total += score
+  }
+  return total
 }
 
 export function resultIdOf(student: ResultsCenterStudent): number | null {

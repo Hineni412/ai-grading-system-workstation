@@ -4,9 +4,9 @@
 
 | 主题 | 保留入口 | 用途与未完成范围 |
 |---|---|---|
-| 试卷提取通用性与耗时 | [评估报告](paper-extraction-evaluation-20261024.md)、[实施与验证](paper-extraction-implementation-20261024.md) | 已修复题号、Word 答案表与冲突提示、PDF 题干答案分离，并实施原文件内公式去重和候选请求精简；6 份原文件重新上传、题库导入及保存重开通过。真实模型质量与耗时、真实扫描件及复杂版式尚未验收 |
+| 试卷提取通用性与耗时 | [评估报告](paper-extraction-evaluation-20261024.md)、[实施与验证](paper-extraction-implementation-20261024.md) | 已修复题号、Word 答案表与冲突提示、PDF 题干答案分离，并实施原文件内公式去重和候选请求精简；6 份原文件本地解析与保存重开通过。其中月考样本已完成真实 Gemini 入库，证据见下方月考复验；其余样本的真实模型、真实扫描件及复杂版式尚未验收 |
 | 已有成绩导入界面原型 | [三版交互原型与故障说明](existing-exam-import-prototype-20261022/README.md)、[打开原型](existing-exam-import-prototype-20261022/index.html) | 保留普通批改考试结构，比较导入分支的三种布局；正式前端尚未改造。Word 重复配图导致接收失败的共用解析修复已通过隔离验证 |
-| 已有考试导入与原卷诊断 | [详细方案](existing-exam-import-plan-20261021/README.md)、[流程图](existing-exam-import-plan-20261021/index.html)、[交付说明](existing-exam-import-plan-20261021/delivery.md) | 已实现原成绩导入、混合格式答案、按页原卷与诊断复核；填空仅核对分差，解答只看判定点。2026-10-22 已备份并升级真实数据库、启动正式应用；真实模型识别尚未验收 |
+| 已有考试导入与原卷诊断 | [详细方案](existing-exam-import-plan-20261021/README.md)、[流程图](existing-exam-import-plan-20261021/index.html)、[交付说明](existing-exam-import-plan-20261021/delivery.md)、[月考真实流程复验与修复](monthly-flow-reverification-20261024.md) | 月考样本已完成 20 题 Gemini 入库、84 份原成绩及 168 张答题卡保存重进，分数与 Excel 导出逐项一致；原卷读取、批注 PDF、小问提示及合并组显示合计已修复并通过合成页面与回归验证，新分析增加标题层级约束；未重跑真实模型或真实学生作答诊断 |
 | 中考考情重设计 | [设计方案](entrance-profile-redesign-20261020/README.md)、[交互预览](entrance-profile-redesign-20261020/index.html) | 已实现：最近三年深圳卷的卷面结构、题位对照、按学期累计的考点延续与变化、外地卷三档对应（A 档进入自动候选）与同页看题；隔离库首次加载约 1 秒。未实现：试卷库按覆盖题位排序、题卡“深圳 N 年中 M 年考此考点”、按题位专项组卷、仿深圳卷 |
 | 出训练提速 | [调研与方案](training-speed-research-20261018.md)、[实施交接](training-speed-handoff-20261018.md) | 学期发布时保存全部学生与各班的学情页面、默认已学范围及各已学单章的推荐小组；真实题库已升至 054，真实环境学情页约 0.03 秒、默认与单章小组推荐约 0.2 秒。组卷候选约 3–4.4 秒、改设置后的小组推荐约 8–18 秒未达目标；商用式快速分组对照后用户决定保留现有分组，保持结果不变的完整重写已对照并停止 |
 | 后端下一轮改进 | [调查方案](backend-next-performance-plan-20261018.md)、[可视化报告](backend-next-performance-plan-20261018.html) | 调查时真实库为 053（现为 054）；91 人两章的新 9 题条件首回 28.14 秒、重复约 0.23 秒；深度缓存比较已在 `78f8ee17` 删除，后续提速及实测见“出训练提速” |

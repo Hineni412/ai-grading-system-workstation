@@ -31,7 +31,7 @@
 | `backend/ops/incremental.py` | 普通 Ops 备份的文件去重与完整清单；把依赖还原为普通 ZIP 后复用已有校验、离线应用和回退 |
 | `backend/score_import/` | 已有考试导入：`parsing.py`、`planning.py`、`writer.py` 解析、校验并写入原成绩；`source_scores.py` 保留原卷满分；`cards.py` 保存答卷页面并按文件名对应学生与正反面；`card_regions.py` 在本地识别印刷题框与题号；`diagnosis.py` 复用本次入库快照及客观题判定；`diagnosis_repository.py` 独立保存诊断、教师确认与题组核对；`evidence.py` 将当前诊断投影到既有只读证据能力 |
 
-导入考试的正式分数仍由成绩与教师分锁表负责。`import_answer_pages`、`import_answer_diagnostics`、`import_fill_checks` 由阅卷数据库保存，均归属考试场次；原图保存在本场 `score_import/cards/`。诊断任务由 `backend/jobs/import_diagnosis.py` 执行，复核沿用 `/grading` 页面并经专用确认接口保存，不调用普通分数确认或个人报告流水线。诊断写入更新 `results` 数据版本，学期掌握度沿用现有更新任务；题库只通过本场冻结快照和既有知识关联参与，不写入考试分数。
+导入考试的正式分数仍由成绩与教师分锁表负责。`import_answer_pages`、`import_answer_diagnostics`、`import_fill_checks` 由阅卷数据库保存，均归属考试场次；原图保存在本场 `score_import/cards/`。成绩中心通过已有答题卡查询按学生读取题框，共用结果原图接口按导入类型解析页面；批注原卷导出使用每生已存页面与题框，PDF 逐页嵌入图片。新导入不写原卷清理回执；历史导入未删除文件、未释放空间且释放与清理时间相同的占位回执兼容为完整状态，不改写已有回执。实际清理过文件的回执仍阻止读图和导出。诊断任务由 `backend/jobs/import_diagnosis.py` 执行，复核沿用 `/grading` 页面并经专用确认接口保存，不调用普通分数确认或个人报告流水线。诊断写入更新 `results` 数据版本，学期掌握度沿用现有更新任务；题库只通过本场冻结快照和既有知识关联参与，不写入考试分数。
 
 核心业务包括考试配置、学生、扫描、阅卷、复核、结果、题库、组卷、知识图谱与训练。
 

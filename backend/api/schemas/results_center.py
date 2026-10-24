@@ -34,6 +34,7 @@ class ResultsCenterItemResponse(BaseModel):
     detail_id: int | None = None
     alternative_solution_detected: bool = Field(default=False, exclude_if=lambda value: not value)
     combined_group: bool = Field(default=False, exclude_if=lambda value: not value)
+    combined_group_members: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class ResultsCenterQuestionResponse(BaseModel):

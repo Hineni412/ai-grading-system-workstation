@@ -1321,6 +1321,7 @@ def build_import_plan(
                     question["question_id"] for question in spec["questions"]
                 ],
                 "max_score": spec["max_score"],
+                "observed_max": _column_observed_max(spec["columns"]),
                 "counts": dict(spec["counts"]),
             }
             for spec in combined_group_specs

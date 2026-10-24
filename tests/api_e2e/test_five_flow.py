@@ -643,6 +643,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert group["group_id"] == "G4-6"
     assert group["question_ids"] == ["Q4", "Q5", "Q6"]
     assert group["max_score"] == 48.0
+    assert group["observed_max"] == 48.0
     assert group["counts"] == {
         "full": 1,
         "zero": 1,
@@ -740,6 +741,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert group_cell["score_awarded"] == 30.0
     assert group_cell["max_score"] == 48.0
     assert group_cell["combined_group"] is True
+    assert group_cell["combined_group_members"] == ["Q4", "Q5", "Q6"]
     assert all(
         item["question_id"] not in {"Q4", "Q5", "Q6"}
         for item in student_c["items"]
@@ -1025,6 +1027,68 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     recovered = next(r for r in repository.list(session_id)['items'] if r['question_id'] == 'Q6')
     assert recovered['state'] == 'unknown_result' and not recovered['usable']
     assert recovered['teacher'] == q6_after['teacher']
+
+    # Saved imported cards remain readable and exportable without rewriting scores.
+    from PIL import Image
+    from backend.files.session_originals import _write_receipt, originals_state, receipt_path
+    from backend.media.annotation_renderer import AnnotationCoverageError
+    from backend.reporting.original_paper_exporter import OriginalPaperExporter
+
+    assert not receipt_path(api_e2e.paths.data_root, session_id).exists()
+    saved_scores = api_e2e.result_scores(session_id)
+    saved_details = api_e2e.result_details(session_id)
+    with api_e2e.db._connect() as connection:
+        saved_locks = [tuple(row) for row in connection.execute(
+            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))]
+    exporter = OriginalPaperExporter(api_e2e.db, api_e2e.paths.outputs_dir)
+    with pytest.raises(AnnotationCoverageError, match='尚未归卷'):
+        exporter.export_session_originals(session_id)
+    for student_index, code in enumerate(('SYN-001', 'SYN-002')):
+        for side in (1, 2):
+            card_buffer = BytesIO()
+            Image.new('RGB', (400, 600), (240 + student_index, 240 + side, 250)).save(card_buffer, format='PNG')
+            uploaded_card = client.post(f'/api/sessions/{session_id}/score-import/cards',
+                content=card_buffer.getvalue(), headers={'x-upload-filename': f'{code}({side}).png'})
+            assert uploaded_card.status_code == 200, uploaded_card.json()
+            new_card = uploaded_card.json()['items'][-1]
+            mapped_card = client.put(f"/api/sessions/{session_id}/score-import/cards/{new_card['id']}", json={
+                'revision': new_card['revision'], 'student_id': student_ids[code],
+                'regions': [{'question_id': f'Q{number}', 'x': 30, 'y': 30 + offset * 150, 'w': 320, 'h': 120}
+                            for offset, number in enumerate(range(1, 4) if side == 1 else range(4, 7))]})
+            assert mapped_card.status_code == 200, mapped_card.json()
+    filtered = client.get(f"/api/sessions/{session_id}/score-import/cards?student_id={student_ids['SYN-002']}").json()['items']
+    assert len(filtered) == 2 and {card['card_side'] for card in filtered} == {'front', 'back'}
+    assert all(card['student_id'] == student_ids['SYN-002'] for card in filtered)
+    result_b = next(row for row in api_e2e.db.results.get_session_results(session_id) if row['student_code'] == 'SYN-002')
+    result_page = f"/api/sessions/{session_id}/results/{result_b['result_id']}/pages"
+    assert client.get(f'{result_page}/front').status_code == 200
+    assert client.get(f'{result_page}/back').status_code == 200
+    legacy_receipt = {'version': 1, 'session_id': session_id, 'state': 'cleared',
+        'scans_released_at': '2026-07-01', 'cleared_at': '2026-07-01',
+        'freed_bytes': {'scans': 0, 'pages': 0, 'annotations': 0}, 'deleted_files': 0, 'kept_unrendered': 0}
+    _write_receipt(api_e2e.paths.data_root, session_id, legacy_receipt)
+    legacy_bytes = receipt_path(api_e2e.paths.data_root, session_id).read_bytes()
+    assert originals_state(api_e2e.paths.data_root, session_id) == 'complete'
+    assert client.get(f'{result_page}/front').status_code == 200
+    assert receipt_path(api_e2e.paths.data_root, session_id).read_bytes() == legacy_bytes
+    _write_receipt(api_e2e.paths.data_root, session_id, {
+        **legacy_receipt, 'freed_bytes': {'scans': 0, 'pages': 1, 'annotations': 0}, 'deleted_files': 1})
+    assert client.get(f'{result_page}/front').status_code == 410
+    _write_receipt(api_e2e.paths.data_root, session_id, legacy_receipt)
+    first_c = repository.pages(session_id, student_c_id)[0]
+    missing_c = client.put(f"/api/sessions/{session_id}/score-import/cards/{first_c['id']}", json={
+        'revision': first_c['revision'], 'student_id': student_c_id,
+        'regions': first_c['regions'] + [
+            {'question_id': qid, 'x': 0, 'y': 100, 'w': 100, 'h': 50} for qid in ('Q1', 'Q2')]})
+    assert missing_c.status_code == 200, missing_c.json()
+    exported_pdf = exporter.export_session_originals(session_id)
+    with fitz.open(exported_pdf) as exported_cards:
+        assert len(exported_cards) == 7
+    assert api_e2e.result_scores(session_id) == saved_scores
+    assert api_e2e.result_details(session_id) == saved_details
+    with api_e2e.db._connect() as connection:
+        assert [tuple(row) for row in connection.execute(
+            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))] == saved_locks
 
     # 原卷未标注满分：小问满分在导入成绩时按均分÷得分率推算，或与原卷
     # 大题合计核对采用表中最高分，都推不出则阻断待教师填写。

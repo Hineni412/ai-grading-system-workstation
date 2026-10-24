@@ -26,6 +26,7 @@ const props = defineProps<{
   sessionId: number
   questionId: string
   embedded?: boolean
+  importSession?: boolean
   stepStats?: KeyStepStats[]
 }>()
 
@@ -211,7 +212,7 @@ watch(
                 inline
                 typeset-text
               />
-              <span class="review-answer-panel__point-score">{{ formatScore(point.score) }} 分</span>
+              <span v-if="!importSession" class="review-answer-panel__point-score">{{ formatScore(point.score) }} 分</span>
               <span v-if="statsFor(point)" class="review-answer-panel__step-stats">
                 <button v-for="target in statsFor(point)?.key_steps" :key="target.key" type="button"
                   class="review-answer-panel__key-step" @click.stop.prevent="emit('selectKeyStep', target.key)">{{ target.name }}</button>

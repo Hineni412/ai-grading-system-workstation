@@ -1159,7 +1159,7 @@ function closeStudentDrawer(restoreFocus = true): void {
               </strong>
               <em>{{ studentIssueText(selectedStudent) }}</em>
             </div>
-            <div class="personal-report-drawer">
+            <div v-if="!isImportSession" class="personal-report-drawer">
             <b>个人报告</b>
             <p v-if="reportState(selectedStudent)?.read_error">{{ reportState(selectedStudent)?.read_error }}</p>
             <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
@@ -1176,6 +1176,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             :student="selectedStudent"
             :items="orderedDrawerItems"
             :editable="!isImportSession"
+            :imported="isImportSession"
             @review="reviewFromPaperPanel"
             @saved="onPaperPanelSaved"
           />

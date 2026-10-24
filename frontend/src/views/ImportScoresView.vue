@@ -213,7 +213,7 @@ const observedTotal = computed(() => (preview.value?.questions ?? []).reduce(
   (total, question) => total + question.items.reduce(
     (sum, item) => sum + (item.observed_max ?? 0), 0,
   ), 0,
-))
+) + (preview.value?.groups ?? []).reduce((total, group) => total + (group.observed_max ?? 0), 0))
 
 const MAX_SOURCE_TAGS: Record<string, string> = {
   sheet_rate: '均分÷得分率推算',
@@ -728,7 +728,7 @@ watch(sessionId, () => {
                   <template v-else>
                     <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
                   </template>
-                  <p v-if="entry.question.status === 'needs_confirm'" class="import-question-note import-question-attention">步骤分请选择「按整题」。</p>
+                  <p v-if="entry.question.status === 'needs_confirm'" class="import-question-note import-question-attention">请核对成绩表小问与原卷是否对应；确认一致后可按小问导入。</p>
                 </div>
               </template>
             </section>

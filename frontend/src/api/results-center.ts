@@ -59,6 +59,7 @@ export interface ResultsCenterItem {
   detail_id: number | null
   alternative_solution_detected?: boolean
   combined_group?: boolean
+  combined_group_members?: string[]
 }
 
 export interface ResultsCenterStudent {
@@ -221,6 +222,7 @@ function isItem(value: unknown): value is ResultsCenterItem {
   const optionalKeys = [
     value.alternative_solution_detected === undefined ? [] : ['alternative_solution_detected'],
     value.combined_group === undefined ? [] : ['combined_group'],
+    value.combined_group_members === undefined ? [] : ['combined_group_members'],
   ].flat()
   if (!hasExactKeys(value, [...ITEM_KEYS, ...optionalKeys])) return false
   return (
@@ -241,6 +243,9 @@ function isItem(value: unknown): value is ResultsCenterItem {
       || typeof value.alternative_solution_detected === 'boolean')
     && (value.combined_group === undefined
       || typeof value.combined_group === 'boolean')
+    && (value.combined_group_members === undefined
+      || (Array.isArray(value.combined_group_members)
+        && value.combined_group_members.every((id) => typeof id === 'string')))
   )
 }
 

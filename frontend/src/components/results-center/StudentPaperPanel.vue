@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ApiError } from '../../api/errors'
+import { importCards, type ImportCardPage } from '../../api/score-import'
 import type {
   ResultsCenterItem,
   ResultsCenterResponse,
@@ -43,6 +44,8 @@ import {
 } from './results-overview'
 import {
   paperMarks,
+  importedPaperMarks,
+  paperPageTotal,
   regionWorkspaceFor,
   resultIdOf,
   scoreStatusLabel,
@@ -56,6 +59,7 @@ const props = defineProps<{
   student: ResultsCenterStudent
   items: ResultsCenterItem[]
   editable?: boolean
+  imported?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -70,6 +74,7 @@ const scale = ref(1)
 const selectedItemKey = ref<string | null>(null)
 
 const workspace = ref<RegionWorkspace | null>(null)
+const cards = ref<ImportCardPage[]>([])
 const workspaceState = ref<'loading' | 'ready' | 'error'>('loading')
 let workspaceRequest = 0
 
@@ -77,6 +82,19 @@ function loadWorkspace(): void {
   workspaceRequest += 1
   const request = workspaceRequest
   workspaceState.value = 'loading'
+  if (props.imported) {
+    cards.value = []
+    importCards.list(props.sessionId, props.student.student_id)
+      .then((data) => {
+        if (request !== workspaceRequest) return
+        cards.value = data.items
+        workspaceState.value = 'ready'
+      })
+      .catch(() => {
+        if (request === workspaceRequest) workspaceState.value = 'error'
+      })
+    return
+  }
   regionWorkspaceFor(props.sessionId)
     .then((data) => {
       if (request !== workspaceRequest) return
@@ -98,10 +116,14 @@ const pageUrl = computed(() => resultId.value === null
 
 const imageAvailable = computed(() => (
   pageUrl.value !== null && !imageFailed.value[page.value]
+  && (!props.imported || (workspaceState.value === 'ready'
+    && cards.value.filter((card) => card.card_side === page.value).length === 1))
 ))
 
 const marks = computed<PaperMark[]>(() => {
-  if (workspaceState.value !== 'ready' || workspace.value === null) return []
+  if (workspaceState.value !== 'ready') return []
+  if (props.imported) return importedPaperMarks(cards.value, props.items)
+  if (workspace.value === null) return []
   return paperMarks(
     workspace.value.formal_regions,
     workspace.value.template.pages,
@@ -114,9 +136,9 @@ const marksOnPage = computed(() => (
 ))
 
 function pageTotal(role: PageRole): number | null {
-  const onPage = marks.value.filter((mark) => mark.page === role)
-  if (onPage.some((mark) => mark.state === 'pending')) return null
-  return onPage.reduce((total, mark) => total + (mark.score ?? 0), 0)
+  const mappedItems = new Set(marks.value.flatMap((mark) => mark.items.map((item) => item.review_item_id)))
+  if (props.items.some((item) => !mappedItems.has(item.review_item_id))) return null
+  return paperPageTotal(marks.value, role)
 }
 
 function pageLabel(role: PageRole, label: string): string {
@@ -132,7 +154,7 @@ const markByItem = computed(() => {
   return map
 })
 
-// 导入的考试没有样卷题框，任何题都没有框选标记时不逐题提示。
+// 没有题框时不逐题提示。
 const hasAnyMark = computed(() => props.items.some(
   (item) => markByItem.value.has(item.review_item_id),
 ))
@@ -481,6 +503,7 @@ watch(
 )
 
 watch(() => props.student.student_id, () => {
+  if (props.imported) loadWorkspace()
   page.value = 'front'
   scale.value = 1
   selectedItemKey.value = null
@@ -555,7 +578,7 @@ watch(() => props.student.student_id, () => {
           />
         </div>
         <p v-else class="paper-panel__note">
-          原卷页暂时无法读取；原卷清理后只保留分数和作答记录。
+          {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
         </p>
         <p v-if="workspaceState === 'error'" class="paper-panel__note">
           题框读取失败，仅显示原卷
@@ -667,7 +690,7 @@ watch(() => props.student.student_id, () => {
                       >
                       <i>/ {{ formatScore(entry.point.score) }}</i>
                     </span>
-                    <span v-else class="paper-rubric-point__max">{{ formatScore(entry.point.score) }} 分</span>
+                    <span v-else-if="!imported" class="paper-rubric-point__max">{{ formatScore(entry.point.score) }} 分</span>
                   </div>
                   <p
                     v-if="pointStep(entry.point)?.recheck"
@@ -677,7 +700,7 @@ watch(() => props.student.student_id, () => {
                     v-if="entry.point.required_elements.length || entry.point.deduction_rules.length"
                     class="paper-rubric-details"
                   >
-                    <summary>评分要点</summary>
+                    <summary>{{ imported ? '判定要点' : '评分要点' }}</summary>
                     <dl class="paper-rubric-fields">
                       <template v-if="entry.point.required_elements.length">
                         <dt>{{ entry.point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>

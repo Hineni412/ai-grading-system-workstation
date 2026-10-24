@@ -9,7 +9,7 @@ from typing import Any
 
 from PIL import Image
 
-from backend.media.annotation_renderer import render_annotated_paper
+from backend.media.annotation_renderer import AnnotationCoverageError, render_annotated_page, render_annotated_paper
 from backend.answer_regions.answer_region_geometry import answer_regions_with_template_source_sizes
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.reporting.export_names import safe_filename_fragment, session_export_path_name
@@ -55,13 +55,19 @@ class OriginalPaperExporter:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
             pdf_path = self.output_dir / session_export_path_name(session_name, "批注原卷", "pdf", ts)
+            rubric = self._load_rubric(session_id)
+            from backend.score_import.context import is_import_session_data_root
+
+            if is_import_session_data_root(self._data_root(), session_id):
+                page_images = self._import_page_images(session_id, results, rubric, work_dir)
+                _save_images_as_pdf(page_images, pdf_path)
+                return pdf_path
 
             regions = answer_regions_with_template_source_sizes(
                 self.db,
                 session_id,
                 data_root=self._data_root(),
             )
-            rubric = self._load_rubric(session_id)
             enhanced_path_map = self._load_enhanced_path_map(session_id)
 
             sorted_results = sorted(
@@ -113,6 +119,74 @@ class OriginalPaperExporter:
             return pdf_path
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _import_page_images(
+        self, session_id: int, results: list[dict[str, Any]],
+        rubric: dict[str, Any], work_dir: Path,
+    ) -> list[Path]:
+        from backend.scan_grading.grading_completeness import combined_scoring_groups, raw_combined_scores
+        from backend.score_import.cards import filename_metadata
+        from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+
+        pages_by_student: dict[int, list[dict[str, Any]]] = {}
+        for card in ImportDiagnosisRepository(self.db.db_path).pages(session_id):
+            if card.get("student_id") is not None:
+                pages_by_student.setdefault(int(card["student_id"]), []).append(card)
+        groups = {group["group_id"]: group for group in combined_scoring_groups(rubric)}
+        images: list[Path] = []
+        for index, result in enumerate(sorted(results, key=lambda row: (
+            str(row.get("student_code") or ""), str(row.get("student_name") or ""), int(row["result_id"]),
+        )), start=1):
+            cards = pages_by_student.get(int(result["student_id"]), [])
+            if not cards:
+                raise AnnotationCoverageError(f"第 {index} 名学生尚未归卷答题卡，请到导入成绩页面核对。")
+            scores: dict[str, dict[str, Any]] = aggregate_parent_question_scores(
+                self.db.results.get_result_details(int(result["result_id"])), rubric,
+            )
+            member_groups: dict[str, str] = {}
+            for group_id, entry in raw_combined_scores(result.get("raw_json")).items():
+                group = groups.get(group_id)
+                if group is None:
+                    raise PrintableScoreContractError("合并给分组无法对应当前评分依据，不能可靠导出。")
+                scores[group_id] = {
+                    "score_awarded": entry["score"], "max_score": group["max_score"],
+                    "label": group["label"],
+                }
+                for member in group["question_ids"]:
+                    scores.pop(member, None)
+                    member_groups[member] = group_id
+
+            cards.sort(key=lambda card: (
+                {"front": 0, "back": 1}.get(filename_metadata(card)["card_side"], 2),
+                int(card["id"]),
+            ))
+            remaining = dict(scores)
+            prepared: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, dict[str, Any]]]] = []
+            for card in cards:
+                regions = []
+                for region in card.get("regions") or []:
+                    parent = canonical_parent_id(region.get("question_id"))
+                    question_id = member_groups.get(parent, parent)
+                    if question_id not in remaining:
+                        continue
+                    regions.append({
+                        **region, "mapped_question_id": question_id, "page": "front",
+                        "source_image_width": card["width"], "source_image_height": card["height"],
+                    })
+                page_scores = {region["mapped_question_id"]: remaining[region["mapped_question_id"]] for region in regions}
+                for question_id in page_scores:
+                    remaining.pop(question_id)
+                prepared.append((card, regions, page_scores))
+            if remaining:
+                raise AnnotationCoverageError(
+                    f"第 {index} 名学生的以下得分尚未关联答题卡题框：{', '.join(remaining)}。请到导入成绩页面补齐。"
+                )
+            for page_index, (card, regions, page_scores) in enumerate(prepared, start=1):
+                images.append(render_annotated_page(
+                    self._resolve_stored_file_path(card["image_path"]), regions, page_scores,
+                    work_dir / f"{index:03d}_{page_index:03d}.jpg",
+                ))
+        return images
 
     def _load_rubric(self, session_id: int) -> dict[str, Any]:
         session = self.db.sessions.get_grading_session(session_id)
@@ -484,15 +558,12 @@ def _save_images_as_pdf(image_paths: list[Path], output_path: Path) -> None:
         raise ValueError("没有可写入 PDF 的原卷页面。")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    pages: list[Image.Image] = []
-    try:
+    import fitz
+
+    with fitz.open() as document:
         for image_path in image_paths:
             with Image.open(image_path) as image:
-                pages.append(image.convert("RGB").copy())
-
-        first_page = pages[0]
-        rest_pages = pages[1:]
-        first_page.save(output_path, "PDF", resolution=200.0, save_all=True, append_images=rest_pages)
-    finally:
-        for page in pages:
-            page.close()
+                width, height = image.size
+            page = document.new_page(width=width * 72 / 200, height=height * 72 / 200)
+            page.insert_image(page.rect, filename=str(image_path))
+        document.save(output_path)

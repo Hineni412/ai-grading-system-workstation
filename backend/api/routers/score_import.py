@@ -57,10 +57,11 @@ router = APIRouter(prefix="/api", tags=["score-import"])
 
 
 @router.get('/sessions/{session_id}/score-import/cards')
-def list_import_cards(session_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir)):
+def list_import_cards(session_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir),
+                      student_id: int | None = None):
     from backend.score_import.cards import filename_metadata
     _require_import_session(db, templates_dir, session_id)
-    pages = ImportDiagnosisRepository(db.db_path).pages(session_id)
+    pages = ImportDiagnosisRepository(db.db_path).pages(session_id, student_id)
     roster = db.students.list_students()
     for page in pages:
         page['image_url'] = f"/api/sessions/{session_id}/score-import/cards/{page['id']}/image"

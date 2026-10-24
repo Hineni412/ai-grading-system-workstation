@@ -13,6 +13,24 @@ class AnnotationCoverageError(ValueError):
     """Raised when a scored question cannot be placed on either paper page."""
 
 
+def render_annotated_page(
+    image: Path,
+    regions: list[dict[str, Any]],
+    question_scores: dict[str, dict[str, Any]],
+    output: Path,
+) -> Path:
+    """Render one imported card using its own saved question regions."""
+    anchors = _resolve_score_box_anchors(regions, question_scores, {})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(image) as source:
+        rendered = _render_question_score_boxes(
+            source.convert("RGB"), page="front",
+            question_scores=question_scores, question_anchors=anchors,
+        )
+        _save_rgb_image(rendered, output)
+    return output
+
+
 def render_annotated_paper(
     front_image: Path,
     back_image: Path,
@@ -108,6 +126,8 @@ def _resolve_parent_score_id(
     raw_question_id: object,
     expected_ids: list[str],
 ) -> str | None:
+    if str(raw_question_id) in expected_ids:
+        return str(raw_question_id)
     resolved = resolve_known_question_id(raw_question_id, expected_ids)
     if resolved is not None:
         return resolved
@@ -270,7 +290,8 @@ def _score_only_label(score_item: dict[str, Any]) -> str:
     full = score_item.get("max_score")
     if awarded is None or full is None:
         raise AnnotationCoverageError("已评分题目的得分或满分缺失，无法生成得分框。")
-    return f"{_format_score(awarded)}/{_format_score(full)}"
+    prefix = f"{score_item['label']} " if score_item.get("label") else ""
+    return f"{prefix}{_format_score(awarded)}/{_format_score(full)}"
 
 
 def _usable_anchor(anchor: dict[str, Any]) -> bool:

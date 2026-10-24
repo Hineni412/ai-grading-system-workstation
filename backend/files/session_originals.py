@@ -64,6 +64,15 @@ def _receipt(data_root: Path, session_id: int) -> dict[str, Any]:
                 or any(not isinstance(value["freed_bytes"].get(k), int)
                        or value["freed_bytes"][k] < 0 for k in ("scans", "pages", "annotations"))):
             raise ValueError("invalid receipt")
+        # Older score imports used an empty cleanup receipt as a placeholder.
+        # Read that marker compatibly; never rewrite the teacher's stored data.
+        if (value["state"] == "cleared" and value.get("deleted_files") == 0
+                and not any(value["freed_bytes"].values())
+                and value.get("scans_released_at") == value.get("cleared_at")):
+            from backend.score_import.context import is_import_session_data_root
+
+            if is_import_session_data_root(data_root, session_id):
+                value["state"] = "complete"
         return value
     except FileNotFoundError:
         state = "complete"

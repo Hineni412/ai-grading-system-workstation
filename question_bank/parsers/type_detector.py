@@ -60,6 +60,31 @@ def subq_mark_labels(text: object, *, max_label: int = 19) -> tuple[str, ...]:
                 labels.append(label)
     return tuple(labels)
 
+
+def headed_task_labels(text: object) -> tuple[str, ...]:
+    """Preserve task-heading scopes before interpreting their local numbering."""
+    value = str(text or "")
+    headings = list(re.finditer(r"【([^】\r\n]{1,12})】", value))
+    context_titles = {"问题情境", "背景材料", "情境引入", "阅读材料", "阅读理解"}
+    tasks = [heading for heading in headings if heading.group(1).strip() not in context_titles]
+    if len(tasks) < 2 or any(not re.search(
+        r"探索|探究|迁移|拓展|延伸|应用|实践|操作|尝试|发现|解决", heading.group(1),
+    ) for heading in tasks):
+        return ()
+    labels: list[str] = []
+    for heading in tasks:
+        index = headings.index(heading)
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(value)
+        title = heading.group(1).strip()
+        children = subq_mark_labels(value[heading.end():end])
+        if children and children != tuple(str(number) for number in range(1, len(children) + 1)):
+            return ()
+        if children:
+            labels.extend(f"{title}（{child}）" for child in children)
+        else:
+            labels.append(title)
+    return tuple(labels) if len(set(labels)) == len(labels) else ()
+
 # 分值达到该阈值时，即使题干含填空信号也按解答题处理。
 _FULL_SOLUTION_SCORE_THRESHOLD = 6
 
