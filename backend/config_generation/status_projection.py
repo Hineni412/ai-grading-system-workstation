@@ -68,6 +68,13 @@ def project_question_states(
                 )
 
     default_state = "failed" if job_status in {"failed", "cancelled"} else "pending"
+    if job_status in {"failed", "cancelled"}:
+        for qid, item in by_id.items():
+            if item["state"] in {"pending", "running"}:
+                by_id[qid] = _public_state(
+                    qid, "blocked", "任务已停止，需核对已保存结果", False,
+                    category="interrupted",
+                )
     return [by_id.get(qid, _public_state(qid, default_state, "", default_state == "failed")) for qid in ordered]
 
 

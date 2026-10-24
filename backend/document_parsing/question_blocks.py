@@ -557,6 +557,11 @@ def _extract_canonical_answer_for_local_question(
     explicitly_mapped: bool,
 ) -> str:
     if qtype == "choice":
+        # Same-question answers outrank a document-wide fallback sequence.
+        if explicitly_mapped:
+            direct_answer = _choice_answer_from_text(str(answer_text or ""))
+            if direct_answer:
+                return direct_answer
         answer = (
             choice_answers.get(str(int(number))) if str(number or "").isdigit() else ""
         )

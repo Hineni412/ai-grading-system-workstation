@@ -600,7 +600,7 @@ watch(sessionId, () => {
           <h2 id="import-preview-title">导入预览</h2>
           <p v-if="previewLoading" role="status" class="import-check-summary">正在核对成绩表…</p>
           <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
-          <p v-else-if="preview" class="import-check-summary" role="status">{{ blockIssues.length ? `还有 ${blockIssues.length} 项需要处理` : '未发现阻止导入的问题' }}</p>
+          <p v-else-if="preview" class="import-check-summary" role="status">{{ confirmBlockedReason || '已完成核对，可以确认导入' }}</p>
         </header>
         <template v-if="preview">
           <div v-if="issueGroups.length" class="import-issues" aria-label="导入检查结果">

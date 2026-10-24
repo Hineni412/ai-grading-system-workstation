@@ -782,7 +782,9 @@ def get_config_generation_question_states(
         or int(job.payload.get("session_id") or 0) != int(session_id)
     ):
         raise ApiError(404, "config_generation_job_not_found", "Config generation job not found")
-    draft = read_config_generation_draft(upload_config_dir, job.id)
+    # Windows cannot replace the checkpoint while a progress reader holds it.
+    with session_config_lock(upload_config_dir, session_id):
+        draft = read_config_generation_draft(upload_config_dir, job.id)
     question_ids: list[str] = []
     if draft is not None:
         meta = draft.get("meta") if isinstance(draft.get("meta"), dict) else {}
@@ -913,7 +915,7 @@ def _config_type_plan(*, request, session_id, source_service, db_path, data_root
     count = len(prepared.confirmed_blocks)
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
-    return {**plan, 'analysis_request_estimate': (count + 2) // 3,
+    return {**plan, 'analysis_request_estimate': count,
             'source_id': request.source_id, 'source_revision': request.source_revision}
 
 

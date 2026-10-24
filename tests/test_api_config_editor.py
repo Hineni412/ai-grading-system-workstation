@@ -463,6 +463,15 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         buffer = BytesIO()
         document.save(buffer)
         return buffer.getvalue()
+    inline_choices = client.post(f"/api/sessions/{session_id}/config/sources",
+        content=word_bytes([
+            "1. What is 1+1? A.1 B.2 C.3 D.4", "【答案】B", "【解析】故选B。",
+            "2. What is 2+2? A.4 B.3 C.2 D.1", "【答案】A", "【解析】故选A。",
+        ]), headers={"x-upload-filename": "inline-choices.docx"})
+    assert inline_choices.status_code == 201, inline_choices.json()
+    inline_reopened = client.get(f"/api/sessions/{session_id}/config/sources/active").json()
+    assert [q["answer_preview"] for q in inline_reopened["questions"]] == ["答案 B", "答案 A"]
+
     word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
                              '3. Compute 3+3.', '4. Prove that x=x.'])
     word_answer = word_bytes(['参考答案', '1. A', '2. B', '3. 6', '4. 解：由题意得 x=x。'])
@@ -646,38 +655,56 @@ def api_config_generation_jobs__session(db: DBManager, tmp_path: Path) -> int:
 
 
 def test_config_generation_retry_rejects_unknown_external_request_outcome_without_confirmation(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    from backend.jobs import config_generation as generation
+    from backend.jobs.manager import JobContext
+
     client, db, manager = api_config_generation_jobs__client(tmp_path)
     session_id = api_config_generation_jobs__session(db, tmp_path)
-    source = manager.store.create_job(
-        "config_generation",
-        {
-            "session_id": session_id,
-            "mode": "generate",
-            "generation_mode": "batched",
-            "input_id": "a" * 32,
+    source = manager.store.create_job("config_generation", {
+        "session_id": session_id, "mode": "generate",
+        "generation_mode": "batched", "input_id": "a" * 32,
+    })
+    uploaded = tmp_path / "uploaded"
+    uploaded.mkdir(exist_ok=True)
+    input_path = uploaded / f"config_generation_input_{'a' * 32}.json"
+    input_path.write_text('{"session_id": 1}', encoding="utf-8")
+    draft = {
+        "rubric": {"questions": []},
+        "meta": {
+            "analysis_total_questions": 1, "uncertain_question_ids": ["Q1"],
+            "question_states": [{"question_id": "Q1", "state": "running"}],
         },
-    )
-    manager.store.finish(
-        source.id,
-        "failed",
-        result={
-            "session_id": session_id,
-            "outcome": "partial",
-            "failed_question_ids": [],
-            "failed_batches": [],
-            "uncertain_question_ids": ["Q1"],
-            "needs_teacher_resolution": True,
-            "retryable": False,
-        },
-    )
+    }
+    generation._write_json_atomic(generation._draft_path(uploaded, source.id), draft)
+    manager.store.mark_running(source.id)
+
+    def fail_checkpoint(**_kwargs):
+        raise RuntimeError("TEST checkpoint could not be saved")
+
+    monkeypatch.setattr(generation, "_run_config_generation_job_impl", fail_checkpoint)
+    context = JobContext(job_id=source.id, job_type=source.job_type,
+                         payload=source.payload, store=manager.store)
+    with pytest.raises(RuntimeError, match="TEST checkpoint"):
+        generation.run_config_generation_job(context=context, db=db, upload_config_dir=uploaded)
+    # The manager's generic finalizer must not erase the preserved summary.
+    manager.store.finish(source.id, "failed", error="TEST checkpoint could not be saved")
+    stored = manager.get(source.id)
+    assert stored is not None and stored.status == "failed"
+    assert input_path.is_file()
+    assert stored.result["uncertain_question_ids"] == ["Q1"]
+    assert stored.result["outcome"] == "partial"
+    states = client.get(
+        f"/api/sessions/{session_id}/config/generation-jobs/{source.id}/question-states",
+    ).json()["questions"]
+    assert states[0]["state"] == "blocked"
+    assert states[0]["retryable"] is False
 
     response = client.post(
         f"/api/sessions/{session_id}/config/generate/retry",
         json={"source_job_id": source.id, "retry_question_ids": ["Q1"]},
     )
-
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "config_generation_retry_not_available"
 

@@ -311,7 +311,24 @@ def run_config_generation_job(
         raise
     except BaseException as exc:
         # 清理失败不能掩盖原始错误：任务必须带着真实原因进入终态。
-        if input_id and mode != "retry":
+        draft = _draft_path(upload_config_dir, context.job_id)
+        if draft.is_file():
+            # Paid requests may already have returned. Retain their input and
+            # checkpoint so recovery can reuse the results already saved.
+            try:
+                payload = _read_json_object(draft)
+                summary = _summary_from_batch_draft(
+                    int(context.payload.get("session_id") or 0), payload
+                )
+                context.store.finish(
+                    context.job_id, "failed", error=str(exc), result=summary,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed config generation job %s checkpoint could not be summarized",
+                    context.job_id,
+                )
+        elif input_id and mode != "retry":
             try:
                 discard_config_generation_input(upload_config_dir, input_id)
             except Exception:

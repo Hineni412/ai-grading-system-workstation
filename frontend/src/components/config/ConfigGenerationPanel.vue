@@ -530,7 +530,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   try {
     const preview = await fetchConfigGenerationPreview(sessionId, request)
     if (!await confirm({ title: '确认分析并入库？',
-      message: `预计 ${preview.analysis_request_estimate} 次分析请求。${chapterTypeCostNote(preview)}将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
+      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
     if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
   } catch { requestError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
   finally { submitting.value = false }
@@ -819,7 +819,7 @@ watch(
         已收到取消请求，正在等待已经发出的模型请求返回；服务器确认前任务仍未取消。
       </p>
       <p v-else-if="safeDetail">{{ safeDetail }}</p>
-      <p v-if="mappingNotice" class="config-generation__mapping" role="status">{{ mappingNotice }}</p>
+      <p v-if="mappingNotice && !importLayout" class="config-generation__mapping" role="status">{{ mappingNotice }}</p>
       <p v-if="localJsonRepairs.length > 0" class="config-generation__retained" role="status">
         本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
       </p>
@@ -927,6 +927,7 @@ watch(
         role="alert"
       >
         <strong>评分标准生成失败。</strong>
+        <span v-if="job.error">{{ job.error }}</span>
         模型请求、返回格式或本地处理没有完成，因此没有发布任何新评分标准。
       </p>
 
@@ -994,11 +995,11 @@ watch(
 button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__job { padding: var(--space-4); border: var(--border-width) solid var(--border); border-inline-start: var(--border-selected-width) solid var(--color-accent); border-radius: var(--radius-control); background: var(--card); }
 .config-generation__status-line { display: flex; justify-content: space-between; gap: var(--space-3); }
-.config-generation__job--success { display: flex; align-items: center; padding: var(--space-2) var(--space-3); }
-.config-generation__success { display: flex; width: 100%; align-items: center; gap: var(--space-2); }
+.config-generation__job--success { padding: var(--space-2) var(--space-3); }
+.config-generation__success { display: flex; flex-wrap: wrap; width: 100%; align-items: center; gap: var(--space-2); }
 .config-generation__success-icon { color: var(--color-success); font-weight: var(--font-weight-semibold); }
-.config-generation__success-copy { color: var(--color-text-primary); font-size: var(--font-size-dense); }
-.config-generation__success .config-generation__primary { margin-inline-start: auto; }
+.config-generation__success-copy { flex: 1 1 12rem; color: var(--color-text-primary); font-size: var(--font-size-dense); }
+.config-generation__success .config-generation__primary { flex-shrink: 0; margin-inline-start: auto; }
 .config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-start: var(--space-3); padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
 .config-generation__console-volume { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
 .config-generation__console-volume select { min-height: var(--control-height-default); max-width: 180px; }
