@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import errno
+import json
 import uuid
+from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Any, Literal, NoReturn
+from typing import Annotated, Any, Literal, Mapping, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
@@ -52,6 +54,8 @@ from backend.api.schemas.question_bank import (
     QuestionStateChangeRequest,
     QuestionTaggingJobRequest,
     QuestionRepairJobRequest,
+    QuestionPoolTypeJobRequest,
+    QuestionPoolTypePublishRequest,
     QuestionTagWriteRequest,
     QuestionTypeWriteRequest,
     QuestionTaskContext,
@@ -90,6 +94,7 @@ from backend.file_access import (
     ControlledFileForbidden,
     ControlledFileTypeError,
 )
+from question_bank.atomic_files import write_json_atomic
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.question_bank_repair import repair_preview
 from integration.data_generation import data_version_token
@@ -1681,9 +1686,28 @@ def retry_question_import_job(
     )
 
 
+def _pool_state_status(data_root: Path, job_id: int) -> str:
+    path = Path(data_root) / 'question_bank' / 'pool_type_runs' / f'job-{int(job_id)}.json'
+    try:
+        return str(json.loads(path.read_text(encoding='utf-8')).get('status') or '')
+    except (OSError, json.JSONDecodeError):
+        return ''
+
+
+def _pool_review_job_id(manager: JobManager, volume_id: str, data_root: Path) -> int | None:
+    job = manager.store.find_latest_job_by_payload(
+        job_type='question_type_pool', payload_equals={'curriculum_volume_id': volume_id},
+        statuses=('succeeded',))
+    if job is None or job.result.get('outcome') != 'ready_for_review':
+        return None
+    # 已发布或被教师放弃的提案不再提示；以状态文件为准。
+    return int(job.id) if _pool_state_status(data_root, int(job.id)) == 'ready_for_review' else None
+
+
 @router.get('/repair-preview', responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
 def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', 'analysis', 'all'] = 'all',
-        service: QuestionBankReadService = Depends(get_question_bank_read_service)) -> Response:
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        manager: JobManager = Depends(get_job_manager)) -> Response:
     key = ('repair-preview', str(service.db_path),
            data_version_token(service.db_path, ('materials', 'training_records')),
            curriculum_volume_id, kind)
@@ -1692,7 +1716,12 @@ def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', '
             key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, kind)))
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
-    return _display_response(content, False)
+    # pool_review_job_id 依赖任务表，不进缓存，每次实时注入。
+    preview_data = json.loads(content)
+    preview_data['pool_review_job_id'] = _pool_review_job_id(manager, curriculum_volume_id, service.data_root)
+    preview_data['pool_fingerprint'] = _pool_input_fingerprint(
+        {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
+    return _display_response(json_bytes(preview_data), False)
 
 
 @router.post('/repair-jobs', response_model=JobResponse, status_code=202, responses=QUESTION_JOB_RESPONSES)
@@ -1724,6 +1753,94 @@ def submit_question_repair(body: QuestionRepairJobRequest,
     except UnsupportedJobTypeError as exc:
         raise ApiError(503, 'job_type_not_supported', '补齐任务暂不可用') from exc
     return _job_response(job)
+
+
+def _pool_input_fingerprint(pool_items: Mapping[int, Mapping[str, Any]]) -> str:
+    rows = sorted((int(qid), str(item.get('revision') or ''),
+                   str((item.get('no_match') or {}).get('types') or ''))
+                  for qid, item in pool_items.items())
+    return sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+@router.post('/pool-type-jobs', response_model=JobResponse, status_code=202, responses=QUESTION_JOB_RESPONSES)
+def submit_pool_type_job(body: QuestionPoolTypeJobRequest,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        manager: JobManager = Depends(get_job_manager)) -> JobResponse:
+    ids = sorted(_unique_positive_ids(body.question_ids))
+    existing = manager.store.find_latest_job_by_payload(
+        job_type='question_type_pool', payload_equals={'client_request_token': body.client_request_token})
+    if existing:
+        if (sorted(existing.payload.get('question_ids', [])) != ids
+                or existing.payload.get('input_fingerprint') != body.input_fingerprint
+                or existing.payload.get('curriculum_volume_id') != body.curriculum_volume_id):
+            raise ApiError(409, 'pool_request_conflict', '本次请求编号已用于其他整理清单')
+        return _job_response(existing)
+    try:
+        preview = repair_preview(service, body.curriculum_volume_id, 'all')
+    except ValueError as exc:
+        raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
+    latest = manager.store.find_latest_job_by_payload(
+        job_type='question_type_pool', payload_equals={'curriculum_volume_id': body.curriculum_volume_id},
+        statuses=('queued', 'running', 'succeeded'))
+    if latest is not None and (
+            latest.status in ('queued', 'running')
+            or (latest.result.get('outcome') == 'ready_for_review'
+                and _pool_state_status(service.data_root, int(latest.id)) == 'ready_for_review')):
+        raise ApiError(409, 'pool_review_pending', '上一次整理还未勾选发布，请先查看提案')
+    pool = {item['id']: item for item in preview['items'] if item['blocked_kind'] == 'type_pool'}
+    if (_pool_input_fingerprint(pool) != body.input_fingerprint or not set(ids).issubset(pool)):
+        raise ApiError(409, 'pool_preview_changed', '新题型储备已变化，请重新查看')
+    try:
+        job = manager.submit('question_type_pool', {**body.model_dump(), 'question_ids': ids})
+    except UnsupportedJobTypeError as exc:
+        raise ApiError(503, 'job_type_not_supported', '新题型整理暂不可用') from exc
+    return _job_response(job)
+
+
+@router.post('/pool-type-jobs/{job_id}/publish', response_model=JobResponse,
+             status_code=202, responses=QUESTION_JOB_RESPONSES)
+def publish_pool_type_job(job_id: int, body: QuestionPoolTypePublishRequest,
+        manager: JobManager = Depends(get_job_manager)) -> JobResponse:
+    existing = manager.store.find_latest_job_by_payload(
+        job_type='question_type_pool_publish', payload_equals={'source_job_id': int(job_id)},
+        statuses=('queued', 'running', 'succeeded'))
+    if existing:
+        return _job_response(existing)
+    source = manager.store.get_job(job_id)
+    if source is None or source.job_type != 'question_type_pool':
+        raise ApiError(404, 'pool_job_not_found', '整理任务不存在')
+    if source.result.get('outcome') != 'ready_for_review':
+        raise ApiError(409, 'pool_review_not_ready', '整理结果尚未就绪，不能发布')
+    allowed = {row['type_id'] for row in source.result['proposal']['types']}
+    if not set(body.type_ids).issubset(allowed):
+        raise ApiError(422, 'pool_type_ids_invalid', '勾选的题型不在本次整理提案中')
+    try:
+        job = manager.submit('question_type_pool_publish', {
+            'source_job_id': int(job_id), 'type_ids': list(dict.fromkeys(body.type_ids)),
+            'curriculum_volume_id': source.payload.get('curriculum_volume_id')})
+    except UnsupportedJobTypeError as exc:
+        raise ApiError(503, 'job_type_not_supported', '新题型发布暂不可用') from exc
+    return _job_response(job)
+
+
+@router.post('/pool-type-jobs/{job_id}/dismiss', response_model=JobResponse,
+             responses=QUESTION_JOB_RESPONSES)
+def dismiss_pool_type_job(job_id: int,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        manager: JobManager = Depends(get_job_manager)) -> JobResponse:
+    source = manager.store.get_job(job_id)
+    if source is None or source.job_type != 'question_type_pool':
+        raise ApiError(404, 'pool_job_not_found', '整理任务不存在')
+    path = Path(service.data_root) / 'question_bank' / 'pool_type_runs' / f'job-{int(job_id)}.json'
+    if path.is_file():
+        try:
+            state = json.loads(path.read_text(encoding='utf-8'))
+        except json.JSONDecodeError:
+            state = {}
+        if state.get('status') == 'ready_for_review':
+            state['status'] = 'dismissed'
+            write_json_atomic(path, state)
+    return _job_response(source)
 
 
 def _tagging_type_scope(question_ids: list[int], scope: object) -> tuple[int, ...]:

@@ -58,7 +58,7 @@ const paperLabels = ref<Record<number, string>>({})
 const paperIds = ref<Record<number, number | undefined>>({})
 const contextVersions = new Map<number, string>()
 const contextRequests = new Map<number, { version: string; controller: AbortController; promise: Promise<void> }>()
-const paperTaskTypes = new Set(['question_import', 'tagging_sync', 'question_bank_repair', 'criterion_backfill', 'knowledge_link', 'answer_draft', 'taxonomy_suggestion', 'chapter_type_organize'])
+const paperTaskTypes = new Set(['question_import', 'tagging_sync', 'question_bank_repair', 'criterion_backfill', 'knowledge_link', 'answer_draft', 'taxonomy_suggestion', 'chapter_type_organize', 'question_type_pool', 'question_type_pool_publish'])
 
 function durationMs(job: JobResponse): number {
   return Math.max(0, (Date.parse(job.finished_at ?? '') || now.value) - Date.parse(job.started_at ?? job.created_at))

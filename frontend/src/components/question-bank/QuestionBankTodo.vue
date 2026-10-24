@@ -8,6 +8,7 @@ import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import QuestionBankStandardSummary from './QuestionBankStandardSummary.vue'
+import PoolTypeDialog from './PoolTypeDialog.vue'
 import SkillCandidateRunDialog from './SkillCandidateRunDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
 import {
@@ -82,6 +83,17 @@ const lanes = computed(() => {
 const aiCount = computed(() => lanes.value.ai.length)
 const manualCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + lanes.value.counts[kind], 0))
 const poolCount = computed(() => lanes.value.counts.pool)
+const poolEligibleCount = computed(() => (repairPreview.value?.items ?? [])
+  .filter(item => item.blocked_kind === 'type_pool' && !criteriaIds.value.has(item.id)).length)
+const typePendingCount = computed(() => poolCount.value - poolEligibleCount.value)
+const poolReviewJobId = computed(() => repairPreview.value?.pool_review_job_id ?? null)
+const poolDialogOpen = ref(false)
+watch(() => scope.selectedVolumeId, () => { poolDialogOpen.value = false })
+async function afterPoolRefresh() {
+  bank.invalidateRepairPreviews(scope.selectedVolumeId || undefined)
+  bank.invalidateReadSnapshots()
+  await Promise.all([loadPreview(), loadReview()])
+}
 const aiSteps = computed(() => repairStepOrder
   .map(key => ({ key, meta: repairStepMeta[key], count: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)).length }))
   .filter(step => step.count > 0))
@@ -227,9 +239,19 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
             <section class="qb-todo-lane qb-todo-lane--pool">
               <header class="qb-todo-lane__head"><h3>新题型储备 · {{ poolCount }} 题</h3></header>
               <div class="qb-todo-lane__body">
-                <p class="qb-todo-lane__desc">AI 已核对全初中候选题型，没有合适项。可手动选题型，也可先保留。</p>
-                <div v-if="poolCount" class="qb-todo-lane__foot">
-                  <button type="button" class="qb-link" @click="setFilter('pool')">查看这些题</button>
+                <p class="qb-todo-lane__desc">全初中都没有合适题型的题先放这里，攒够后让 AI 整理新题型，你勾选后发布。</p>
+                <template v-if="poolCount">
+                  <div class="qb-pool-progress">
+                    <progress :value="Math.min(poolEligibleCount, 15)" max="15" />
+                    <span class="qb-todo-lane__note">已攒 {{ poolEligibleCount }} 题，建议攒到约 15 题再整理</span>
+                  </div>
+                  <p v-if="poolReviewJobId" class="qb-pool-review-line">AI 已整理出新题型，等你勾选发布</p>
+                  <p v-if="typePendingCount > 0" class="qb-todo-lane__note">另有 {{ typePendingCount }} 题所在章尚无候选题型，按章整理时处理</p>
+                </template>
+                <div class="qb-todo-lane__foot">
+                  <button v-if="poolCount" type="button" class="qb-link" @click="setFilter('pool')">查看这些题</button>
+                  <AppButton v-if="poolReviewJobId" variant="primary" @click="poolDialogOpen = true">查看并发布</AppButton>
+                  <AppButton v-else-if="poolEligibleCount" :variant="poolEligibleCount >= 15 ? 'primary' : 'secondary'" @click="poolDialogOpen = true">整理新题型 · {{ poolEligibleCount }} 题</AppButton>
                 </div>
               </div>
             </section>
@@ -246,6 +268,7 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
               </div>
             </section>
           </div>
+          <PoolTypeDialog :open="poolDialogOpen" :volume-id="scope.selectedVolumeId || ''" :volume-label="scope.selectedVolume?.label || ''" :preview="repairPreview" @close="poolDialogOpen = false" @refreshed="afterPoolRefresh" />
           <nav class="qb-todo-filters" aria-label="按处理状态筛选">
             <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key, 'is-pool': entry.pool }" :aria-pressed="filter === entry.key" @click="setFilter(entry.key)">{{ entry.label }}</button>
           </nav>

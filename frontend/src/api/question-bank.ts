@@ -41,6 +41,8 @@ export interface QuestionRepairPreview {
   items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string }[]
   model_name?: string | null
   junior_type_candidate_count?: number
+  pool_review_job_id?: number | null
+  pool_fingerprint?: string
 }
 
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
@@ -53,12 +55,16 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
         && typeof item.question_number === 'string' && typeof item.paper_title === 'string' && typeof item.blocked_reason === 'string'
         && (item.stem_preview === undefined || typeof item.stem_preview === 'string')
         && (item.type_pending_reason === undefined || typeof item.type_pending_reason === 'string')
-        && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending', 'no_match'].includes(String(item.blocked_kind)))
+        && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending', 'no_match', 'type_pool'].includes(String(item.blocked_kind)))
+        && (item.type_scope === undefined || ['volume', 'junior'].includes(String(item.type_scope)))
         && (item.no_match === undefined || (isRecord(item.no_match)
           && Object.entries(item.no_match).every(([key, text]) => ['types', 'knowledge_points', 'skills'].includes(key) && typeof text === 'string')))
         && (item.legacy_unclassified === undefined || typeof item.legacy_unclassified === 'boolean')
         && Array.isArray(item.missing) && item.missing.every(part => ['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].includes(String(part))))
-      || (value.model_name !== undefined && value.model_name !== null && typeof value.model_name !== 'string')) {
+      || (value.model_name !== undefined && value.model_name !== null && typeof value.model_name !== 'string')
+      || (value.pool_review_job_id !== undefined && value.pool_review_job_id !== null
+        && !(Number.isSafeInteger(value.pool_review_job_id) && Number(value.pool_review_job_id) > 0))
+      || (value.pool_fingerprint !== undefined && typeof value.pool_fingerprint !== 'string')) {
     throw new Error('Invalid repair preview')
   }
   // 缺失时按 false，兼容旧缓存响应。
@@ -2641,6 +2647,19 @@ export const questionBankApi = {
     return apiClient.request('/api/question-bank/repair-jobs', { method: 'POST', decode: decodeJobResponse,
       body: { curriculum_volume_id: preview.curriculum_volume_id, kind: preview.kind,
         question_ids: normalizedQuestionIds(ids), fingerprint: preview.fingerprint, client_request_token: token } })
+  },
+  submitPoolType(volumeId: string, ids: number[], fingerprint: string, token: string): Promise<JobResponse> {
+    return apiClient.request('/api/question-bank/pool-type-jobs', { method: 'POST', decode: decodeJobResponse,
+      body: { curriculum_volume_id: volumeId, question_ids: normalizedQuestionIds(ids),
+        input_fingerprint: fingerprint, client_request_token: token } })
+  },
+  publishPoolType(jobId: number, typeIds: string[]): Promise<JobResponse> {
+    return apiClient.request(`/api/question-bank/pool-type-jobs/${jobId}/publish`, { method: 'POST',
+      decode: decodeJobResponse, body: { type_ids: typeIds } })
+  },
+  dismissPoolType(jobId: number): Promise<JobResponse> {
+    return apiClient.request(`/api/question-bank/pool-type-jobs/${jobId}/dismiss`, { method: 'POST',
+      decode: decodeJobResponse })
   },
   skillIndex(curriculumVolumeId: string, signal?: AbortSignal,
       onRefreshing?: (refreshing: boolean) => void): Promise<QuestionSkillIndex> {

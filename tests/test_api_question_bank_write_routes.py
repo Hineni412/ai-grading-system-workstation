@@ -586,6 +586,254 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             sync_question_type_labels(conn, 99, chapter3_type, [], resolver, source='taxonomy')
 
 
+    import contextlib
+    import json
+    from types import SimpleNamespace
+    from tests.current_knowledge_support import install_current_knowledge
+    from backend.jobs.manager import JobContext
+    from backend.jobs.pool_types import run_pool_type_job, run_pool_type_publish_job
+    from backend.jobs.question_bank_repair import _with_type_contracts, repair_preview
+    from question_bank.database.schema import connect
+    from question_bank.knowledge_graph_release.repository import load_active_release
+    from question_bank.question_types import is_type_key, type_candidate_fingerprint
+    from question_bank.services.pool_type_service import (
+        PoolTypeInvalid, load_pool_question_rows, pool_model_payload, validate_pool_result)
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume, curriculum_volume_contract
+    from question_bank.taxonomy.governance import TaxonomyGovernance
+    from question_bank.training_criteria import QuestionAnalysisInputLoader, solution_evidence_source_content_hash
+    # 新题型储备：AI 整理一次请求、教师勾选发布、未发布的题留在储备。
+    service, _, _ = write_seed
+    release_id = load_active_release(service.db_path).release_id
+    from question_bank.current_knowledge import CurrentKnowledgeResolver
+    resolver = CurrentKnowledgeResolver.from_active_database(service.db_path)
+    from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
+    kp_node = next(n.stable_key for n in resolver.nodes
+                   if not is_type_key(n.stable_key)
+                   and (lambda d: d is not None and d['level'] == 3)(curriculum_knowledge_node(n.stable_key)))
+    sk_node = next(n.stable_key for n in resolver.nodes if n.stable_key.startswith('sk_'))
+    volume = curriculum_volume(volume_id='bnu24-math-g8-upper')
+    _type_sections = {r['target_key'] for r in load_active_release(service.db_path).payload['relations']
+                      if r['relation_type'] == 'parent' and is_type_key(str(r['source_key']))}
+    _section_row = next(s for s in curriculum_volume_contract(volume['id'])['sections']
+                        if s['knowledge_id'] in _type_sections)
+    section_id = _section_row['knowledge_id']
+    section_tag = str(_section_row['id'])
+    with connect(service.db_path) as conn:
+        conn.execute('UPDATE papers SET grade=?,semester=?,textbook_version=? WHERE id=1',
+                     (volume['grade'], volume['semester'], volume['textbook_version']))
+    governance = TaxonomyGovernance(knowledge_graph_db_path=service.db_path)
+
+    def seed_pool_question(qid: int, number: str) -> None:
+        evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
+            {'evidence_point_id': f'{number}p1', 'target': 'TEST-储备题判定点'}]}]}
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) "
+                         "VALUES (?, 1, ?, ?, 5)", (qid, number, f'TEST-储备题{number}'))
+            for tag_type, value in (('ability', '运算能力'), ('curriculum_section', section_tag),
+                                    ('knowledge_point', 'TEST-知识点')):
+                conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
+                             "VALUES (?, ?, ?, 1.0, 'ai')", (qid, tag_type, value))
+        loaded = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load(
+            [qid], curriculum_volume_id=volume['id'])[0]
+        version_id = f'{qid + 100:064x}'
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
+                "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,"
+                "created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved',"
+                "'combined_model','TEST-pool','test',?)",
+                (version_id, qid, solution_evidence_source_content_hash(loaded), version_id,
+                 json.dumps(evidence), release_id))
+            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
+                "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
+                "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
+                (version_id, qid, f'{number}p1', release_id, kp_node, kp_node))
+            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
+                "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
+                "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
+                (version_id, qid, f'{number}p1', release_id, sk_node, sk_node))
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT OR REPLACE INTO question_scope_summary "
+                         "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
+                         (qid, section_id))
+        typed = _with_type_contracts([loaded], service.db_path, governance, junior_ids={qid})[0]
+        review = {'status': 'type_unclassified', 'review_source': 'model_result',
+                  'operation_id': 'TEST-pool-seed',
+                  'release_id': typed.taxonomy_snapshot.knowledge_graph_release_id,
+                  'source_hash': typed.source_content_hash,
+                  'type_candidate_fingerprint': type_candidate_fingerprint(typed.taxonomy_contract),
+                  'reason': 'TEST-全初中无合适题型'}
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+                         "VALUES(?,'tag_status',?,'taxonomy',NULL)",
+                         (qid, json.dumps(review, ensure_ascii=False, sort_keys=True)))
+
+    qids = [10, 11, 12, 13, 14, 15, 16, 17]
+    for qid in qids:
+        seed_pool_question(qid, str(qid))
+    from question_bank.services.question_projection import refresh_projection
+    with connect(service.db_path) as conn:
+        refresh_projection(service.db_path, service.data_root, conn)
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root),
+                             volume['id'], 'all')
+    # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
+    # 关键语义是 junior 复核结论被识别且题型部分不再提交。
+    pool_items = {item['id']: item for item in preview['items'] if item['id'] in qids}
+    assert sorted(pool_items) == qids
+    for item in pool_items.values():
+        assert item['missing'] == ['types'] and 'types' in item['no_match'] and item['blocked_reason']
+
+    rows = load_pool_question_rows(service.db_path, service.data_root, qids)
+    payload = pool_model_payload(load_active_release(service.db_path), rows)
+    existing_name = next(node['display_name'].rsplit('题型·', 1)[-1]
+                         for node in load_active_release(service.db_path).payload['core_nodes']
+                         if is_type_key(str(node.get('stable_key') or '')))
+    base_type = {'type_id': 'new_pool_a', 'name': 'TEST-新题型甲', 'definition': 'd',
+                 'include_scope': 'i', 'exclude_scope': 'e', 'section_id': section_id,
+                 'anchors': ['q10', 'q11']}
+    base_assign = [{'question_ref': f'q{q}', 'primary_type_id': 'new_pool_a'} for q in (10, 11, 12)]
+    with pytest.raises(PoolTypeInvalid):
+        validate_pool_result({'types': [base_type], 'assignments': base_assign[:2]}, payload)
+    with pytest.raises(PoolTypeInvalid):
+        validate_pool_result({'types': [{**base_type, 'section_id': 'bad'}], 'assignments': base_assign}, payload)
+    with pytest.raises(PoolTypeInvalid):
+        validate_pool_result({'types': [{**base_type, 'name': existing_name}], 'assignments': base_assign}, payload)
+    with pytest.raises(PoolTypeInvalid):
+        validate_pool_result({'types': [{**base_type, 'anchors': ['q17']}], 'assignments': base_assign}, payload)
+
+    response = {'types': [base_type,
+                          {'type_id': 'new_pool_b', 'name': 'TEST-新题型乙', 'definition': 'd',
+                           'include_scope': 'i', 'exclude_scope': 'e', 'section_id': section_id,
+                           'anchors': ['q14']}],
+                'assignments': [{'question_ref': f'q{q}', 'primary_type_id': 'new_pool_a'}
+                                for q in (10, 11, 12, 13)]
+                            + [{'question_ref': f'q{q}', 'primary_type_id': 'new_pool_b'}
+                               for q in (14, 15, 16)]}
+    calls = []
+    gateway = SimpleNamespace(organize_pool_types=lambda request: (calls.append(request), response)[1])
+    store = SimpleNamespace(update_progress=lambda *a, **k: None,
+                            is_cancel_requested=lambda job_id: False)
+    job_ctx = JobContext(job_id=910, job_type='question_type_pool', store=store,
+                         payload={'curriculum_volume_id': volume['id'], 'question_ids': qids,
+                                  'input_fingerprint': 'f' * 64, 'client_request_token': 'a' * 32})
+    result = run_pool_type_job(context=job_ctx, question_bank_db_path=service.db_path,
+                               data_root=service.data_root, ai_service_factory=lambda: gateway)
+    assert result['outcome'] == 'ready_for_review' and len(calls) == 1 and result['model_calls'] == 1
+    assert result['unassigned_question_ids'] == [17]
+    assert {t['type_id'] for t in result['proposal']['types']} == {'new_pool_a', 'new_pool_b'}
+    rerun = run_pool_type_job(context=job_ctx, question_bank_db_path=service.db_path,
+                              data_root=service.data_root,
+                              ai_service_factory=lambda: pytest.fail('不应再调用'))
+    assert rerun['outcome'] == 'ready_for_review' and len(calls) == 1
+
+    with connect(service.db_path) as conn:
+        conn.execute("UPDATE questions SET question_text='TEST-改动后的题干' WHERE id IN (13, 14)")
+    pub_ctx = JobContext(job_id=911, job_type='question_type_pool_publish', store=store,
+                         payload={'source_job_id': 910, 'type_ids': ['new_pool_a', 'new_pool_b'],
+                                  'curriculum_volume_id': volume['id']})
+    summary = run_pool_type_publish_job(context=pub_ctx, question_bank_db_path=service.db_path,
+                                        data_root=service.data_root,
+                                        publication_guard=contextlib.nullcontext)
+    assert summary['outcome'] == 'published'
+    assert [t['type_id'] for t in summary['published_types']] == ['new_pool_a']
+    assert sorted(summary['excluded'], key=lambda row: row['id']) == [
+        {'id': 13, 'reason': '题目或判定资料已变化'}, {'id': 14, 'reason': '题目或判定资料已变化'}]
+    assert summary['dropped_types'] == [{'type_id': 'new_pool_b', 'name': 'TEST-新题型乙',
+                                         'reason': '可归类题目不足 3 道'}]
+    assert summary['assigned_count'] == 3
+    assert sorted(summary['remaining_pool_ids']) == [13, 14, 15, 16, 17]
+    new_key = summary['published_types'][0]['stable_key']
+    active = load_active_release(service.db_path)
+    node = next(n for n in active.payload['core_nodes'] if n['stable_key'] == new_key)
+    assert node['status'] == 'active'
+    parent = next(r for r in active.payload['relations']
+                  if r['source_key'] == new_key and r['relation_type'] == 'parent')
+    assert parent['target_key'] == section_id
+    with connect(service.db_path) as conn:
+        for qid in (10, 11, 12):
+            assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
+                                "AND tag_value=? AND source='taxonomy'", (qid, new_key)).fetchone()
+    after = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root),
+                           volume['id'], 'all')
+    by_id = {item['id']: item for item in after['items']}
+    for qid in (15, 16, 17):
+        assert 'types' in by_id[qid]['no_match'] and by_id[qid]['blocked_reason'], (qid, by_id[qid])
+    for qid in (13, 14):
+        assert by_id[qid]['blocked_kind'] != 'type_pool'
+    again = run_pool_type_publish_job(context=pub_ctx, question_bank_db_path=service.db_path,
+                                      data_root=service.data_root,
+                                      publication_guard=contextlib.nullcontext)
+    assert again == summary
+    # 待发布提案存在时再次整理被拒（paid 防重复）；放弃后才可重新提交。
+    from backend.api.dependencies import get_job_manager, get_question_bank_read_service
+    from backend.jobs.manager import JobManager
+    from backend.jobs.store import JobStore
+    from question_bank.atomic_files import write_json_atomic
+    job_store = JobStore(service.data_root / 'jobs' / 'TEST-pool-jobs.db')
+    job_store.initialize()
+    pool_manager = JobManager(job_store, max_workers=1, cleanup_interrupted=False)
+    pool_manager.register('question_type_pool', lambda ctx: {})
+    pool_manager.register('question_type_pool_publish', lambda ctx: {})
+    client = _write_client(service)
+    client.app.dependency_overrides[get_question_bank_read_service] = (
+        lambda: QuestionBankReadService(service.db_path, data_root=service.data_root))
+    client.app.dependency_overrides[get_job_manager] = lambda: pool_manager
+    pending_rec = job_store.create_job('question_type_pool', {
+        'curriculum_volume_id': volume['id'], 'question_ids': qids,
+        'input_fingerprint': 'f' * 64, 'client_request_token': 't' * 32})
+    job_store.finish(pending_rec.id, 'succeeded', result=result)
+    write_json_atomic(service.data_root / 'question_bank' / 'pool_type_runs'
+                      / f'job-{pending_rec.id}.json',
+                      {'status': 'ready_for_review', 'result': result})
+    resp = client.post('/api/question-bank/pool-type-jobs', json={
+        'curriculum_volume_id': volume['id'], 'question_ids': qids,
+        'input_fingerprint': 'f' * 64, 'client_request_token': 'b' * 32})
+    assert resp.status_code == 409 and resp.json()['error']['code'] == 'pool_review_pending', resp.text
+    dismissed = client.post(f'/api/question-bank/pool-type-jobs/{pending_rec.id}/dismiss')
+    assert dismissed.status_code == 200
+    # 放弃后不再被 paid 重复保护拦截（本库题型测试题落到 type_pending，子集校验另论）。
+    resub = client.post('/api/question-bank/pool-type-jobs', json={
+        'curriculum_volume_id': volume['id'], 'question_ids': qids,
+        'input_fingerprint': 'f' * 64, 'client_request_token': 'c' * 32})
+    assert not (resub.status_code == 409
+                and resub.json().get('error', {}).get('code') == 'pool_review_pending'), resub.text
+
+    # 崩溃恢复：状态停在 publishing 且候选已是活动版 → 补齐收尾且不重复写复核。
+    state_path = service.data_root / 'question_bank' / 'pool_type_runs' / 'job-910.json'
+    state_obj = json.loads(state_path.read_text(encoding='utf-8'))
+    with connect(service.db_path) as conn:
+        review_count = conn.execute(
+            "SELECT COUNT(*) FROM question_tags WHERE tag_type='tag_status' "
+            "AND tag_value LIKE '%pool-organize-910%'").fetchone()[0]
+    state_obj['status'] = 'publishing'
+    state_path.write_text(json.dumps(state_obj, ensure_ascii=False), encoding='utf-8')
+    recovered = run_pool_type_publish_job(context=pub_ctx, question_bank_db_path=service.db_path,
+                                          data_root=service.data_root,
+                                          publication_guard=contextlib.nullcontext)
+    assert recovered['outcome'] == 'published' and recovered['assigned_count'] == 3
+    assert [t['type_id'] for t in recovered['published_types']] == ['new_pool_a']
+    with connect(service.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM question_tags WHERE tag_type='tag_status' "
+            "AND tag_value LIKE '%pool-organize-910%'").fetchone()[0] == review_count
+
+    # 未归入题的复核指纹与补齐预演计算的一致（不会被重复送检）。
+    loaded15 = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load(
+        [15], curriculum_volume_id=volume['id'])
+    expected_fp = type_candidate_fingerprint(
+        _with_type_contracts(loaded15, service.db_path, junior_ids={15})[0].taxonomy_contract)
+    with connect(service.db_path) as conn:
+        saved_review = json.loads(conn.execute(
+            "SELECT tag_value FROM question_tags WHERE question_id=15 AND tag_type='tag_status' "
+            "ORDER BY id").fetchall()[-1][0])
+    assert saved_review['type_candidate_fingerprint'] == expected_fp
+
+    # 发布任务失败后允许新建发布任务（成功的才算重复）。
+    pub_rec = job_store.create_job('question_type_pool_publish',
+                                   {'source_job_id': pending_rec.id, 'type_ids': ['new_pool_a']})
+    job_store.finish(pub_rec.id, 'failed', error='TEST-failed')
+    repub = client.post(f'/api/question-bank/pool-type-jobs/{pending_rec.id}/publish',
+                        json={'type_ids': ['new_pool_a']})
+    assert repub.status_code == 202 and repub.json()['id'] != pub_rec.id, repub.text
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
@@ -1607,3 +1855,7 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
             data_root=data_root,
             write_service=service,
         )
+
+
+
+

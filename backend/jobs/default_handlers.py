@@ -311,6 +311,20 @@ def register_default_job_handlers(
             ),
         ),
     )
+    def pool_type_handler(context):
+        from .pool_types import run_pool_type_job
+        return run_pool_type_job(context=context,
+            question_bank_db_path=resolved_question_bank_db, data_root=base_data_root,
+            ai_service_factory=resolved_tagging_factory)
+
+    def pool_type_publish_handler(context):
+        from .pool_types import run_pool_type_publish_job
+        return run_pool_type_publish_job(context=context,
+            question_bank_db_path=resolved_question_bank_db, data_root=base_data_root,
+            publication_guard=lambda: manager.standard_publication_guard(context))
+
+    manager.register('question_type_pool', pool_type_handler)
+    manager.register('question_type_pool_publish', pool_type_publish_handler)
     manager.register('question_bank_repair', lambda context: run_question_bank_repair_job(
         context=context, question_bank_db_path=resolved_question_bank_db, data_root=base_data_root,
         tagging_runner=tagging_with_type_completion, link_runner=knowledge_link_runner,

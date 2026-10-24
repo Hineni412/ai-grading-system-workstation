@@ -583,6 +583,17 @@ class QuestionRepairJobRequest(_QuestionBankModel):
     client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
 
 
+class QuestionPoolTypeJobRequest(_QuestionBankModel):
+    curriculum_volume_id: str = Field(min_length=1, max_length=80)
+    question_ids: list[int] = Field(min_length=1, max_length=60)
+    input_fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')
+    client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
+
+
+class QuestionPoolTypePublishRequest(_QuestionBankModel):
+    type_ids: list[str] = Field(min_length=1, max_length=60)
+
+
 class QuestionJobRetryRequest(_QuestionBankModel):
     question_ids: list[int] | None = Field(default=None, min_length=1, max_length=500)
 
