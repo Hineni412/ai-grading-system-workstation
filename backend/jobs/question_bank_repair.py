@@ -6,6 +6,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import threading
 from typing import Any, Callable
 
@@ -116,14 +117,41 @@ def _status_marker(value: str, status: str) -> dict[str, Any] | None:
     return None
 
 
+def _stem_preview(text: str, limit: int = 60) -> str:
+    """Single-line stem excerpt for list rows; markup stripped best-effort."""
+    text = re.sub(r'!\[[^\]]*\]\([^)]*\)', ' ', str(text))
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = re.sub(r'\$+', '', text)
+    return ' '.join(text.split())[:limit]
+
+
+def _repair_model_name() -> str | None:
+    """补齐任务实际使用的模型名；未配置可用模型时返回 None。
+
+    分析步骤用 ai_service_factory（AITaggingService），关联步骤的
+    link_gateway 由同一服务构建（default_handlers），两者共用一个模型。
+    """
+    try:
+        from question_bank.services.ai_tagging_service import AITaggingService
+        service = AITaggingService()
+    except Exception:
+        return None
+    if getattr(service, 'llm_client', None) is None and not getattr(service, 'api_key', ''):
+        return None
+    return str(getattr(service, 'model', '') or '').strip() or None
+
+
 def repair_preview(service: QuestionBankReadService, volume_id: str, kind: str,
                    question_ids: list[int] | None = None) -> dict[str, Any]:
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
     if question_ids is not None:
-        return _compute_repair_preview(service, volume_id, kind, question_ids)
-    shared_kind = 'all' if kind == 'analysis' else kind
-    return _preview_kind(_compute_repair_preview(service, volume_id, shared_kind, None), kind)
+        preview = _compute_repair_preview(service, volume_id, kind, question_ids)
+    else:
+        shared_kind = 'all' if kind == 'analysis' else kind
+        preview = _preview_kind(_compute_repair_preview(service, volume_id, shared_kind, None), kind)
+    preview['model_name'] = _repair_model_name()
+    return preview
 
 
 def _preview_kind(preview: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -306,7 +334,9 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                 item = {'id': qid, 'question_number': str(row['question_number']), 'paper_title': row['paper_title'],
                         'missing': missing, 'blocked_reason': blocked, 'blocked_kind': blocked_kind,
                         'type_pending_reason': type_pending, 'no_match': no_match,
-                        'legacy_unclassified': legacy_unclassified}
+                        'legacy_unclassified': legacy_unclassified,
+                        'stem_preview': (_stem_preview(inputs[qid].tagging_context.question_text)
+                                         if qid in inputs else '')}
                 if qid in load_failures:
                     item['blocked_reason_code'] = load_failures[qid]
                 # Internal revision has no question body and is never returned in job diagnostics.

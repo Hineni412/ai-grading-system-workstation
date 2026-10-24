@@ -25,7 +25,7 @@ import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import TrainingCriterionReview from './TrainingCriterionReview.vue'
 
-const props = defineProps<{ question: QuestionBankListItem; task?: { kind: 'ai' | 'parked' | 'criteria' | 'source'; title: string; reason: string; missingTypes: boolean } }>()
+const props = defineProps<{ question: QuestionBankListItem; task?: { kind: 'criteria' | 'source' | 'no_link' | 'pool'; title: string; reason: string } }>()
 const emit = defineEmits<{ saved: [] }>()
 const store = useQuestionBankStore()
 const { confirm } = useConfirm()
@@ -102,8 +102,8 @@ const taskReason = computed(() => (
     : props.task?.reason ?? ''
 ))
 const taskNote = computed(() => {
-  if (props.task?.kind === 'ai') return '可在上方「交给 AI 补齐」统一提交，提交前会确认费用。'
-  if (props.task?.kind === 'parked') return '本章题型更新后会重新归类，也可以现在手动选择。'
+  if (props.task?.kind === 'no_link') return '可修改判定点或编辑标签与小节；不处理不影响考试分数。'
+  if (props.task?.kind === 'pool') return '有把握可以现在手动选题型；不选也可以，本题不计入题型掌握度，考试分数不变。'
   return ''
 })
 async function saveAnnotation() {
@@ -504,8 +504,8 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
               <AppButton variant="primary" size="small" @click="saveAnnotation">确认无误</AppButton>
               <AppButton variant="secondary" size="small" @click="openPointsEditor">修改判定点</AppButton>
             </template>
-            <AppButton v-else-if="task.kind === 'parked' || (task.kind === 'ai' && task.missingTypes)" variant="primary" size="small" :disabled="typeSaving" @click="editTypes">手动选题型</AppButton>
-            <template v-else-if="task.kind === 'source'">
+            <AppButton v-else-if="task.kind === 'pool'" variant="primary" size="small" :disabled="typeSaving" @click="editTypes">手动选题型</AppButton>
+            <template v-else-if="task.kind === 'source' || task.kind === 'no_link'">
               <AppButton variant="primary" size="small" @click="openPointsEditor">修改判定点</AppButton>
               <AppButton variant="secondary" size="small" @click="openPropertyEditor">编辑标签与小节</AppButton>
             </template>
@@ -757,8 +757,8 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
 .qb-type-editor fieldset { max-height: 180px; overflow: auto; border: 1px solid var(--color-border-subtle); }
 .qb-type-editor fieldset label { display: block; font-size: var(--font-size-caption); }
 .qb-task-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
-.qb-task-bar[data-kind="criteria"], .qb-task-bar[data-kind="source"] { border-color: var(--color-warning); }
-.qb-task-bar[data-kind="parked"] { border-style: dashed; }
+.qb-task-bar[data-kind="criteria"], .qb-task-bar[data-kind="source"], .qb-task-bar[data-kind="no_link"] { border-color: var(--color-warning); }
+.qb-task-bar[data-kind="pool"] { border-color: var(--color-info); background: var(--color-info-subtle); }
 .qb-task-bar__copy { min-width: 0; }
 .qb-task-bar__copy strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
 .qb-task-bar__copy p { margin: 4px 0 0; font-size: var(--font-size-caption); line-height: 1.7; color: var(--color-text-secondary); overflow-wrap: anywhere; }

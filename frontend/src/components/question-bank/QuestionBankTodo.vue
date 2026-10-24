@@ -10,7 +10,11 @@ import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import QuestionBankStandardSummary from './QuestionBankStandardSummary.vue'
 import SkillCandidateRunDialog from './SkillCandidateRunDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
-import { repairPartLabels, repairStage, type RepairItem } from './repair-workflow'
+import {
+  itemRepairSteps, noMatchReason, repairStepMeta, repairStepOrder,
+  todoKindLabels, todoLane, todoManualKinds,
+  type RepairItem, type TodoKind,
+} from './repair-workflow'
 import '../../styles/skill-candidates.css'
 import '../../styles/question-bank-workflow.css'
 
@@ -32,60 +36,77 @@ const previewLoading = ref(false)
 const itemLimit = ref(20)
 const selectedId = ref<number | null>(null)
 
-type TodoKind = 'ai' | 'parked' | 'criteria' | 'source'
-interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string; missingTypes: boolean }
-const kindLabels: Record<TodoKind, string> = { ai: 'AI 可补', criteria: '判定点待核对', source: '资料待核对', parked: '暂时无法归类' }
-const taskTitles: Record<TodoKind, string> = { ai: '等待 AI 补齐', parked: '暂时无法归类', criteria: '判定点已退回', source: '需核对资料' }
+interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string }
+const taskTitles: Record<TodoKind, string> = {
+  criteria: '判定点已退回', source: '需核对资料', no_link: 'AI 找不到合适关联', pool: '新题型储备',
+}
+const manualLaneNotes: Record<string, string> = {
+  criteria: '退回说明待你确认，可直接确认或修改判定点',
+  source: '题面、判定点或资料需要人工核对',
+  no_link: 'AI 已核对当前标准，没有合适条目',
+}
 const criteriaItems = ref<QuestionBankListItem[]>([])
 const reviewError = ref(false)
-const parkedKinds = new Set(['type_pending', 'no_match'])
+const criteriaIds = computed(() => new Set(criteriaItems.value.map(question => question.id)))
 
-function parkedProblem(item: RepairItem): string {
-  const parts = item.missing
-    .filter(part => part === 'types' || part === 'knowledge_points' || part === 'skills')
-    .map(part => repairPartLabels[part])
-  return `AI 未找到合适${parts.join('、') || '题型'}`
+function itemProblem(item: RepairItem, kind: TodoKind): string {
+  if (kind === 'criteria') return '判定点已退回，待确认'
+  if (kind === 'pool') return item.no_match?.types ?? item.type_pending_reason ?? item.blocked_reason
+  if (kind === 'no_link') {
+    return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
+  }
+  return item.blocked_reason
 }
-function rowFor(item: RepairItem, inCriteria: boolean): TodoRow {
-  const base = { id: item.id, question_number: item.question_number, paper_title: item.paper_title, missingTypes: item.missing.includes('types') }
-  if (inCriteria) return { ...base, kind: 'criteria', problem: '判定点已退回，待确认' }
-  const stage = repairStage(item)
-  if (stage === 'review' || item.blocked_kind === 'standard') return { ...base, kind: 'source', problem: item.blocked_reason }
-  if (stage === 'organize' && parkedKinds.has(item.blocked_kind ?? '')) return { ...base, kind: 'parked', problem: parkedProblem(item) }
-  return { ...base, kind: 'ai', problem: item.legacy_unclassified ? '旧未归类，待 AI 确认题型' : `等待 AI 补：缺${item.missing.map(part => repairPartLabels[part]).join('、')}` }
-}
-const allRows = computed<TodoRow[]>(() => {
-  const criteriaIds = new Set(criteriaItems.value.map(question => question.id))
-  const rows = (repairPreview.value?.items ?? []).map(item => rowFor(item, criteriaIds.has(item.id)))
-  const seen = new Set(rows.map(row => row.id))
+const lanes = computed(() => {
+  const ai: RepairItem[] = []
+  const rows: TodoRow[] = []
+  const counts: Record<TodoKind, number> = { criteria: 0, source: 0, no_link: 0, pool: 0 }
+  const seen = new Set<number>()
+  for (const item of repairPreview.value?.items ?? []) {
+    seen.add(item.id)
+    const kind = todoLane(item, criteriaIds.value.has(item.id))
+    if (kind === 'ai') { ai.push(item); continue }
+    counts[kind] += 1
+    rows.push({ id: item.id, kind, question_number: item.question_number, paper_title: item.paper_title, problem: itemProblem(item, kind) })
+  }
   for (const question of criteriaItems.value) {
     if (seen.has(question.id)) continue
-    rows.push({ id: question.id, kind: 'criteria', question_number: question.question_number,
-      paper_title: question.paper_title ?? '', problem: '判定点已退回，待确认', missingTypes: !question.labels?.primary_type })
+    counts.criteria += 1
+    rows.push({
+      id: question.id, kind: 'criteria', question_number: question.question_number,
+      paper_title: question.paper_title ?? '', problem: '判定点已退回，待确认',
+    })
   }
-  return rows
+  return { ai, rows, counts }
 })
-const activeRows = computed(() => allRows.value.filter(row => row.kind !== 'parked'))
-const parkedRows = computed(() => allRows.value.filter(row => row.kind === 'parked'))
+const aiCount = computed(() => lanes.value.ai.length)
+const manualCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + lanes.value.counts[kind], 0))
+const poolCount = computed(() => lanes.value.counts.pool)
+const aiSteps = computed(() => repairStepOrder
+  .map(key => ({ key, meta: repairStepMeta[key], count: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)).length }))
+  .filter(step => step.count > 0))
 type TodoFilter = 'all' | TodoKind
 const filter = ref<TodoFilter>('all')
 const chips = computed(() => [
-  { key: 'all' as const, label: `全部 ${activeRows.value.length}` },
-  ...(['ai', 'criteria', 'source'] as const)
-    .map(kind => ({ key: kind, count: activeRows.value.filter(row => row.kind === kind).length }))
-    .filter(entry => entry.count > 0)
-    .map(entry => ({ key: entry.key, label: `${kindLabels[entry.key]} ${entry.count}` })),
+  { key: 'all' as const, label: `全部 ${manualCount.value}`, pool: false },
+  ...todoManualKinds
+    .filter(kind => lanes.value.counts[kind] > 0)
+    .map(kind => ({ key: kind as TodoKind, label: `${todoKindLabels[kind]} ${lanes.value.counts[kind]}`, pool: false })),
+  ...(poolCount.value > 0 ? [{ key: 'pool' as const, label: `新题型储备 ${poolCount.value}`, pool: true }] : []),
 ])
 const rows = computed(() => (
-  filter.value === 'all' ? activeRows.value
-    : filter.value === 'parked' ? parkedRows.value
-      : activeRows.value.filter(row => row.kind === filter.value)
+  filter.value === 'all' ? lanes.value.rows.filter(row => row.kind !== 'pool')
+    : lanes.value.rows.filter(row => row.kind === filter.value)
 ))
 const displayRows = computed(() => rows.value.slice(0, itemLimit.value))
 const selectedRow = computed(() => rows.value.find(row => row.id === selectedId.value) ?? null)
 const panelTask = computed(() => (selectedRow.value && bank.detail?.id === selectedRow.value.id
-  ? { kind: selectedRow.value.kind, title: taskTitles[selectedRow.value.kind], reason: selectedRow.value.problem, missingTypes: selectedRow.value.missingTypes }
+  ? { kind: selectedRow.value.kind, title: taskTitles[selectedRow.value.kind], reason: selectedRow.value.problem }
   : undefined))
+function setFilter(kind: TodoFilter) {
+  filter.value = kind
+  itemLimit.value = 20
+}
 function choose(row: TodoRow) {
   if (row.id === selectedId.value) return
   selectedId.value = row.id
@@ -102,9 +123,8 @@ watch(rows, list => {
     void bank.selectQuestion(first.id)
   }
 })
-watch(filter, () => { itemLimit.value = 20 })
 watch(() => bank.selectedQuestionId, id => {
-  if (id && id !== selectedId.value && allRows.value.some(row => row.id === id)) selectedId.value = id
+  if (id && id !== selectedId.value && lanes.value.rows.some(row => row.id === id)) selectedId.value = id
 })
 async function afterSaved() {
   const current = rows.value
@@ -140,7 +160,7 @@ async function loadReview() {
   reviewController = request
   reviewError.value = false
   try {
-    const result = await questionBankApi.listQuestions({ page: 1, pageSize: 100, curriculumVolumeIds: [volumeId], criteriaNeedsReview: true }, request.signal)
+    const result = await questionBankApi.listQuestions({ page: 1, pageSize: 100, curriculumVolumeIds: [volumeId], criteriaNeedsReview: true }, request.signal, 60_000)
     if (!request.signal.aborted) criteriaItems.value = result.items
   } catch { if (!request.signal.aborted) reviewError.value = true }
 }
@@ -175,23 +195,65 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
     <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
     <template v-else>
       <header class="qb-todo-heading">
-        <h2>题目处理 · 待处理 {{ activeRows.length }} 题</h2>
-        <AppButton v-if="repairPreview?.repairable_count" variant="primary" @click="emit('repair', 'all')">交给 AI 补齐 · {{ repairPreview.repairable_count }} 题</AppButton>
+        <div>
+          <h2>题目处理 · 待处理 {{ aiCount + manualCount }} 题</h2>
+          <p class="qb-todo-sub">可交给 AI {{ aiCount }} 题，需要你处理 {{ manualCount }} 题；新题型储备 {{ poolCount }} 题另计。</p>
+        </div>
       </header>
       <div class="qb-todo-list">
         <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
         <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" description="请重试，不会因此重新分析题目。" retry-label="重试" @retry="loadPreview" />
         <template v-if="repairPreview">
           <p v-if="previewFailed" class="qb-workflow-read-error" role="alert">最新清单读取失败，当前保留上次结果。<AppButton variant="ghost" size="small" @click="loadPreview">重试</AppButton></p>
+          <div class="qb-todo-lanes">
+            <section class="qb-todo-lane qb-todo-lane--ai">
+              <header class="qb-todo-lane__head"><h3>可交给 AI · {{ aiCount }} 题</h3></header>
+              <div class="qb-todo-lane__body">
+                <p v-if="!aiCount" class="qb-todo-lane__empty">当前没有可交给 AI 的题</p>
+                <template v-else>
+                  <div class="qb-todo-lane__rows">
+                    <div v-for="step in aiSteps" :key="step.key" class="qb-todo-lane__row">
+                      <strong>{{ step.meta.title }} · {{ step.count }} 题</strong>
+                      <span>{{ step.meta.do }}</span>
+                    </div>
+                  </div>
+                  <div class="qb-todo-lane__foot">
+                    <span class="qb-todo-lane__note">已有内容不改</span>
+                    <AppButton variant="primary" @click="emit('repair', 'all')">交给 AI 补齐 · {{ aiCount }} 题</AppButton>
+                  </div>
+                </template>
+              </div>
+            </section>
+            <section class="qb-todo-lane qb-todo-lane--pool">
+              <header class="qb-todo-lane__head"><h3>新题型储备 · {{ poolCount }} 题</h3></header>
+              <div class="qb-todo-lane__body">
+                <p class="qb-todo-lane__desc">AI 已核对本册候选题型，没有合适项。可手动选题型，也可先保留。</p>
+                <div v-if="poolCount" class="qb-todo-lane__foot">
+                  <button type="button" class="qb-link" @click="setFilter('pool')">查看这些题</button>
+                </div>
+              </div>
+            </section>
+            <section class="qb-todo-lane qb-todo-lane--manual">
+              <header class="qb-todo-lane__head"><h3>需要你处理 · {{ manualCount }} 题</h3><span class="qb-todo-lane__note">AI 做不了，需要你确认</span></header>
+              <div class="qb-todo-lane__body">
+                <p v-if="!manualCount" class="qb-todo-lane__empty">需要你处理的题已全部处理完</p>
+                <div v-else class="qb-todo-lane__rows">
+                  <button v-for="kind in todoManualKinds.filter(k => lanes.counts[k] > 0)" :key="kind" type="button" class="qb-todo-lane__row" :class="{ 'is-active': filter === kind }" @click="setFilter(kind)">
+                    <strong>{{ todoKindLabels[kind] }} · {{ lanes.counts[kind] }} 题</strong>
+                    <span>{{ manualLaneNotes[kind] }}</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
           <nav class="qb-todo-filters" aria-label="按处理状态筛选">
-            <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key }" :aria-pressed="filter === entry.key" @click="filter = entry.key">{{ entry.label }}</button>
-            <button v-if="parkedRows.length" type="button" class="qb-filter-chip is-parked" :class="{ 'is-active': filter === 'parked' }" :aria-pressed="filter === 'parked'" @click="filter = 'parked'">暂时无法归类 {{ parkedRows.length }}</button>
+            <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key, 'is-pool': entry.pool }" :aria-pressed="filter === entry.key" @click="setFilter(entry.key)">{{ entry.label }}</button>
           </nav>
           <p v-if="reviewError" class="qb-workflow-read-error" role="alert">判定点待核对清单读取失败。<AppButton variant="ghost" size="small" @click="loadReview">重试</AppButton></p>
-          <StatePanel v-if="!rows.length" kind="empty" :title="filter === 'all' ? '当前没有待处理题目' : '当前筛选没有题目'" :description="filter === 'all' && parkedRows.length ? `另有暂时无法归类 ${parkedRows.length} 题，不计入待处理，可在上方筛选中查看。` : undefined" />
+          <StatePanel v-if="!rows.length" kind="empty" :title="filter === 'pool' ? '新题型储备为空' : '需要你处理的题已全部处理完'" />
           <div v-else class="qb-todo-columns">
             <div class="qb-todo-rows" aria-label="待处理题目">
-              <button v-for="row in displayRows" :key="row.id" type="button" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ kindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button>
+              <button v-for="row in displayRows" :key="row.id" type="button" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :data-kind="row.kind" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ todoKindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button>
               <div class="qb-workflow-list-footer"><span>显示 {{ displayRows.length }} / {{ rows.length }} 题</span><AppButton v-if="displayRows.length < rows.length" variant="ghost" size="small" @click="itemLimit += 20">查看更多</AppButton></div>
             </div>
             <div class="qb-todo-pane">
