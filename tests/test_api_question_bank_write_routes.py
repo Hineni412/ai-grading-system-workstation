@@ -155,7 +155,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 'proposed_type_name': '', 'reason': 'TEST-当前候选不覆盖本题核心任务'}
     model_calls = []
 
-    def analyze_type_response(payload, operation_id):
+    def analyze_type_response(payload, operation_id, work_question=None):
         def respond(**kwargs):
             model_calls.append(kwargs['request_id'])
             return SimpleNamespace(output_text=json.dumps(payload), usage={})
@@ -165,7 +165,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 protocol_adapter=SimpleNamespace(responses=respond), model_name='TEST-model'),
             tag_writer=tag_writer, repair_missing_only=True)
         return module.analyze_work_items(operation_id=operation_id, work_items=[
-            QuestionAnalysisWorkItem(question=typed_question, analyze_tag=True,
+            QuestionAnalysisWorkItem(question=work_question or typed_question, analyze_tag=True,
                 analyze_solution_evidence=False, tag_persistence='question_types')])
 
     # Actual provider shape: array, result wrapper, nested labels and null blanks.
@@ -214,13 +214,89 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert legacy_preview['items'][0]['no_match'] == {}
     with connect(service.db_path) as conn:
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
+    # 在临时库的活动版本里给八下小节挂一个测试题型，让 junior 候选真正扩大。
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume_contract
+    cross_key = 'kp_test_cross_volume_t99'
+    with connect(service.db_path) as conn:
+        release_row = conn.execute(
+            "SELECT payload_json FROM knowledge_graph_releases WHERE release_id=?",
+            (release_id,)).fetchone()
+        raw = release_row[0]
+        release_payload = json.loads(
+            __import__('gzip').decompress(raw) if raw[:2] == b'\x1f\x8b' else raw)
+        lower_section = curriculum_volume_contract('bnu24-math-g8-lower')['sections'][0]
+        import re as _re
+        template_node = next(node for node in release_payload['core_nodes']
+                             if _re.fullmatch(r'kp_[a-z0-9_]+_t\d{2}', str(node.get('stable_key') or '')))
+        release_payload['core_nodes'].append(
+            {**template_node, 'stable_key': cross_key, 'display_name': 'TEST-跨册题型'})
+        template_relation = next(rel for rel in release_payload['relations']
+                                 if rel.get('relation_type') == 'parent'
+                                 and _re.fullmatch(r'kp_[a-z0-9_]+_t\d{2}', str(rel.get('source_key') or '')))
+        release_payload['relations'].append({
+            **template_relation,
+            'relation_key': f'{cross_key}>parent>TEST',
+            'source_key': cross_key,
+            'target_key': str(lower_section.get('knowledge_id') or lower_section.get('id'))})
+        from hashlib import sha256 as _sha256
+        release_payload['content_hash'] = _sha256(b'TEST-cross-volume-type').hexdigest()
+        packed = json.dumps(release_payload).encode()
+        conn.execute("UPDATE knowledge_graph_releases SET payload_json=?, content_hash=? WHERE release_id=?",
+                     (__import__('gzip').compress(packed) if raw[:2] == b'\x1f\x8b' else packed,
+                      release_payload['content_hash'], release_id))
+    resolver = CurrentKnowledgeResolver.from_active_database(service.db_path)
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all')
-    assert '暂无合适题型' in preview['items'][0]['type_pending_reason']
-    assert 'TEST-当前候选不覆盖本题核心任务' in preview['items'][0]['no_match']['types']
+    # 本册无匹配结论有效：题型进入全初中候选（junior），不阻断其余缺失补齐。
+    assert preview['items'][0]['type_scope'] == 'junior'
+    assert 'types' not in preview['items'][0]['no_match']
+    assert preview['items'][0]['type_pending_reason'] == ''
     assert preview['items'][0]['legacy_unclassified'] is False
-    # Missing analysis remains eligible while the type keeps its manual-review reason.
     assert preview['repairable_count'] == 1
     assert not preview['items'][0]['blocked_reason']
+    junior_typed = _with_type_contracts(
+        [reopened], service.db_path, governance, junior_ids={qid})[0]
+    assert junior_typed.taxonomy_contract.get('type_candidate_scope') == 'junior'
+    junior_types = {row['id'] for row in junior_typed.taxonomy_contract['candidates']['knowledge']
+                    if is_type_key(row['id'])}
+    volume_types = {row['id'] for row in reopened.taxonomy_contract['candidates']['knowledge']
+                    if is_type_key(row['id'])}
+    assert junior_types > volume_types
+    assert cross_key in junior_types
+    # junior 无匹配结论保存全初中候选指纹，进入新题型储备且不再提交。
+    junior_outcome = analyze_type_response([{'question_id': qid, 'result': {'tag_analysis': {
+        'question_type_labels': no_match}}}], 'TEST-junior-no-match', junior_typed)
+    assert junior_outcome['items'][0]['tag_status'] == 'succeeded'
+    pool_preview = repair_preview(QuestionBankReadService(
+        service.db_path, data_root=service.data_root), volume['id'], 'all')
+    # junior 无匹配进入储备语义：题型部分不再提交；本题其他缺失仍可补，故不整体阻断。
+    assert 'AI 已核对全初中候选题型' in pool_preview['items'][0]['no_match']['types']
+    assert pool_preview['items'][0]['type_scope'] == 'volume'
+    assert pool_preview['items'][0]['blocked_reason'] == ''
+    assert not ('types' in pool_preview['items'][0]['missing']
+                and 'types' not in pool_preview['items'][0]['no_match'])
+    # 不带 allow_cross_volume 的直存仍拒绝跨册首题型。
+    from question_bank.services.question_write_service import sync_question_type_labels
+    upper_section = curriculum_volume_contract(volume['id'])['sections'][0]
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT OR REPLACE INTO question_scope_summary "
+                     "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
+                     (qid, str(upper_section.get('knowledge_id') or upper_section.get('id'))))
+    with connect(service.db_path) as conn, pytest.raises(ValueError, match='current chapter'):
+        sync_question_type_labels(conn, qid, cross_key, [], resolver,
+                                  source='taxonomy', data_root=service.data_root)
+    # junior 合同 + 模型返回跨册题型：写入路径经 allow_cross_volume 保存为首题型。
+    matched = analyze_type_response({'question_id': qid, 'result': {'tag_analysis': {
+        'question_type_labels': {**no_match, 'primary_type_id': cross_key}}}},
+        'TEST-junior-match', junior_typed)
+    assert matched['items'][0]['tag_status'] == 'succeeded'
+    from question_bank.services.question_skill_index import load_skill_inventory
+    with connect(service.db_path) as conn:
+        assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
+                            "AND tag_value=? AND source='taxonomy'", (qid, cross_key)).fetchone()
+        assert qid in set(load_skill_inventory(conn)['volumes'][volume['id']])
+        # 还原，避免影响后续既有断言。
+        conn.execute("DELETE FROM question_tags WHERE question_id=? AND tag_value=?", (qid, cross_key))
+        conn.execute("DELETE FROM question_scope_summary WHERE question_id=?", (qid,))
     changed_question = replace(reopened, tagging_context=replace(reopened.tagging_context, question_text='TEST-新的核心任务'))
     assert not _current_type_review(json.dumps(saved), changed_question)
     changed_contract = reopened.taxonomy_snapshot.to_dict()
@@ -238,7 +314,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
         **no_match, 'primary_type_id': types[1]}}}, 'TEST-type-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
-    assert len(model_calls) == 5
+    assert len(model_calls) == 7
     with connect(service.db_path) as conn:
         assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value LIKE '%_t%'", (qid,)).fetchone()[0] == types[1]
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0] == 0
@@ -246,7 +322,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     outcome = analyze_type_response({'result': {'question_id': qid, 'question_type_labels': {
         **no_match, 'primary_type_id': types[0]}}}, 'TEST-type-result-wrap')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
-    assert len(model_calls) == 6
+    assert len(model_calls) == 8
     # 跨章次题型被舍弃并写入说明，不再丢弃整份结果。
     other_chapter_type = next(node.stable_key for node in resolver.nodes
                               if is_type_key(node.stable_key)
@@ -257,7 +333,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     item = outcome['items'][0]
     assert item['tag_status'] == 'succeeded'
     assert '已舍弃跨章次题型' in item['type_note']
-    assert len(model_calls) == 7
+    assert len(model_calls) == 9
     with connect(service.db_path) as conn:
         assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value=?", (qid, types[0])).fetchone() is not None
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND (tag_type='secondary_type' OR tag_value=?)", (qid, other_chapter_type)).fetchone()[0] == 0

@@ -51,7 +51,7 @@ const criteriaIds = computed(() => new Set(criteriaItems.value.map(question => q
 
 function itemProblem(item: RepairItem, kind: TodoKind): string {
   if (kind === 'criteria') return '判定点已退回，待确认'
-  if (kind === 'pool') return item.no_match?.types ?? item.type_pending_reason ?? item.blocked_reason
+  if (kind === 'pool') return item.blocked_reason || item.no_match?.types || item.type_pending_reason || ''
   if (kind === 'no_link') {
     return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
   }
@@ -227,7 +227,7 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
             <section class="qb-todo-lane qb-todo-lane--pool">
               <header class="qb-todo-lane__head"><h3>新题型储备 · {{ poolCount }} 题</h3></header>
               <div class="qb-todo-lane__body">
-                <p class="qb-todo-lane__desc">AI 已核对本册候选题型，没有合适项。可手动选题型，也可先保留。</p>
+                <p class="qb-todo-lane__desc">AI 已核对全初中候选题型，没有合适项。可手动选题型，也可先保留。</p>
                 <div v-if="poolCount" class="qb-todo-lane__foot">
                   <button type="button" class="qb-link" @click="setFilter('pool')">查看这些题</button>
                 </div>

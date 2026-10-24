@@ -16,7 +16,7 @@ from integration.data_generation import (
     question_version_state,
 )
 from question_bank.database.schema import connect
-from question_bank.question_types import type_candidate_fingerprint
+from question_bank.question_types import is_type_key, type_candidate_fingerprint
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
     _read_connection,
@@ -38,7 +38,8 @@ _TYPE_CONTRACT_CACHE_LOCK = threading.Lock()
 _TYPE_CONTRACT_CACHE: OrderedDict[tuple, tuple[Any, int]] = OrderedDict()
 
 
-def _with_type_contracts(questions, db_path: Path, governance=None):
+def _with_type_contracts(questions, db_path: Path, governance=None,
+                         junior_ids: set[int] | None = None):
     governance = governance or TaxonomyGovernance(
         state_path=get_taxonomy_governance().state_path, knowledge_graph_db_path=db_path)
     taxonomy_token = _taxonomy_generation_token()
@@ -51,14 +52,15 @@ def _with_type_contracts(questions, db_path: Path, governance=None):
     revisions: set[int] = set()
     missing = []
     for question in questions:
+        scope = 'junior' if junior_ids and question.question_id in junior_ids else 'volume'
         if qv_state is not None:
-            key = ("type-contract-v2", int(question.question_id),
+            key = ("type-contract-v2", scope, int(question.question_id),
                    str(getattr(question, "source_content_hash", "") or ""),
                    qv_state.versions.get(int(question.question_id), 0),
                    qv_state.materials_global,
                    taxonomy_token, state_path)
         else:
-            key = ("type-contract-v1", int(question.question_id),
+            key = ("type-contract-v1", scope, int(question.question_id),
                    str(getattr(question, "source_content_hash", "") or ""),
                    taxonomy_token, generation, state_path)
         keys[question.question_id] = key
@@ -75,8 +77,14 @@ def _with_type_contracts(questions, db_path: Path, governance=None):
     if missing:
         # Contracts are planned per question from one shared snapshot, so only
         # questions whose content or taxonomy era changed are re-planned.
-        planned, revision = _plan_taxonomy(None, governance,
-            contexts={question.question_id: question.tagging_context for question in missing})
+        junior_set = junior_ids or set()
+        contexts = {}
+        for question in missing:
+            context = question.tagging_context
+            if question.question_id in junior_set:
+                context = replace(context, type_candidate_scope='junior')
+            contexts[question.question_id] = context
+        planned, revision = _plan_taxonomy(None, governance, contexts=contexts)
         revisions.add(revision)
         with _TYPE_CONTRACT_CACHE_LOCK:
             for question_id, snapshot in planned.items():
@@ -128,12 +136,13 @@ def _stem_preview(text: str, limit: int = 60) -> str:
 def _repair_model_name() -> str | None:
     """补齐任务实际使用的模型名；未配置可用模型时返回 None。
 
-    分析步骤用 ai_service_factory（AITaggingService），关联步骤的
-    link_gateway 由同一服务构建（default_handlers），两者共用一个模型。
+    与 backend/jobs/default_handlers.py 的 resolved_tagging_factory
+    构造方式完全一致（resolved_link_gateway_factory 由同一服务构建），
+    分析步骤与关联步骤共用同一模型名。
     """
     try:
         from question_bank.services.ai_tagging_service import AITaggingService
-        service = AITaggingService()
+        service = AITaggingService(taxonomy_governance=get_taxonomy_governance())
     except Exception:
         return None
     if getattr(service, 'llm_client', None) is None and not getattr(service, 'api_key', ''):
@@ -211,6 +220,7 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
     items = []
     pending: dict[int, list[str]] = {}
+    junior_type_count = 0
     profiles_all = snapshot['profiles']
     scanned_count = len(ids)
     for qid in ids:
@@ -277,6 +287,30 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
             type_questions = _with_type_contracts(
                 [question for qid, question in inputs.items() if 'types' in pending[qid]], db)
             inputs.update({question.question_id: question for question in type_questions})
+            # 本册题型无匹配结论仍有效的题，题型候选扩大到全初中再试一次：
+            # 全初中也无匹配的结论进入新题型储备（type_pool）。
+            junior_eligible = [
+                qid for qid, missing in pending.items()
+                if 'types' in missing and qid in inputs
+                and inputs[qid].taxonomy_contract.get('question_type_mode') is True
+                and any((marker := _status_marker(value, 'type_unclassified')) is not None
+                        and marker.get('review_source') == 'model_result'
+                        and str(marker.get('reason') or '').strip()
+                        for value in type_reviews.get(qid, ()))]
+            junior_reviews: dict[int, dict[str, Any]] = {}
+            if junior_eligible:
+                junior_inputs = {question.question_id: question for question in _with_type_contracts(
+                    [inputs[qid] for qid in junior_eligible], db, junior_ids=set(junior_eligible))}
+                for qid, question in junior_inputs.items():
+                    if not junior_type_count:
+                        junior_type_count = sum(
+                            1 for row in question.taxonomy_contract.get('candidates', {}).get('knowledge', ())
+                            if is_type_key(str(row.get('id') or '')))
+                    for value in type_reviews.get(qid, ()):
+                        review = _current_type_review(value, question)
+                        if review is not None:
+                            junior_reviews[qid] = review
+                            break
             for qid, missing in pending.items():
                 profile = profiles_all.get(qid, {})
                 row = rows[qid]
@@ -304,10 +338,14 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                         type_review = _current_type_review(value, inputs[qid])
                         if type_review is not None:
                             break
-                if type_review is not None:
+                type_scope = 'junior' if (
+                    type_review is not None and qid not in junior_reviews) else 'volume'
+                if type_review is not None and type_scope == 'volume':
                     type_pending = '已核对当前候选，暂无合适题型；保留待归类，整理题型或调整候选范围后再匹配'
                 no_match: dict[str, str] = {}
-                if type_review is not None:
+                if qid in junior_reviews:
+                    no_match['types'] = f"AI 已核对全初中候选题型：{junior_reviews[qid]['reason'].strip()}"
+                elif type_review is not None and type_scope == 'volume':
                     no_match['types'] = f"AI 已核对当前候选题型：{type_review['reason'].strip()}"
                 elif type_pending:
                     no_match['types'] = type_pending
@@ -330,11 +368,12 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                         blocked_kind = 'type_pending'
                     elif all(part in no_match for part in missing):
                         blocked = '；'.join(no_match[part] for part in missing)
-                        blocked_kind = 'no_match'
+                        blocked_kind = 'type_pool' if qid in junior_reviews else 'no_match'
                 item = {'id': qid, 'question_number': str(row['question_number']), 'paper_title': row['paper_title'],
                         'missing': missing, 'blocked_reason': blocked, 'blocked_kind': blocked_kind,
                         'type_pending_reason': type_pending, 'no_match': no_match,
-                        'legacy_unclassified': legacy_unclassified,
+                        'type_scope': type_scope,
+                        'legacy_unclassified': legacy_unclassified and type_scope == 'volume',
                         'stem_preview': (_stem_preview(inputs[qid].tagging_context.question_text)
                                          if qid in inputs else '')}
                 if qid in load_failures:
@@ -347,11 +386,12 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                             type_reviews.get(qid, ())]
                 item['revision'] = sha256(json.dumps(revision, sort_keys=True, default=str).encode()).hexdigest()
                 items.append(item)
-    return _preview(volume_id, kind, items, scanned_count, skills_required=skills_required)
+    return _preview(volume_id, kind, items, scanned_count, skills_required=skills_required,
+                    junior_type_candidate_count=junior_type_count)
 
 
 def _preview(volume: str, kind: str, items: list[dict[str, Any]], scanned_count: int,
-             *, skills_required: bool) -> dict[str, Any]:
+             *, skills_required: bool, junior_type_candidate_count: int = 0) -> dict[str, Any]:
     digest = sha256(json.dumps([volume, kind, items], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return {'curriculum_volume_id': volume, 'kind': kind, 'fingerprint': digest,
             'scanned_count': scanned_count, 'question_count': len(items),
@@ -359,7 +399,8 @@ def _preview(volume: str, kind: str, items: list[dict[str, Any]], scanned_count:
             'repairable_count': sum(not item['blocked_reason'] for item in items),
             'counts': {part: sum(part in item['missing'] for item in items)
                        for part in ('tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points')},
-            'items': items, 'model_calls': 0}
+            'items': items, 'model_calls': 0,
+            'junior_type_candidate_count': junior_type_candidate_count}
 
 
 def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: Path,
@@ -377,11 +418,15 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
                   item['revision'] == expected.get(str(item['id']))]
     analysis_ids = [item['id'] for item in candidates if set(item['missing']) & {'tags', 'evidence', 'criteria'}]
     type_ids = []
-    type_candidates = [item['id'] for item in candidates if 'types' in item['missing'] and not item.get('type_pending_reason')]
+    junior_ids = {item['id'] for item in candidates if item.get('type_scope') == 'junior'}
+    type_candidates = [item['id'] for item in candidates if 'types' in item['missing']
+                       and not item.get('type_pending_reason')
+                       and 'types' not in item.get('no_match', {})]
     if type_candidates:
         questions = QuestionAnalysisInputLoader(db_path=question_bank_db_path, data_root=data_root).load(
             type_candidates, curriculum_volume_id=payload['curriculum_volume_id'])
-        questions = _with_type_contracts(questions, question_bank_db_path, taxonomy_governance)
+        questions = _with_type_contracts(questions, question_bank_db_path, taxonomy_governance,
+                                         junior_ids=junior_ids)
         type_ids = [question.question_id for question in questions if question.taxonomy_contract.get('question_type_mode') is True]
     analysis_ids = list(dict.fromkeys([*analysis_ids, *type_ids]))
     result: dict[str, Any] = {'requested_count': len(ids), 'analysis_count': len(analysis_ids),
@@ -392,7 +437,8 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
     if analysis_ids:
         child = replace(context, payload={'question_ids': analysis_ids,
             'curriculum_volume_id': payload['curriculum_volume_id'], 'repair_missing_only': True,
-            'repair_type_question_ids': type_ids})
+            'repair_type_question_ids': type_ids,
+            'junior_type_question_ids': sorted(junior_ids)})
         analysis_result = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
             data_root=data_root, ai_service_factory=ai_service_factory,
             taxonomy_governance=taxonomy_governance)

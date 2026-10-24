@@ -228,11 +228,11 @@ watch(() => props.open, (open, previous) => {
   const pending = localStorage.getItem(storageKey.value)
   if (pending) {
     try {
-      const saved = JSON.parse(pending) as { preview: QuestionRepairPreview; token: string }
+      const saved = JSON.parse(pending) as { preview: QuestionRepairPreview; token: string; ids?: unknown }
       if (!/^[0-9a-f]{32}$/.test(saved.token) || saved.preview.curriculum_volume_id !== props.volumeId || saved.preview.kind !== props.kind) throw new Error()
-      ambiguousIds.value = (saved as { ids?: unknown }).ids !== undefined && Array.isArray((saved as { ids?: unknown }).ids)
-        && ((saved as { ids: unknown[] }).ids).every(id => Number.isSafeInteger(id) && Number(id) > 0)
-        ? (saved as { ids: number[] }).ids : null
+      ambiguousIds.value = Array.isArray(saved.ids)
+        && saved.ids.every(id => Number.isSafeInteger(id) && Number(id) > 0)
+        ? saved.ids as number[] : null
       preview.value = saved.preview; token = saved.token; state.value = 'ambiguous'
       message.value = '上次提交结果尚未确认；请找回原任务，避免重复请求。'
       void loadCriteria(new AbortController().signal)
@@ -378,6 +378,7 @@ onBeforeUnmount(() => controller?.abort())
             </div>
             <div class="qb-repair-cost">
               <p class="qb-repair-cost__model">使用模型：{{ preview.model_name || '未配置模型' }}</p>
+              <p v-if="steps.some(step => step.key === 'types_junior')">到全初中题型里找：每题附带全初中 {{ preview.junior_type_candidate_count ?? '—' }} 个题型候选，单题费用高于本册题型确认。</p>
               <p>按服务商计费，金额取决于题目长度和模型。失败或结果不确定时不会自动重发。</p>
             </div>
             <p v-if="notSubmitted.manual || notSubmitted.pool" class="qb-repair-muted">另有<template v-if="notSubmitted.manual">{{ notSubmitted.manual }} 题需要你处理</template><template v-if="notSubmitted.manual && notSubmitted.pool">、</template><template v-if="notSubmitted.pool">{{ notSubmitted.pool }} 题在新题型储备</template>，不提交。</p>

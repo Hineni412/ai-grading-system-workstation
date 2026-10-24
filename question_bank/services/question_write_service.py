@@ -3054,6 +3054,7 @@ def sync_question_type_labels(
     secondary_type_keys: Iterable[str], resolver: CurrentKnowledgeResolver, *,
     expected_evidence_version_id: str | None = None, source: str = "ai",
     expected_release_id: str | None = None, data_root: Path | None = None,
+    allow_cross_volume: bool = False,
 ) -> tuple[str, ...]:
     from question_bank.question_types import is_type_key
     from question_bank.solution_evidence.knowledge_links import carry_forward_effective_links
@@ -3126,7 +3127,8 @@ def sync_question_type_labels(
         from question_bank.services.exam_reference import is_entrance_paper
         entrance = bool(paper and is_entrance_paper(dict(paper)))
         new_model_type = bool(not has_type and manual_ownership is None and chapter
-                              and (entrance or (volume and chapter['volume_id'] == volume['id'])))
+                              and (entrance or allow_cross_volume
+                                   or (volume and chapter['volume_id'] == volume['id'])))
     if new_model_type:
         own_chapter = chapter_of(primary)
     dropped: tuple[str, ...] = ()

@@ -53,7 +53,7 @@ export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind
   if (inCriteria) return 'criteria'
   if (repairStage(item) === 'review' || item.blocked_kind === 'standard') return 'source'
   if (item.blocked_reason) {
-    if (item.blocked_kind === 'type_pending'
+    if (item.blocked_kind === 'type_pending' || item.blocked_kind === 'type_pool'
         || (item.blocked_kind === 'no_match' && item.missing.includes('types'))) return 'pool'
     return 'no_link'
   }
@@ -61,17 +61,19 @@ export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind
 }
 
 /* ===== AI 补齐步骤：按题缺失部分推导，no_match 的部分不再提交 ===== */
-export type RepairStepKey = 'analysis' | 'types' | 'knowledge_points' | 'skills'
-export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'knowledge_points', 'skills']
+export type RepairStepKey = 'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills'
+export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_junior', 'knowledge_points', 'skills']
 export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; keep: string; miss: string }> = {
   analysis: { title: '补基础分析', do: '补齐缺失的判定点、解题证据或基础标签与难度', keep: '已有合格内容保留', miss: '留在清单并写明原因' },
-  types: { title: '确认题型', do: '从本册候选题型中选主题型', keep: '不改判定点与知识点', miss: '转入「新题型储备」' },
+  types: { title: '确认题型', do: '从本册候选题型中选主题型', keep: '不改判定点与知识点', miss: '下次转入「到全初中题型里找」' },
+  types_junior: { title: '到全初中题型里找', do: '本册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「新题型储备」' },
   knowledge_points: { title: '补知识点关联', do: '为判定点挂上知识点', keep: '不改判定点正文', miss: '转入「需要你处理」' },
   skills: { title: '补关键步骤关联', do: '为判定点挂上关键步骤', keep: '不改判定点正文', miss: '转入「辅助维护 · 关键步骤缺口」' },
 }
 export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {
   analysis: analysisParts,
   types: ['types'],
+  types_junior: ['types'],
   knowledge_points: ['knowledge_points'],
   skills: ['skills'],
 }
@@ -79,7 +81,7 @@ export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {
 export function itemRepairSteps(item: RepairItem): RepairStepKey[] {
   const steps: RepairStepKey[] = []
   if (item.missing.some(part => analysisParts.includes(part))) steps.push('analysis')
-  if (item.missing.includes('types') && !noMatchReason(item, 'types')) steps.push('types')
+  if (item.missing.includes('types') && !noMatchReason(item, 'types')) steps.push(item.type_scope === 'junior' ? 'types_junior' : 'types')
   if (item.missing.includes('knowledge_points') && !noMatchReason(item, 'knowledge_points')) steps.push('knowledge_points')
   if (item.missing.includes('skills') && !noMatchReason(item, 'skills')) steps.push('skills')
   return steps

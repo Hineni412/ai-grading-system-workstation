@@ -2148,6 +2148,15 @@ class TaxonomyGovernance:
         type_terms = knowledge_release.get("type_terms") or {}
         section_ids = {str(row.get("knowledge_id") or row.get("id") or "")
                        for row in (volume_contract or {}).get("sections", [])}
+        if _text(values.get("type_candidate_scope")) == "junior":
+            # 跨册题型候选：只有题型候选范围扩到全初中已发布小节，
+            # 教材归属与知识点候选不变。
+            section_ids |= {
+                str(row.get("knowledge_id") or row.get("id") or "")
+                for volume in load_curriculum_catalog()["volumes"]
+                for row in (curriculum_volume_contract(volume["id"]) or {}).get("sections", [])
+            }
+            result["type_candidate_scope"] = "junior"
         selected_types = [dict(row) for row in type_terms.values() if row.get("parent_id") in section_ids]
         if selected_types:
             result["candidates"]["knowledge"].extend(selected_types)

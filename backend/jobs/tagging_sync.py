@@ -338,8 +338,17 @@ def _run_distinct_tagging_sync_job_locked(
                 ]
             unavailable_ids.extend(setup_input_failures)
             complete_set_after_source_check = set(complete_ids)
+            # 跨册题型补齐：仅题型候选范围换成全初中已发布小节，
+            # 其他上下文字段不变。
+            junior_type_ids = {
+                int(value)
+                for value in context.payload.get("junior_type_question_ids") or []
+            }
             contexts = {
-                question_id: tagging_context
+                question_id: (
+                    replace(tagging_context, type_candidate_scope="junior")
+                    if question_id in junior_type_ids else tagging_context
+                )
                 for question_id, tagging_context in contexts.items()
                 if (
                     question_id not in setup_input_failures

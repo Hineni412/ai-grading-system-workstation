@@ -93,6 +93,7 @@ class TaggingContext:
     semester: str | None = None
     textbook_version: str | None = None
     curriculum_volume_id: str | None = None
+    type_candidate_scope: str | None = None
     exam_type: str | None = None
     district: str | None = None
     has_images: bool = False
@@ -117,6 +118,7 @@ class TaggingContext:
             "semester": _clean_optional(self.semester),
             "textbook_version": _clean_optional(self.textbook_version),
             "curriculum_volume_id": _clean_optional(self.curriculum_volume_id),
+            "type_candidate_scope": _clean_optional(self.type_candidate_scope),
             "exam_type": _clean_optional(self.exam_type),
             "district": _clean_optional(self.district),
             "has_images": bool(self.has_images),

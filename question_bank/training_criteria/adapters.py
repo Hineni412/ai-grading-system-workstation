@@ -266,6 +266,9 @@ class ExistingTagProjectionWriter:
                 expected_evidence_version_id=current_version,
                 expected_release_id=question.taxonomy_snapshot.knowledge_graph_release_id,
                 source="taxonomy", data_root=self.write_service.data_root,
+                allow_cross_volume=(
+                    str((getattr(question, "taxonomy_contract", None) or {})
+                        .get("type_candidate_scope") or "") == "junior"),
             )
             # A successful no-match is a saved decision, not a failed request.
             # Respect a teacher's type that sync_question_type_labels retained.
