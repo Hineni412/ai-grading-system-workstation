@@ -68,7 +68,10 @@ _ANSWER_HEADING = re.compile(
 _NUMBERED_LINE_PREFIX = r"(?m)^[ \t]*(?P<leading_images>(?:\[\[IMAGE:[^\r\n]+?\]\][ \t]*)*)"
 # 行首题号标记；分隔符后紧跟数字的“小数外观”行（如“7.64的平方根”）
 # 由 _main_marker_starts_block 按编号连续性判定，这里不预先排除。
-_MAIN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"(?P<number>\d{1,3})[ \t]*[.．、][ \t]*")
+_MAIN_QUESTION_MARKER = re.compile(
+    _NUMBERED_LINE_PREFIX
+    + r"(?P<ordinal>第[ \t]*)?(?P<number>\d{1,3})[ \t]*(?(ordinal)[题題]|[.．、])[ \t]*"
+)
 _PAREN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"[（(][ \t]*(?P<number>\d{1,3})[ \t]*[）)][ \t]*")
 _IMAGE_MARKER = re.compile(
     r"\[\[IMAGE:(?P<path>[^\]|]+?)(?:\|caption=(?P<caption>[^\]]*))?\]\]"
@@ -597,28 +600,41 @@ def parse_paper_text(
     type_overrides: Mapping[str, str] | None = None,
     keep_image_markers: bool = False,
     ocr_noise: bool = False,
+    located_blocks: list[dict[str, Any]] | None = None,
 ) -> ParsedPaperText:
     # Document-level image flags stay in the signature for callers, but each
     # question now uses only the images extracted for that numbered block.
     _ = (has_images, image_paths)
     question_text, answer_text = _split_answer_text(text)
-    validate_section_numbering(question_text)
+    if located_blocks is None:
+        validate_section_numbering(question_text)
     doc_title = _document_title_hint(str(text or "").splitlines())
-    answers = _answer_map(answer_text, source_file=source_file, doc_title=doc_title)
+    answers = _answer_map(answer_text, source_file=source_file, doc_title=doc_title) if located_blocks is None else {}
     range_filter = _parse_numeric_range(question_range)
     questions: list[ParsedQuestion] = []
     answer_match_count = 0
     all_block_numbers: list[str] = []
     merged_anomaly_count = 0
 
-    for block in _split_numbered_blocks(
+    numbered = _split_numbered_blocks(
         question_text,
         # Keep markers until the stem/answer boundary has assigned image roles.
         keep_image_markers=True,
         source_file=source_file,
         doc_title=doc_title,
         ocr_noise=ocr_noise,
-    ):
+    ) if located_blocks is None else [
+        _NumberedBlock(
+            number=str(block["question_id"]).removeprefix("Q"),
+            text=str(block.get("question_text") or "") + (
+                "\n【答案】" + str(block.get("answer_text") or "")
+                + "\n【解析】" + str(block.get("analysis") or "")
+                if block.get("answer_text") or block.get("analysis") else ""
+            ),
+        ) for block in located_blocks
+    ]
+    answer_reviews = []
+    for block in numbered:
         all_block_numbers.append(block.number)
         if not _is_in_range(block.number, range_filter):
             continue
@@ -643,7 +659,7 @@ def parse_paper_text(
                 clean_content.strip(),
             )
             continue
-        answer = inline_answer or answers.get(block.number)
+        answer = "\n".join(dict.fromkeys(filter(None, [inline_answer, answers.get(block.number)]))) or None
         if answer:
             answer_match_count += 1
         # Teacher/LLM-governed types from the grading rubric win over the
@@ -665,6 +681,11 @@ def parse_paper_text(
         question_has_images = bool(question_image_paths)
         if block.merged_marker_count:
             merged_anomaly_count += 1
+        from backend.document_parsing.question_blocks import _apply_answer_evidence
+        evidence = {"question_id": f"Q{block.number}", "question_type":
+                    "choice" if q_type == "选择题" else "fill_blank" if q_type == "填空题" else "calculation"}
+        _apply_answer_evidence(evidence, [{"kind": "numbered", "text": answer or ""}])
+        answer_reviews.extend(evidence.get("parse_warnings", []))
         questions.append(
             ParsedQuestion(
                 question_number=block.number,
@@ -676,7 +697,7 @@ def parse_paper_text(
                 essay_subtype=essay_subtype,
                 needs_review=not bool(answer) or (
                     needs_image_review and question_has_images
-                ) or block.merged_marker_count > 0,
+                ) or block.merged_marker_count > 0 or bool(evidence.get("parse_warnings")),
                 has_images=question_has_images,
                 needs_image_review=needs_image_review and question_has_images,
                 image_paths=question_image_paths,
@@ -690,6 +711,7 @@ def parse_paper_text(
         range_filter=range_filter,
         merged_anomaly_count=merged_anomaly_count,
     )
+    review_reasons.extend(answer_reviews)
     return ParsedPaperText(
         questions=questions,
         answer_match_count=answer_match_count,
@@ -890,6 +912,13 @@ def _import_scanned_paper(
     )
     if asset_overrides:
         extracted = apply_asset_overrides(extracted, asset_overrides)
+    located_blocks = None
+    if path.suffix.lower() == ".pdf" and not extracted.ocr_applied:
+        from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions, parse_pdf_question_blocks
+        layout = extracted.pdf_layout or {}
+        regions = locate_pdf_question_regions(layout.get("question_pdf") or path.read_bytes(),
+                                             layout_pages=layout.get("pages"))
+        located_blocks = parse_pdf_question_blocks(regions)
     parsed = parse_paper_text(
         extracted.text,
         source_file=source_value,
@@ -903,6 +932,7 @@ def _import_scanned_paper(
         # OCR/MinerU 路径保留 [[IMAGE:]] 标记在题文内，保住图片的原位置。
         keep_image_markers=extracted.ocr_applied,
         ocr_noise=extracted.ocr_applied,
+        located_blocks=located_blocks,
     )
     if extracted.ocr_applied:
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
@@ -1510,7 +1540,45 @@ def _answer_map(answer_text: str, source_file: str | None = None, doc_title: str
         if block.text:
             # 同一编号只保留第一次出现，避免后面的同号解析块顶掉正确答案。
             answers.setdefault(block.number, block.text)
+    for number, value, _position in answer_table_entries(answer_text):
+        answers[number] = "\n".join(filter(None, [answers.get(number), f"【答案】{value}"]))
     return answers
+
+
+def answer_table_entries(text: str) -> list[tuple[str, str, dict[str, int]]]:
+    """Read explicit 题号/答案 row or column relationships, preserving cell markup."""
+    from lxml import html as html_parser
+
+    entries = []
+    for table_index, table in enumerate(re.findall(r"<table\b[^>]*>.*?</table>", text, re.I | re.S)):
+        root = html_parser.fromstring(table)
+        rows = [row.xpath("./td|./th") for row in root.xpath(".//tr")]
+
+        def plain(cell):
+            return "".join(cell.itertext()).strip()
+
+        def add(number_cell, answer_cell, row, column):
+            number = plain(number_cell)
+            value = (answer_cell.text or "") + "".join(
+                html_parser.tostring(child, encoding="unicode") for child in answer_cell
+            )
+            if re.fullmatch(r"\d{1,2}", number) and int(number) > 0 and plain(answer_cell):
+                entries.append((str(int(number)), value.strip(),
+                                {"table": table_index + 1, "row": row + 1, "column": column + 1}))
+
+        for row_index, row in enumerate(rows):
+            if not row or plain(row[0]) != "题号":
+                continue
+            if len(row) == 2 and plain(row[1]) in {"答案", "参考答案", "标准答案"}:
+                for index in range(row_index + 1, len(rows)):
+                    if len(rows[index]) == 2:
+                        add(rows[index][0], rows[index][1], index, 1)
+            elif row_index + 1 < len(rows):
+                answers = rows[row_index + 1]
+                if len(answers) == len(row) and plain(answers[0]) in {"答案", "参考答案", "标准答案"}:
+                    for column in range(1, len(row)):
+                        add(row[column], answers[column], row_index + 1, column)
+    return entries
 
 
 # 教辅扫描件题干里的内嵌答案：`（D）` 出现在题干末尾或选项区起始之前。
@@ -1574,7 +1642,9 @@ def map_rich_content_by_number(
 
     doc_title = _document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
     sectioned_paragraphs = _section_rich_paragraphs(
-        _move_image_only_paragraphs_to_following_question(rich_paragraphs),
+        _move_image_only_paragraphs_to_following_question([
+            {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
+        ]),
         clean_title=clean_title,
         doc_title=doc_title,
     )
@@ -1589,6 +1659,14 @@ def map_rich_content_by_number(
     current_numbers: dict[str, str | None] = {"question": None, "answer": None}
 
     for section, text, paragraph in sectioned_paragraphs:
+        table_answers = answer_table_entries(text)
+        if table_answers:
+            for number, value, position in table_answers:
+                content["answer"].setdefault(number, []).append({
+                    "text": f"{number}. 【答案】{value}",
+                    "answer_source": {"kind": "table", "paragraph": paragraph["source_paragraph"], **position},
+                })
+            continue
         marker = None
         # 子层级自动编号（Word 列表 ilvl>0）的段落不当成题目分界。
         if paragraph.get("numbering_level") in (None, 0):

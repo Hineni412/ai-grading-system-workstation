@@ -36,7 +36,6 @@ from backend.document_parsing import (
     extract_docx_text,  # noqa: F401  (kept: tests monkeypatch this seam)
     extract_pdf_text,  # noqa: F401  (kept: tests monkeypatch this seam)
     parse_docx_question_blocks,
-    parse_plain_question_blocks,
 )
 from backend.document_parsing.question_blocks import (
     _strip_leading_question_number,
@@ -688,9 +687,12 @@ class ConfigSourceService:
             for block in blocks:
                 answer = by_id.get(block["question_id"], {})
                 block['answer_semantic_source'] = 'text'
-                for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted"):
+                for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted", "answer_evidence"):
                     if key in answer:
                         block[key] = answer[key]
+                if answer.get("parse_warnings"):
+                    block.setdefault("parse_warnings", []).extend(answer["parse_warnings"])
+                    block["needs_review"] = True
                 qid = str(block["question_id"])
                 if answer_assets.get(qid, {}).get("answer"):
                     assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
@@ -1446,6 +1448,8 @@ class ConfigSourceService:
         from backend.document_parsing.rubric_auto_cropper import (
             extract_pdf_images,
             extract_pdf_question_images,
+            locate_pdf_question_regions,
+            parse_pdf_question_blocks,
         )
 
         # Reuse the bank's local PDF extraction, including layout coordinates.
@@ -1475,12 +1479,15 @@ class ConfigSourceService:
                 )
                 answer_layout = answer_extracted.pdf_layout or {}
                 answer_layout_pages = answer_layout.get("pages")
-        blocks = flag_question_number_gaps(parse_plain_question_blocks(document_text))
+        question_pdf = layout.get("question_pdf", file_bytes)
+        regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"))
+        blocks = flag_question_number_gaps(parse_pdf_question_blocks(
+            regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
+        ))
         for block in blocks:
             if isinstance(block, dict):
                 block["semantic_source"] = "images"
-        crop_options = {"layout_pages": layout["pages"]} if layout.get("pages") else {}
-        question_pdf = layout.get("question_pdf", file_bytes)
+        crop_options = {"question_regions": regions}
         if layout.get("answer_pdf"):
             raw_assets = extract_pdf_question_images(question_pdf, blocks, include_answer=False, **crop_options)
             answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False, **crop_options)

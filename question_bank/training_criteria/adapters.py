@@ -986,6 +986,28 @@ def _order_free(value: Any) -> Any:
     return value
 
 
+def _prompt_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]] | dict[str, Any]:
+    """Losslessly factor repeated field names and common values in a catalog."""
+    groups: list[tuple[tuple[str, ...], list[dict[str, Any]]]] = []
+    for item in items:
+        keys = tuple(item)
+        if not groups or groups[-1][0] != keys:
+            groups.append((keys, []))
+        groups[-1][1].append(item)
+    tables = []
+    for keys, rows in groups:
+        defaults = {key: rows[0][key] for key in keys if key not in {"id", "name"}
+                    and len(rows) > 1 and all(row[key] == rows[0][key] for row in rows)}
+        columns = [key for key in keys if key not in defaults]
+        table: dict[str, Any] = {"columns": columns, "rows": [[row[key] for key in columns] for row in rows]}
+        if defaults:
+            table["defaults"] = defaults
+        tables.append(table)
+    compact = {"tables": tables}
+    size = lambda value: len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    return compact if size(compact) < size(items) else items
+
+
 def _prompt_candidate_contract(
     contract: Mapping[str, Any],
     *,
@@ -1037,7 +1059,7 @@ def _prompt_candidate_contract(
                     "chapters": _knowledge_tree(filtered),
                 }
             else:
-                prompt_candidates[str(dimension)] = filtered
+                prompt_candidates[str(dimension)] = _prompt_rows(filtered)
         compact["candidates"] = prompt_candidates
     volume = contract.get("curriculum_volume")
     if not include_knowledge:
@@ -1277,8 +1299,8 @@ def _combined_prompt(
     # Identical catalogs belong to the batch, while each question keeps an
     # explicit reference. Distinct scopes must never borrow another catalog.
     if len(questions) > 1:
-        knowledge_refs: dict[str, str] = {}
-        shares_knowledge = False
+        dimension_refs: dict[tuple[str, str], str] = {}
+        shares_dimensions = False
         for question in questions:
             contract = question.pop("candidate_contract")
             key = json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1286,42 +1308,45 @@ def _combined_prompt(
             if reference is None:
                 reference = f"catalog-{len(contracts) + 1}"
                 contract_refs[key] = reference
-                knowledge = (contract.get("candidates") or {}).get("knowledge")
-                if isinstance(knowledge, Mapping):
-                    knowledge_key = json.dumps(
-                        _order_free(knowledge),
+                for dimension, candidates in (contract.get("candidates") or {}).items():
+                    dimension_key = json.dumps(
+                        _order_free(candidates) if dimension == "knowledge" else candidates,
                         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                     )
-                    shared = knowledge_refs.setdefault(knowledge_key, reference)
+                    shared = dimension_refs.setdefault((dimension, dimension_key), reference)
                     if shared != reference:
                         contract = {
                             **contract,
                             "candidates": {
                                 **contract["candidates"],
-                                "knowledge": {"same_as": shared},
+                                dimension: {"same_as": shared},
                             },
                         }
-                        shares_knowledge = True
+                        shares_dimensions = True
                 contracts[reference] = contract
             question["candidate_contract_ref"] = reference
         instructions += (
             "题目的 candidate_contract_ref 指向顶层 candidate_contracts 中同名目录；"
             "规则中的该题 candidate_contract 均指此目录。只使用该题引用的目录，不得跨目录混用。"
         )
-        if shares_knowledge:
+        if shares_dimensions:
             instructions += (
-                "若某目录的 candidates.knowledge 写为 {\"same_as\": 目录名}，"
-                "表示该目录的知识候选与所指目录的 knowledge 完全相同。"
+                "若 candidates 中某维度写为 {\"same_as\": 目录名}，"
+                "表示该维度的候选与所指目录的同名维度完全相同；引用不扩大本题候选范围。"
             )
+    instructions += (
+        "候选维度也可用 tables 表示：每张表的 columns 是字段名，rows 中每行按相同顺序给出字段值；"
+        "defaults 的字段和值适用于该表每一行。展开后的每行就是一条完整候选，id、定义及角色约束含义不变。"
+    )
     task_payload: dict[str, Any] = {
         "task": "初中数学题联合分析（标签、解题证据与训练判定点）",
         "rules": instructions,
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v9-knowledge-tree"
+        task_payload["prompt_version"] = "combined-v10-candidate-tables"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
-        task_payload["prompt_version"] = "combined-v6-knowledge-tree"
+        task_payload["prompt_version"] = "combined-v7-candidate-tables"
     if contracts:
         task_payload["candidate_contracts"] = contracts
     if include_evidence:

@@ -146,9 +146,12 @@ def validate_section_numbering(text: object) -> None:
             section += 1
             first_in_section = True
             continue
-        match = re.match(r"^(?:\[\[IMAGE:.*?\]\]\s*)*(\d{1,3})\s*[.．、](?!\d)", value)
+        match = re.match(
+            r"^(?:\[\[IMAGE:.*?\]\]\s*)*(?P<ordinal>第\s*)?"
+            r"(?P<number>\d{1,3})\s*(?(ordinal)[题題]|[.．、](?!\d))", value,
+        )
         if match:
-            number = int(match.group(1))
+            number = int(match.group("number"))
             if first_in_section and number in seen and seen[number] != section:
                 raise RepeatedQuestionNumberError("试卷各分节重复使用大题编号，无法可靠对应答案。请将整卷大题改为连续编号后重新上传。")
             if first_in_section or number > highest_number:

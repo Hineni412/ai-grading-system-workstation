@@ -6,6 +6,8 @@ from typing import Any
 
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
 from question_bank.importers.batch_importer import (
+    _MAIN_QUESTION_MARKER,
+    answer_table_entries,
     _decimal_marker_continues,
     _extract_question_marker_number,
     _line_marker_is_decimal_looking,
@@ -194,6 +196,9 @@ def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
                 }
             )
             blocks.append(block)
+    for block in blocks:
+        number = str(block["question_id"]).removeprefix("Q")
+        _apply_answer_evidence(block, [{"kind": "numbered", "text": answer_blocks.get(number, block.get("answer_text", ""))}])
     return blocks
 
 
@@ -207,10 +212,9 @@ def _parse_inline_answer_blocks(doc_text: str) -> list[dict[str, Any]] | None:
     markers: list[tuple[int, int]] = []
     last_number = 0
     for index, line in enumerate(lines):
-        match = re.match(r"^(\d{1,2})\s*[.．]", line.strip())
-        if not match:
+        number = _extract_question_marker_number(line)
+        if number is None:
             continue
-        number = int(match.group(1))
         if not (1 <= number <= 99):
             continue
         if _line_marker_is_decimal_looking(line):
@@ -305,7 +309,7 @@ def _parse_inline_segment(
         answer_text=answer_raw,
         explicitly_mapped=bool(answer_raw or choice_answers.get(num_str)),
     )
-    return {
+    block = {
         "question_id": f"Q{number}",
         "text": question_text,
         "question_text": question_text,
@@ -317,6 +321,11 @@ def _parse_inline_segment(
         "local_answer_trusted": local_answer_trusted,
         "needs_review": not bool(answer_raw or analysis_raw or canonical),
     }
+    first_answer = next((index for index, value in enumerate(segment_lines)
+                         if _ANSWER_BLOCK_LABEL.search(value)), len(segment_lines))
+    _apply_answer_evidence(block, [{"kind": "inline", "line": first_answer + 1,
+                                   "text": "\n".join(segment_lines[first_answer:])}])
+    return block
 
 
 def _split_local_question_answer_text(doc_text: str) -> tuple[str, str]:
@@ -384,6 +393,8 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
                 result.setdefault(
                     str(int(number)), str(getattr(block, "text", "") or "").strip()
                 )
+        for number, value, _position in answer_table_entries(section):
+            result[number] = "\n".join(filter(None, [result.get(number), f"【答案】{value}"]))
         if result:
             return result
     except (ImportError, ValueError, TypeError):
@@ -417,19 +428,65 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
 
 
 def _choice_answer_from_text(value: str) -> str:
-    text = str(value or "")
-    match = re.search(
+    values = _choice_answer_values(value)
+    return values[0] if values else ""
+
+
+def _choice_answer_values(value: str) -> list[str]:
+    text = _strip_inline_html(str(value or "")).strip()
+    text = _MAIN_QUESTION_MARKER.sub("", text)
+    values = re.findall(
         r"(?:故\s*选|选择|选\s*[:：]|答\s*案\s*(?:是|为|选)?\s*[:：]?"
-        r"|答\s*[:：]|【答案】)\s*([A-Da-d])",
+        r"|答\s*[:：]|【答案】)\s*[:：]?\s*([A-Da-d]+)(?![A-Za-z])",
         text,
     )
-    if match:
-        return match.group(1).upper()
     bare = re.fullmatch(
-        r"\s*(?:\d{1,2}\s*[.．、:：)）]\s*)?([A-Da-d])\s*[。；;]?\s*",
+        r"\s*([A-Da-d]+)\s*[。．.；;]?\s*",
         text,
     )
-    return bare.group(1).upper() if bare else ""
+    if bare:
+        values.append(bare.group(1))
+    return list(dict.fromkeys(value.upper() for value in values))
+
+
+def _apply_answer_evidence(block: dict[str, Any], sources: list[dict[str, Any]]) -> None:
+    """Keep explicit answer locations, and never silently choose a conflicting result."""
+    kind = block.get("question_type")
+    if kind not in {"choice", "fill_blank"}:
+        return
+    evidence = []
+    for source in sources:
+        text = _strip_inline_html(str(source.get("text") or "")).strip()
+        if kind == "choice":
+            values = _choice_answer_values(text)
+        else:
+            values = [_clean_local_answer_text(value) for value in re.findall(
+                r"(?:【答案】|故答案为\s*[:：]?|答案(?:是|为)\s*[:：]?)\s*([^。\n；;【]+)", text
+            )]
+        for value in values:
+            if value:
+                evidence.append({**{key: value for key, value in source.items() if key != "text"}, "value": value})
+    values = list(dict.fromkeys(re.sub(r"\s+", "", e["value"]) for e in evidence))
+    block["answer_evidence"] = evidence
+    if len(values) > 1:
+        block.update(canonical_answer="", accepted_forms=[], local_answer_trusted=False, needs_review=True)
+        block.setdefault("parse_warnings", []).append(
+            f"{block['question_id']} 同题答案不一致（{'、'.join(values)}），请核对答案与解析。"
+        )
+    elif kind == "choice" and values:
+        canonical = values[0]
+        block["canonical_answer"] = canonical
+        block["accepted_forms"] = _local_accepted_forms(canonical, kind)
+        block["local_answer_trusted"] = bool(re.fullmatch(r"[A-D]", canonical))
+        block["needs_review"] = not block["local_answer_trusted"]
+        if not block.get("answer_text"):
+            block["answer_text"] = canonical
+    elif kind == "choice" and block.get("canonical_answer"):
+        block.update(local_answer_trusted=False, needs_review=True)
+        block["answer_evidence"] = [{"kind": "sequence", "value": block["canonical_answer"]}]
+        block.setdefault("parse_warnings", []).append("答案仅按出现顺序推测，未找到同题的明确题号或表格关系，请核对。")
+    if not block.get("canonical_answer") and not block.get("answer_text") and not block.get("analysis"):
+        block["needs_review"] = True
 
 
 def _extract_choice_answer_sequence(
@@ -710,7 +767,7 @@ def _strip_leading_question_number(number: int | str, text: str) -> str:
     if not str(number).isdigit():
         return value.strip()
     value = re.sub(
-        rf"^(?P<prefix>(?:\[\[IMAGE:[^\r\n]+?\]\]\s*)*){number}\s*[.．、]\s*",
+        rf"^(?P<prefix>(?:\[\[IMAGE:[^\r\n]+?\]\]\s*)*)(?:第\s*{number}\s*[题題]|{number}\s*[.．、])\s*",
         r"\g<prefix>", value, count=1,
     )
     return value.strip()
@@ -982,6 +1039,12 @@ def parse_rich_question_blocks(
     *,
     section_type: str = "",
 ) -> dict[str, Any] | None:
+    answer_sources = [
+        {**(block.get("answer_source") or {"kind": "inline" if block.get("inline_answer") else "numbered",
+                                           "paragraph": block.get("source_paragraph", index + 1)}),
+         "text": _rich_block_text(block)}
+        for index, block in enumerate(answer_blocks or []) if isinstance(block, dict)
+    ]
     # The mapper assigns inline answers their own stored/display role. Parse
     # their labels through the original inline path, including sub-answers.
     inline_answers = [
@@ -1065,7 +1128,7 @@ def parse_rich_question_blocks(
         answer_text=answer_text,
         explicitly_mapped=bool(answer_text and (answer_lines or answer_blocks)),
     )
-    return {
+    block = {
         "question_id": f"Q{number}",
         "text": question_text,
         "question_text": question_text,
@@ -1081,3 +1144,5 @@ def parse_rich_question_blocks(
         "local_answer_trusted": local_answer_trusted,
         "needs_review": not bool(answer_text or analysis_html or canonical),
     }
+    _apply_answer_evidence(block, answer_sources)
+    return block

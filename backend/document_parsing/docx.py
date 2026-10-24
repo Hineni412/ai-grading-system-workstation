@@ -194,7 +194,7 @@ def _extract_rich_question_blocks(
             if question_parts and answer_parts and set(question_parts) != answer_parts:
                 warnings.append(f"题面有 {len(question_parts)} 个小问，同号答案有 {len(answer_parts)} 个小问；请核对原卷合并或删题后的答案对应关系。")
             if warnings:
-                block["parse_warnings"] = warnings
+                block.setdefault("parse_warnings", []).extend(warnings)
                 block["needs_review"] = True
                 block["local_answer_trusted"] = False
             blocks.append(block)

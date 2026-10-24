@@ -456,21 +456,38 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     assert stem_image.status_code == answer_image.status_code == 200
     assert stem_image.content == answer_image.content == picture.getvalue()
 
-    def word_bytes(lines):
+    def word_bytes(lines, table=None):
         document = Document()
         for line in lines:
             document.add_paragraph(line)
+        if table:
+            grid = document.add_table(rows=len(table), cols=len(table[0]))
+            for row, values in zip(grid.rows, table):
+                for cell, value in zip(row.cells, values):
+                    cell.text = value
         buffer = BytesIO()
         document.save(buffer)
         return buffer.getvalue()
     inline_choices = client.post(f"/api/sessions/{session_id}/config/sources",
         content=word_bytes([
             "1. What is 1+1? A.1 B.2 C.3 D.4", "【答案】B", "【解析】故选B。",
-            "2. What is 2+2? A.4 B.3 C.2 D.1", "【答案】A", "【解析】故选A。",
-        ]), headers={"x-upload-filename": "inline-choices.docx"})
+            "第2题 What is 2+2? A.4 B.3 C.2 D.1", "【答案】A", "【解析】故选A。",
+            "3. What is 1+1? A.1 B.2 C.3 D.4", "【答案】B", "【解析】故选A。",
+            "4. What is 2+2? A.4 B.3 C.2 D.1",
+            "5. What is 1+1? A.1 B.2 C.3 D.4",
+            "6. What is 1+1? A.1 B.2 C.3 D.4",
+            "参考答案",
+        ], table=[["题号", "4", "5"], ["答案", "A", "B"]]), headers={"x-upload-filename": "inline-choices.docx"})
     assert inline_choices.status_code == 201, inline_choices.json()
     inline_reopened = client.get(f"/api/sessions/{session_id}/config/sources/active").json()
-    assert [q["answer_preview"] for q in inline_reopened["questions"]] == ["答案 B", "答案 A"]
+    assert [q["answer_preview"] for q in inline_reopened["questions"]] == [
+        "答案 B", "答案 A", "B", "答案 A", "答案 B", "",
+    ]
+    assert [q["local_answer_trusted"] for q in inline_reopened["questions"]] == [True, True, False, True, True, False]
+    assert inline_reopened["questions"][2]["needs_review"] is True
+    assert any("Q3 同题答案不一致" in message for message in inline_reopened["questions"][2]["parse_warnings"])
+    assert inline_reopened["questions"][5]["answer_present"] is False
+    assert inline_reopened == inline_choices.json()
 
     word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
                              '3. Compute 3+3.', '4. Prove that x=x.'])
@@ -520,6 +537,22 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
             assert 'A' in analysis_input.tagging_context.answer_text
             assert analysis_input.semantic_source == 'images'
 
+    # The local color-layer reader supplies numbered answers separately from
+    # the student-page coordinates. Saving must retain both representations.
+    from unittest.mock import patch
+    from question_bank.importers.types import ExtractedDocument
+    color_extracted = ExtractedDocument('colored.pdf', 'document',
+        '1. What is 1+1? A.1 B.2\n2. What is 2+2? A.3 B.4\n'
+        '3. Compute 3+3.\n4. Prove that x=x.\n参考答案\n1. A\n2. B\n3. 6\n4. 解：x=x。',
+        ocr_applied=True, pdf_layout={'question_pdf': paper_bytes, 'answer_pdf': answer_bytes})
+    with patch('question_bank.importers.batch_importer._extract_paper', return_value=color_extracted):
+        colored = client.post(f'/api/sessions/{session_id}/config/sources',
+            content=paper_bytes, headers={'x-upload-filename': 'colored.pdf'})
+    assert colored.status_code == 201, colored.json()
+    assert [q['answer_preview'] for q in colored.json()['questions']][:3] == ['A', 'B', '6']
+    assert all(q['has_answer_asset'] for q in colored.json()['questions'])
+    assert client.get(f'/api/sessions/{session_id}/config/sources/active').json() == colored.json()
+
     # A stem starting with a digit ("4．9的平方根"), a decimal-looking answer-area
     # line ("102.56…"), a stem section label (【问题情境】) and a numbering gap
     # must not confuse the Word splitter.
@@ -554,6 +587,16 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     gap_warnings = marked_questions['Q7']['parse_warnings']
     assert any('缺第 6 题' in warning for warning in gap_warnings)
     assert marked_questions['Q7']['needs_review'] is True
+
+    saved_source = client.get(f'/api/sessions/{session_id}/config/sources/active')
+    assert saved_source.status_code == 200
+    repeated_upload = client.post(f'/api/sessions/{session_id}/config/sources',
+        content=word_bytes(['一、选择题', '第1题 计算1+1。 A.1 B.2 C.3 D.4',
+                            '二、填空题', '第1题 计算2+2：____。']),
+        headers={'x-upload-filename': 'repeated-ordinal.docx'})
+    assert repeated_upload.status_code == 422, repeated_upload.json()
+    assert repeated_upload.json()['error']['details']['reason'] == 'repeated_numbering'
+    assert client.get(f'/api/sessions/{session_id}/config/sources/active').json() == saved_source.json()
 
 
 def test_database_failure_cleans_both_new_files_and_keeps_binding(

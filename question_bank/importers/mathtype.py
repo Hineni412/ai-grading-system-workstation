@@ -86,9 +86,15 @@ def read_equations(document) -> dict[str, str]:
     if not ids:
         return {}
     encoded: dict[str, bytes] = {}
+    representatives: dict[bytes, str] = {}
+    aliases: dict[str, str] = {}
     for relationship_id in ids:
         try:
-            encoded[relationship_id] = _mtef(document.part.related_parts[relationship_id].blob)
+            payload = _mtef(document.part.related_parts[relationship_id].blob)
+            representative = representatives.setdefault(payload, relationship_id)
+            aliases[relationship_id] = representative
+            if representative == relationship_id:
+                encoded[representative] = payload
         except (KeyError, OSError, ValueError, struct.error):
             pass
     translated = _translate_batch(encoded)
@@ -108,7 +114,9 @@ def read_equations(document) -> dict[str, str]:
             result[relationship_id] = etree.tostring(wrapper[0], encoding="unicode")
         except (ValueError, TypeError, KeyError, NotImplementedError, SAXException, etree.XMLSyntaxError):
             pass
-    return result
+    # Reuse only within this document, including failures. Each original OLE
+    # relationship keeps its own position and original-picture fallback.
+    return {key: result[aliases.get(key, key)] for key in ids}
 
 
 def replace_equations(paragraph, equations: dict[str, str]) -> list[str]:
