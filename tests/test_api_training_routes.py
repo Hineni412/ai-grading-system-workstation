@@ -105,6 +105,13 @@ def training_services(tmp_path: Path) -> DiagnosisProfileService:
             ) VALUES (14001, 14, 12, 1401, 20, 11, 0, '{}')
             """
         )
+        conn.execute(
+            """
+            INSERT INTO session_attendance (
+                session_id, student_id, attendance_status, source_reason
+            ) VALUES (14, 15, 'absent', 'test')
+            """
+        )
         conn.executemany(
             """
             INSERT INTO session_details (
@@ -251,6 +258,59 @@ def test_training_diagnosis_uses_question_tag_identity(
         "missing_items": {"Q3": "missing_link"},
     }
     assert "C:/private" not in response.text
+
+    # 位次百分位与出勤状态：参加考试的学生记录位次，缺考与无成绩不计入。
+    from integration.evidence_scope import EvidenceScopeResolver
+    from integration.mastery_overview import compute_exam_standings
+
+    resolved = EvidenceScopeResolver(training_services.db).resolve(
+        scope={"mode": "all"},
+        exam_scope={"mode": "current", "session_ids": [14]},
+    )
+    [pos12] = resolved.exam_positions["12"]
+    assert (pos12["status"], pos12["score"], pos12["full_score"],
+            pos12["percentile"], pos12["rank"], pos12["participant_count"]) == (
+            "taken", 11.0, 20.0, 0.5, 1, 1)
+    [pos15] = resolved.exam_positions["15"]
+    assert pos15["status"] == "absent"
+    assert pos15["percentile"] is None
+    # 位次只依赖整场参考人群，不受页面学生范围影响。
+    scoped = EvidenceScopeResolver(training_services.db).resolve(
+        scope={"mode": "student", "student_ids": ["12"]},
+        exam_scope={"mode": "current", "session_ids": [14]},
+    )
+    assert set(scoped.exam_positions) == {"12", "15"}
+
+    # 综合档次：并列名次同档；窗口取最后 3 场；少于 2 场不评级。
+    standings = compute_exam_standings({
+        "s1": [{"status": "taken", "percentile": 0.9}] * 3,
+        "s2": [{"status": "taken", "percentile": 0.6}] * 3,
+        "s3": [{"status": "taken", "percentile": 0.5},
+               {"status": "taken", "percentile": 0.5},
+               {"status": "taken", "percentile": 0.5}],
+        "s4": [{"status": "taken", "percentile": 0.5}] * 3,
+        "s5": [{"status": "taken", "percentile": 0.1},
+               {"status": "taken", "percentile": 0.2},
+               {"status": "taken", "percentile": 0.3}],
+        "s6": [{"status": "taken", "percentile": 0.8},
+               {"status": "taken", "percentile": 0.8},
+               {"status": "absent", "percentile": None},
+               {"status": "missing", "percentile": None}],
+        "s8": [{"status": "taken", "percentile": 0.45}] * 3,
+        "s7": [{"status": "taken", "percentile": 0.9},
+               {"status": "absent", "percentile": None}],
+    })
+    sem = {sid: row["semester"] for sid, row in standings.items()}
+    # 平均位次 0.9/0.8/0.6/0.5/0.5/0.45/0.2，7 人定档。
+    assert [(sem[s]["tier"], sem[s]["rank"]) for s in ("s1", "s6", "s2", "s3", "s4", "s8", "s5")] == [
+        ("top", 1), ("top", 2), ("upper", 3), ("upper", 4), ("upper", 4), ("lower", 6), ("support", 7)]
+    assert sem["s6"]["exam_count"] == 2
+    assert sem["s7"]["tier"] is None and sem["s7"]["exam_count"] == 1
+    assert sem["s1"]["ranked_count"] == 7
+    rec = {sid: row["recent"] for sid, row in standings.items()}
+    assert rec["s6"]["exam_count"] == 1  # 最近 3 场窗口内只算实考场次
+    assert rec["s7"]["exam_count"] == 1
+
     from backend.api.routers.training import _grouping_module
     from datetime import datetime, UTC
     grouped_calls = []

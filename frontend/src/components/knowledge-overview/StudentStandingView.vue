@@ -1,0 +1,325 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import type {
+  StandingTier,
+  TrainingOverview,
+  TrainingOverviewNode,
+  TrainingOverviewStudent,
+} from '../../api/training'
+import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import { STANDING_TIER_META as TIER_META, shortNodeName, tierOf } from './model'
+import { isItem } from './metrics'
+import { standingDetailChart, standingSparkline, type StandingChartPoint } from './standing-chart'
+import { saveEvidenceScope, semesterEvidenceQuery } from '../../features/evidence-scope/session'
+import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
+import { useMasteryOverviewStore } from '../../stores/mastery-overview'
+
+const SWING_BIG = 0.3
+const TREND_STEP = 0.15
+const TIER_ORDER: StandingTier[] = ['top', 'upper', 'lower', 'support']
+const CONDS: Array<[string, string]> = [
+  ['swing', '波动大（位次相差≥30 个点）'],
+  ['up', '最近上升（相差 15 个点以上）'],
+  ['down', '最近下滑（相差 15 个点以上）'],
+  ['weak', '有明显薄弱项'],
+  ['preset', '提分候选（中上/中下且有明显薄弱项）'],
+]
+
+const props = defineProps<{ overview: TrainingOverview }>()
+const route = useRoute()
+const router = useRouter()
+const curriculum = useCurriculumScopeStore()
+const store = useMasteryOverviewStore()
+
+const win = ref<'semester' | 'recent'>('semester')
+const tierFilter = ref(new Set<string>())
+const conds = ref(new Set<string>())
+const search = ref('')
+const sortKey = ref<'avg' | 'trend' | 'weak'>('avg')
+const sortDir = ref(-1)
+const checked = ref(new Set<string>())
+const expanded = ref(new Set<string>())
+
+const sessions = computed(() => {
+  const names = new Map((props.overview.exam_scope.sessions ?? [])
+    .map(s => [s.session_id, s.session_name]))
+  const source = props.overview.students.find(s => s.exam_positions.length)
+  return (source?.exam_positions ?? [])
+    .map(p => ({ session_id: p.session_id, session_name: names.get(p.session_id) ?? '' }))
+})
+const windowSessions = computed(() =>
+  win.value === 'recent' ? sessions.value.slice(-3) : sessions.value)
+const typeMode = computed(() => props.overview.target_kind === 'type')
+const targetLabel = computed(() => (typeMode.value ? '题型' : '训练目标'))
+
+function shortSessionName(name: string): string {
+  const short = name.replace(/学情反馈|复习卷/g, '')
+  const m = short.match(/^(第[^周]*周)(月考|期中|期末|摸底|测试|周测)?/)
+  return m ? m[1] + (m[2] ?? '') : short
+}
+
+function pointsOf(student: TrainingOverviewStudent): StandingChartPoint[] {
+  return windowSessions.value.map(s => ({
+    sessionId: s.session_id,
+    name: shortSessionName(s.session_name),
+    position: student.exam_positions.find(p => p.session_id === s.session_id) ?? null,
+  }))
+}
+
+function standingOf(student: TrainingOverviewStudent) {
+  return student.standing?.[win.value] ?? null
+}
+
+type WeakEntry = { node: TrainingOverviewNode; mastery: number }
+const targetMap = computed(() => {
+  const map = new Map<string, { weak: WeakEntry[]; unsteady: number; evidence: number }>()
+  for (const node of props.overview.nodes) {
+    if (node.in_volume === false || !isItem(node)) continue
+    for (const entry of node.students) {
+      let t = map.get(entry.student_id)
+      if (!t) { t = { weak: [], unsteady: 0, evidence: 0 }; map.set(entry.student_id, t) }
+      t.evidence += 1
+      const tier = tierOf(entry.tier)
+      if (tier === 'weak') t.weak.push({ node, mastery: entry.mastery })
+      else if (tier === 'unsteady') t.unsteady += 1
+    }
+  }
+  for (const t of map.values()) t.weak.sort((a, b) => a.mastery - b.mastery)
+  return map
+})
+function targetsOf(student: TrainingOverviewStudent) {
+  return targetMap.value.get(student.student_id) ?? { weak: [] as WeakEntry[], unsteady: 0, evidence: 0 }
+}
+
+const nodeByKey = computed(() => new Map(props.overview.nodes.map(n => [n.knowledge_key, n])))
+function chapterName(node: TrainingOverviewNode): string {
+  const chapter = nodeByKey.value.get(node.chapter_key)
+  return chapter ? shortNodeName(chapter) : '其他'
+}
+function weakGroups(student: TrainingOverviewStudent) {
+  const groups = new Map<string, WeakEntry[]>()
+  for (const item of targetsOf(student).weak) {
+    const name = chapterName(item.node)
+    groups.set(name, [...(groups.get(name) ?? []), item])
+  }
+  return [...groups].map(([name, items]) => ({ name, items }))
+}
+
+const tierCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const s of props.overview.students) {
+    const tier = standingOf(s)?.tier ?? '__none__'
+    counts.set(tier, (counts.get(tier) ?? 0) + 1)
+  }
+  return counts
+})
+
+function passConds(student: TrainingOverviewStudent): boolean {
+  const st = standingOf(student)
+  const weakCount = targetsOf(student).weak.length
+  for (const c of conds.value) {
+    if (c === 'swing' && !((st?.swing ?? 0) >= SWING_BIG)) return false
+    if (c === 'up' && !((st?.trend ?? 0) >= TREND_STEP)) return false
+    if (c === 'down' && !((st?.trend ?? 0) <= -TREND_STEP)) return false
+    if (c === 'weak' && weakCount === 0) return false
+    if (c === 'preset' && !((st?.tier === 'upper' || st?.tier === 'lower') && weakCount > 0)) return false
+  }
+  return true
+}
+
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return props.overview.students.filter(s => {
+    const st = standingOf(s)
+    if (tierFilter.value.size && !tierFilter.value.has(st?.tier ?? '__none__')) return false
+    if (!passConds(s)) return false
+    if (q && !s.student_name.toLowerCase().includes(q) && !s.student_code.toLowerCase().includes(q)) return false
+    return true
+  })
+})
+
+const rows = computed(() => filtered.value.slice().sort((a, b) =>
+  (sortValue(a) - sortValue(b)) * sortDir.value
+  || a.student_code.localeCompare(b.student_code, 'zh')))
+function sortValue(s: TrainingOverviewStudent): number {
+  const st = standingOf(s)
+  if (sortKey.value === 'avg') return st?.percentile ?? Number.NEGATIVE_INFINITY
+  if (sortKey.value === 'trend') return st?.trend ?? Number.NEGATIVE_INFINITY
+  return targetsOf(s).weak.length
+}
+function toggleSort(key: 'avg' | 'trend' | 'weak') {
+  if (sortKey.value === key) sortDir.value *= -1
+  else { sortKey.value = key; sortDir.value = -1 }
+}
+
+function tierOfStudent(s: TrainingOverviewStudent): StandingTier | null {
+  return standingOf(s)?.tier ?? null
+}
+
+const rowItems = computed(() => {
+  const items: Array<{ type: 'divider'; label: string } | { type: 'student'; student: TrainingOverviewStudent }> = []
+  let lastTier: string | null = null
+  for (const student of rows.value) {
+    if (sortKey.value === 'avg') {
+      const tier = tierOfStudent(student) ?? '__none__'
+      if (tier !== lastTier) {
+        lastTier = tier
+        items.push({ type: 'divider', label: tier === '__none__' ? '场次不足' : TIER_META[tier as StandingTier].label })
+      }
+    }
+    items.push({ type: 'student', student })
+  }
+  return items
+})
+
+function toggle(set: Set<string>, key: string) {
+  if (set.has(key)) set.delete(key)
+  else set.add(key)
+}
+
+function openStudent(student: TrainingOverviewStudent) {
+  void router.push({ name: 'student-evidence', params: { studentId: student.student_id }, query: { from: 'overview' } })
+}
+function openType(key: string) {
+  void router.push({ name: 'knowledge-overview', query: { view: 'types', focus: key } })
+}
+function selectAllFiltered() {
+  const next = new Set(checked.value)
+  for (const s of filtered.value) next.add(s.student_id)
+  checked.value = next
+}
+function trainSelected() {
+  const ids = [...checked.value]
+  if (!ids.length) return
+  saveEvidenceScope(semesterEvidenceQuery(
+    { mode: 'selected', student_ids: ids }, curriculum.selectedVolumeId))
+  void router.push({ name: 'training', query: { mode: 'setup' } })
+}
+
+watch(() => store.scopeSelection, () => {
+  checked.value = new Set()
+})
+watch(() => route.query.student, (id) => {
+  if (typeof id !== 'string' || !id) return
+  const student = props.overview.students.find(s => s.student_id === id)
+  if (!student) return
+  tierFilter.value = new Set()
+  conds.value = new Set()
+  search.value = student.student_name
+  expanded.value = new Set([id])
+}, { immediate: true })
+</script>
+<template>
+  <div class="standing-view">
+    <div class="card standing-filters">
+      <div class="frow" v-if="sessions.length > 3">
+        <span class="flabel">考试范围</span>
+        <div class="app-segmented" role="group" aria-label="考试范围">
+          <button type="button" :class="{ 'is-active': win === 'semester' }" :aria-pressed="win === 'semester'"
+            @click="win = 'semester'">本学期全部（{{ sessions.length }} 场）</button>
+          <button type="button" :class="{ 'is-active': win === 'recent' }" :aria-pressed="win === 'recent'"
+            @click="win = 'recent'">最近 3 场</button>
+        </div>
+      </div>
+      <div class="frow">
+        <span class="flabel">档次</span>
+        <button v-for="tier in TIER_ORDER" :key="tier" type="button"
+          class="chip" :class="{ 'is-active': tierFilter.has(tier) }" @click="toggle(tierFilter, tier)">
+          <i class="chip-dot" :style="{ background: TIER_META[tier].color }"></i>{{ TIER_META[tier].label }}
+          <span class="chip-count">{{ tierCounts.get(tier) ?? 0 }}</span>
+        </button>
+        <button type="button" class="chip" :class="{ 'is-active': tierFilter.has('__none__') }"
+          @click="toggle(tierFilter, '__none__')">场次不足<span class="chip-count">{{ tierCounts.get('__none__') ?? 0 }}</span></button>
+        <span class="fnote">档次按全部学生同卷位次计算，切换班级不改变档次</span>
+      </div>
+      <div class="frow">
+        <span class="flabel">条件</span>
+        <button v-for="[key, label] in CONDS" :key="key" type="button"
+          class="chip" :class="{ 'is-active': conds.has(key) }" @click="toggle(conds, key)">{{ label }}</button>
+        <input v-model="search" class="app-input standing-search" type="search" placeholder="姓名或学号" aria-label="姓名或学号" />
+      </div>
+    </div>
+
+    <div class="card standing-table-card">
+      <table class="standing-table">
+        <thead><tr>
+          <th></th><th>学生</th><th>班</th><th>档次</th>
+          <th class="is-sortable" :aria-sort="sortKey === 'avg' ? 'descending' : 'none'" @click="toggleSort('avg')">位置{{ sortKey === 'avg' ? ' ▼' : '' }}</th>
+          <th>各场走势</th>
+          <th class="is-sortable" @click="toggleSort('trend')">最近{{ sortKey === 'trend' ? ' ▼' : '' }}</th>
+          <th class="is-sortable" @click="toggleSort('weak')">{{ targetLabel }}{{ sortKey === 'weak' ? ' ▼' : '' }}</th>
+        </tr></thead>
+        <tbody>
+          <tr v-if="!rows.length"><td colspan="8"><StatePanel kind="empty" compact title="当前筛选条件下没有匹配的学生。" /></td></tr>
+          <template v-for="item in rowItems" :key="item.type === 'divider' ? 'd-' + item.label : item.student.student_id">
+            <tr v-if="item.type === 'divider'" class="standing-divider"><td colspan="8">{{ item.label }}</td></tr>
+            <template v-else>
+              <tr class="standing-row" :class="{ 'is-open': expanded.has(item.student.student_id), 'is-checked': checked.has(item.student.student_id) }"
+                @click="toggle(expanded, item.student.student_id)">
+                <td @click.stop><input type="checkbox" :checked="checked.has(item.student.student_id)"
+                  :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
+                <td class="standing-name"><strong>{{ item.student.student_name }}</strong><br /><small>{{ item.student.student_code }}</small></td>
+                <td>{{ item.student.class_id ? (/^\d+$/.test(item.student.class_id) ? item.student.class_id + ' 班' : item.student.class_id) : '—' }}</td>
+                <td><span v-if="tierOfStudent(item.student)" class="standing-tier" :class="`is-${tierOfStudent(item.student)}`">{{ TIER_META[tierOfStudent(item.student)!].label }}</span>
+                  <span v-else class="standing-tier is-none">场次不足</span></td>
+                <td class="standing-pos">
+                  <template v-if="standingOf(item.student)?.percentile != null">
+                    <span class="pos-track" :title="`第 ${standingOf(item.student)!.rank} / ${standingOf(item.student)!.ranked_count} 名 · 平均超过 ${Math.round(standingOf(item.student)!.percentile! * 100)}% 的同学`">
+                      <i class="pos-dot" :style="{ left: `${(standingOf(item.student)!.percentile! * 100).toFixed(1)}%` }"></i></span>
+                    <span class="pos-rank">第{{ standingOf(item.student)!.rank }}</span>
+                  </template>
+                  <span v-else class="standing-muted">—</span>
+                </td>
+                <td><span v-html="standingSparkline(pointsOf(item.student))"></span></td>
+                <td><template v-if="standingOf(item.student)">
+                    <span v-if="(standingOf(item.student)!.trend ?? 0) >= TREND_STEP" class="trend-up">↑ +{{ Math.round(standingOf(item.student)!.trend! * 100) }}</span>
+                    <span v-else-if="(standingOf(item.student)!.trend ?? 0) <= -TREND_STEP" class="trend-down">↓ {{ Math.round(standingOf(item.student)!.trend! * 100) }}</span>
+                    <span v-else class="standing-muted">持平</span>
+                    <span v-if="(standingOf(item.student)!.swing ?? 0) >= SWING_BIG" class="warn-badge"
+                      :title="`最好与最差一场位次相差 ${Math.round(standingOf(item.student)!.swing! * 100)} 个点`">波动大</span>
+                  </template><span v-else class="standing-muted">—</span></td>
+                <td><span class="weak-bar-wrap"
+                    :title="targetsOf(item.student).weak.length ? '明显薄弱：' + targetsOf(item.student).weak.slice(0, 5).map(w => shortNodeName(w.node)).join('、') + (targetsOf(item.student).weak.length > 5 ? ` 等 ${targetsOf(item.student).weak.length} 项` : '') + ` · 还不稳 ${targetsOf(item.student).unsteady} 项` : '暂无明显薄弱项'">
+                    <span class="weakbar"><i v-if="targetsOf(item.student).weak.length" class="wb-weak"
+                        :style="{ width: `${targetsOf(item.student).weak.length / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i><i v-if="targetsOf(item.student).unsteady" class="wb-unsteady"
+                        :style="{ width: `${targetsOf(item.student).unsteady / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i><i class="wb-rest"
+                        :style="{ width: `${Math.max(targetsOf(item.student).evidence - targetsOf(item.student).weak.length - targetsOf(item.student).unsteady, 0) / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i></span>
+                    <b class="weaknum" :class="{ zero: !targetsOf(item.student).weak.length }">{{ targetsOf(item.student).weak.length }}</b>
+                  </span></td>
+              </tr>
+              <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row"><td colspan="8">
+                <div class="detail-grid">
+                  <div class="chart-box"><h4>各场位置（当前考试范围）</h4><span v-html="standingDetailChart(pointsOf(item.student))"></span></div>
+                  <div class="weak-box">
+                    <h4>明显薄弱 {{ targetsOf(item.student).weak.length }}</h4>
+                    <template v-if="targetsOf(item.student).weak.length">
+                      <div v-for="group in weakGroups(item.student)" :key="group.name">
+                        <div class="chap-label">{{ group.name }}</div>
+                        <button v-for="w in group.items" :key="w.node.knowledge_key" type="button" class="mchip"
+                          :title="`掌握度 ${Math.round(w.mastery * 100)}% · 点击查看题型详情`"
+                          :style="{ background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : '#9c3b22' }"
+                          @click.stop="openType(w.node.knowledge_key)">{{ shortNodeName(w.node) }}</button>
+                      </div>
+                    </template>
+                    <p v-else class="fnote">暂无明显薄弱项</p>
+                    <button type="button" class="link-btn2" @click.stop="openStudent(item.student)">查看作答证据</button>
+                  </div>
+                </div>
+              </td></tr>
+            </template>
+          </template>
+ 
+        </tbody>
+      </table>
+    </div>
+
+    <div v-if="checked.size" class="standing-select-bar">
+      <span>已选 {{ checked.size }} 人</span>
+      <button type="button" class="link-btn" @click="selectAllFiltered">全选当前筛选结果</button>
+      <AppButton variant="primary" @click="trainSelected">给这些学生出训练</AppButton>
+      <button type="button" class="link-btn" @click="checked = new Set()">清空</button>
+    </div>
+  </div>
+</template>

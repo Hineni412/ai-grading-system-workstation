@@ -710,6 +710,33 @@ export interface TrainingOverviewTierCounts {
   evidence: number
 }
 
+export interface TrainingOverviewExamPosition {
+  session_id: number
+  status: 'taken' | 'absent' | 'missing'
+  score: number | null
+  full_score: number | null
+  percentile: number | null
+  rank: number | null
+  participant_count: number | null
+}
+
+export type StandingTier = 'top' | 'upper' | 'lower' | 'support'
+
+export interface TrainingOverviewStanding {
+  exam_count: number
+  percentile: number | null
+  tier: StandingTier | null
+  rank: number | null
+  ranked_count: number
+  swing: number | null
+  trend: number | null
+}
+
+export interface TrainingOverviewStandings {
+  semester: TrainingOverviewStanding | null
+  recent: TrainingOverviewStanding | null
+}
+
 export interface TrainingOverviewStudent {
   student_id: string
   student_code: string
@@ -720,6 +747,8 @@ export interface TrainingOverviewStudent {
   topics: TrainingOverviewTierCounts
   skills: TrainingOverviewTierCounts
   types?: TrainingOverviewTierCounts
+  exam_positions: TrainingOverviewExamPosition[]
+  standing: TrainingOverviewStandings
 }
 
 export interface TrainingOverviewSummary {
@@ -1244,6 +1273,34 @@ function isOverviewTierCounts(
   )
 }
 
+function isOverviewPosition(value: unknown): value is TrainingOverviewExamPosition {
+  return (
+    isRecord(value)
+    && isInteger(value.session_id, 1)
+    && ['taken', 'absent', 'missing'].includes(String(value.status))
+    && (value.score === null || value.score === undefined || isFiniteNumber(value.score))
+    && (value.full_score === null || value.full_score === undefined || isFiniteNumber(value.full_score))
+    && isNullablePercentage(value.percentile)
+    && (value.rank === null || value.rank === undefined || isInteger(value.rank, 1))
+    && (value.participant_count === null || value.participant_count === undefined || isInteger(value.participant_count))
+  )
+}
+
+function isOverviewStanding(value: unknown): value is TrainingOverviewStanding | null {
+  if (value === null || value === undefined) return true
+  return (
+    isRecord(value)
+    && isInteger(value.exam_count)
+    && isInteger(value.ranked_count)
+    && isNullablePercentage(value.percentile)
+    && isNullablePercentage(value.swing)
+    && (value.trend === null || value.trend === undefined || isFiniteNumber(value.trend))
+    && (value.tier === null || value.tier === undefined
+      || ['top', 'upper', 'lower', 'support'].includes(String(value.tier)))
+    && (value.rank === null || value.rank === undefined || isInteger(value.rank, 1))
+  )
+}
+
 function isOverviewStudent(value: unknown): value is TrainingOverviewStudent {
   return (
     isRecord(value)
@@ -1260,6 +1317,12 @@ function isOverviewStudent(value: unknown): value is TrainingOverviewStudent {
     && isOverviewTierCounts(value.topics)
     && isOverviewTierCounts(value.skills)
     && (value.types === undefined || value.types === null || isOverviewTierCounts(value.types))
+    && (value.exam_positions === undefined
+      || (Array.isArray(value.exam_positions) && value.exam_positions.every(isOverviewPosition)))
+    && (value.standing === undefined
+      || (isRecord(value.standing)
+        && isOverviewStanding(value.standing.semester)
+        && isOverviewStanding(value.standing.recent)))
   )
 }
 
@@ -1299,6 +1362,10 @@ export function decodeTrainingOverview(value: unknown): TrainingOverview {
         : a.basis === 'question_cooccurrence' && a.same_part_question_count === 0))))
   ) {
     throw new Error('Invalid training overview')
+  }
+  for (const student of (value as unknown as TrainingOverview).students) {
+    if (!Array.isArray(student.exam_positions)) student.exam_positions = []
+    if (!student.standing) student.standing = { semester: null, recent: null }
   }
   return value as unknown as TrainingOverview
 }

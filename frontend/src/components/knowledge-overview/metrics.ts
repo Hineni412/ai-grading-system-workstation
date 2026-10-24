@@ -1,5 +1,5 @@
-import type { TrainingOverview, TrainingOverviewNode, TrainingOverviewStudent } from '../../api/training'
-import { shortNodeName, tierOf } from './model'
+import type { TrainingOverview, TrainingOverviewNode } from '../../api/training'
+import { shortNodeName } from './model'
 
 // Numeric display bands do not change the backend mastery tiers.
 export const RATE_BANDS = [
@@ -17,19 +17,7 @@ export function nodeMastery(node: TrainingOverviewNode): number | null {
 }
 export const isItem = (node: TrainingOverviewNode) => node.kind === 'topic' || node.kind === 'skill' || node.kind === 'type'
 export const isTypeMode = (data: Pick<TrainingOverview, 'target_kind'>) => data.target_kind === 'type'
-export const itemWeakCount = (student: TrainingOverview['students'][number]) =>
-  (student.types?.weak ?? 0) + student.topics.weak + student.skills.weak
 export const volumeItems = (nodes: TrainingOverviewNode[]) => nodes.filter(node => node.in_volume !== false && isItem(node))
-export function weakRate(node: TrainingOverviewNode): number | null {
-  return node.evidence_student_count > 0 ? node.distribution.weak / node.evidence_student_count : null
-}
-export function overviewMetrics(data: TrainingOverview) {
-  const items = volumeItems(data.nodes)
-  return { ...data.summary, total: items.length,
-    evidence: items.filter(node => node.evidence_student_count > 0).length,
-    weak: items.filter(node => node.distribution.weak > 0).length,
-    weakStudents: data.students.filter(s => itemWeakCount(s) > 0).length }
-}
 export function chapterMetrics(nodes: TrainingOverviewNode[]) {
   return nodes.filter(node => node.kind === 'chapter' && node.in_volume !== false).map(chapter => {
     const items = volumeItems(nodes).filter(node => node.chapter_key === chapter.knowledge_key)
@@ -50,24 +38,4 @@ export function relatedNodes(data: TrainingOverview, key: string) {
     .filter((item): item is { association: NonNullable<TrainingOverview['associations']>[number]; node: TrainingOverviewNode } => !!item.node)
     .sort((a, b) => Number(b.association.basis === 'same_part') - Number(a.association.basis === 'same_part')
       || b.association.question_count - a.association.question_count || a.node.knowledge_key.localeCompare(b.node.knowledge_key))
-}
-// Display-only threshold: students below it or without a score are not listed as opportunities.
-export const OPPORTUNITY_MIN_SCORE_RATE = 0.4
-export function scoreOpportunities(
-  students: TrainingOverviewStudent[],
-  targets: TrainingOverviewNode[],
-): Array<{ student: TrainingOverviewStudent; items: Array<{ node: TrainingOverviewNode; mastery: number }> }> {
-  return students
-    .filter(student => student.score_rate !== null && student.score_rate >= OPPORTUNITY_MIN_SCORE_RATE)
-    .map(student => ({
-      student,
-      items: targets.flatMap(node => {
-        const entry = node.students.find(item => item.student_id === student.student_id)
-        return entry && tierOf(entry.tier) === 'weak' ? [{ node, mastery: entry.mastery }] : []
-      }).sort((a, b) => a.mastery - b.mastery || a.node.knowledge_key.localeCompare(b.node.knowledge_key)),
-    }))
-    .filter(opportunity => opportunity.items.length > 0)
-    .sort((a, b) => (b.student.score_rate ?? 0) - (a.student.score_rate ?? 0)
-      || a.items.length - b.items.length
-      || a.student.student_code.localeCompare(b.student.student_code, 'zh'))
 }

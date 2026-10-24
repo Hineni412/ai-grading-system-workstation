@@ -21,8 +21,66 @@ _OVERVIEW_CACHE = ResultCache(limit=32)
 
 _TIER_FIELDS = ("weak", "unsteady", "stable", "insufficient")
 _ITEM_KINDS = ("topic", "skill")
+_RECENT_WINDOW = 3
+_STANDING_WINDOWS = ("semester", "recent")
 _QUESTION_LABEL = re.compile(r"^[Qq]")
 _PART_SUFFIX = re.compile(r"\(P(\d+)\)")
+
+
+def compute_exam_standings(
+    positions_by_student: Mapping[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Per-window standing from chronological exam positions."""
+    rows: dict[str, dict[str, dict[str, Any]]] = {}
+    averages: dict[str, dict[str, float]] = {name: {} for name in _STANDING_WINDOWS}
+    for student_id, entries in positions_by_student.items():
+        entries = list(entries or ())
+        row: dict[str, dict[str, Any]] = {}
+        for name in _STANDING_WINDOWS:
+            window = entries if name == "semester" else entries[-_RECENT_WINDOW:]
+            taken = [
+                float(item["percentile"])
+                for item in window
+                if item.get("status") == "taken" and item.get("percentile") is not None
+            ]
+            standing: dict[str, Any] = {
+                "exam_count": len(taken),
+                "percentile": None,
+                "tier": None,
+                "rank": None,
+                "ranked_count": 0,
+                "swing": None,
+                "trend": None,
+            }
+            if len(taken) >= 2:
+                avg = sum(taken) / len(taken)
+                standing.update(
+                    percentile=round(avg, 4),
+                    swing=round(max(taken) - min(taken), 4),
+                    trend=round(taken[-1] - sum(taken[:-1]) / (len(taken) - 1), 4),
+                )
+                averages[name][student_id] = avg
+            row[name] = standing
+        rows[student_id] = row
+    for name in _STANDING_WINDOWS:
+        ranked = averages[name]
+        ranked_count = len(ranked)
+        for student_id, row in rows.items():
+            standing = row[name]
+            standing["ranked_count"] = ranked_count
+            avg = ranked.get(student_id)
+            if avg is None:
+                continue
+            higher = sum(1 for value in ranked.values() if value > avg)
+            share = higher / ranked_count
+            standing["rank"] = higher + 1
+            standing["tier"] = (
+                "top" if share < 0.2
+                else "upper" if share < 0.5
+                else "lower" if share < 0.8
+                else "support"
+            )
+    return rows
 
 
 def _has_evidence(entry):
@@ -337,6 +395,11 @@ def build_mastery_overview(
         index = weak_points_by_student.get(student_id, {})
         score_rate = student.get("score_rate")
         row = {
+            "exam_positions": [
+                dict(item) for item in student.get("exam_positions") or ()
+            ],
+            "standing": student.get("standing")
+            or {"semester": None, "recent": None},
             "student_id": student_id,
             "student_code": str(student.get("student_code") or ""),
             "student_name": str(student.get("student_name") or ""),
@@ -498,6 +561,7 @@ def _semester_overview_population(service, exam_scope, resolver):
         name = nodes[key].display_name if key in nodes else key.removeprefix('knowledge_point:')
         parent = nodes.get(parents.get(key))
         return (parent.display_name if parent else name, key not in parent_keys, name)
+    standings = compute_exam_standings(resolved.exam_positions)
     students = []
     for student in resolved.students:
         sid = str(student['id'])
@@ -507,7 +571,10 @@ def _semester_overview_population(service, exam_scope, resolver):
             point['source_question_refs'] = [refs[key] for key in sorted(refs)]
         students.append({'student_id': sid, 'student_code': str(student.get('student_code') or ''),
                          'student_name': str(student.get('name') or ''), 'class_id': str(student.get('class_name') or ''),
-                         **resolved.score_profiles.get(sid, {}), 'weak_points': values})
+                         **resolved.score_profiles.get(sid, {}),
+                         'exam_positions': [dict(item) for item in resolved.exam_positions.get(sid, ())],
+                         'standing': standings.get(sid) or {'semester': None, 'recent': None},
+                         'weak_points': values})
     warnings = list(resolved.warnings)
     covered = sum(p.covered_items for p in projections.values())
     total = sum(p.total_items for p in projections.values())
@@ -540,7 +607,7 @@ def _semester_overview_input(service, scope, exam_scope, resolver):
     population_scope = {'mode': 'all', 'use_historical_fallback': False}
     population_key = service.tag_profile_cache_key(scope=population_scope, exam_scope=exam_scope)
     population = _OVERVIEW_CACHE.get_or_compute(
-        ('overview-population-v1', population_key,
+        ('overview-population-v2', population_key,
          publication_identity(service.question_bank_db_path,
                               exam_scope.get('curriculum_volume_id'))),
         lambda: _semester_overview_population(service, exam_scope, resolver))
@@ -617,7 +684,7 @@ def overview_payload(
                                    if link['topic_key'] in returned_keys and link['skill_key'] in returned_keys]
         return payload
     profile_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
-    key = ("mastery-overview-v4", profile_key, str(volume_id),
+    key = ("mastery-overview-v5", profile_key, str(volume_id),
            publication_identity(getattr(service, 'question_bank_db_path', None), volume_id))
     payload, stale = _OVERVIEW_CACHE.get_or_compute(
         key, lambda: (compute(), getattr(service, 'stale_semester_publication', False)))

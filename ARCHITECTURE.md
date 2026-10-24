@@ -35,7 +35,7 @@
 
 核心业务包括考试配置、学生、扫描、阅卷、复核、结果、题库、组卷、知识图谱与训练。
 
-学情页的薄弱优先清单和教材章节地图共用 `POST /api/training/overview` 及前端 `stores/mastery-overview.ts`，按教学学期与全部学生、单班复用最近结果。目标类型由 `question_bank/question_types.py` 按章确定，整体响应可为 `type`、`knowledge`、`skill` 或 `mixed`，并返回 `chapter_target_kinds` 与逐项目类型。题型章返回主题型，八下兜底章返回细项知识点，旧技能册保留原目录；群体基准和计算参数不变。本册统计排除往届，可用 `include_student_detail:false` 只取群体统计。
+学情页的看学生位次表和看题型卡片共用 `POST /api/training/overview` 及前端 `stores/mastery-overview.ts`，按教学学期与全部学生、单班复用最近结果。总览学生行附带每场考试的位次百分位与本学期、最近 3 场两个窗口的综合档次，由 `integration/evidence_scope.py` 在读取考试结果时一并计算，参考人群为整场全部有成绩学生，不随页面班级范围缩小。目标类型由 `question_bank/question_types.py` 按章确定，整体响应可为 `type`、`knowledge`、`skill` 或 `mixed`，并返回 `chapter_target_kinds` 与逐项目类型。题型章返回主题型，八下兜底章返回细项知识点，旧技能册保留原目录；群体基准和计算参数不变。本册统计排除往届，可用 `include_student_detail:false` 只取群体统计。
 
 出训练的推荐小组复用 `POST /api/training/diagnosis`，章或节多选通过既有 `grouping.scope_keys` 传入，候选学生沿用班级和得分率范围。出训练页使用 `response_mode:display_shared`。共享显示响应逐项校验已有显示字段，直接生成共享目录与六项数组；不先复制摘要和完整显示列表，仍校验全部返回数值。按知识标识、名称和父级三项元数据建立共享目录；学生和群体知识项以原顺序传输目录索引、掌握度、档位及三项计数。前端还原原有完整列表，每项仍是独立对象。保留全部学生、知识项的掌握度与观测、证据及来源引用数量和完整分组。生成试卷页的出卷依据使用 `response_mode:paper`，只返回训练目标类型、知识目录的键名与类型、学生弱项的键名与原题失分引用，保留的取值与完整响应相同。默认完整响应、旧 `include_student_detail:false` 摘要和 `response_mode:display` 保持兼容，五种响应保持兼容。分组计算、采用前来源核对和生成草稿仍使用完整诊断，作答详情沿用已有学生证据入口。
 

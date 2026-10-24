@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -17,6 +17,9 @@ class ResolvedEvidenceScope:
     historical_session_ids_by_student: Mapping[str, tuple[int, ...]]
     warnings: tuple[str, ...]
     revision: str = ""
+    exam_positions: Mapping[str, tuple[dict[str, Any], ...]] = field(
+        default_factory=dict
+    )
 
     def normalized_scope(self, request: Mapping[str, Any]) -> dict[str, Any]:
         class_ids = _text_list(request.get("class_ids"))
@@ -72,7 +75,7 @@ class EvidenceScopeResolver:
                             if volume_id and item.get("curriculum_volume_id") == volume_id]
         sessions = self._resolve_sessions(all_sessions, exam_scope, warnings)
         all_students = [dict(item) for item in self.db.students.list_students()]
-        score_profiles, history_ids = self._score_profiles(
+        score_profiles, history_ids, exam_positions = self._score_profiles(
             students=all_students,
             selected_sessions=sessions,
             all_sessions=all_sessions,
@@ -93,6 +96,7 @@ class EvidenceScopeResolver:
             historical_session_ids_by_student=history_ids,
             warnings=tuple(warnings),
             revision=revision,
+            exam_positions=exam_positions,
         )
 
     def _resolve_sessions(
@@ -202,7 +206,11 @@ class EvidenceScopeResolver:
         selected_sessions: list[dict[str, Any]],
         all_sessions: list[dict[str, Any]],
         use_historical_fallback: bool,
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[int, ...]]]:
+    ) -> tuple[
+        dict[str, dict[str, Any]],
+        dict[str, tuple[int, ...]],
+        dict[str, tuple[dict[str, Any], ...]],
+    ]:
         by_code = {
             str(item.get("student_code") or ""): str(item["id"])
             for item in students
@@ -210,13 +218,58 @@ class EvidenceScopeResolver:
         }
         selected_ids = {int(item["id"]) for item in selected_sessions}
         current_totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
-        for session_id in selected_ids:
-            for result in self.db.results.get_session_results(session_id):
+        positions: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for session in sorted(selected_sessions, key=_session_order):
+            session_id = int(session["id"])
+            results = self.db.results.get_session_results(session_id)
+            participants = [
+                row for row in results if _number(row.get("total_score")) > 0
+            ]
+            participant_scores = [
+                _number(row.get("student_score")) for row in participants
+            ]
+            participant_count = len(participants)
+            absent_ids = {
+                str(row.get("student_id"))
+                for row in self.db.sessions.get_session_attendance(session_id)
+                if str(row.get("attendance_status") or "") == "absent"
+            }
+            taken_ids: set[str] = set()
+            for result in results:
                 student_id = by_code.get(str(result.get("student_code") or ""))
                 if student_id is None:
                     continue
-                current_totals[student_id][0] += _number(result.get("student_score"))
-                current_totals[student_id][1] += _number(result.get("total_score"))
+                score = _number(result.get("student_score"))
+                total = _number(result.get("total_score"))
+                current_totals[student_id][0] += score
+                current_totals[student_id][1] += total
+                if total <= 0:
+                    continue
+                higher = sum(1 for other in participant_scores if other > score)
+                equal = sum(1 for other in participant_scores if other == score)
+                lower = participant_count - higher - equal
+                positions[student_id].append({
+                    "session_id": session_id,
+                    "status": "taken",
+                    "score": score,
+                    "full_score": total,
+                    "percentile": round((lower + 0.5 * equal) / participant_count, 4),
+                    "rank": higher + 1,
+                    "participant_count": participant_count,
+                })
+                taken_ids.add(student_id)
+            for student_id in by_code.values():
+                if student_id in taken_ids:
+                    continue
+                positions[student_id].append({
+                    "session_id": session_id,
+                    "status": "absent" if student_id in absent_ids else "missing",
+                    "score": None,
+                    "full_score": None,
+                    "percentile": None,
+                    "rank": None,
+                    "participant_count": None,
+                })
 
         reference_order = max(
             (_session_order(item) for item in selected_sessions if _has_valid_session_time(item)),
@@ -267,7 +320,9 @@ class EvidenceScopeResolver:
             history_ids[student_id] = tuple(
                 int(item[2]["id"]) for item in sorted(history, key=lambda value: _session_order(value[2]))
             )
-        return profiles, history_ids
+        return profiles, history_ids, {
+            student_id: tuple(items) for student_id, items in positions.items()
+        }
 
 
 def _session_order(session: Mapping[str, Any]) -> tuple[datetime, int]:

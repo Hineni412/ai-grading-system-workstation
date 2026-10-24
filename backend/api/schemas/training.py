@@ -765,6 +765,31 @@ class TrainingOverviewTierCounts(_TrainingModel):
     evidence: int = Field(ge=0)
 
 
+class TrainingOverviewExamPosition(_TrainingModel):
+    session_id: int = Field(ge=1)
+    status: Literal["taken", "absent", "missing"]
+    score: float | None = None
+    full_score: float | None = None
+    percentile: float | None = Field(default=None, ge=0.0, le=1.0)
+    rank: int | None = Field(default=None, ge=1)
+    participant_count: int | None = Field(default=None, ge=0)
+
+
+class TrainingOverviewStanding(_TrainingModel):
+    exam_count: int = Field(default=0, ge=0)
+    percentile: float | None = Field(default=None, ge=0.0, le=1.0)
+    tier: Literal["top", "upper", "lower", "support"] | None = None
+    rank: int | None = Field(default=None, ge=1)
+    ranked_count: int = Field(default=0, ge=0)
+    swing: float | None = Field(default=None, ge=0.0, le=1.0)
+    trend: float | None = Field(default=None, ge=-1.0, le=1.0)
+
+
+class TrainingOverviewStandings(_TrainingModel):
+    semester: TrainingOverviewStanding | None = None
+    recent: TrainingOverviewStanding | None = None
+
+
 class TrainingOverviewStudent(_TrainingModel):
     student_id: str
     student_code: str
@@ -775,6 +800,10 @@ class TrainingOverviewStudent(_TrainingModel):
     topics: TrainingOverviewTierCounts
     skills: TrainingOverviewTierCounts
     types: TrainingOverviewTierCounts | None = None
+    exam_positions: list[TrainingOverviewExamPosition] = Field(default_factory=list)
+    standing: TrainingOverviewStandings = Field(
+        default_factory=TrainingOverviewStandings
+    )
 
 
 class TrainingOverviewSummary(_TrainingModel):

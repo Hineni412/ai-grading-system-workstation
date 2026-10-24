@@ -1,4 +1,5 @@
 import type {
+  StandingTier,
   TrainingOverviewNode,
 } from '../../api/training'
 import { formatPercent } from '../../lib/format'
@@ -78,4 +79,11 @@ export function compareFocusNodes(left: TrainingOverviewNode, right: TrainingOve
     || right.evidence_student_count - left.evidence_student_count
     || left.knowledge_key.localeCompare(right.knowledge_key)
   )
+}
+
+export const STANDING_TIER_META: Record<StandingTier, { label: string; color: string }> = {
+  top: { label: '培优', color: '#1d6b45' },
+  upper: { label: '中上', color: '#2d5a7d' },
+  lower: { label: '中下', color: '#b8873a' },
+  support: { label: '辅导', color: '#9c3b22' },
 }
