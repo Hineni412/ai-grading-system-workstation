@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test'
 import type { ResultsCenterStudent } from '../src/api/results-center'
 import { SESSION_STORAGE_KEY } from '../src/stores/session'
 
-// This flow never intercepts API responses. The suite supplies a synthetic backend.
+// The suite supplies a synthetic backend; only OCR proposals are intercepted below.
 if (!process.env.AI_GRADING_REVIEW_ARTIFACTS) {
   throw new Error('Run tools/run_test_suite.py review with its isolated backend')
 }
@@ -221,7 +221,7 @@ repo.prepare(${importedId},student,'Q1','calculation','TEST-browser',[dict(id=pa
 repo.claim(${importedId},student,'Q1',9999)
 repo.save_candidate(${importedId},student,'Q1','TEST-browser',dict(recognized_answer='TEST ambiguous writing',points=[dict(evidence_point_id='P1',state='uncertain',error_kind='none',depends_on=[],evidence='',page=1,bbox=[10,10,80,80])],needs_review=True,is_wrong=False))
 uploads=[]
-for shade in (250,245):
+for shade in (250,245,240,235):
     b=io.BytesIO(); Image.new('RGB',(300,400),(shade,shade,shade)).save(b,format='PNG')
     uploads.append(base64.b64encode(b.getvalue()).decode())
 print(json.dumps(uploads))
@@ -232,9 +232,9 @@ print(json.dumps(uploads))
     await page.evaluate(([key, id]) => localStorage.setItem(key!, id!), [SESSION_STORAGE_KEY, String(importedId)])
     await page.goto(`/sessions/${importedId}/import`)
     await page.locator('.import-cards > summary').click()
-    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
-    await page.getByRole('button', { name: '核对 TEST-card.png 第 1 页', exact: true }).click()
-    await expect(page.getByRole('button', { name: '保存本页对应' })).toBeVisible()
+    await page.getByRole('button', { name: '第 1 题', exact: true }).click()
+    await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('viewBox', '0 0 212 212')
+    await expect(page.getByRole('button', { name: '开始作答诊断', exact: true })).toHaveCount(0)
     await page.goto(`/grading?session=${importedId}`)
     await expect(page.getByRole('heading', { name: '作答诊断复核' })).toBeVisible()
     await page.getByLabel('达成状态').selectOption('not_met')
@@ -250,46 +250,64 @@ print(json.dumps(uploads))
     expect(scores.students[0].current_score).toBe(85)
     await page.screenshot({ path: testInfo.outputPath('import-diagnosis-reopened.png') })
 
-    // Only OCR output is synthetic here. Uploads, automatic mapping, batch saves
-    // and reopening all use the production APIs and database.
+    // Only the printed-label OCR boundary is synthetic. Upload, filename matching,
+    // saved front/back mappings and reopening all use production APIs.
     await page.goto(`/sessions/${importedId}/import`)
     await page.locator('.import-cards > summary').click()
     const students = (await (await page.request.get('/api/students')).json()).items
     const owners = ['SYN-001', 'SYN-002'].map(code => students.find((s: { student_code: string }) => s.student_code === code).id as number)
     const cardsUrl = `/api/sessions/${importedId}/score-import/cards`
+    let proposals = 0
     await page.route(`**${cardsUrl}/*/proposal?reuse_layout=true`, async route => {
-      const current = (await (await page.request.get(cardsUrl)).json()).items as { id: number; filename: string }[]
+      const current = (await (await page.request.get(cardsUrl)).json()).items as { id: number; card_side: string }[]
       const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
       const item = current.find(p => p.id === id)!
-      const index = item.filename === 'TEST-upload-A.png' ? 0 : 1
-      await route.fulfill({ json: { student_id: owners[index],
-        regions: [{ question_id: 'Q2', x: 10, y: 20, w: 200, h: 200 }],
-        layout_source_id: index ? current.find(p => p.filename === 'TEST-upload-A.png')!.id : null, message: '' } })
+      proposals++
+      await route.fulfill({ json: { student_id: null,
+        regions: [{ question_id: item.card_side === 'front' ? 'Q2' : 'Q3', x: 10, y: 20, w: 200, h: 200 }],
+        layout_source_id: null, message: '' } })
     })
+    const names = ['01_Synthetic Student A(1).png', '01_Synthetic Student A(2).png',
+      '02_Synthetic Student B（1）.png', '02_Synthetic Student B（2）.png']
     await page.getByLabel('添加答题卡文件', { exact: true }).setInputFiles(uploadImages.map((bytes, i) => ({
-      name: `TEST-upload-${i ? 'B' : 'A'}.png`, mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
+      name: names[i]!, mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
     })))
-    await expect(page.locator('.import-cards-message')).toContainText('本次处理 2 页，其中 1 页复用了已有题区')
+    await expect(page.locator('.import-cards-message')).toContainText('整理完成')
+    expect(proposals).toBe(2)
     await page.unroute(`**${cardsUrl}/*/proposal?reuse_layout=true`)
-    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
-    await page.getByRole('button', { name: '核对 TEST-upload-A.png 第 1 页', exact: true }).click()
-    await expect(page.getByRole('checkbox', { name: /题区调整同时应用/ })).toBeChecked()
-    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-card-representative.png') })
-    await page.getByLabel('采用已有版式').selectOption({ index: 1 })
-    await page.getByRole('button', { name: '载入题区', exact: true }).click()
-    await page.getByRole('button', { name: '保存并应用到 2 页', exact: true }).click()
-    await expect(page.locator('.import-cards-message')).toContainText('已保存 2 页题区')
+    await page.getByRole('button', { name: /Synthetic Student B.*有题号未定位/ }).click()
+    await page.getByRole('button', { name: '第 3 题', exact: true }).click()
+    await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('aria-label', 'Synthetic Student B · 反面 · 第 3 题')
+    await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('viewBox', '0 8 222 224')
+    await page.getByRole('button', { name: '正面', exact: true }).click()
+    await page.getByRole('button', { name: '调整对应', exact: true }).click()
+    await expect(page.getByRole('checkbox', { name: /题框调整应用到同一面的 2 张图片/ })).toBeChecked()
+    await page.route(`**${cardsUrl}/*/proposal?reuse_layout=false`, route => route.fulfill({ json: {
+      regions: [{ question_id: 'Q4', x: 20, y: 40, w: 210, h: 210 }],
+      student_id: null, layout_source_id: null, message: '',
+    } }))
+    await page.getByRole('button', { name: '重新识别题框', exact: true }).click()
+    await expect(page.locator('.import-cards-message')).toContainText('题框已重新识别')
+    await page.getByRole('button', { name: '保存调整', exact: true }).click()
+    await expect(page.locator('.import-cards-message')).toContainText('题框已应用到同一面的 2 张图片')
     await page.reload()
-    const reopened = (await (await page.request.get(cardsUrl)).json()).items as { filename: string; student_id: number; regions: unknown[] }[]
-    const updated = reopened.filter(p => p.filename.startsWith('TEST-upload-'))
-    expect(updated.map(p => p.student_id)).toEqual(owners)
-    expect(updated.map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q1', x: 0, y: 0, w: 200, h: 200 }]))
+    const reopened = (await (await page.request.get(cardsUrl)).json()).items as { filename: string; student_id: number; card_side: string; regions: unknown[] }[]
+    const updated = names.map(name => reopened.find(p => p.filename === name)!)
+    expect(updated.map(p => p.student_id)).toEqual([owners[0], owners[0], owners[1], owners[1]])
+    expect(updated.map(p => p.card_side)).toEqual(['front', 'back', 'front', 'back'])
+    expect(updated.filter(p => p.card_side === 'front').map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q4', x: 20, y: 40, w: 210, h: 210 }]))
+    expect(updated.filter(p => p.card_side === 'back').map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q3', x: 10, y: 20, w: 200, h: 200 }]))
     expect((await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()).students[0].current_score).toBe(85)
     await page.locator('.import-cards > summary').click()
-    await page.getByLabel('显示答题卡页面', { exact: true }).selectOption('all')
-    await expect(page.getByRole('button', { name: '核对 TEST-upload-B.png 第 1 页', exact: true })).toBeVisible()
-    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-cards-reopened.png') })
+    await page.getByRole('searchbox', { name: '查找学生答题卡' }).fill('Synthetic Student B')
+    await page.getByRole('button', { name: /Synthetic Student B.*有题号未定位/ }).click()
+    await page.getByRole('button', { name: '第 4 题', exact: true }).click()
+    await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('aria-label', 'Synthetic Student B · 正面 · 第 4 题')
+    await page.locator('.import-cards-browser').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('import-cards-reopened.png') })
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.locator('.import-originals').screenshot({ path: testInfo.outputPath('import-cards-narrow.png') })
+    await page.locator('.import-card-reader').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('import-cards-narrow.png') })
+
   })
 })

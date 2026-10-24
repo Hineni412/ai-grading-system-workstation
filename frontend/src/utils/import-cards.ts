@@ -1,7 +1,6 @@
 import type { ImportCardPage, ImportCardRegion } from '../api/score-import'
 
 export interface CardUpload { file: File; path: string }
-export interface CardLayout { source: ImportCardPage; pages: ImportCardPage[] }
 export const isCardFile = (name: string) => /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i.test(name)
 
 // Directory readers return batches. Read every batch, including nested folders.
@@ -37,30 +36,28 @@ export function scaleCardRegions(regions: ImportCardRegion[], source: ImportCard
   })
 }
 
-function normalizedRegions(page: ImportCardPage) {
-  return page.regions.map(r => ({ question: r.question_id,
-    bounds: [r.x / page.width, r.y / page.height, r.w / page.width, r.h / page.height] }))
-    .sort((a, b) => a.question.localeCompare(b.question) || a.bounds[0]! - b.bounds[0]! || a.bounds[1]! - b.bounds[1]!)
+export function sameCardSide(a: ImportCardPage, b: ImportCardPage): boolean {
+  return Boolean(a.card_side && a.card_side === b.card_side
+    && Math.abs((a.width / a.height) / (b.width / b.height) - 1) <= .02)
 }
 
-export function cardLayouts(pages: ImportCardPage[]): CardLayout[] {
-  const groups: CardLayout[] = []
+export function cardSideLabel(page: ImportCardPage): string {
+  return page.card_side === 'front' ? '正面' : page.card_side === 'back' ? '反面' : '第 ' + page.page_number + ' 页'
+}
+
+export interface StudentCards { key: string; studentId: number | null; name: string; className: string; pages: ImportCardPage[] }
+export function studentCards(pages: ImportCardPage[]): StudentCards[] {
+  const groups = new Map<string, StudentCards>()
   for (const page of pages) {
-    if (!page.regions.length) continue
-    const current = normalizedRegions(page)
-    const group = groups.find(({ source }) => {
-      if (Math.abs((source.width / source.height) / (page.width / page.height) - 1) > .02) return false
-      const other = normalizedRegions(source)
-      return other.length === current.length && other.every((region, i) => region.question === current[i]!.question
-        && region.bounds.every((value, j) => Math.abs(value - current[i]!.bounds[j]!) <= .005))
-    })
-    if (group) group.pages.push(page)
-    else groups.push({ source: page, pages: [page] })
+    const key = page.student_id ? 'student-' + page.student_id : 'page-' + page.id
+    let group = groups.get(key)
+    if (!group) {
+      group = { key, studentId: page.student_id, name: page.student_name || '学生待对应', className: page.class_name || '', pages: [] }
+      groups.set(key, group)
+    }
+    group.pages.push(page)
   }
-  return groups
-}
-
-export function cardQuestionLabel(page: ImportCardPage): string {
-  const values = [...new Set(page.regions.map(r => r.question_id.replace(/^Q/, '')))]
-  return values.length ? `第 ${values.slice(0, 6).join('、')}${values.length > 6 ? ' 等' : ''} 题` : '题区待识别'
+  for (const group of groups.values()) group.pages.sort((a, b) =>
+    (a.card_side === 'front' ? 0 : a.card_side === 'back' ? 1 : 2) - (b.card_side === 'front' ? 0 : b.card_side === 'back' ? 1 : 2) || a.id - b.id)
+  return [...groups.values()]
 }

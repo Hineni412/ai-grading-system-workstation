@@ -29,7 +29,7 @@
 | `backend/files/session_originals.py` | 原卷空间统计、文件清理及回执；复用考试生命周期锁和已有评分、复核状态，不修改分数归属 |
 | `backend/files/page_archive.py` | 显式预览与压缩满 60 天的答卷 JPEG 页面；原图由备份保留，批改准备恢复原图字节，不参与评分 |
 | `backend/ops/incremental.py` | 普通 Ops 备份的文件去重与完整清单；把依赖还原为普通 ZIP 后复用已有校验、离线应用和回退 |
-| `backend/score_import/` | 已有考试导入：`parsing.py`、`planning.py`、`writer.py` 解析、校验并写入原成绩；`source_scores.py` 保留原卷满分；`cards.py` 保存实际答卷页面；`diagnosis.py` 复用本次入库快照及客观题判定；`diagnosis_repository.py` 独立保存诊断、教师确认与题组核对；`evidence.py` 将当前诊断投影到既有只读证据能力 |
+| `backend/score_import/` | 已有考试导入：`parsing.py`、`planning.py`、`writer.py` 解析、校验并写入原成绩；`source_scores.py` 保留原卷满分；`cards.py` 保存答卷页面并按文件名对应学生与正反面；`card_regions.py` 在本地识别印刷题框与题号；`diagnosis.py` 复用本次入库快照及客观题判定；`diagnosis_repository.py` 独立保存诊断、教师确认与题组核对；`evidence.py` 将当前诊断投影到既有只读证据能力 |
 
 导入考试的正式分数仍由成绩与教师分锁表负责。`import_answer_pages`、`import_answer_diagnostics`、`import_fill_checks` 由阅卷数据库保存，均归属考试场次；原图保存在本场 `score_import/cards/`。诊断任务由 `backend/jobs/import_diagnosis.py` 执行，复核沿用 `/grading` 页面并经专用确认接口保存，不调用普通分数确认或个人报告流水线。诊断写入更新 `results` 数据版本，学期掌握度沿用现有更新任务；题库只通过本场冻结快照和既有知识关联参与，不写入考试分数。
 

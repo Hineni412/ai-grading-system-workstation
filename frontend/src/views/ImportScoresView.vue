@@ -764,7 +764,7 @@ watch(sessionId, () => {
 
       </section>
       <details class="import-section import-cards">
-        <summary>答题卡与作答诊断 <span>可选 · 可同时上传或稍后补传</span></summary>
+        <summary>答题卡 <span>可选 · 按学生与题号查看</span></summary>
         <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
       </details>
     </template>

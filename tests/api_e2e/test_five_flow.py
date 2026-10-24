@@ -819,10 +819,11 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     card_bytes = paper.tobytes()
     paper.close()
     card_response = client.post(f'/api/sessions/{session_id}/score-import/cards',
-        content=card_bytes, headers={'x-upload-filename': 'three-page-card.pdf'})
+        content=card_bytes, headers={'x-upload-filename': 'SYN-003_Synthetic Student C.pdf'})
     assert card_response.status_code == 200, card_response.json()
     cards = card_response.json()['items']
     assert len(cards) == 3
+    assert all(p['card_side'] is None and p['filename_student_id'] == student_ids['SYN-003'] for p in cards)
     repeated_cards = client.post(f'/api/sessions/{session_id}/score-import/cards',
         content=card_bytes, headers={'x-upload-filename': 'renamed-card.pdf'})
     assert [p['id'] for p in repeated_cards.json()['items']] == [p['id'] for p in cards]
@@ -848,7 +849,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         reused = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[1]['id']}/proposal").json()
         assert reused['layout_source_id'] == cards[0]['id']
         assert reused['regions'] == first['regions']
-        assert reused['student_id'] == student_ids['SYN-002']
+        assert reused['student_id'] == student_c_id  # Printed/handwritten OCR does not replace filename ownership.
         # Equal dimensions do not make the back side the same layout.
         ocr_rows[1] = (ocr_rows[1][0], '5. synthetic', .99)
         ocr_rows[2] = (ocr_rows[2][0], '6. synthetic', .99)
@@ -857,7 +858,18 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         assert [r['question_id'] for r in other['regions']] == ['Q5', 'Q6']
         ocr_rows[0] = (ocr_rows[0][0], 'SYN-001 Synthetic Student B', .99)
         ambiguous = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[2]['id']}/proposal").json()
-        assert ambiguous['student_id'] is None
+        assert ambiguous['student_id'] == student_c_id
+    from backend.score_import.cards import filename_metadata, propose_page
+    roster = api_e2e.db.students.list_students()
+    assert filename_metadata({'filename': 'folder/01_Synthetic Student B（2）.png'}, roster) == {
+        'card_side': 'back', 'filename_student_id': student_ids['SYN-002']}
+    assert filename_metadata({'filename': 'SYN-001_Synthetic Student B(1).png'}, roster)['filename_student_id'] is None
+    named_source = {**cards[0], 'filename': 'Synthetic Student C(1).png'}
+    named_target = {**cards[1], 'filename': 'Synthetic Student B(1).png', 'page_number': 1}
+    with patch('backend.document_parsing.local_ocr.get_local_ocr', side_effect=AssertionError('same side needs no OCR')):
+        named = propose_page(named_target, {'questions': [{'question_id': q} for q in ('Q3', 'Q4')]}, roster, api_e2e.paths.data_root, layouts=[named_source])
+    assert named['student_id'] == student_ids['SYN-002'] and named['layout_source_id'] == named_source['id']
+    assert named['regions'] == first['regions']
     mappings = [{'page_id': p['id'], 'revision': p['revision'], 'regions': first['regions'],
                  'student_id': student_c_id if i == 0 else student_ids['SYN-002']}
                 for i, p in enumerate(cards[:2])]

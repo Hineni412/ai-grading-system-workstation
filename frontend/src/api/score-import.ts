@@ -179,6 +179,7 @@ export interface ImportCardPage {
   id: number; filename: string; page_number: number; revision: number
   width: number; height: number; student_id: number | null; student_name?: string; class_name?: string | null
   image_url: string; regions: ImportCardRegion[]
+  card_side: 'front' | 'back' | null; filename_student_id: number | null
 }
 export interface ImportPointResult {
   evidence_point_id: string; part_id?: string; state: 'met' | 'not_met' | 'uncertain' | 'unreadable'

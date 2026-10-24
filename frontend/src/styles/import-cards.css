@@ -1,8 +1,6 @@
 .import-originals { padding-block: var(--space-4); min-width: 0; }
 .import-originals h2 { margin-block-end: var(--space-3); }
 .import-originals p { max-width: 75ch; }
-.import-cards-intro, .import-cards-page-info > span, .import-card-editor-head span,
-.import-cards-diagnosis p, .import-card-save p { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .import-cards-intro { margin-block-end: var(--space-4); }
 .import-cards-message { margin-block: var(--space-3); color: var(--color-text-primary); }
 .import-cards-error { color: var(--color-danger); overflow-wrap: anywhere; margin-block: var(--space-2); }
@@ -18,46 +16,54 @@
 .import-cards-progress progress { flex: 1; min-width: 8rem; height: var(--space-2); accent-color: var(--color-accent); }
 .import-cards-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-block: var(--space-5) var(--space-3); }
 .import-cards-summary strong { font-weight: var(--font-weight-semibold); }
-.import-cards-layouts { padding-block: var(--space-3); border-block: var(--border-width) solid var(--color-border-subtle); }
-.import-cards-layouts summary { cursor: pointer; font-size: var(--font-size-dense); }
-.import-cards-layouts ul, .import-cards-pages { list-style: none; margin: 0; padding: 0; }
-.import-cards-layouts li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block-start: var(--space-2); font-size: var(--font-size-dense); }
-.import-cards-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-4); margin-block: var(--space-4); }
-.import-cards-filters label { display: grid; gap: var(--space-2); font-size: var(--font-size-caption); }
-.import-cards-search { flex: 1; min-width: 12rem; max-width: 30rem; }
-.import-cards-pages li { display: flex; align-items: center; gap: var(--space-4); padding-block: var(--space-3); border-block-end: var(--border-width) solid var(--color-border-subtle); }
-.import-cards-pages img { flex: none; width: 48px; height: 64px; object-fit: contain; background: var(--color-bg-subtle); border: var(--border-width) solid var(--color-border-subtle); }
-.import-cards-page-info { display: grid; flex: 1; min-width: 0; gap: var(--space-1); overflow-wrap: anywhere; }
-.import-cards-page-info strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
-.import-cards-page-info > span { font-size: var(--font-size-caption); }
-.import-cards-state { flex: none; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.import-cards-state.is-pending { color: var(--color-warning); }
 .import-cards-empty { padding-block: var(--space-6); color: var(--color-text-secondary); }
-.import-cards-pagination { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-block: var(--space-3); font-variant-numeric: tabular-nums; }
-.import-cards-diagnosis { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-4); margin-block-start: var(--space-5); padding-block-start: var(--space-4); border-block-start: var(--border-width) solid var(--color-border-default); }
-.import-cards-diagnosis > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
-.import-cards-diagnosis a { color: var(--color-accent); text-underline-offset: .2em; }
-.import-cards-plan { display: grid; gap: var(--space-3); margin-block-start: var(--space-4); }
-.import-cards-plan > .app-button { justify-self: start; }
-.import-cards-plan ul { max-height: 16rem; overflow-y: auto; padding-inline-start: var(--space-5); }
 .import-card-editor-head { display: flex; align-items: start; gap: var(--space-3); margin-block: var(--space-4); }
 .import-card-editor-head > div { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .import-card-owner { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; min-width: 0; margin: 0; padding: 0; border: 0; }
 .import-card-owner legend { margin-block-end: var(--space-2); font-size: var(--font-size-dense); }
-.import-card-layout-actions { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); margin-block: var(--space-4); }
-.import-card-layout-actions label { display: grid; gap: var(--space-2); min-width: 0; }
-.import-card-layout-actions select { max-width: 100%; }
 .import-card-save { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-block: var(--space-4); }
 .import-card-save label { display: flex; align-items: start; gap: var(--space-2); max-width: 65ch; font-size: var(--font-size-dense); }
 .import-card-save input { accent-color: var(--color-accent); margin-block-start: var(--space-1); }
 .import-originals :is(summary, a, input, select):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+
+.import-cards-intro, .import-card-editor-head span, .import-card-save p, .import-cards-hint, .import-cards-filename { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
+.import-cards-browser { display: grid; grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr); gap: var(--space-5); border-block-start: var(--border-width) solid var(--color-border-default); padding-block-start: var(--space-4); }
+.import-cards-students { min-width: 0; }
+.import-cards-search { display: grid; gap: var(--space-2); font-size: var(--font-size-caption); }
+.import-cards-pending-filter { display: flex; gap: var(--space-2); align-items: center; margin-block: var(--space-3); font-size: var(--font-size-caption); }
+.import-cards-student-list { list-style: none; padding: 0; margin-block: var(--space-3); }
+.import-cards-student-list button { display: grid; gap: var(--space-1); width: 100%; text-align: start; padding: var(--space-3); background: transparent; color: var(--color-text-primary); border: 0; border-block-end: var(--border-width) solid var(--color-border-subtle); cursor: pointer; }
+.import-cards-student-list button:hover { background: var(--color-bg-subtle); }
+.import-cards-student-list button[aria-pressed="true"] { background: var(--color-accent-subtle); }
+.import-cards-student-list strong { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.import-cards-student-list small, .import-cards-student-list button > span, .import-cards-state { font-weight: var(--font-weight-regular); font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-cards-student-list .is-pending, .import-cards-state.is-pending { color: var(--color-warning); }
+.import-cards-pagination { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); margin-block: var(--space-3); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; }
+.import-card-reader { min-width: 0; }
+.import-card-reader-head { display: flex; justify-content: space-between; align-items: start; gap: var(--space-3); margin-block-end: var(--space-3); }
+.import-card-reader-head > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); }
+.import-card-reader-head h3 { margin: 0; font-size: var(--font-size-section); }
+.import-card-sides, .import-card-questions, .import-card-pieces { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-block-end: var(--space-3); }
+.import-card-sides button, .import-card-questions button, .import-card-pieces button { min-height: var(--control-height-default); min-width: var(--control-height-default); padding: var(--space-2) var(--space-3); background: var(--color-bg-surface); color: var(--color-text-primary); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); cursor: pointer; }
+.import-card-sides button[aria-pressed="true"], .import-card-questions button[aria-pressed="true"], .import-card-pieces button[aria-pressed="true"] { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-bg-surface); }
+.import-card-questions button:disabled { opacity: .4; cursor: default; }
+.import-card-sides > span, .import-card-questions > span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-card-sides > span { margin-inline-start: auto; }
+.import-card-viewport { max-height: 70vh; overflow: auto; overscroll-behavior: contain; background: var(--color-bg-subtle); border: var(--border-width) solid var(--color-border-default); }
+.import-card-viewport svg { display: block; width: 100%; height: auto; background: white; }
+.import-cards-hint { margin-block: var(--space-2); }
+.import-cards-filename { overflow-wrap: anywhere; margin-block-start: var(--space-2); font-size: var(--font-size-caption); }
+.import-originals button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+@media (max-width: 900px) {
+  .import-cards-browser { grid-template-columns: 1fr; }
+  .import-cards-student-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 15rem; overflow: auto; }
+  .import-cards-pagination { justify-content: flex-end; gap: var(--space-3); }
+  .import-card-viewport { max-height: 65vh; }
+}
 @media (max-width: 720px) {
   .import-cards-drop { flex-wrap: wrap; padding: var(--space-4); }
   .import-cards-drop > div { flex-basis: 100%; }
   .import-cards-add-options { inset-inline-start: 0; inset-inline-end: auto; }
-  .import-cards-pages li { flex-wrap: wrap; gap: var(--space-3); }
-  .import-cards-page-info { flex-basis: calc(100% - 68px); }
-  .import-cards-state { margin-inline-start: 60px; flex: 1; }
-  .import-cards-layouts li, .import-card-editor-head { flex-wrap: wrap; }
+  .import-card-editor-head { flex-wrap: wrap; }
   .import-card-owner .student-match-select { flex-basis: 100%; min-width: 0; }
 }

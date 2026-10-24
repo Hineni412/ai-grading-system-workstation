@@ -46,32 +46,44 @@ def attach_cards(db_path, data_root, session_id, filename, content):
     return [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
 
 
-def _student_candidates(page, lines, roster):
-    """Intersect independent identity clues; an ambiguous name is never a guess."""
-    filename = page['filename']
-    header = ' '.join(line['text'] for line in lines
-                      if line['confidence'] >= .55 and line['y'] < page['height'] * .3)
-    text = ' '.join(line['text'] for line in lines if line['confidence'] >= .55)
+def filename_metadata(page, roster=()):
+    """The exporting system's name and (1)/(2) suffix define ownership and side."""
+    import unicodedata
+    filename = unicodedata.normalize('NFKC', page['filename'].replace('\\', '/').rsplit('/', 1)[-1])
+    stem = Path(filename).stem
+    side_match = re.search(r'\(([12])\)$', stem)
+    side = ('front' if side_match[1] == '1' else 'back') if side_match and Path(filename).suffix.lower() != '.pdf' and page.get('page_number', 1) == 1 else None
     clues = []
-    for source, field in ((filename, 'name'), (header, 'name'),
-                          (filename, 'student_code'), (text, 'student_code')):
+    for field in ('name', 'student_code'):
         found = set()
         for student in roster:
             value = str(student.get(field) or '').strip()
             if not value:
                 continue
-            if field == 'student_code':
-                matched = re.search(r'(?<![A-Za-z0-9])' + re.escape(value) + r'(?![A-Za-z0-9])', source)
-            else:
-                matched = value in source
-            if matched:
+            boundary = r'A-Za-z0-9' if field == 'student_code' else r'A-Za-z\u3400-\u9fff'
+            if re.search(r'(?<![' + boundary + '])' + re.escape(value) + r'(?![' + boundary + '])', stem):
                 found.add(student['id'])
         if found:
             clues.append(found)
     matches = set.intersection(*clues) if clues else set()
-    candidates = matches or (set.union(*clues) if clues else set())
-    return (next(iter(matches)) if len(matches) == 1 else None,
-            [s for s in roster if s['id'] in candidates])
+    return {'card_side': side, 'filename_student_id': next(iter(matches)) if len(matches) == 1 else None}
+
+
+def same_named_layout(page, source):
+    side = filename_metadata(page)['card_side']
+    return bool(side and side == filename_metadata(source)['card_side']
+                and abs((page['width'] / page['height']) / (source['width'] / source['height']) - 1) <= .02)
+
+
+def scaled_regions(source, page):
+    copied = []
+    for r in source['regions']:
+        x = round(r['x'] / source['width'] * page['width'])
+        y = round(r['y'] / source['height'] * page['height'])
+        right = round((r['x'] + r['w']) / source['width'] * page['width'])
+        bottom = round((r['y'] + r['h']) / source['height'] * page['height'])
+        copied.append(dict(question_id=r['question_id'], x=x, y=y, w=max(1, right-x), h=max(1, bottom-y)))
+    return copied
 
 
 def _reuse_layout(page, lines, layouts, qids):
@@ -94,44 +106,46 @@ def _reuse_layout(page, lines, layouts, qids):
                        and abs(a['y'] / page['height'] - r['y'] / source['height'] - .02) <= .035
                        for a in anchors) for r in regions):
             continue
-        copied = []
-        for r in regions:
-            x = round(r['x'] / source['width'] * page['width'])
-            y = round(r['y'] / source['height'] * page['height'])
-            right = round((r['x'] + r['w']) / source['width'] * page['width'])
-            bottom = round((r['y'] + r['h']) / source['height'] * page['height'])
-            copied.append(dict(question_id=r['question_id'], x=x, y=y,
-                               w=max(1, right - x), h=max(1, bottom - y)))
+        copied = scaled_regions(source, page)
         validate_regions(copied, page, set(qids))
         return copied, source['id']
     return None
 
 
 def propose_page(page, rubric, roster, data_root, *, layouts=(), keep_regions=False):
-    from backend.answer_regions.answer_region_auto_proposal import propose_answer_regions
-    from backend.answer_regions.answer_region_models import QuestionBindingCatalog
-    from backend.reporting.original_paper_exporter import read_ocr_lines
-    from backend.document_parsing.local_ocr import get_local_ocr
-    import numpy as np
     qids = tuple(q['question_id'] for q in rubric.get('questions', []))
-    path = Path(data_root) / page['image_path']
-    engine = get_local_ocr()
-    with Image.open(path) as image:
-        lines = read_ocr_lines(np.asarray(image.convert('RGB'))[:, :, ::-1].copy(), page='front', ocr_engine=engine)
+    identity = filename_metadata(page, roster)
+    source = next((p for p in layouts if p['id'] != page['id'] and p['regions'] and same_named_layout(page, p)), None)
     source_id = None
     if keep_regions and page['regions']:
         regions = page['regions']
-    elif reused := _reuse_layout(page, lines, layouts, qids):
-        regions, source_id = reused
+    elif source:
+        regions, source_id = scaled_regions(source, page), source['id']
     else:
-        proposal = propose_answer_regions({'front': path}, QuestionBindingCatalog(qids, (), frozenset(qids)), ocr_engine=engine)
-        regions = [{'question_id': r['mapped_question_id'], 'x': r['x'], 'y': r['y'], 'w': r['w'], 'h': r['h']}
-                   for r in proposal['regions'] if r['mapped_question_id'] in qids]
-    student_id, candidates = _student_candidates(page, lines, roster)
-    return {'regions': regions, 'student_id': student_id, 'layout_source_id': source_id,
-            'candidates': [{'id': s['id'], 'name': s['name'], 'class_name': s.get('class_name')} for s in candidates],
-            'message': '学生身份不明确，请选择本页学生。' if student_id is None else
-                       '未识别到题区，请选择已有版式或手动标注。' if not regions else ''}
+        import numpy as np
+        from backend.document_parsing.local_ocr import get_local_ocr
+        from backend.score_import.card_regions import propose_card_frames
+        from backend.answer_regions.answer_region_auto_proposal import propose_answer_regions
+        from backend.answer_regions.answer_region_models import QuestionBindingCatalog
+        from backend.reporting.original_paper_exporter import read_ocr_lines
+        engine = get_local_ocr()
+        path = Path(data_root) / page['image_path']
+        with Image.open(path) as image:
+            pixels = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
+        regions = propose_card_frames(pixels, rubric, ocr_engine=engine)
+        if not regions:
+            lines = read_ocr_lines(pixels, page='front', ocr_engine=engine)
+            reused = _reuse_layout(page, lines, layouts, qids)
+            if reused:
+                regions, source_id = reused
+            else:
+                proposal = propose_answer_regions({'front': path}, QuestionBindingCatalog(qids, (), frozenset(qids)), ocr_engine=engine)
+                regions = [{'question_id': r['mapped_question_id'], 'x': r['x'], 'y': r['y'], 'w': r['w'], 'h': r['h']}
+                           for r in proposal['regions'] if r['mapped_question_id'] in qids]
+    validate_regions(regions, page, set(qids))
+    return {'regions': regions, 'student_id': identity['filename_student_id'], 'layout_source_id': source_id,
+            **identity, 'message': '文件名无法唯一对应学生，请为此文件选择学生。' if identity['filename_student_id'] is None else
+                       '未找到题框，可在调整题框中补充。' if not regions else ''}
 
 
 def validate_regions(regions, page, question_ids):
