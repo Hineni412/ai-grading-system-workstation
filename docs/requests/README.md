@@ -4,6 +4,7 @@
 
 | 主题 | 保留入口 | 用途与未完成范围 |
 |---|---|---|
+| 试卷提取通用性与耗时 | [评估报告](paper-extraction-evaluation-20261024.md) | 6 份文件与 8 组格式检查；记录 PDF 题号、答案表格和冲突缺口，区分本地解析与模型等待；公式去重仅做隔离实验，优化尚未实施 |
 | 已有成绩导入界面原型 | [三版交互原型与故障说明](existing-exam-import-prototype-20261022/README.md)、[打开原型](existing-exam-import-prototype-20261022/index.html) | 保留普通批改考试结构，比较导入分支的三种布局；正式前端尚未改造。Word 重复配图导致接收失败的共用解析修复已通过隔离验证 |
 | 已有考试导入与原卷诊断 | [详细方案](existing-exam-import-plan-20261021/README.md)、[流程图](existing-exam-import-plan-20261021/index.html)、[交付说明](existing-exam-import-plan-20261021/delivery.md) | 已实现原成绩导入、混合格式答案、按页原卷与诊断复核；填空仅核对分差，解答只看判定点。2026-10-22 已备份并升级真实数据库、启动正式应用；真实模型识别尚未验收 |
 | 中考考情重设计 | [设计方案](entrance-profile-redesign-20261020/README.md)、[交互预览](entrance-profile-redesign-20261020/index.html) | 已实现：最近三年深圳卷的卷面结构、题位对照、按学期累计的考点延续与变化、外地卷三档对应（A 档进入自动候选）与同页看题；隔离库首次加载约 1 秒。未实现：试卷库按覆盖题位排序、题卡“深圳 N 年中 M 年考此考点”、按题位专项组卷、仿深圳卷 |
