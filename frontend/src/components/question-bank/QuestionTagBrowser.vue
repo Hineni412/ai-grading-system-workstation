@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
     <aside class="qb-chapter-pane qb-browse-pane">
       <div class="qb-chapter-overview-scope">
         <OverviewScopeBar />
-        <p class="qb-chapter-evidence-note">掌握度与人数按所选学生统计；需关注 = 还不稳 + 明显薄弱。</p>
+        <p class="qb-chapter-evidence-note"><span class="qb-tier-key is-weak">明显薄弱</span><span class="qb-tier-key is-unsteady">还不稳</span><span class="qb-tier-key is-stable">较稳定</span><span class="qb-tier-key is-insufficient">证据不足</span><br>按所选学生统计；需关注 = 明显薄弱 + 还不稳；无色条 = 暂无作答证据</p>
         <p v-if="mastery.loadState === 'idle' || mastery.loadState === 'loading'" class="qb-chapter-evidence-note" role="status">正在读取班级学情…</p>
         <FeedbackBanner v-else-if="mastery.loadState === 'error' || mastery.loadState === 'stale-error'" role="status" tone="warning"
           :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
