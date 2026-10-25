@@ -2790,11 +2790,9 @@ details[open] > summary > .qb-caret, details[open] > summary > .qb-switcher-care
 .qb-chapter-heading { display: flex; gap: 8px; align-items: baseline; position: sticky; top: 0; z-index: 2; background: var(--card); padding: 10px 12px 6px; }
 .qb-chapter-overview-scope { padding: 10px 10px 0; }
 .qb-chapter-overview-scope .knowledge-overview-scope-bar { padding: 7px 8px; gap: 4px; }
-.qb-chapter-overview-scope .knowledge-overview-scope-bar > strong, .qb-chapter-overview-scope .knowledge-overview-scope-bar > span { flex-basis: 100%; margin: 0; padding: 0; font-size: var(--font-size-caption); }
+.qb-chapter-overview-scope .knowledge-overview-scope-bar > strong, .qb-chapter-overview-scope .knowledge-overview-scope-bar > span:not(.app-help-tooltip) { flex-basis: 100%; margin: 0; padding: 0; font-size: var(--font-size-caption); }
 .qb-chapter-overview-scope .knowledge-overview-scope-bar button { min-height: var(--control-height-small); padding-inline: 7px; font-size: var(--font-size-caption); }
 .qb-chapter-overview-scope .overview-scope-definition { margin-left: 0; }
-.qb-chapter-overview-scope .overview-scope-definition summary { padding: 4px 7px; }
-.qb-chapter-overview-scope .overview-scope-definition > div { position: static; width: 100%; padding: 8px; box-shadow: none; margin-top: 4px; }
 .qb-chapter-evidence-note { margin: 6px 2px; font-size: var(--font-size-caption); color: var(--color-text-muted); line-height: 1.6; }
 .qb-tier-key { display: inline-block; margin-right: 10px; white-space: nowrap; }
 .qb-tier-key::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 3px; border-radius: 2px; vertical-align: -1px; }

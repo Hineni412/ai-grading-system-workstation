@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onMounted, watch } from 'vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -23,13 +24,13 @@ watch([() => curriculum.loadState, () => curriculum.selectedVolumeId], () => {
       @click="store.selectScope('all', curriculum.selectedVolumeId)">全部学生</button>
     <button v-for="name in classes" :key="name" type="button" :class="{ 'is-active': store.scopeSelection === name }"
       :aria-pressed="store.scopeSelection === name" @click="store.selectScope(name, curriculum.selectedVolumeId)">{{ /^\d+$/.test(name) ? `${name} 班` : name }}</button>
-    <details class="overview-scope-definition"><summary>口径说明</summary>
+    <AppHelpTooltip class="overview-scope-definition" label="口径说明">
       <div>
         <p>有证据学生：该项有作答观测的学生，四档人数之和等于此数。</p>
         <p>{{ weakShareNote }}</p>
         <p>往届内容单列，不计入本册数字。</p>
       </div>
-    </details>
+    </AppHelpTooltip>
   </div>
   <FeedbackBanner v-if="store.studentsError" role="alert" tone="error" description="班级和学生列表暂时无法读取。"
     action-label="重新加载筛选项" @action="store.loadStudents()" />

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { paperReviewApi, type PaperReview, type PaperMark } from '../api/paper-review'
@@ -72,7 +73,7 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
         <PaperScatter :key="`scatter-${review.session_id}`" :review="review" :cls="cls" @go="go" />
         <PaperTable :key="`table-${review.session_id}`" ref="table" :review="review" :cls="cls" />
         <PaperCoverage :key="`coverage-${review.session_id}`" :review="review" @go="go" />
-        <footer class="pr-footer"><p>本页依据本场学生作答，反映这批学生做这张卷的情况，不等于题目的绝对难度。</p><p>小问预估优先使用已保存的小问关联；没有关联时按考试小问顺序对应题库 part-n，没有小问难度时使用整题难度。分类、区分度、错法人数、维度分与总分按全场计算。</p><details><summary>评分规则</summary><ul><li v-for="rule in rules" :key="rule">{{ rule }}</li></ul></details></footer>
+        <footer class="pr-footer"><p>本页依据本场学生作答，反映这批学生做这张卷的情况，不等于题目的绝对难度。</p><p>小问预估优先使用已保存的小问关联；没有关联时按考试小问顺序对应题库 part-n，没有小问难度时使用整题难度。分类、区分度、错法人数、维度分与总分按全场计算。</p><AppHelpTooltip label="评分规则"><ul><li v-for="rule in rules" :key="rule">{{ rule }}</li></ul></AppHelpTooltip></footer>
       </template>
     </div>
   </main>

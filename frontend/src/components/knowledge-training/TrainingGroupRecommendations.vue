@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { knowledgeLeafLabel } from '../../api/question-bank'
 import { trainingTargetLabelForKey, trainingApi, type TrainingDiagnosis, type TrainingReadDiagnosis, type TrainingGroup, type TrainingGrouping, type TrainingGroupingRequest,
@@ -336,13 +337,13 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
     <template v-if="!editing">
       <div v-if="result?.groups.length" class="training-groups__sorting">
         <label>排序
-          <select class="app-input" v-model="sortMode" aria-label="小组卡片排序" aria-describedby="training-group-sort-explanation">
+          <select class="app-input" v-model="sortMode" aria-label="小组卡片排序" :aria-description="sortExplanation">
             <option value="size">人数多优先</option>
             <option value="weakness">训练目标更薄弱优先</option>
             <option value="similarity">组内水平更接近优先</option>
           </select>
         </label>
-        <details class="training-groups__sort-note"><summary>排序依据</summary><p id="training-group-sort-explanation">{{ sortExplanation }}</p></details>
+        <AppHelpTooltip class="training-groups__sort-note" label="排序依据"><p>{{ sortExplanation }}</p></AppHelpTooltip>
       </div>
       <div class="training-groups__grid">
         <article v-for="{ group, stats } in cards" :key="group.group_id" class="training-groups__candidate">
@@ -402,7 +403,7 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
       <footer><span>{{ memberIds.length }} 人 · {{ targetKeys.length }} 个训练目标</span><AppButton variant="primary" :disabled="!ready" :title="refreshing ? '正在更新数据，请稍候' : undefined" @click="adopt">采用小组并核对出卷设置</AppButton></footer>
     </section>
     <details v-if="result?.unassigned.length" class="training-groups__unassigned"><summary>暂未推荐 {{ result.unassigned.length }} 人<span v-if="unassignedBreakdown">（{{ unassignedBreakdown }}）</span> · 查看原因</summary><p v-for="student in result.unassigned" :key="student.student_id"><strong>{{ student.student_name }} · {{ classLabel(student.class_id) }}</strong>：{{ student.reason }}</p></details>
-    <details class="training-groups__explanation"><summary>分组与统计说明</summary><p v-if="result?.summary">范围内 {{ result.summary.student_count }} 人 · 有直接失分需要 {{ result.summary.students_with_needs }} 人<template v-if="result.summary.unlinked_loss_count"> · 另有 {{ result.summary.unlinked_loss_count }} 处失分的判定点未关联{{ targetLabel }}，不计入补弱</template> · 已编组 {{ result.summary.grouped_student_count }} 人（{{ result.summary.group_count }} 组） · 暂未推荐 {{ result.unassigned.length }} 人</p><p>无证据不推断薄弱；明显不同需求可安排个人训练。</p></details>
+    <AppHelpTooltip class="training-groups__explanation" label="分组与统计说明"><p v-if="result?.summary">范围内 {{ result.summary.student_count }} 人 · 有直接失分需要 {{ result.summary.students_with_needs }} 人<template v-if="result.summary.unlinked_loss_count"> · 另有 {{ result.summary.unlinked_loss_count }} 处失分的判定点未关联{{ targetLabel }}，不计入补弱</template> · 已编组 {{ result.summary.grouped_student_count }} 人（{{ result.summary.group_count }} 组） · 暂未推荐 {{ result.unassigned.length }} 人</p><p>无证据不推断薄弱；明显不同需求可安排个人训练。</p></AppHelpTooltip>
   </section>
 </template>
 
@@ -463,15 +464,13 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
 .training-groups__editor-tools{display:flex;gap:.5rem;flex-wrap:wrap}
 .training-groups__add{display:grid;gap:.5rem;max-height:260px;overflow:auto;font-size:var(--font-size-dense)}.training-groups__add>input{padding:.6rem;border:1px solid var(--color-border-default);border-radius:var(--radius-control)}
 .training-groups__editor>footer{padding-top:1rem;border-top:1px solid var(--color-border-default)}
-.training-groups__unassigned,.training-groups__explanation{font-size:var(--font-size-caption);line-height:1.8}
-.training-groups__unassigned summary,.training-groups__explanation summary{cursor:pointer;color:var(--color-text-secondary)}
-.training-groups__unassigned p,.training-groups__explanation p{padding:.4rem 0;max-width:80ch;color:var(--color-text-secondary)}
+.training-groups__unassigned{font-size:var(--font-size-caption);line-height:1.8}
+.training-groups__unassigned summary{cursor:pointer;color:var(--color-text-secondary)}
+.training-groups__unassigned p{padding:.4rem 0;max-width:80ch;color:var(--color-text-secondary)}
 @media(max-width:760px){.training-groups__heading,.training-groups__editor>footer{align-items:flex-start;flex-wrap:wrap}.training-groups__stats--selection{gap:.5rem}.training-groups__stats--selection dd{font-size:var(--font-size-h2)}.training-groups__editor>footer button{width:100%}}
 .training-groups__target-list{margin-top:var(--space-2);font-size:var(--font-size-dense);color:var(--color-text-secondary)}
-.training-groups__target-list summary,.training-groups__targets summary,.training-groups__sort-note summary{cursor:pointer;color:var(--color-accent)}
+.training-groups__target-list summary,.training-groups__targets summary{cursor:pointer;color:var(--color-accent)}
 .training-groups__target-list ul{padding-left:var(--space-5);display:grid;gap:var(--space-1);margin-bottom:0}
-.training-groups__sort-note{font-size:var(--font-size-caption);max-width:420px}
-.training-groups__sort-note p{padding-top:var(--space-2)}
 .training-groups__members summary{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1fr) auto;gap:var(--space-3);align-items:center}
 .training-groups__member-scores{margin-top:0}
 .training-groups__members details{background:var(--color-bg-surface);padding:var(--space-3)}

@@ -66,7 +66,7 @@ function completeNavigation(): void {
 }
 
 /* 当前项滑动指示条：与顶栏 tp-workspace-tabs__pill 同法，
-   量出 aria-current 链接的 offsetTop/offsetHeight 后由 CSS 过渡滑动；
+   量出 aria-current 链接相对导航容器的位置后由 CSS 过渡滑动；
    jsdom 无布局（offsetHeight 为 0）时不渲染，链接保留自身激活底色。 */
 const sidebarRef = ref<HTMLElement | null>(null)
 const navigationRef = ref<HTMLElement | null>(null)
@@ -82,7 +82,9 @@ function measureIndicator(
 ): { top: string; height: string } | null {
   const current = container?.querySelector<HTMLElement>('a[aria-current="page"]')
   if (!container || !current || current.offsetHeight === 0) return null
-  return { top: `${current.offsetTop}px`, height: `${current.offsetHeight}px` }
+  const top = current.getBoundingClientRect().top - container.getBoundingClientRect().top
+    + container.scrollTop - container.clientTop
+  return { top: `${top}px`, height: `${current.offsetHeight}px` }
 }
 
 async function updateIndicators(animated: boolean): Promise<void> {

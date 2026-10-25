@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { jobApi, type JobResponse } from '../../api/jobs'
 import { exportsApi } from '../../api/exports'
@@ -829,8 +830,8 @@ async function editItem(
       <section v-show="viewStep === 'review'" class="draft-review">
         <div class="personalized-draft-toolbar">
           <strong>{{ effectivePaperMode === 'shared' ? `共同试题 · ${draft.students.length} 人` : `${draft.students.length} 份个人草稿` }}</strong>
-          <details class="draft-data-notes"><summary>选题设置</summary><p>每卷 {{ draft.config.question_count ?? questionCount }} 题 · 难度 ≤ {{ draft.config.difficulty_max ?? difficultyMax }} 级 · 同{{ targetLabel }} ≤ {{ draft.config.max_questions_per_skill ?? maxQuestionsPerSkill ?? 1 }} 道 · 解答题 ≤ {{ draft.config.max_written_questions ?? maxWrittenQuestions ?? 2 }} 道 · 排除最近 {{ draft.config.recent_activity_count ?? recentActivityCount ?? 3 }} 次原题</p></details>
-          <details v-if="draft.warnings.length" class="draft-data-notes"><summary>数据说明（{{ draft.warnings.length }}）</summary><ul><li v-for="warning in draft.warnings" :key="warning">{{ warning }}</li></ul></details>
+          <AppHelpTooltip class="draft-data-notes" label="选题设置"><p>每卷 {{ draft.config.question_count ?? questionCount }} 题 · 难度 ≤ {{ draft.config.difficulty_max ?? difficultyMax }} 级 · 同{{ targetLabel }} ≤ {{ draft.config.max_questions_per_skill ?? maxQuestionsPerSkill ?? 1 }} 道 · 解答题 ≤ {{ draft.config.max_written_questions ?? maxWrittenQuestions ?? 2 }} 道 · 排除最近 {{ draft.config.recent_activity_count ?? recentActivityCount ?? 3 }} 次原题</p></AppHelpTooltip>
+          <AppHelpTooltip v-if="draft.warnings.length" class="draft-data-notes" :label="`数据说明（${draft.warnings.length}）`"><ul><li v-for="warning in draft.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
           <template v-if="canDiscardDraft"><AppButton v-if="!confirmDiscard" variant="ghost" data-testid="discard-paper-draft" @click="confirmDiscard = true">放弃草稿</AppButton><template v-else><span>放弃后不再自动恢复，出卷设置保留。</span><AppButton variant="secondary" data-testid="confirm-discard-paper-draft" @click="discardDraft">确认放弃</AppButton><AppButton variant="ghost" @click="confirmDiscard = false">取消</AppButton></template></template>
           <AppButton variant="primary" :disabled="!eligiblePaperCount || Boolean(paperBusy)" @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
         </div>
@@ -860,7 +861,7 @@ async function editItem(
               </li></template>
             </ol>
             <div v-if="student.shortages.length" class="personalized-shortages"><strong>{{ draft.config.remediation_only && effectivePaperMode === 'individual' ? `当前可配训练题 ${student.items.length} 题` : `尚未配齐，还缺 ${student.shortages.reduce((sum, item) => sum + (Number(item.missing_count) || 0), 0)} 题` }}</strong><p>{{ shortageExplanation() }}</p><details><summary>缺题详情</summary><p v-for="shortage in student.shortages" :key="String(shortage.stage)">{{ stageLabel(shortageStage(shortage)) }} · 距题量上限少 {{ Number(shortage.missing_count) || 0 }} 题</p></details></div>
-            <details v-if="student.warnings.length" class="draft-data-notes"><summary>选题说明（{{ student.warnings.length }}）</summary><ul><li v-for="warning in student.warnings" :key="warning">{{ warning }}</li></ul></details>
+            <AppHelpTooltip v-if="student.warnings.length" class="draft-data-notes" :label="`选题说明（${student.warnings.length}）`"><ul><li v-for="warning in student.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
           </article></template>
         </div>
       </section>
@@ -893,8 +894,7 @@ async function editItem(
 .personalized-draft-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-bottom:var(--space-4);font-size:var(--font-size-dense)}
 .personalized-draft-toolbar>button:first-of-type{margin-left:auto}
 .draft-data-notes,.draft-edit-settings{font-size:var(--font-size-dense);color:var(--color-text-secondary)}
-.draft-data-notes summary,.draft-edit-settings summary{cursor:pointer}
-.draft-data-notes ul{padding-left:var(--space-5);font-size:var(--font-size-caption);max-width:80ch}
+.draft-edit-settings summary{cursor:pointer}
 .personalized-draft-toolbar .draft-data-notes{max-width:100%}
 .draft-edit-settings{margin-bottom:var(--space-3)}
 .personalized-edit-reason{display:grid;grid-template-columns:80px minmax(0,1fr);gap:var(--space-3);align-items:center;margin:var(--space-3) 0;font-size:var(--font-size-dense)}

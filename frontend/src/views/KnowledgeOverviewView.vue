@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assemblyApi, type AssemblyQuestion } from '../api/assembly'
@@ -430,7 +431,7 @@ onBeforeUnmount(() => {
           <p>关联来自题库里同时考查两者的题目，不代表两者掌握度相同。</p>
         </section>
       </aside>
-      <details v-if="overview.warnings.length" class="overview-data-notes"><summary>数据说明（{{ overview.warnings.length }}）</summary><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></details>
+      <AppHelpTooltip v-if="overview.warnings.length" class="overview-data-notes" :label="`数据说明（${overview.warnings.length}）`"><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
     </template>
   </section>
 </template>

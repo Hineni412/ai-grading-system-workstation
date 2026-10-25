@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import ExamReferencePanel from '../components/question-bank/ExamReferencePanel.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
@@ -578,7 +579,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       <StatePanel v-else kind="empty" title="当前范围尚未汇总掌握度。">
         <template #actions><AppButton @click="analyze">重新加载</AppButton></template>
       </StatePanel>
-      <details v-if="curriculumScope.selectedVolumeId && training.diagnosis?.warnings.length" class="training-data-note"><summary>数据说明（{{ training.diagnosis.warnings.length }}）</summary><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></details>
+      <AppHelpTooltip v-if="curriculumScope.selectedVolumeId && training.diagnosis?.warnings.length" class="training-data-note" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
       <StudentQuickView v-if="training.diagnosis" v-model:open="quickOpen" :student="quickStudent" :diagnosis="training.diagnosis" @wrong-book="chooseWrongBook" />
     </section>
 
@@ -601,7 +602,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               <span v-else>{{ draftContext?.studentCount ?? paperStudentCount }} 名学生</span>
               <span>每卷 {{ draftContext?.questionCount ?? questionCount }} 题 · 难度 ≤ {{ draftContext?.difficultyMax ?? difficultyMax }} 级</span>
               <span>{{ (draftContext?.purpose ?? purpose) === 'handout' ? '讲义 · 只打印' : '训练卷 · 可回收' }}</span>
-              <details v-if="!draftContext" class="paper-settings-summary"><summary>选题细则</summary><p>同{{ targetLabel }}最多 {{ maxQuestionsPerSkill }} 道 · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></details>
+              <AppHelpTooltip v-if="!draftContext" class="paper-settings-summary" label="选题细则"><p>同{{ targetLabel }}最多 {{ maxQuestionsPerSkill }} 道 · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></AppHelpTooltip>
               <RouterLink class="paper-review-bar__back" :to="paperBackTarget">调整出卷设置</RouterLink>
               <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft" :disabled="!paperSettingsValid || !paperDiagnosis || draftRequestState === 'loading' || groupChecking || training.refreshing" :title="training.refreshing ? '正在更新数据，请稍候' : undefined" @click="generatePaperDraft">{{ groupChecking ? '正在核对小组…' : draftRequestState === 'loading' ? '正在生成并核对…' : `生成 ${expectedPaperCount} 份草稿` }}</AppButton>
             </div>
@@ -672,7 +673,6 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 .training-selection-layout>.paper-settings-panel{grid-column:2;grid-row:1/3}
 .training-adopted-group{display:flex;justify-content:space-between;align-items:center;gap:var(--space-3);font-size:var(--font-size-dense);color:var(--color-text-secondary)}
 .training-data-note{font-size:var(--font-size-caption);color:var(--color-text-muted)}
-.training-data-note summary{cursor:pointer}
 .training-updating{margin:0;padding:var(--space-2) var(--space-5);color:var(--color-text-muted);font-size:var(--font-size-caption)}
 .paper-console{padding:var(--space-5);min-width:0}
 .paper-console__main{min-width:0;display:grid;gap:var(--space-3)}
@@ -685,7 +685,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 .training-workspace :deep(.training-draft-header .page-header__lead){flex:1}
 @media(max-width:1100px){.training-workspace :deep(.training-draft-header .page-header__actions){width:100%;margin-inline-start:0;justify-content:flex-start;padding-block:var(--space-3)}}
 @media(max-width:760px){.training-workspace :deep(.training-draft-header .step-progress__connector){flex-basis:10px;margin-inline:var(--space-1)}}
-.paper-settings-summary{font-size:var(--font-size-caption);color:var(--color-text-muted)}.paper-settings-summary summary{cursor:pointer}.paper-settings-summary p{margin:var(--space-2) 0 0}
+
 .training-workspace :deep(.knowledge-training-tabs>span){display:none}
 @media(max-width:1100px){.training-selection-layout{grid-template-columns:minmax(0,1fr)}.training-selection-layout>.paper-settings-panel{position:static;grid-column:1;grid-row:auto}.training-selection-layout>.chapter-training,.training-selection-layout>.knowledge-structure{grid-row:auto}.training-selection-layout>.training-data-note,.training-selection-layout>.training-adopted-group{grid-row:auto}}
 @media(max-width:760px){.training-workspace{gap:var(--space-3)}.training-heading--compact{flex-wrap:wrap}.training-mode-panel__heading{padding:var(--space-3);flex-wrap:wrap}.training-selection-layout{padding:var(--space-3)}.paper-console{padding:var(--space-3)}.training-adopted-group{flex-wrap:wrap}.paper-review-bar__back{margin-left:0}}
