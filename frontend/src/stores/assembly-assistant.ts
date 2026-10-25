@@ -274,23 +274,20 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       if (gone) refreshing.value = false
       return gone
     }
+    let resolved: AssemblyQuestion[] = []
     try {
       const next = await requestWithRefresh(
         onRefreshing => fetchAssemblyCandidates(body, signal, onRefreshing),
         {
-          apply: value => {
+          apply: async value => {
             if (refreshAborted()) return
             rememberResult(body, value)
             result.value = value
             visibleCount.value = PAGE_SIZE
             state.value = 'ready'
-            void (async () => {
-              try {
-                const resolved = await resolvePreviews(
-                  value.candidates.slice(0, PAGE_SIZE).map(item => item.question_id), signal)
-                if (!refreshAborted() && result.value === value) questions.value = resolved
-              } catch { /* The final pass resolves the same previews again. */ }
-            })()
+            resolved = await resolvePreviews(
+              value.candidates.slice(0, PAGE_SIZE).map(item => item.question_id), signal)
+            if (!refreshAborted()) questions.value = resolved
           },
           report: (value, exhausted) => {
             if (token !== serial) return
@@ -304,7 +301,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       rememberResult(body, next)
       if (token !== serial) return
       const ids = next.candidates.slice(0, PAGE_SIZE).map(item => item.question_id)
-      const resolved = await resolvePreviews(ids, signal)
       if (token !== serial || key !== requestKey.value) {
         if (token === serial) state.value = result.value ? 'ready' : 'idle'
         return

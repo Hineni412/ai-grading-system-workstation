@@ -768,7 +768,7 @@ export const questionBankTaxonomyApi = {
     return apiClient.request(
       `/api/question-bank/taxonomy/suggestions/${encodeURIComponent(runId)}/batch-preview`,
       {
-        method: 'POST',
+        method: 'POST', readOnly: true,
         body: { base_revision: baseRevision, policy_version: 'strict-exact-v1' },
         decode: decodeBatchPreview,
         signal,

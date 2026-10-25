@@ -211,7 +211,7 @@ export const jobApi: JobApi = {
       throw new Error('Invalid job id batch')
     }
     return apiClient.request('/api/jobs/status-batch', {
-      method: 'POST',
+      method: 'POST', readOnly: true,
       body: { ids: unique },
       decode: decodeJobStatusBatch,
       signal,

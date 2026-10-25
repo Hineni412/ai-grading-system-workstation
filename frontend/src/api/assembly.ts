@@ -181,7 +181,7 @@ function isExamQuestion(v: unknown): v is AssemblyExamQuestion {
 }
 export function fetchAssemblyExams(class_ids: string[], curriculum_volume_id: string, signal?: AbortSignal, onRefreshing?: (refreshing: boolean) => void): Promise<AssemblyExamResult> {
   return apiClient.request('/api/question-assembly/assistant/exam-questions', {
-    method: 'POST', body: { class_ids, curriculum_volume_id }, signal, timeoutMs: 120_000,
+    method: 'POST', readOnly: true, body: { class_ids, curriculum_volume_id }, signal, timeoutMs: 120_000,
     onResponseHeaders: refreshHeaderHandler(onRefreshing),
     decode: value => {
       if (!isRecord(value) || !isCount(value.student_count) || !Array.isArray(value.exams)
@@ -488,7 +488,7 @@ export function fetchAssemblyAddability(
   signal?: AbortSignal,
 ): Promise<{ items: AssemblyAddabilityVerdict[] }> {
   return apiClient.request('/api/question-assembly/assistant/addability', {
-    method: 'POST',
+    method: 'POST', readOnly: true,
     body,
     signal,
     timeoutMs: 30_000,
@@ -504,14 +504,14 @@ function publicDraftPayload(draft: AssemblyDraft) {
 }
 
 export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; threshold: number; sort: string }): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
-  return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', body, timeoutMs: 120_000,
+  return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, timeoutMs: 120_000,
     decode: value => { if (!isRecord(value) || !Array.isArray(value.additions) || !value.additions.every(a=>isRecord(a)&&isPositiveInteger(a.question_id)&&isExamQuestion(a.source)) || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)) throw new Error('Invalid quick draft'); return value as unknown as { question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> } },
   })
 }
 
 export function fetchAssemblyCandidates(body: AssemblyAssistantRequest, signal?: AbortSignal, onRefreshing?: (refreshing: boolean) => void): Promise<AssemblyAssistantResult> {
   return apiClient.request('/api/question-assembly/assistant/candidates', {
-    method: 'POST', body, decode: decodeAssemblyAssistant, signal, timeoutMs: 120_000,
+    method: 'POST', readOnly: true, body, decode: decodeAssemblyAssistant, signal, timeoutMs: 120_000,
     onResponseHeaders: refreshHeaderHandler(onRefreshing),
   })
 }

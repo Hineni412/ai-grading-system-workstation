@@ -550,7 +550,7 @@ export function previewScoreImport(
 ): Promise<ScoreImportPreview> {
   return apiClient.request(
     `/api/sessions/${requireSessionId(sessionId)}/score-import/preview`,
-    { method: 'POST', body, decode: decodeScoreImportPreview, signal },
+    { method: 'POST', readOnly: true, body, decode: decodeScoreImportPreview, signal },
   )
 }
 

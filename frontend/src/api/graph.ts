@@ -455,7 +455,7 @@ export function fetchGraph(
     throw new Error('Invalid prerequisite depth')
   }
   return apiClient.request('/api/graph/query', {
-    method: 'POST',
+    method: 'POST', readOnly: true,
     body: { ...normalized, knowledge_keys: keys, prerequisite_depth: prerequisiteDepth },
     decode: (value) => decodeGraphResponse(value, normalized),
     signal,
@@ -472,7 +472,7 @@ export function fetchGraphEvidence(
   const [key] = normalizeStableKeys([stableKey])
   const normalizedPage = Number.isSafeInteger(page) && page > 0 ? page : 1
   return apiClient.request('/api/graph/evidence', {
-    method: 'POST',
+    method: 'POST', readOnly: true,
     body: { ...normalized, stable_key: key, page: normalizedPage, page_size: 20 },
     decode: (value) => decodeGraphEvidenceResponse(value, {
       query: normalized,

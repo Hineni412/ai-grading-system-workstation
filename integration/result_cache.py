@@ -105,9 +105,9 @@ def get_or_compute_versioned(
 ) -> Any:
     """Versioned read cache on top of ``ResultCache.get_or_compute``.
 
-    ``token`` is read before the lookup, and the flight owner reads it again
-    before and after computing; the value is only stored when both owner
-    readings agree and is only served to a caller whose own reading matches
+    ``token`` is read before the lookup and after computing. The lookup token
+    belongs to this flight key, so another check before computing is redundant.
+    The value is only reused when the final reading agrees and the caller matches
     the token under which it was stored.  A ``None`` token (or any token
     failure) bypasses the cache entirely.  Token changes create a fresh
     entry under the extended key rather than mutating the old one.
@@ -125,18 +125,12 @@ def get_or_compute_versioned(
         return compute()
 
     def run() -> tuple:
-        try:
-            before = token()
-        except Exception:
-            return compute(), None
-        if before is None:
-            return compute(), None
         value = compute()
         try:
             after = token()
         except Exception:
             return value, None
-        return value, after if after == before else None
+        return value, after if after == current else None
 
     value, stored = cache.get_or_compute(entry_key, run)
     if stored != current:

@@ -241,9 +241,6 @@
     "CREATE TRIGGER dv_question_analysis_items_del AFTER DELETE ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_analysis_items_ins AFTER INSERT ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_analysis_items_upd AFTER UPDATE ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_operations_del AFTER DELETE ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_operations_ins AFTER INSERT ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_operations_upd AFTER UPDATE ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_analysis_requests_del AFTER DELETE ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_analysis_requests_ins AFTER INSERT ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_analysis_requests_upd AFTER UPDATE ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
@@ -285,7 +282,7 @@
     "CREATE TRIGGER dv_question_tags_upd AFTER UPDATE ON question_tags FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_questions_del AFTER DELETE ON questions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_questions_ins AFTER INSERT ON questions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_questions_upd AFTER UPDATE ON questions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_questions_upd AFTER UPDATE ON questions FOR EACH ROW\nWHEN OLD.\"id\" IS NOT NEW.\"id\"\n    OR OLD.\"paper_id\" IS NOT NEW.\"paper_id\"\n    OR OLD.\"question_number\" IS NOT NEW.\"question_number\"\n    OR OLD.\"question_type\" IS NOT NEW.\"question_type\"\n    OR OLD.\"question_text\" IS NOT NEW.\"question_text\"\n    OR OLD.\"answer_text\" IS NOT NEW.\"answer_text\"\n    OR OLD.\"source_file\" IS NOT NEW.\"source_file\"\n    OR OLD.\"page_range\" IS NOT NEW.\"page_range\"\n    OR OLD.\"image_paths\" IS NOT NEW.\"image_paths\"\n    OR OLD.\"difficulty\" IS NOT NEW.\"difficulty\"\n    OR OLD.\"typicality\" IS NOT NEW.\"typicality\"\n    OR OLD.\"reason\" IS NOT NEW.\"reason\"\n    OR OLD.\"needs_review\" IS NOT NEW.\"needs_review\"\n    OR OLD.\"has_images\" IS NOT NEW.\"has_images\"\n    OR OLD.\"needs_image_review\" IS NOT NEW.\"needs_image_review\"\n    OR OLD.\"is_deleted\" IS NOT NEW.\"is_deleted\"\n    OR OLD.\"deleted_at\" IS NOT NEW.\"deleted_at\"\n    OR OLD.\"created_at\" IS NOT NEW.\"created_at\"\n    OR OLD.\"updated_at\" IS NOT NEW.\"updated_at\"\n    OR OLD.\"paper_delete_operation_id\" IS NOT NEW.\"paper_delete_operation_id\"\nBEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_del AFTER DELETE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_ins AFTER INSERT ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_upd AFTER UPDATE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
@@ -439,9 +436,6 @@
     "CREATE TRIGGER dvg_knowledge_tag_identity_mappings_del AFTER DELETE ON knowledge_tag_identity_mappings FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_knowledge_tag_identity_mappings_ins AFTER INSERT ON knowledge_tag_identity_mappings FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_knowledge_tag_identity_mappings_upd AFTER UPDATE ON knowledge_tag_identity_mappings FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
-    "CREATE TRIGGER dvg_question_analysis_operations_del AFTER DELETE ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
-    "CREATE TRIGGER dvg_question_analysis_operations_ins AFTER INSERT ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
-    "CREATE TRIGGER dvg_question_analysis_operations_upd AFTER UPDATE ON question_analysis_operations FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_question_document_publication_outbox_del AFTER DELETE ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_question_document_publication_outbox_ins AFTER INSERT ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_question_document_publication_outbox_upd AFTER UPDATE ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
@@ -599,7 +593,7 @@
     "CREATE TRIGGER qv_question_tags_upd AFTER UPDATE ON question_tags FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_questions_del AFTER DELETE ON questions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.id, 1 WHERE OLD.id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_questions_ins AFTER INSERT ON questions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.id, 1 WHERE NEW.id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_questions_upd AFTER UPDATE ON questions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.id, 1 WHERE OLD.id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.id, 1 WHERE NEW.id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
+    "CREATE TRIGGER qv_questions_upd AFTER UPDATE ON questions FOR EACH ROW\nWHEN OLD.\"id\" IS NOT NEW.\"id\"\n    OR OLD.\"paper_id\" IS NOT NEW.\"paper_id\"\n    OR OLD.\"question_number\" IS NOT NEW.\"question_number\"\n    OR OLD.\"question_type\" IS NOT NEW.\"question_type\"\n    OR OLD.\"question_text\" IS NOT NEW.\"question_text\"\n    OR OLD.\"answer_text\" IS NOT NEW.\"answer_text\"\n    OR OLD.\"source_file\" IS NOT NEW.\"source_file\"\n    OR OLD.\"page_range\" IS NOT NEW.\"page_range\"\n    OR OLD.\"image_paths\" IS NOT NEW.\"image_paths\"\n    OR OLD.\"difficulty\" IS NOT NEW.\"difficulty\"\n    OR OLD.\"typicality\" IS NOT NEW.\"typicality\"\n    OR OLD.\"reason\" IS NOT NEW.\"reason\"\n    OR OLD.\"needs_review\" IS NOT NEW.\"needs_review\"\n    OR OLD.\"has_images\" IS NOT NEW.\"has_images\"\n    OR OLD.\"needs_image_review\" IS NOT NEW.\"needs_image_review\"\n    OR OLD.\"is_deleted\" IS NOT NEW.\"is_deleted\"\n    OR OLD.\"deleted_at\" IS NOT NEW.\"deleted_at\"\n    OR OLD.\"created_at\" IS NOT NEW.\"created_at\"\n    OR OLD.\"updated_at\" IS NOT NEW.\"updated_at\"\n    OR OLD.\"paper_delete_operation_id\" IS NOT NEW.\"paper_delete_operation_id\"\nBEGIN\n    INSERT INTO question_versions (question_id, version) VALUES (OLD.id, 1)\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.id, 1 WHERE NEW.id IS NOT OLD.id\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_taxonomy_review_applications_del AFTER DELETE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_taxonomy_review_applications_ins AFTER INSERT ON taxonomy_review_applications FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_taxonomy_review_applications_upd AFTER UPDATE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
@@ -860,6 +854,10 @@
     [
       "056_semester_source_observation",
       "36bebd725e906ba25bfb758799067106"
+    ],
+    [
+      "057_material_version_scope",
+      "e8d0d030f29645f98c12e0adf3f7c583"
     ]
   ],
   "schema": {
@@ -2016,21 +2014,6 @@
       ],
       [
         "trigger",
-        "dv_question_analysis_operations_del",
-        "create trigger dv_question_analysis_operations_del after delete on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_operations_ins",
-        "create trigger dv_question_analysis_operations_ins after insert on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_operations_upd",
-        "create trigger dv_question_analysis_operations_upd after update on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
         "dv_question_analysis_requests_del",
         "create trigger dv_question_analysis_requests_del after delete on question_analysis_requests for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
@@ -2237,7 +2220,7 @@
       [
         "trigger",
         "dv_questions_upd",
-        "create trigger dv_questions_upd after update on questions for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+        "create trigger dv_questions_upd after update on questions for each row when old.\"id\" is not new.\"id\" or old.\"paper_id\" is not new.\"paper_id\" or old.\"question_number\" is not new.\"question_number\" or old.\"question_type\" is not new.\"question_type\" or old.\"question_text\" is not new.\"question_text\" or old.\"answer_text\" is not new.\"answer_text\" or old.\"source_file\" is not new.\"source_file\" or old.\"page_range\" is not new.\"page_range\" or old.\"image_paths\" is not new.\"image_paths\" or old.\"difficulty\" is not new.\"difficulty\" or old.\"typicality\" is not new.\"typicality\" or old.\"reason\" is not new.\"reason\" or old.\"needs_review\" is not new.\"needs_review\" or old.\"has_images\" is not new.\"has_images\" or old.\"needs_image_review\" is not new.\"needs_image_review\" or old.\"is_deleted\" is not new.\"is_deleted\" or old.\"deleted_at\" is not new.\"deleted_at\" or old.\"created_at\" is not new.\"created_at\" or old.\"updated_at\" is not new.\"updated_at\" or old.\"paper_delete_operation_id\" is not new.\"paper_delete_operation_id\" begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
@@ -3006,21 +2989,6 @@
       ],
       [
         "trigger",
-        "dvg_question_analysis_operations_del",
-        "create trigger dvg_question_analysis_operations_del after delete on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
-      ],
-      [
-        "trigger",
-        "dvg_question_analysis_operations_ins",
-        "create trigger dvg_question_analysis_operations_ins after insert on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
-      ],
-      [
-        "trigger",
-        "dvg_question_analysis_operations_upd",
-        "create trigger dvg_question_analysis_operations_upd after update on question_analysis_operations for each row begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
-      ],
-      [
-        "trigger",
         "dvg_question_document_publication_outbox_del",
         "create trigger dvg_question_document_publication_outbox_del after delete on question_document_publication_outbox for each row begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
       ],
@@ -3332,7 +3300,7 @@
       [
         "trigger",
         "qv_questions_upd",
-        "create trigger qv_questions_upd after update on questions for each row begin insert into question_versions (question_id, version) select old.id, 1 where old.id is not null and true on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select new.id, 1 where new.id is not null and true on conflict(question_id) do update set version = version + 1; end"
+        "create trigger qv_questions_upd after update on questions for each row when old.\"id\" is not new.\"id\" or old.\"paper_id\" is not new.\"paper_id\" or old.\"question_number\" is not new.\"question_number\" or old.\"question_type\" is not new.\"question_type\" or old.\"question_text\" is not new.\"question_text\" or old.\"answer_text\" is not new.\"answer_text\" or old.\"source_file\" is not new.\"source_file\" or old.\"page_range\" is not new.\"page_range\" or old.\"image_paths\" is not new.\"image_paths\" or old.\"difficulty\" is not new.\"difficulty\" or old.\"typicality\" is not new.\"typicality\" or old.\"reason\" is not new.\"reason\" or old.\"needs_review\" is not new.\"needs_review\" or old.\"has_images\" is not new.\"has_images\" or old.\"needs_image_review\" is not new.\"needs_image_review\" or old.\"is_deleted\" is not new.\"is_deleted\" or old.\"deleted_at\" is not new.\"deleted_at\" or old.\"created_at\" is not new.\"created_at\" or old.\"updated_at\" is not new.\"updated_at\" or old.\"paper_delete_operation_id\" is not new.\"paper_delete_operation_id\" begin insert into question_versions (question_id, version) values (old.id, 1) on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select new.id, 1 where new.id is not old.id on conflict(question_id) do update set version = version + 1; end"
       ],
       [
         "trigger",

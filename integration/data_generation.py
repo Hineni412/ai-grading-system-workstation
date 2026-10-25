@@ -51,6 +51,8 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
+        # Task progress is read directly; item outputs carry question versions.
+        "question_analysis_operations",
         # Derived mastery publications must not invalidate their own source.
         "semester_mastery_publications",
         "semester_mastery_values",
@@ -185,7 +187,6 @@ QUESTION_BANK_VERSION_GLOBAL_TABLES: tuple[str, ...] = (
     "knowledge_tag_aliases",
     "knowledge_tag_identities",
     "knowledge_tag_identity_mappings",
-    "question_analysis_operations",
     "question_document_publication_outbox",
 )
 
@@ -705,14 +706,14 @@ def grading_read_token(repositories: object) -> tuple | None:
     return ("commits", *_path_identity(Path(db_path)), commits)
 
 
-def question_bank_read_token(db_path: object) -> tuple | None:
-    """All-domain data version token for the question bank, else commits."""
+def question_bank_read_token(db_path: object, *domains: str) -> tuple | None:
+    """Selected question-bank domains (all when omitted), else commits."""
     if db_path is None:
         return None
     path = Path(db_path)  # type: ignore[arg-type]
     if not path.is_file():
         return None
-    token = data_version_token(path)
+    token = data_version_token(path, *domains)
     if token is not None:
         return token
     try:

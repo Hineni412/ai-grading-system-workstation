@@ -141,7 +141,12 @@ def _identity(bank: sqlite3.Connection) -> tuple[int, str, str, str]:
     ).fetchone()
     release_id, release_hash = (str(row[0]), str(row[1])) if row else ("", "")
     info = _CATALOG_PATH.stat()
-    return PROJECTION_RULES, release_id, release_hash, f"{_CATALOG_PATH.name}:{info.st_size}:{info.st_mtime_ns}"
+    filename = next((row[2] for row in bank.execute("PRAGMA database_list") if row[1] == "main"), "")
+    source = Path(filename).stat() if filename else None
+    # A restored/replaced bank or a schema upgrade must not reuse another bank's marker.
+    database = (source.st_dev, source.st_ino) if source is not None else (0, 0)
+    schema = int(bank.execute("PRAGMA schema_version").fetchone()[0])
+    return PROJECTION_RULES, release_id, release_hash, f"{_CATALOG_PATH.name}:{info.st_size}:{info.st_mtime_ns}:{database}:{schema}"
 
 
 def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
@@ -260,9 +265,6 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
         # bank was restored from a backup and per-question versions restarted.
         materials = int(bank.execute(
             "SELECT version FROM data_versions WHERE domain='materials'").fetchone()[0])
-        versions = {int(qid): int(version) for qid, version in bank.execute(
-            "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
-            "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0")}
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as store:
             store.execute("PRAGMA journal_mode=WAL")
@@ -277,6 +279,11 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
             store.executescript(_SCHEMA)
             state = store.execute(
                 "SELECT rules, release_id, release_hash, catalog, materials FROM projection_state").fetchone()
+            if state is not None and state[:4] == identity and state[4] == materials:
+                return path
+            versions = {int(qid): int(version) for qid, version in bank.execute(
+                "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
+                "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0")}
             if state is None or state[:4] != identity or state[4] > materials:
                 stored: dict[int, int] = {}
                 with store:
@@ -287,16 +294,12 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                                   "question_exam_reference", "exam_reference_state", "volume_skill_index"):
                         store.execute(f"DELETE FROM {table}")
                     store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?)",
-                                  (*identity, materials))
+                                  (*identity, -1))
             else:
                 stored = dict(store.execute("SELECT question_id, version FROM question_projection"))
             removed = [qid for qid in stored if qid not in versions]
             # A reader on an older snapshot never replaces rows a newer one wrote.
             changed = sorted(qid for qid, version in versions.items() if stored.get(qid, -1) < version)
-            with store:
-                store.execute("UPDATE projection_state SET materials = MAX(materials, ?)", (materials,))
-            if not removed and not changed:
-                return path
             for start in range(0, len(changed), _BATCH):
                 batch = changed[start:start + _BATCH]
                 rows, texts = _compute_rows(bank, db_path, data_root, batch, versions, release_id)
@@ -331,6 +334,9 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                             store.execute(f"DELETE FROM {table} WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_original_identity WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_text_fts WHERE rowid IN ({marks})", batch)
+            # Publish the marker only after every batch completed successfully.
+            with store:
+                store.execute("UPDATE projection_state SET materials = ? WHERE id = 1", (materials,))
     return path
 
 

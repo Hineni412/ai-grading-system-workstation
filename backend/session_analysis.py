@@ -35,7 +35,6 @@ from backend.scan_grading.grading_completeness import (
 )
 from path_manager import resolve_stored_file_path
 from integration.data_generation import (
-    directory_file_state,
     file_state,
     grading_read_token,
     question_bank_read_token,
@@ -289,7 +288,7 @@ def _session_analysis_token(
     ]
     qb_path = question_bank_path
     if qb_path is not None:
-        qb = question_bank_read_token(qb_path)
+        qb = question_bank_read_token(qb_path, "materials")
         if qb is None:
             return None
         qb_root = Path(qb_path).parent.parent
@@ -1438,12 +1437,7 @@ def _source_session_dir(root: Path, session_id: int) -> Path:
 
 
 def _active_source_record(root: Path, session_id: int) -> Any:
-    """Active config-source record, cached by the session directory state.
-
-    Every security and inventory check inside ``load_active_record`` still
-    runs on a miss; the directory covers the active pointer, the manifest,
-    the source bytes and all owned assets.
-    """
+    """The active pointer changes whenever a source revision is published."""
     from backend.config_workspace.sources import ConfigSourceService
 
     upload_config_dir = Path(root) / "config" / "uploaded"
@@ -1455,7 +1449,7 @@ def _active_source_record(root: Path, session_id: int) -> Any:
             str(session_dir.resolve(strict=False)),
             int(session_id),
         ),
-        lambda: directory_file_state(session_dir),
+        lambda: file_state(session_dir / "active.json"),
         lambda: ConfigSourceService(upload_config_dir).load_active_record(
             session_id=int(session_id)
         ),
@@ -1470,11 +1464,7 @@ def _source_derived_maps(
     include_images: bool,
     include_markup: bool,
 ) -> tuple[dict[str, list[bytes]], dict[str, str]]:
-    """DOCX figure/markup maps for the sha-matched source record.
-
-    Cached on the same directory token as the record; errors from the DOCX
-    parsing propagate to the caller, matching the pre-cache behavior.
-    """
+    """Derive maps once for the already loaded immutable source revision."""
     session_dir = _source_session_dir(root, session_id)
 
     def compute() -> tuple[dict[str, list[bytes]], dict[str, str]]:
@@ -1493,7 +1483,7 @@ def _source_derived_maps(
             bool(include_images),
             bool(include_markup),
         ),
-        lambda: directory_file_state(session_dir),
+        lambda: (source.source_id, source.source_revision),
         compute,
     )
 

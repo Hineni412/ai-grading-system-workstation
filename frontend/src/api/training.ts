@@ -1975,7 +1975,7 @@ export const trainingApi = {
     onRefreshing?: (refreshing: boolean) => void,
   ): Promise<TrainingOverview> {
     return apiClient.request('/api/training/overview', {
-      method: 'POST',
+      method: 'POST', readOnly: true,
       body,
       decode: decodeTrainingOverview,
       signal,
@@ -1989,7 +1989,7 @@ export const trainingApi = {
     signal?: AbortSignal,
   ): Promise<TrainingKeyStepTypeStatsResponse> {
     return apiClient.request('/api/training/key-step-type-stats', {
-      method: 'POST',
+      method: 'POST', readOnly: true,
       body,
       signal,
       decode: decodeKeyStepTypeStats,
@@ -2013,7 +2013,7 @@ export const trainingApi = {
     onRefreshing?: (refreshing: boolean) => void,
   ): Promise<TrainingDiagnosis> {
     return apiClient.request('/api/training/diagnosis', {
-      method: 'POST',
+      method: 'POST', readOnly: true,
       body,
       decode: decodeTrainingDiagnosis,
       signal,
@@ -2028,7 +2028,7 @@ export const trainingApi = {
     const request = { ...body }
     delete request.include_student_detail
     return apiClient.request('/api/training/diagnosis', {
-      method: 'POST', body: { ...request, response_mode: 'display_shared' },
+      method: 'POST', readOnly: true, body: { ...request, response_mode: 'display_shared' },
       decode: decodeTrainingDisplayDiagnosis, signal, timeoutMs: body.grouping ? 120_000 : 30_000,
       onResponseHeaders: refreshHeaderHandler(onRefreshing),
     })
@@ -2040,7 +2040,7 @@ export const trainingApi = {
     delete request.include_student_detail
     delete request.grouping
     return apiClient.request('/api/training/diagnosis', {
-      method: 'POST', body: { ...request, response_mode: 'paper' },
+      method: 'POST', readOnly: true, body: { ...request, response_mode: 'paper' },
       decode: decodeTrainingPaperDiagnosis, signal, timeoutMs: 30_000,
       onResponseHeaders: refreshHeaderHandler(onRefreshing),
     })

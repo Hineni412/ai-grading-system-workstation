@@ -12,8 +12,8 @@ export const DISPLAY_REFRESH_INTERVAL_MS = 3_000
 export const DISPLAY_REFRESH_MAX_TRIES = 60
 
 export interface DisplayRefreshHandlers<T> {
-  /** Apply the payload for the current scope (stale or fresh). */
-  apply?: (result: T) => void
+  /** Apply the payload; wait for asynchronous previews before polling again. */
+  apply?: (result: T) => unknown
   /**
    * Report the refresh state after each settled response: `refreshing` true
    * while the server is still recomputing, `exhausted` once the attempt
@@ -42,7 +42,8 @@ export async function requestWithRefresh<T>(
     let marked = false
     const result = await issue(refreshing => { marked = refreshing })
     if (aborted?.()) return result
-    apply?.(result)
+    await apply?.(result)
+    if (aborted?.()) return result
     if (!marked) {
       report?.(false, false)
       return result

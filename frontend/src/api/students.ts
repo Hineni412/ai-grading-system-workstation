@@ -54,7 +54,7 @@ export function previewWrongQuestionBooks(body: {
   curriculum_volume_id: string; student_ids: number[]; session_ids?: number[] | null; scope_keys?: string[]
 }, signal?: AbortSignal): Promise<WrongQuestionBookPreview> {
   return apiClient.request('/api/students/wrong-question-books/preview', {
-    method: 'POST', body, decode: decodeWrongQuestionPreview, signal,
+    method: 'POST', readOnly: true, body, decode: decodeWrongQuestionPreview, signal,
   })
 }
 
@@ -659,7 +659,7 @@ export const studentRosterApi = {
     return apiClient.request(
       `/api/students/import/preview?${parameters.toString()}`,
       {
-        method: 'POST',
+        method: 'POST', readOnly: true,
         rawBody: file,
         headers: file.type ? { 'content-type': file.type } : undefined,
         decode: decodeStudentImportPreview,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config_generation.contract import iter_effective_rubric_item_refs
-from question_bank.database.schema import connect, initialize_database
+from question_bank.database.schema import connect
 from question_bank.question_types import (
     chapter_target_kind, is_training_target, question_type_key, target_kind_for_key, type_keys_active,
 )
@@ -89,8 +89,6 @@ class QuestionTagProjectionService:
         grading_session_id: str | int,
         rubric: Mapping[str, Any],
     ) -> QuestionTagProjection:
-        if self.external_connection is None:
-            initialize_database(self.db_path)
         confirmed_links = {
             str(item["source_question_id"]): int(item["bank_question_id"])
             for item in SourceQuestionLinkService(

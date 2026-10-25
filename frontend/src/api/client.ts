@@ -5,6 +5,8 @@ export type ResponseDecoder<T> = (payload: unknown) => T
 
 export interface ApiRequestOptions<T> {
   method?: ApiMethod
+  /** Read-only POSTs must not invalidate saved page results. */
+  readOnly?: boolean
   body?: unknown
   rawBody?: BodyInit
   headers?: Readonly<Record<string, string>>
@@ -268,8 +270,7 @@ export function createApiClient(
             try {
               const decoded = options.decode(payload)
               if (pendingMutationKey) pendingMutationIds.delete(pendingMutationKey)
-              if (typeof window !== 'undefined' && method !== 'GET'
-                && !/^\/api\/(training\/(diagnosis|overview|key-step-type-stats)|graph\/query|question-assembly\/(candidates|exam-questions))\b/.test(path)) {
+              if (typeof window !== 'undefined' && method !== 'GET' && !options.readOnly) {
                 window.dispatchEvent(new CustomEvent('api-data-written', { detail: path.split('?')[0] }))
               }
               return decoded

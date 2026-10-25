@@ -632,7 +632,7 @@ export async function abandonConfigGenerationRequest(
 
 export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest): Promise<ChapterTypePlan & { analysis_request_estimate: number; source_id: string; source_revision: string }> {
   return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview`, {
-    method: 'POST', body: request, decode: (value) => {
+    method: 'POST', readOnly: true, body: request, decode: (value) => {
       const plan = decodeChapterTypePlan(value)
       if (!isRecord(value) || !Number.isSafeInteger(value.analysis_request_estimate) || Number(value.analysis_request_estimate) < 0
         || typeof value.source_id !== 'string' || typeof value.source_revision !== 'string') throw new Error('分析费用预估格式不正确')

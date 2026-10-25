@@ -38,18 +38,19 @@ class SourceQuestionLinkService:
         evidence: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.initialize_database()
+        return self._confirm_link(
+            grading_session_id=grading_session_id,
+            source_question_id=source_question_id,
+            bank_question_id=bank_question_id,
+            link_method=link_method,
+            reviewed_by=reviewed_by,
+            evidence=evidence,
+        )
+
+    def _confirm_link(self, **fields: Any) -> dict[str, Any]:
+        """The caller prepared the database; each link keeps its own transaction."""
         with connect(self.db_path) as conn:
-            return _upsert_link(
-                conn,
-                grading_session_id=grading_session_id,
-                source_question_id=source_question_id,
-                bank_question_id=bank_question_id,
-                link_method=link_method,
-                confidence=1.0,
-                status="confirmed",
-                reviewed_by=reviewed_by,
-                evidence=evidence,
-            )
+            return _upsert_link(conn, confidence=1.0, status="confirmed", **fields)
 
     def suggest_link(
         self,
@@ -167,7 +168,7 @@ class SourceQuestionLinkService:
 
             explicit_bank_id = _optional_int(source.get("bank_question_id"))
             if explicit_bank_id is not None and any(int(item["id"]) == explicit_bank_id for item in candidates):
-                self.confirm_link(
+                self._confirm_link(
                     grading_session_id=grading_session_id,
                     source_question_id=source_id,
                     bank_question_id=explicit_bank_id,
@@ -185,7 +186,7 @@ class SourceQuestionLinkService:
                 and _normalize_question_number(item.get("question_number")) == source_number
             ]
             if len(number_matches) == 1:
-                self.confirm_link(
+                self._confirm_link(
                     grading_session_id=grading_session_id,
                     source_question_id=source_id,
                     bank_question_id=int(number_matches[0]["id"]),
@@ -202,7 +203,7 @@ class SourceQuestionLinkService:
                 if source_text and _normalize_exact_text(item.get("question_text")) == _normalize_exact_text(source_text)
             ]
             if len(exact) == 1:
-                self.confirm_link(
+                self._confirm_link(
                     grading_session_id=grading_session_id,
                     source_question_id=source_id,
                     bank_question_id=int(exact[0]["id"]),
@@ -293,7 +294,7 @@ class SourceQuestionLinkService:
                 explicit_bank_id = _optional_int(source.get("bank_question_id"))
                 if explicit_bank_id in valid_ids:
                     changes.append({"source_question_id": source_id, "before": existing})
-                    self.confirm_link(
+                    self._confirm_link(
                         grading_session_id=grading_session_id,
                         source_question_id=source_id,
                         bank_question_id=int(explicit_bank_id),
@@ -315,7 +316,7 @@ class SourceQuestionLinkService:
                 ]
                 if len(number_matches) == 1:
                     changes.append({"source_question_id": source_id, "before": existing})
-                    self.confirm_link(
+                    self._confirm_link(
                         grading_session_id=grading_session_id,
                         source_question_id=source_id,
                         bank_question_id=int(number_matches[0]["id"]),

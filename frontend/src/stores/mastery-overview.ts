@@ -26,6 +26,9 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
       results.clear(); resultKey = ''; keyStepKey = ''
       controller?.abort(); keyStepController?.abort()
       controller = null; request = null; requestKey = ''
+      loadState.value = overview.value ? 'stale-error' : 'error'
+      refreshing.value = false; refreshMessage.value = ''
+      errorMessage.value = '数据已更新，请重新读取学情。'
     }
   }
   window.addEventListener('api-data-written', invalidate)

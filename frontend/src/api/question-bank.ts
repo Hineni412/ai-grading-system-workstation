@@ -2629,7 +2629,7 @@ export const questionBankApi = {
     const ids = normalizedQuestionIds(questionIds)
     const scopeIds = scopeQuestionIds === undefined ? undefined : [...new Set(scopeQuestionIds)]
     if (scopeIds && (!scopeIds.length || scopeIds.length > 10_000 || !scopeIds.every(isPositiveInteger) || !ids.every(id => scopeIds.includes(id)))) throw new Error('Invalid chapter type question scope')
-    return apiClient.request('/api/question-bank/tagging-jobs/preview', { method: 'POST',
+    return apiClient.request('/api/question-bank/tagging-jobs/preview', { method: 'POST', readOnly: true,
       body: { question_ids: ids, curriculum_volume_id: curriculumVolumeId, ...(scopeIds ? { chapter_type_scope_question_ids: scopeIds } : {}) },
       decode: decodeChapterTypePlan, signal })
   },
@@ -2797,7 +2797,7 @@ export const questionBankApi = {
     return apiClient.request(
       '/api/question-bank/papers/permanent-deletion-impact',
       {
-        method: 'POST',
+        method: 'POST', readOnly: true,
         body: { selections },
         decode: decodeQuestionBankPaperPermanentDeleteImpact,
         signal,

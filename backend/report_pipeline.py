@@ -23,7 +23,6 @@ from backend.jobs.store import JobRecord
 from backend.repositories.access import as_grading_repositories
 from backend.repositories.grading_database import open_grading_repositories
 from integration.data_generation import (
-    directory_file_state,
     file_state,
     grading_read_token,
     question_bank_read_token,
@@ -281,14 +280,15 @@ def _report_pipeline_token(
     grading = grading_read_token(repositories)
     if grading is None:
         return None
+    # Saves atomically replace per-session files; legacy indices are immutable
+    # except when their own file changes. Unrelated report directories are not inputs.
     parts: list[Any] = [
         grading,
-        directory_file_state(reports_dir / ".class_analysis"),
-        directory_file_state(
+        file_state(reports_dir / ".class_analysis" / f"{session_id}.json"),
+        file_state(
             reports_dir / ".personal_reports" / f"session_{session_id}"
         ),
-        directory_file_state(reports_dir / ".analysis_narrative_cache"),
-        directory_file_state(reports_dir / ".cache"),
+        file_state(reports_dir / ".analysis_narrative_cache" / "personal_index" / f"session_{session_id}.json"),
         _content_generation_file_states(),
     ]
     root = infer_data_root(repositories.db_path)
@@ -322,18 +322,19 @@ def _report_pipeline_token(
                     / "uploaded"
                     / f"evidence_snapshot-{session_id}.json"
                 ),
-                directory_file_state(
+                file_state(
                     root
                     / "config"
                     / "uploaded"
                     / "config_sources"
                     / f"session-{session_id}"
+                    / "active.json"
                 ),
             )
         )
     qb_path = question_bank_db_path(repositories.db_path)
     if qb_path is not None:
-        qb = question_bank_read_token(qb_path)
+        qb = question_bank_read_token(qb_path, "materials", "training_records")
         if qb is None:
             return None
         parts.append(qb)
