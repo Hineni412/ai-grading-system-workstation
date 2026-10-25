@@ -1263,7 +1263,8 @@ def _combined_prompt(
         if include_evidence:
             instructions += (
                 "主题型作为整题任务，必须以 direct 挂到每个 evidence point；它不受前述逐步骤必须知识规则限制。"
-                "技能和前置知识链接仍按逐步骤规则保留。"
+                "主题型不替代细项知识点：每个 evidence point 仍按逐步骤规则另挂该步直接用到的本册细项知识点、"
+                "技能和前置知识；只有候选中确无匹配的细项知识点时才不挂。"
             )
     questions = []
     contracts: dict[str, dict[str, Any]] = {}
