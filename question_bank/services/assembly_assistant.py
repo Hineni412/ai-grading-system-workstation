@@ -137,7 +137,7 @@ def shortlist_candidates(
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
-    mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery)
+    mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
                if published_mastery is not None else None)
     evaluated = module.evaluate_candidates(diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
                                            graded_activities=graded_activities, core_only=True, mastery=mastery)

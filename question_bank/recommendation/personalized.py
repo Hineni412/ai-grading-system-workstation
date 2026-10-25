@@ -3007,23 +3007,44 @@ class PersonalizedRecommendationModule:
         excluded = set(excluded or ())
         if config.paper_mode == "shared":
             excluded.update(q for ids in recent.values() for q in ids)
+        metadata = source_metadata if source_metadata is not None else self._source_practice_metadata(diagnosis)
+        matching_keys = None
+        secondary_targets = ()
+        if core_only and config.target_keys:
+            # The shortlist keeps core matches only. Read their possible keys
+            # before preparing evidence, while retaining the original scope.
+            index = target_index(self.current_knowledge)
+            selected = set(config.target_keys)
+            sections = {index[key]["section"] for key in selected if key in index
+                        and index[key].get("section")
+                        and target_kind_for_key(key, self.current_knowledge, config.curriculum_volume_id) in {"type", "knowledge"}}
+            matching_keys = selected | {key for key, node in index.items() if node.get("section") in sections}
+            secondary_targets = tuple(key for key in selected if is_type_key(key))
+            if secondary_targets:
+                matching_keys.update(key for source in metadata.values()
+                                     for key in source.get("secondary_type_keys", ()) if is_type_key(key))
+                matching_keys.update(key for student in diagnosis["students"]
+                                     for point in student.get("weak_points", ())
+                                     for ref in point.get("source_question_refs", ())
+                                     for key in ref.get("secondary_type_keys", ()) if is_type_key(key))
         if candidates is None:
             candidates, _, _ = self._source_snapshot(knowledge_keys=scope, candidate_config=config,
-                deferred_question_ids=excluded | _recent_material_exclusions(recent, shared=config.paper_mode == "shared"))
+                deferred_question_ids=excluded | _recent_material_exclusions(recent, shared=config.paper_mode == "shared"),
+                matching_keys=matching_keys, secondary_targets=secondary_targets)
         candidates = self._exam_reference_candidates(candidates)
         if direct_only:
             selected = set(config.target_keys or scope)
             candidates = tuple(candidate for candidate in candidates
                                if selected.intersection(candidate["stable_keys"]))
         if mastery is None:
-            mastery = self._mastery_snapshot(diagnosis)
+            mastery = (self._mastery_snapshot(diagnosis, target_keys=config.target_keys)
+                       if core_only and config.target_keys else self._mastery_snapshot(diagnosis))
         explicit = {key for key in (config.target_keys or scope)
                     if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
         limited_personal = config.remediation_only and config.paper_mode == "individual" and bool(config.scope_keys or config.target_keys)
         if config.remediation_only and config.paper_mode == "individual" and config.scope_keys:
             explicit &= _scope_descendants(frozenset(config.scope_keys), self.current_knowledge)
             explicit = {key for key in explicit if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
-        metadata = source_metadata if source_metadata is not None else self._source_practice_metadata(diagnosis)
         # These computations depend on frozen source parts, not student scores.
         # Keep reuse within this evaluation so later source edits always reload.
         memo = evaluation_memo if evaluation_memo is not None else {}
@@ -3323,6 +3344,8 @@ class PersonalizedRecommendationModule:
         candidate_config: PersonalizedRecommendationConfig | None = None,
         question_ids: Sequence[int] = (),
         deferred_question_ids: set[int] | None = None,
+        matching_keys: Sequence[str] | None = None,
+        secondary_targets: Sequence[str] = (),
     ) -> tuple:
         from question_bank.services.question_projection import candidate_question_ids
 
@@ -3332,6 +3355,7 @@ class PersonalizedRecommendationModule:
                 knowledge_keys=knowledge_keys, config=candidate_config,
                 resolver=self.current_knowledge, question_ids=question_ids,
                 excluded=excluded_question_ids or set(), deferred=deferred_question_ids or set(),
+                matching_keys=matching_keys, secondary_targets=secondary_targets,
             )
         readable = [qid for qid, deferred, _ in selected if not deferred]
         if readable:
@@ -3466,7 +3490,7 @@ class PersonalizedRecommendationModule:
                                                  str(row["evidence_version_id"]))
         point_links = load_point_links(
             self.db_path,
-            list(dict.fromkeys([*evidence_versions.values(),
+            list(dict.fromkeys([*(evidence_versions.values() if selection_keys_out is not None else ()),
                 *(str(profile["evidence_version_id"]) for profile in profiles.values()
                   if profile.get("evidence_version_id"))])),
             self.current_knowledge.release_id,
@@ -3576,6 +3600,22 @@ class PersonalizedRecommendationModule:
                                 workspaces[question.question_id] = criteria.read(question)
                             except (KeyError, OSError, ValueError):
                                 continue
+                    if selection_keys_out is None:
+                        # Reading candidates needs only the criterion actually
+                        # used below, not every historical evidence version.
+                        needed_versions = set()
+                        for question in questions:
+                            workspace = workspaces.get(question.question_id)
+                            usable = usable_training_criterion(workspace, verify_source=False) if workspace else None
+                            criterion = usable.get("criteria") if usable else None
+                            evidence = criterion.get("solution_evidence") if isinstance(criterion, Mapping) else None
+                            if isinstance(evidence, Mapping):
+                                version_id = evidence_versions.get((question.question_id, str(evidence.get("version_id") or "")))
+                                if version_id and version_id not in point_links:
+                                    needed_versions.add(version_id)
+                        if needed_versions:
+                            point_links.update(load_point_links(self.db_path, sorted(needed_versions),
+                                                               self.current_knowledge.release_id))
                     for question in questions:
                         question_id = question.question_id
                         workspace = workspaces.get(question_id)
@@ -3767,6 +3807,7 @@ class PersonalizedRecommendationModule:
         self,
         diagnosis: dict[str, Any],
         calculated=None,
+        *, target_keys: Sequence[str] = (),
     ) -> dict[tuple[str, str], dict[str, Any]]:
         calculator = CurrentMasteryCalculator(
             self.db_path,
@@ -3777,9 +3818,10 @@ class PersonalizedRecommendationModule:
         )
         calculated = calculated if calculated is not None else calculator.calculate(diagnosis)
         return self._prepare_mastery_snapshot(
-            diagnosis, calculated, calculator)
+            diagnosis, calculated, calculator, target_keys=target_keys)
 
-    def _prepare_mastery_snapshot(self, diagnosis, calculated, calculator):
+    def _prepare_mastery_snapshot(self, diagnosis, calculated, calculator, *, target_keys=()):
+        selected = frozenset(target_keys)
         snapshot = {
             identity: {
                 **item.to_dict(),
@@ -3796,18 +3838,20 @@ class PersonalizedRecommendationModule:
                     [] if item.reason is None else [item.reason]
                 ),
             }
-            for identity, item in calculated.items()
+            for identity, item in calculated.items() if not selected or identity[1] in selected
         }
         _apply_diagnosis_mastery(
             snapshot,
             diagnosis,
-            resolver=self.current_knowledge,
+            resolver=self.current_knowledge, target_keys=selected,
         )
         observed = calculator.training_observations(exclude_evidence_ids=frozenset(),
             allowed_student_ids=frozenset(str(p["student_id"]) for p in diagnosis["students"]),
             curriculum_volume_id=(str(diagnosis.get("exam_scope", {}).get("curriculum_volume_id") or "")
                 if diagnosis.get("exam_scope", {}).get("mode") == "semester" else None))
         for identity, records in observed.items():
+            if identity not in snapshot:
+                continue
             parts = {}
             for observation in records:
                 if observation.part_difficulty is None:
@@ -3816,8 +3860,6 @@ class PersonalizedRecommendationModule:
                 part = parts.setdefault(part_id, {"achieved": 0., "total": 0., "record": observation})
                 part["achieved"] += observation.achieved_points
                 part["total"] += observation.total_points
-            if identity not in snapshot:
-                continue
             for part_id, part in parts.items():
                 observation = part["record"]
                 snapshot[identity]["source_question_refs"].append({
@@ -4777,6 +4819,7 @@ def _apply_diagnosis_mastery(
     diagnosis: Mapping[str, Any],
     *,
     resolver: CurrentKnowledgeResolver,
+    target_keys: frozenset[str] = frozenset(),
 ) -> None:
     """Prefer mastery already shown on the diagnosis page over a second pass."""
 
@@ -4816,6 +4859,8 @@ def _apply_diagnosis_mastery(
                 keys = [raw_key.casefold()]
             display = str(item.get("knowledge_point") or "").strip()
             for key in keys:
+                if target_keys and key not in target_keys:
+                    continue
                 node = resolver.node(key)
                 existing = snapshot.get((student_id, key), {})
                 has_current = bool(existing) and existing.get("value") is not None

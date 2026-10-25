@@ -515,7 +515,8 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
 
 
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
-                           knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=()) -> list[tuple[int, bool, list[str]]]:
+                           knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=(),
+                           matching_keys=None, secondary_targets=()) -> list[tuple[int, bool, list[str]]]:
     """Filter all eligible identities in SQL; never cap the candidate set."""
     from question_bank.recommendation.personalized import (
         _allowed_keys_for_config, _progress_chapter, _scope_descendants)
@@ -551,13 +552,24 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
     where = " AND ".join(conditions) or "1"
     # The original source reader folds exact duplicates after scope/difficulty,
     # before recent-original exclusions. Preserve that representative and order.
-    sql = ("WITH qualified AS (SELECT c.question_id, c.stable_keys, ROW_NUMBER() OVER "
+    sql = ("WITH qualified AS (SELECT c.question_id, c.stable_keys, c.target_keys, ROW_NUMBER() OVER "
            "(PARTITION BY c.duplicate_identity ORDER BY c.question_id) AS position "
            "FROM proj.question_candidate_filter c WHERE " + where + ") "
            "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys "
-           "FROM qualified WHERE position=1 ORDER BY question_id")
+           "FROM qualified WHERE position=1")
+    parameters.append(json.dumps(sorted(deferred)))
+    if matching_keys is not None:
+        # Filter after duplicate representatives are chosen. Filtering before
+        # ROW_NUMBER could promote a different copy of the same question.
+        sql += (" AND (EXISTS (SELECT 1 FROM json_each(qualified.target_keys) "
+                "WHERE value IN (SELECT value FROM json_each(?))) "
+                "OR question_id IN (SELECT question_id FROM question_tags "
+                "WHERE tag_type='secondary_type' AND TRIM(tag_value) IN "
+                "(SELECT value FROM json_each(?))))")
+        parameters.extend((json.dumps(sorted(matching_keys)), json.dumps(sorted(secondary_targets))))
+    sql += " ORDER BY question_id"
     return [(int(qid), bool(skip), json.loads(keys))
-            for qid, skip, keys in bank.execute(sql, (*parameters, json.dumps(sorted(deferred))))]
+            for qid, skip, keys in bank.execute(sql, parameters)]
 
 
 def load_parts(bank: sqlite3.Connection, question_ids) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
