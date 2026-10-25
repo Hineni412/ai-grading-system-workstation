@@ -507,6 +507,14 @@ watch([trainingMode, () => training.diagnosis, paperSourceKey], () => {
   if (trainingMode.value === 'paper' && training.hasCurrentDiagnosis) void loadPaperDiagnosis()
 }, { immediate: true })
 
+// 后台写入会使诊断适用范围失效（diagnosis 还在但不再算“当前”），
+// 页面仍显示旧结果时重新分析一次，下面的 watcher 再按新诊断重拉来源。
+watch(() => training.hasCurrentDiagnosis, (current, previous) => {
+  if (current || !previous || referenceState.value !== 'ready'
+    || training.diagnosis === null || training.analysisState === 'loading') return
+  void analyze()
+})
+
 watch(() => curriculumScope.selectedVolumeId, (_next, previous) => {
   if (initialVolumePending && previous === null) { initialVolumePending = false; return }
   adoptedGroup.value = null
