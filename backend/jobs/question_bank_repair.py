@@ -289,6 +289,16 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                 [question for qid, question in inputs.items() if 'types' in pending[qid]],
                 db, governance=governance)
             inputs.update({question.question_id: question for question in type_questions})
+            # 与 knowledge_link_job 相同的来源核对：保存的判定点不再对应
+            # 当前题面时，补知识细项没有可用输入，需先重新分析。
+            knowledge_pending = [
+                qid for qid, missing in pending.items()
+                if 'knowledge_points' in missing and qid in inputs
+            ]
+            verified = load_profiles(
+                db, knowledge_pending, data_root=root, verify_source=True,
+                question_inputs={qid: inputs[qid] for qid in knowledge_pending},
+            ) if knowledge_pending else {}
             # 本册题型无匹配结论仍有效的题，题型候选扩大到全初中再试一次：
             # 全初中也无匹配的结论进入新题型储备（type_pool）。
             junior_eligible = [
@@ -324,6 +334,10 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                     blocked_kind = 'source'
                 elif qid not in inputs or not inputs[qid].has_required_images:
                     blocked = '题目内容或图片无法读取，请先检查原题'
+                    blocked_kind = 'source'
+                elif ('knowledge_points' in missing
+                        and verified.get(qid, {}).get('reason') == 'part_assessment_source_changed'):
+                    blocked = '题目内容已更新，判定点需按新题面重新分析；请对所在试卷使用“重新打标签”'
                     blocked_kind = 'source'
                 elif not snapshot['release']:
                     blocked = '当前知识标准不可用'
