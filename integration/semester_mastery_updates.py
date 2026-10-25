@@ -30,6 +30,7 @@ class SemesterMasteryUpdates:
                                        cache_identity=None)
         self._stop = threading.Event()
         self._observed = None
+        self._source_lock = threading.RLock()
         self._changed_at = 0.
         self._retry_after = 0.
         self._job_id = None
@@ -55,32 +56,36 @@ class SemesterMasteryUpdates:
                 _LOG.exception("semester mastery update scheduling failed")
             self._stop.wait(5)
 
+    def _refresh_targets(self, now):
+        """Classify a fresh source snapshot; serialize scheduler and publisher writes."""
+        from backend.api.read_connections import request_read_context
+        from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
+
+        with self._source_lock:
+            observed = source_revision(self._source), week_of(now), CURRENT_MASTERY_PARAMETERS.version
+            if observed == self._observed:
+                return
+            # Include empty, training-only and previously known semesters. Read
+            # session ownership in the same snapshot as dependency revisions.
+            with request_read_context(self.paths, materialized_mastery=False) as read:
+                service = read.diagnosis_service
+                volumes = {str(v["id"]) for v in load_curriculum_catalog()["volumes"]}
+                volumes.update(self.store.volumes())
+                volumes.update(str(s["curriculum_volume_id"]) for s in read.grading_db.sessions.list_grading_sessions()
+                               if s.get("curriculum_volume_id"))
+                revision = source_revision(service)
+                revisions = semester_source_revisions(service, volumes)
+                changed = self.store.request(volumes, revisions, now, observed_revision=revision)
+            # Consume only the snapshot actually classified, never a later live token.
+            self._observed = revision, week_of(now), CURRENT_MASTERY_PARAMETERS.version
+            if changed:
+                self._changed_at = time.monotonic()
+
     def tick(self):
         """Only revisions are polled. Page requests never enqueue or prepare results."""
         if self.manager.is_shutdown:
             return
-        now = datetime.now(UTC)
-        revision = source_revision(self._source)
-        observed = revision, week_of(now), CURRENT_MASTERY_PARAMETERS.version
-        if observed != self._observed:
-            from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
-            from backend.repositories.grading_database import open_grading_repositories
-
-            # The finite catalogue includes empty semesters and training-only
-            # semesters. Never prepare combinations of student/page filters.
-            volumes = {str(v["id"]) for v in load_curriculum_catalog()["volumes"]}
-            volumes.update(self.store.volumes())
-            db = open_grading_repositories(self.paths.db_path)
-            volumes.update(str(s["curriculum_volume_id"]) for s in db.sessions.list_grading_sessions()
-                           if s.get("curriculum_volume_id"))
-            from backend.api.read_connections import request_read_context
-            with request_read_context(self.paths, materialized_mastery=False) as read:
-                revision = source_revision(read.diagnosis_service)
-                revisions = semester_source_revisions(read.diagnosis_service, volumes)
-                self.store.request(volumes, revisions, now, observed_revision=revision)
-            observed = revision, week_of(now), CURRENT_MASTERY_PARAMETERS.version
-            self._observed = observed
-            self._changed_at = time.monotonic()
+        self._refresh_targets(datetime.now(UTC))
         if self._job_id is not None:
             job = self.manager.get(self._job_id)
             if job is not None and job.status in {"queued", "running"}:
@@ -103,6 +108,7 @@ class SemesterMasteryUpdates:
 
         completed = 0
         reused = 0
+        self._refresh_targets(datetime.now(UTC))
         volumes = self.store.pending()
         for index, volume in enumerate(volumes):
             context.raise_if_cancelled()
@@ -110,9 +116,9 @@ class SemesterMasteryUpdates:
                 return {"published_semesters": completed, "interrupted": True}
             context.report(index / max(len(volumes), 1), "calculating", "正在更新学期掌握度")
             now = datetime.now(UTC)
+            self._refresh_targets(now)
             with request_read_context(self.paths, materialized_mastery=False) as read:
                 service = read.diagnosis_service
-                observed = source_revision(service)
                 revision = source_revision(service, volume)
                 if json.loads(revision)[0] == "unclassified":
                     return {"published_semesters": completed, "superseded": True}
@@ -144,25 +150,27 @@ class SemesterMasteryUpdates:
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
-                # A changed source keeps the old complete publication and the
-                # latest pending target. The next Job computes that target.
-                if source_revision(service, live=True) != observed:
+                # A global write only asks for classification. Reject this fit
+                # only when its semester target (or week/parameters) changed.
+                with self._source_lock:
+                    self._refresh_targets(datetime.now(UTC))
+                    published = self.store.publish(
+                        volume, revision, now, values, profile=profile, overview=overview, mastery_inputs=inputs)
+                if not published:
                     return {"published_semesters": completed, "superseded": True}
-                if self.store.publish(volume, revision, now, values, profile=profile, overview=overview, mastery_inputs=inputs):
-                    completed += 1
-                    from backend.api.routers.training import semester_page_responses
-                    rows = []
-                    with request_read_context(self.paths) as page_read:
-                        page_service = page_read.diagnosis_service
-                        for row in semester_page_responses(page_service, volume):
-                            context.raise_if_cancelled()
-                            if (self._stop.is_set()
-                                    or page_service.stale_semester_publication
-                                    or source_revision(page_service, live=True) != observed):
-                                break
-                            rows.append(row)
-                        else:
-                            self.store.save_responses(volume, revision, rows)
+                completed += 1
+                from backend.api.routers.training import semester_page_responses
+                rows = []
+                with request_read_context(self.paths, materialized_mastery=True) as page_read:
+                    for row in semester_page_responses(page_read.diagnosis_service, volume):
+                        context.raise_if_cancelled()
+                        if self._stop.is_set():
+                            return {"published_semesters": completed, "interrupted": True}
+                        rows.append(row)
+                with self._source_lock:
+                    self._refresh_targets(datetime.now(UTC))
+                    if not self.store.save_responses(volume, revision, now, rows):
+                        return {"published_semesters": completed, "superseded": True}
         return {"published_semesters": completed, "reused_fits": reused}
 
 

@@ -51,8 +51,11 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
-        # Task progress is read directly; item outputs carry question versions.
+        # Task ledgers are read directly. Saved tags, evidence and criteria
+        # carry their own question versions independently of task progress.
         "question_analysis_operations",
+        "question_analysis_requests",
+        "question_analysis_items",
         # Derived mastery publications must not invalidate their own source.
         "semester_mastery_publications",
         "semester_mastery_values",
@@ -135,7 +138,6 @@ QUESTION_BANK_VERSION_QUESTION_TABLES: dict[str, tuple[str, ...]] = {
     "training_criterion_heads": ("question_id",),
     "training_criterion_versions": ("question_id",),
     "training_criterion_events": ("question_id",),
-    "question_analysis_items": ("question_id",),
     "question_content_index": ("question_id",),
     "question_content_revisions": ("question_id",),
     "question_previews": ("question_id",),
@@ -154,7 +156,6 @@ QUESTION_BANK_VERSION_QUESTION_TABLES: dict[str, tuple[str, ...]] = {
 # 题号以 JSON 列表存储的表：列表合法时逐个 bump，非法时 bump
 # materials_global（写入本身绝不因触发器解析 JSON 而失败）。
 QUESTION_BANK_VERSION_JSON_TABLES: dict[str, str] = {
-    "question_analysis_requests": "question_ids_json",
     "training_criterion_backfill_runs": "question_ids_json",
     "question_document_publications": "question_ids_json",
 }

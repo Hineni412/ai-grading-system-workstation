@@ -238,12 +238,6 @@
     "CREATE TRIGGER dv_personalized_recommendation_revisions_del AFTER DELETE ON personalized_recommendation_revisions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'training_ops';\nEND",
     "CREATE TRIGGER dv_personalized_recommendation_revisions_ins AFTER INSERT ON personalized_recommendation_revisions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'training_ops';\nEND",
     "CREATE TRIGGER dv_personalized_recommendation_revisions_upd AFTER UPDATE ON personalized_recommendation_revisions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'training_ops';\nEND",
-    "CREATE TRIGGER dv_question_analysis_items_del AFTER DELETE ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_items_ins AFTER INSERT ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_items_upd AFTER UPDATE ON question_analysis_items FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_requests_del AFTER DELETE ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_requests_ins AFTER INSERT ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_question_analysis_requests_upd AFTER UPDATE ON question_analysis_requests FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_content_index_del AFTER DELETE ON question_content_index FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_content_index_ins AFTER INSERT ON question_content_index FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_question_content_index_upd AFTER UPDATE ON question_content_index FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
@@ -552,12 +546,6 @@
     "CREATE TRIGGER qv_papers_del AFTER DELETE ON papers FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT id, 1 FROM questions WHERE paper_id = OLD.id AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_papers_ins AFTER INSERT ON papers FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT id, 1 FROM questions WHERE paper_id = NEW.id AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_papers_upd AFTER UPDATE ON papers FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT id, 1 FROM questions WHERE paper_id = OLD.id AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT id, 1 FROM questions WHERE paper_id = NEW.id AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_items_del AFTER DELETE ON question_analysis_items FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_items_ins AFTER INSERT ON question_analysis_items FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_items_upd AFTER UPDATE ON question_analysis_items FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_requests_del AFTER DELETE ON question_analysis_requests FOR EACH ROW WHEN json_valid(OLD.question_ids_json) BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT CAST(value AS INTEGER), 1 FROM json_each(OLD.question_ids_json) WHERE true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_requests_ins AFTER INSERT ON question_analysis_requests FOR EACH ROW WHEN json_valid(NEW.question_ids_json) BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT CAST(value AS INTEGER), 1 FROM json_each(NEW.question_ids_json) WHERE true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_question_analysis_requests_upd AFTER UPDATE ON question_analysis_requests FOR EACH ROW WHEN json_valid(NEW.question_ids_json) AND json_valid(OLD.question_ids_json) BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT CAST(value AS INTEGER), 1 FROM json_each(OLD.question_ids_json) WHERE true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT CAST(value AS INTEGER), 1 FROM json_each(NEW.question_ids_json) WHERE true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_question_content_index_del AFTER DELETE ON question_content_index FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_question_content_index_ins AFTER INSERT ON question_content_index FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_question_content_index_upd AFTER UPDATE ON question_content_index FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
@@ -612,9 +600,6 @@
     "CREATE TRIGGER qv_training_criterion_versions_del AFTER DELETE ON training_criterion_versions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_training_criterion_versions_ins AFTER INSERT ON training_criterion_versions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_training_criterion_versions_upd AFTER UPDATE ON training_criterion_versions FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qvg_question_analysis_requests_del AFTER DELETE ON question_analysis_requests FOR EACH ROW WHEN NOT json_valid(OLD.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
-    "CREATE TRIGGER qvg_question_analysis_requests_ins AFTER INSERT ON question_analysis_requests FOR EACH ROW WHEN NOT json_valid(NEW.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
-    "CREATE TRIGGER qvg_question_analysis_requests_upd AFTER UPDATE ON question_analysis_requests FOR EACH ROW WHEN NOT json_valid(NEW.question_ids_json) OR NOT json_valid(OLD.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER qvg_question_document_publications_del AFTER DELETE ON question_document_publications FOR EACH ROW WHEN NOT json_valid(OLD.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER qvg_question_document_publications_ins AFTER INSERT ON question_document_publications FOR EACH ROW WHEN NOT json_valid(NEW.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER qvg_question_document_publications_upd AFTER UPDATE ON question_document_publications FOR EACH ROW WHEN NOT json_valid(NEW.question_ids_json) OR NOT json_valid(OLD.question_ids_json) BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
@@ -858,6 +843,10 @@
     [
       "057_material_version_scope",
       "e8d0d030f29645f98c12e0adf3f7c583"
+    ],
+    [
+      "058_analysis_ledger_version_scope",
+      "4568c08d16e092d8c01bf5fdcaec0e01"
     ]
   ],
   "schema": {
@@ -1999,36 +1988,6 @@
       ],
       [
         "trigger",
-        "dv_question_analysis_items_del",
-        "create trigger dv_question_analysis_items_del after delete on question_analysis_items for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_items_ins",
-        "create trigger dv_question_analysis_items_ins after insert on question_analysis_items for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_items_upd",
-        "create trigger dv_question_analysis_items_upd after update on question_analysis_items for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_requests_del",
-        "create trigger dv_question_analysis_requests_del after delete on question_analysis_requests for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_requests_ins",
-        "create trigger dv_question_analysis_requests_ins after insert on question_analysis_requests for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
-        "dv_question_analysis_requests_upd",
-        "create trigger dv_question_analysis_requests_upd after update on question_analysis_requests for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
-      ],
-      [
-        "trigger",
         "dv_question_content_index_del",
         "create trigger dv_question_content_index_del after delete on question_content_index for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
@@ -3094,36 +3053,6 @@
       ],
       [
         "trigger",
-        "qv_question_analysis_items_del",
-        "create trigger qv_question_analysis_items_del after delete on question_analysis_items for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qv_question_analysis_items_ins",
-        "create trigger qv_question_analysis_items_ins after insert on question_analysis_items for each row begin insert into question_versions (question_id, version) select new.question_id, 1 where new.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qv_question_analysis_items_upd",
-        "create trigger qv_question_analysis_items_upd after update on question_analysis_items for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select new.question_id, 1 where new.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qv_question_analysis_requests_del",
-        "create trigger qv_question_analysis_requests_del after delete on question_analysis_requests for each row when json_valid(old.question_ids_json) begin insert into question_versions (question_id, version) select cast(value as integer), 1 from json_each(old.question_ids_json) where true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qv_question_analysis_requests_ins",
-        "create trigger qv_question_analysis_requests_ins after insert on question_analysis_requests for each row when json_valid(new.question_ids_json) begin insert into question_versions (question_id, version) select cast(value as integer), 1 from json_each(new.question_ids_json) where true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qv_question_analysis_requests_upd",
-        "create trigger qv_question_analysis_requests_upd after update on question_analysis_requests for each row when json_valid(new.question_ids_json) and json_valid(old.question_ids_json) begin insert into question_versions (question_id, version) select cast(value as integer), 1 from json_each(old.question_ids_json) where true on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select cast(value as integer), 1 from json_each(new.question_ids_json) where true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
         "qv_question_content_index_del",
         "create trigger qv_question_content_index_del after delete on question_content_index for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
       ],
@@ -3391,21 +3320,6 @@
         "trigger",
         "qv_training_criterion_versions_upd",
         "create trigger qv_training_criterion_versions_upd after update on training_criterion_versions for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select new.question_id, 1 where new.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
-      ],
-      [
-        "trigger",
-        "qvg_question_analysis_requests_del",
-        "create trigger qvg_question_analysis_requests_del after delete on question_analysis_requests for each row when not json_valid(old.question_ids_json) begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
-      ],
-      [
-        "trigger",
-        "qvg_question_analysis_requests_ins",
-        "create trigger qvg_question_analysis_requests_ins after insert on question_analysis_requests for each row when not json_valid(new.question_ids_json) begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
-      ],
-      [
-        "trigger",
-        "qvg_question_analysis_requests_upd",
-        "create trigger qvg_question_analysis_requests_upd after update on question_analysis_requests for each row when not json_valid(new.question_ids_json) or not json_valid(old.question_ids_json) begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
       ],
       [
         "trigger",

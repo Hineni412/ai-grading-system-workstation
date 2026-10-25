@@ -163,7 +163,18 @@ class SemesterMasteryStore:
                                        "ORDER BY student_id,stable_key", args)}, stale
 
     def request(self, volumes, revision, as_of, *, observed_revision=None):
+        """Return whether a semester target changed, excluding observation-only writes."""
+        rows = []
+        for volume in sorted(set(volumes)):
+            source = revision[volume] if isinstance(revision, dict) else revision
+            rows.append((volume, source, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version,
+                         observed_revision if observed_revision is not None else source))
         with closing(self._connect(writable=True)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = {row[0]: tuple(row[1:]) for row in connection.execute(
+                "SELECT volume_id,source_revision,natural_week,parameter_version "
+                "FROM semester_mastery_updates")}
+            changed = any(previous.get(row[0]) != row[1:4] for row in rows)
             connection.executemany(
                 "INSERT INTO semester_mastery_updates "
                 "(volume_id,source_revision,natural_week,parameter_version,observed_revision) VALUES(?,?,?,?,?) "
@@ -175,11 +186,9 @@ class SemesterMasteryStore:
                 "THEN datetime('now') ELSE requested_at END "
                 "WHERE source_revision<>excluded.source_revision OR observed_revision<>excluded.observed_revision "
                 "OR natural_week<>excluded.natural_week OR parameter_version<>excluded.parameter_version",
-                ((volume, revision[volume] if isinstance(revision, dict) else revision,
-                  week_of(as_of), CURRENT_MASTERY_PARAMETERS.version,
-                  observed_revision if observed_revision is not None else revision)
-                 for volume in sorted(set(volumes))),
+                rows,
             )
+        return changed
 
     def reusable_fit(self, volume_id, inputs):
         """Exact input comparison during publication work; no hashing or page-time scan."""
@@ -243,14 +252,18 @@ class SemesterMasteryStore:
                 return None
             return (stored_blob(saved[0]), saved[1]), stale
 
-    def save_responses(self, volume_id, revision, rows):
-        """Store page responses while the publication still matches revision."""
+    def save_responses(self, volume_id, revision, as_of, rows):
+        """Save only for the still-current publication and classified semester target."""
         with closing(self._connect(writable=True)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            expected = (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
             row = connection.execute(
-                "SELECT source_revision FROM semester_mastery_publications "
-                "WHERE volume_id=?", (volume_id,)).fetchone()
-            if row is None or row[0] != revision:
+                "SELECT p.source_revision,p.natural_week,p.parameter_version,"
+                "u.source_revision,u.natural_week,u.parameter_version "
+                "FROM semester_mastery_publications p "
+                "JOIN semester_mastery_updates u USING(volume_id) "
+                "WHERE p.volume_id=?", (volume_id,)).fetchone()
+            if row is None or tuple(row[:3]) != expected or tuple(row[3:]) != expected:
                 return False
             connection.executemany(
                 "INSERT OR REPLACE INTO semester_mastery_responses "
