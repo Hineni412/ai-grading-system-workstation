@@ -1248,12 +1248,25 @@ class QuestionBankReadService:
                 tuple((qid, state.versions.get(qid, 0)) for qid in sorted(ids)), papers)
 
     def skill_index(self, curriculum_volume_id: str) -> dict[str, Any]:
+        from question_bank.services.question_projection import (
+            _skill_index_source, attach_projection, write_volume_skill_index)
         from question_bank.services.question_skill_index import skill_index
 
         with _read_connection(self.db_path) as conn:
+            inventory = self._skill_inventory(conn, None)
+            source = _skill_index_source(conn, inventory, curriculum_volume_id)
+            attach_projection(conn, self.db_path, self.data_root)
+            row = conn.execute(
+                "SELECT source, payload FROM proj.volume_skill_index WHERE volume_id=?",
+                (curriculum_volume_id,)).fetchone()
+            if row is not None and str(row[0]) == source:
+                return json.loads(row[1])
             snapshot = self._skill_snapshot(volume_id=curriculum_volume_id)
             review_ids = self._criteria_needs_review_ids(conn, list(snapshot['volumes'].get(curriculum_volume_id, ())))
-        return skill_index(snapshot, curriculum_volume_id, review_ids)
+            payload = skill_index(snapshot, curriculum_volume_id, review_ids)
+        write_volume_skill_index(self.db_path, self.data_root, curriculum_volume_id,
+                                 source, json.dumps(payload, ensure_ascii=False))
+        return payload
 
     def chapter_exam_profile(self, curriculum_volume_id: str, *,
                              section_ids: Iterable[str] | None = None) -> dict[str, Any]:

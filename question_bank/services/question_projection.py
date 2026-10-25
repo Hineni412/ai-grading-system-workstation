@@ -25,7 +25,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 6
+PROJECTION_RULES = 7
 _BATCH = 500
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -90,6 +90,11 @@ CREATE TABLE IF NOT EXISTS question_original_identity (
 CREATE INDEX IF NOT EXISTS original_identity_key ON question_original_identity(original_key, question_id);
 CREATE INDEX IF NOT EXISTS original_content_key ON question_original_identity(content_key, question_id);
 CREATE INDEX IF NOT EXISTS original_text_key ON question_original_identity(text_key, question_id);
+CREATE TABLE IF NOT EXISTS volume_skill_index (
+    volume_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS volume_exam_profile (
     volume_id TEXT PRIMARY KEY,
     source TEXT NOT NULL,
@@ -279,7 +284,7 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                                   "question_projection_knowledge", "volume_exam_profile",
                                   "question_exam_frequency", "question_text_fts",
                                   "question_candidate_filter", "question_candidate_target", "question_original_identity",
-                                  "question_exam_reference", "exam_reference_state"):
+                                  "question_exam_reference", "exam_reference_state", "volume_skill_index"):
                         store.execute(f"DELETE FROM {table}")
                     store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?)",
                                   (*identity, materials))
@@ -625,6 +630,43 @@ def _volume_source(bank: sqlite3.Connection, inventory: dict[str, Any], volume_i
         "SELECT id,title,exam_type,year,grade,semester,textbook_version,updated_at FROM papers ORDER BY id")
         if selected.intersection(inventory["members"].get(int(row[0]), ()))]
     return json.dumps([[qid, versions.get(qid, 0)] for qid in ids] + papers, ensure_ascii=False)
+
+
+def _skill_index_source(bank: sqlite3.Connection, inventory: dict[str, Any], volume_id: str) -> str:
+    """Normalized basis of one volume's skill index: member versions, paper
+    metadata, entrance-question versions (added to the volume by knowledge,
+    not covered by ``_volume_source``), and shared/global inputs."""
+    try:
+        from question_bank.services.question_read_service import _taxonomy_generation_token
+        taxonomy = _taxonomy_generation_token()
+    except (AttributeError, ImportError, OSError):
+        taxonomy = None
+    entrance = sorted(inventory["entrance_ids"])
+    versions = {}
+    for start in range(0, len(entrance), _BATCH):
+        batch = entrance[start:start + _BATCH]
+        marks = ",".join("?" for _ in batch)
+        versions.update(bank.execute(
+            f"SELECT question_id, version FROM question_versions WHERE question_id IN ({marks})", batch))
+    return json.dumps(json.loads(json.dumps({
+        "volume": json.loads(_volume_source(bank, inventory, volume_id)),
+        "entrance": [[qid, versions.get(qid, 0)] for qid in entrance],
+        "materials_global": _data_version(bank, "materials_global"),
+        "taxonomy": taxonomy}, ensure_ascii=False, sort_keys=True)),
+        ensure_ascii=False, sort_keys=True)
+
+
+def write_volume_skill_index(db_path: Path, data_root: Path | None,
+                             volume_id: str, source: str, payload: str) -> None:
+    """Persist one volume's skill-index JSON through a fresh connection."""
+    path = projection_path(db_path, data_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _lock(path), closing(sqlite3.connect(path)) as store:
+        store.execute("PRAGMA journal_mode=WAL")
+        store.executescript(_SCHEMA)
+        with store:
+            store.execute("INSERT OR REPLACE INTO volume_skill_index VALUES (?,?,?)",
+                          (volume_id, source, payload))
 
 
 def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
