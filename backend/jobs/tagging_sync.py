@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -273,6 +273,7 @@ def _run_distinct_tagging_sync_job_locked(
             question_ids,
             data_root=data_root,
             curriculum_volume_id=curriculum_volume_id,
+            verify_question_ids=force_retag_question_ids,
         )
         analysis_retry_ids = [
             question_id
@@ -435,6 +436,7 @@ def _run_distinct_tagging_sync_job_locked(
             knowledge_graph_release_id=knowledge_graph_release_id,
             requested_ids=question_ids,
             retry_evidence_question_ids=retry_evidence_question_ids,
+            force_retag_question_ids=force_retag_question_ids,
             taxonomy_governance=governance,
             analysis_gaps=analysis_gaps,
             curriculum_volume_id=curriculum_volume_id,
@@ -656,6 +658,7 @@ def _run_unified_tagging_analysis(
     analysis_gaps: Mapping[int, Mapping[str, bool]],
     curriculum_volume_id: str,
     input_load_failures: Mapping[int, str] | None = None,
+    force_retag_question_ids: Collection[int] = (),
 ) -> dict[str, object]:
     """Run the production tagging entry through combined-v3 once per batch."""
 
@@ -949,6 +952,7 @@ def _run_unified_tagging_analysis(
         requested_ids,
         data_root=data_root,
         curriculum_volume_id=curriculum_volume_id,
+        verify_question_ids=force_retag_question_ids,
     )
     persisted_source_current = _load_tag_source_currentness(
         db_path,
@@ -1325,6 +1329,7 @@ def _load_analysis_gaps(
     *,
     data_root: Path | None = None,
     curriculum_volume_id: str = "",
+    verify_question_ids: Collection[int] = (),
 ) -> dict[int, dict[str, bool]]:
     """Read which saved analysis projections can be reused.
 
@@ -1333,7 +1338,8 @@ def _load_analysis_gaps(
     requests only the missing projection; already-complete questions stay
     skipped, so one leftover question does not retag the rest of the paper.
     Selection uses the same saved-state rule as the repair preview; content
-    is never reloaded or re-hashed here.
+    is reloaded and source-verified only for ids in ``verify_question_ids``
+    (the explicit re-tag set).
     """
     from question_bank.solution_evidence.part_assessments import load_profiles
     from question_bank.training_criteria.versioning import saved_analysis_states
@@ -1360,6 +1366,28 @@ def _load_analysis_gaps(
         if not active_ids:
             return {}
         profiles = load_profiles(db_path, active_ids, connection=conn, data_root=root)
+        verify_ids = sorted(
+            int(qid) for qid in set(verify_question_ids) & set(active_ids)
+        )
+        if verify_ids:
+            loader = QuestionAnalysisInputLoader(db_path=db_path, data_root=root)
+            verified_inputs = {
+                question.question_id: question
+                for question in loader.load(
+                    verify_ids,
+                    curriculum_volume_id=curriculum_volume_id,
+                    load_failures={},
+                )
+            }
+            if verified_inputs:
+                profiles.update(load_profiles(
+                    db_path,
+                    sorted(verified_inputs),
+                    connection=conn,
+                    data_root=root,
+                    verify_source=True,
+                    question_inputs=verified_inputs,
+                ))
         states = saved_analysis_states(conn, active_ids, profiles)
     # Callers sum()/all() these flags, so the shape stays exactly two keys.
     return {
