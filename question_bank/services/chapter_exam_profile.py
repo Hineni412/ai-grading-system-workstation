@@ -695,13 +695,13 @@ def _prepare(
     }
 
 
-def build_chapter_exam_profile(
+def build_volume_exam_profile(
     conn: sqlite3.Connection,
     snapshot: dict[str, Any],
     volume: dict[str, Any],
     *, section_ids: frozenset[str] | None = None,
-) -> dict[str, Any]:
-    """按本册期中/期末卷统计章节出卷情况；snapshot 为读服务的知识快照。"""
+) -> tuple[dict[str, Any], dict[int, tuple[float | None, float | None]]]:
+    """同一份准备资料生成本册章节考情和逐题考频。"""
     prep = _prepare(conn, snapshot, volume)
     volume_id = prep["volume_id"]
     section_label = prep["section_label"]
@@ -845,7 +845,7 @@ def build_chapter_exam_profile(
         for _root, members in groups.items()
         if len(members) > 1
     ]
-    return {
+    profile = {
         "curriculum_volume_id": volume_id,
         "graph_release_id": snapshot.get("release"),
         "model_calls": 0,
@@ -865,12 +865,12 @@ def build_chapter_exam_profile(
         "merged_groups": merged,
         "chapters": chapters_out,
     }
+    return profile, _exam_frequency(conn, prep)
 
 
-def build_exam_frequency(
+def _exam_frequency(
     conn: sqlite3.Connection,
-    snapshot: dict[str, Any],
-    volume: dict[str, Any],
+    prep: dict[str, Any],
 ) -> dict[int, tuple[float | None, float | None]]:
     """每题考频：(期中同源卷组覆盖率, 期末同源卷组覆盖率)，与章节考情同一口径。
 
@@ -878,7 +878,6 @@ def build_exam_frequency(
     题自身所属卷组在分子分母中同时剔除，不在正式卷中的题（如阶段练习）
     没有可剔除的自有卷组；无主要技能或无难度档的题不出现。
     某阶段剔除自有卷组后没有卷组时该阶段为 None，表示没有分母而不是 0%。"""
-    prep = _prepare(conn, snapshot, volume)
     stage_groups = {
         stage: set(prep["stage_groups"][stage]) for stage, _label in STAGES
     }

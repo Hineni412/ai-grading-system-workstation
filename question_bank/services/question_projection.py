@@ -60,11 +60,13 @@ CREATE TABLE IF NOT EXISTS question_projection_skill (
     skill_key TEXT NOT NULL,
     PRIMARY KEY (skill_key, question_id)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS projection_skill_question ON question_projection_skill(question_id);
 CREATE TABLE IF NOT EXISTS question_projection_knowledge (
     question_id INTEGER NOT NULL,
     knowledge_key TEXT NOT NULL,
     PRIMARY KEY (knowledge_key, question_id)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS projection_knowledge_question ON question_projection_knowledge(question_id);
 CREATE TABLE IF NOT EXISTS question_candidate_filter (
     question_id INTEGER PRIMARY KEY,
     difficulty REAL,
@@ -81,6 +83,7 @@ CREATE TABLE IF NOT EXISTS question_candidate_target (
     question_id INTEGER NOT NULL,
     PRIMARY KEY (target_key, question_id)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS candidate_target_question ON question_candidate_target(question_id);
 CREATE TABLE IF NOT EXISTS question_original_identity (
     question_id INTEGER PRIMARY KEY,
     original_key TEXT NOT NULL,
@@ -683,7 +686,7 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
     A rebuild also returns the new frequencies: the caller's read transaction
     keeps its earlier view of the attached projection file.
     """
-    from question_bank.services.chapter_exam_profile import build_chapter_exam_profile, build_exam_frequency
+    from question_bank.services.chapter_exam_profile import build_volume_exam_profile
     from question_bank.services.question_skill_index import load_skill_inventory
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     attach_projection(bank, db_path, data_root)
@@ -696,8 +699,8 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
     volume = curriculum_volume(volume_id=volume_id)
     snapshot = load_snapshot(bank, db_path, data_root,
                              sorted(inventory["volumes"].get(volume_id, ())), inventory=inventory)
-    profile = json.dumps(build_chapter_exam_profile(bank, snapshot, volume), ensure_ascii=False)
-    frequency = build_exam_frequency(bank, snapshot, volume)
+    profile, frequency = build_volume_exam_profile(bank, snapshot, volume)
+    profile = json.dumps(profile, ensure_ascii=False)
     path = projection_path(db_path, data_root)
     with _lock(path), closing(sqlite3.connect(path)) as store, store:
         store.execute("INSERT OR REPLACE INTO volume_exam_profile VALUES (?, ?, ?)", (volume_id, source, profile))

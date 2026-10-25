@@ -131,10 +131,12 @@ class SemesterMasteryUpdates:
                           [(node.stable_key, node.display_name) for node in calculator.resolver.nodes],
                           [(r.source_key, r.target_key, r.relation_type) for r in calculator.resolver.relations],
                           target_index(calculator.resolver))
-                values = self.store.reusable_fit(volume, inputs)
-                if values is None:
+                reusable = self.store.reusable_fit(volume, inputs)
+                reused_from = None
+                if reusable is None:
                     values = calculator.calculate(fit_profile, prepared_observations=observations)
                 else:
+                    values, reused_from = reusable
                     reused += 1
                 # Both existing assemblers consume the identical fitted population.
                 # Reuse this result inside the Job without a second fit or cache.
@@ -155,7 +157,8 @@ class SemesterMasteryUpdates:
                 with self._source_lock:
                     self._refresh_targets(datetime.now(UTC))
                     published = self.store.publish(
-                        volume, revision, now, values, profile=profile, overview=overview, mastery_inputs=inputs)
+                        volume, revision, now, values, profile=profile, overview=overview,
+                        mastery_inputs=inputs, reused_from=reused_from)
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
                 completed += 1

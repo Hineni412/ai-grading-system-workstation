@@ -195,12 +195,14 @@ class SemesterMasteryStore:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
             row = connection.execute(
-                "SELECT fit_inputs_blob FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
+                "SELECT fit_inputs_blob,source_revision,natural_week,parameter_version,published_at "
+                "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
             if row is None or row[0] is None or pickle.loads(stored_blob(row[0])) != inputs:
                 return None
-            return {(str(student), str(key)): pickle.loads(blob) for student, key, blob in connection.execute(
+            values = {(str(student), str(key)): pickle.loads(blob) for student, key, blob in connection.execute(
                 "SELECT student_id,stable_key,result_blob FROM semester_mastery_values "
                 "WHERE volume_id=? ORDER BY student_id,stable_key", (volume_id,))}
+            return values, tuple(row[1:])
 
     def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind):
         """Read selected students and their mastery from one published transaction."""
@@ -297,19 +299,24 @@ class SemesterMasteryStore:
             return [str(row[0]) for row in connection.execute(
                 "SELECT volume_id FROM semester_mastery_updates ORDER BY volume_id")]
 
-    def publish(self, volume_id, revision, as_of, values, *, profile, overview, mastery_inputs=None):
-        # Deleting old derived rows, inserting the complete result, and changing
-        # its publication identity are one transaction. A crash preserves the old set.
+    def publish(self, volume_id, revision, as_of, values, *, profile, overview,
+                mastery_inputs=None, reused_from=None):
+        # Retain reused values only while their publication is still current.
+        # Values, student views and publication identity stay in one transaction.
         with closing(self._connect(writable=True)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             expected = (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
             target = connection.execute(
-                "SELECT source_revision,natural_week,parameter_version "
-                "FROM semester_mastery_updates WHERE volume_id=?", (volume_id,),
+                "SELECT u.source_revision,u.natural_week,u.parameter_version,"
+                "p.source_revision,p.natural_week,p.parameter_version,p.published_at "
+                "FROM semester_mastery_updates u LEFT JOIN semester_mastery_publications p USING(volume_id) "
+                "WHERE u.volume_id=?", (volume_id,),
             ).fetchone()
-            if target != expected:
+            if target is None or tuple(target[:3]) != expected:
                 return False
-            connection.execute("DELETE FROM semester_mastery_values WHERE volume_id=?", (volume_id,))
+            keep_values = reused_from is not None and tuple(target[3:]) == reused_from
+            if not keep_values:
+                connection.execute("DELETE FROM semester_mastery_values WHERE volume_id=?", (volume_id,))
             connection.execute("DELETE FROM semester_mastery_students WHERE volume_id=?", (volume_id,))
             connection.execute("DELETE FROM semester_mastery_responses WHERE volume_id=?", (volume_id,))
             metadata = []
@@ -334,11 +341,12 @@ class SemesterMasteryStore:
                     ((volume_id, kind, student["student_id"], encode_stored_blob(pickle.dumps(student, pickle.HIGHEST_PROTOCOL)))
                      for student in result["students"]),
                 )
-            connection.executemany(
-                "INSERT INTO semester_mastery_values "
-                "(volume_id,student_id,stable_key,observation_count,result_blob) VALUES(?,?,?,?,?)",
-                ((volume_id, student, key, value.observation_count,
-                  pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
-                 for (student, key), value in values.items()),
-            )
+            if not keep_values:
+                connection.executemany(
+                    "INSERT INTO semester_mastery_values "
+                    "(volume_id,student_id,stable_key,observation_count,result_blob) VALUES(?,?,?,?,?)",
+                    ((volume_id, student, key, value.observation_count,
+                      pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+                     for (student, key), value in values.items()),
+                )
         return True

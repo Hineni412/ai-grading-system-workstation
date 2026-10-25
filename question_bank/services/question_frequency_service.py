@@ -1,6 +1,6 @@
 """共享的标签相似度与考试类型归一辅助函数。
 
-考频本身已改由章节考情口径计算（见 chapter_exam_profile.build_exam_frequency），
+考频本身已改由章节考情口径计算（见 chapter_exam_profile.build_volume_exam_profile），
 本模块只保留仍被引用的纯函数：experiment_similar_questions 用
 calculate_question_similarity / canonical_knowledge_containment 做题间相似度，
 chapter_exam_profile 用 normalize_exam_type 划分期中/期末卷。
