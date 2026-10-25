@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
+
+
+def _local_stem_summary(fact: Mapping[str, Any]) -> str:
+    if str(fact.get("semantic_source") or "").strip() == "images":
+        return ""
+    text = str(fact.get("question_text") or "").strip()
+    return text.splitlines()[0][:120] if text else ""
 
 
 def _apply_local_question_facts(payload: dict[str, Any], question_blocks: list[dict[str, Any]]) -> None:
@@ -59,12 +67,9 @@ def _apply_local_question_facts(payload: dict[str, Any], question_blocks: list[d
             question["question_type"] = "fill_blank"
             question["grading_mode"] = "direct_answer"
         image_semantic_source = str(fact.get("semantic_source") or "").strip() == "images"
-        if (
-            not image_semantic_source
-            and str(fact.get("question_text") or "").strip()
-            and not str(question.get("stem_summary") or "").strip()
-        ):
-            question["stem_summary"] = str(fact.get("question_text") or "").strip().splitlines()[0][:120]
+        stem_summary = _local_stem_summary(fact)
+        if stem_summary and not str(question.get("stem_summary") or "").strip():
+            question["stem_summary"] = stem_summary
 
         answer = answer_map.get(qid)
         if answer is None:
@@ -151,6 +156,32 @@ def _apply_local_question_facts(payload: dict[str, Any], question_blocks: list[d
                 }
             ]
 
+def _fill_missing_stem_summaries(payload: dict[str, Any], question_blocks: list[dict[str, Any]]) -> None:
+    if not isinstance(payload, dict):
+        return
+    rubric = payload.get("rubric")
+    if not isinstance(rubric, dict):
+        return
+    questions = rubric.get("questions")
+    if not isinstance(questions, list):
+        return
+
+    facts = {
+        str(block.get("question_id") or "").strip(): block
+        for block in question_blocks
+        if isinstance(block, dict) and str(block.get("question_id") or "").strip()
+    }
+    for question in questions:
+        if not isinstance(question, dict):
+            continue
+        if str(question.get("stem_summary") or "").strip():
+            continue
+        fact = facts.get(str(question.get("question_id") or "").strip())
+        if fact is None:
+            continue
+        question["stem_summary"] = _local_stem_summary(fact)
+
+
 def _attach_reference_answer_images(
     payload: dict[str, Any],
     q_images: dict[str, Any] | None,
@@ -201,8 +232,12 @@ def _attach_reference_answer_images(
 
 apply_local_question_facts = _apply_local_question_facts
 attach_reference_answer_images = _attach_reference_answer_images
+fill_missing_stem_summaries = _fill_missing_stem_summaries
+local_stem_summary = _local_stem_summary
 
 __all__ = [
     "apply_local_question_facts",
     "attach_reference_answer_images",
+    "fill_missing_stem_summaries",
+    "local_stem_summary",
 ]

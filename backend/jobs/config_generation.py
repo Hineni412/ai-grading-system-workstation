@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from backend.config_generation.compat import allocate_grading_config_scores
+from backend.config_generation.local_facts import fill_missing_stem_summaries
 from backend.config_generation.normalization import (
     normalize_new_generated_config_payload,
 )
@@ -1204,6 +1205,7 @@ def _run_config_generation_job_impl(
                             structure, confirmed_blocks, document_text, report=report,
                             q_images=question_images or None, checkpoint=checkpoint,
                         )
+    fill_missing_stem_summaries(payload, confirmed_blocks)
     if not targeted_mode:
         normalize_new_generated_config_payload(payload)
         if import_mode:
