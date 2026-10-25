@@ -96,7 +96,7 @@ from backend.file_access import (
 )
 from question_bank.atomic_files import write_json_atomic
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
-from backend.jobs.question_bank_repair import repair_preview
+from backend.jobs.question_bank_repair import _preview_kind, _repair_model_name, repair_preview
 from integration.data_generation import commit_generation, data_version_token
 from integration.result_cache import ResultCache
 from backend.jobs.store import (
@@ -1709,17 +1709,22 @@ def _pool_review_job_id(manager: JobManager, volume_id: str, data_root: Path) ->
 def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', 'analysis', 'all'] = 'all',
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
         manager: JobManager = Depends(get_job_manager)) -> Response:
+    # kinds 'all' and 'analysis' share one stored computation: the analysis
+    # view is a filter of the all preview, derived per request below.
+    cached_kind = 'all' if kind == 'analysis' else kind
     key = ('repair-preview', str(service.db_path),
            data_version_token(service.db_path, 'materials', 'training_records')
            or commit_generation(service.db_path),
-           _taxonomy_generation_token(), curriculum_volume_id, kind)
+           _taxonomy_generation_token(), curriculum_volume_id, cached_kind)
     try:
         content = _REPAIR_PREVIEW_CACHE.get_or_compute(
-            key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, kind)))
+            key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, cached_kind)))
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
     # pool_review_job_id 依赖任务表，不进缓存，每次实时注入。
-    preview_data = json.loads(content)
+    preview_data = _preview_kind(json.loads(content), kind)
+    if kind != cached_kind:
+        preview_data['model_name'] = _repair_model_name()
     preview_data['pool_review_job_id'] = _pool_review_job_id(manager, curriculum_volume_id, service.data_root)
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})

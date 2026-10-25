@@ -248,15 +248,16 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
         # Contracts and inputs are shared across the whole preview; batching
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
+            governance = TaxonomyGovernance(
+                state_path=get_taxonomy_governance().state_path,
+                knowledge_graph_db_path=db)
             taxonomy_revision_state: dict[str, Any] = {}
 
             def _taxonomy_revision() -> int | None:
                 # 只在确有 link_unmatched 记录候选时才读治理快照。
                 if 'value' not in taxonomy_revision_state:
                     try:
-                        taxonomy_revision_state['value'] = TaxonomyGovernance(
-                            state_path=get_taxonomy_governance().state_path,
-                            knowledge_graph_db_path=db).snapshot()['revision']
+                        taxonomy_revision_state['value'] = governance.snapshot()['revision']
                     except Exception:
                         taxonomy_revision_state['value'] = None
                 return taxonomy_revision_state['value']
@@ -285,7 +286,8 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
             inputs = {q.question_id: q for q in loader.load(sorted(pending),
                 curriculum_volume_id=volume_id, load_failures=load_failures)}
             type_questions = _with_type_contracts(
-                [question for qid, question in inputs.items() if 'types' in pending[qid]], db)
+                [question for qid, question in inputs.items() if 'types' in pending[qid]],
+                db, governance=governance)
             inputs.update({question.question_id: question for question in type_questions})
             # 本册题型无匹配结论仍有效的题，题型候选扩大到全初中再试一次：
             # 全初中也无匹配的结论进入新题型储备（type_pool）。
@@ -300,7 +302,8 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
             junior_reviews: dict[int, dict[str, Any]] = {}
             if junior_eligible:
                 junior_inputs = {question.question_id: question for question in _with_type_contracts(
-                    [inputs[qid] for qid in junior_eligible], db, junior_ids=set(junior_eligible))}
+                    [inputs[qid] for qid in junior_eligible], db, governance=governance,
+                    junior_ids=set(junior_eligible))}
                 for qid, question in junior_inputs.items():
                     if not junior_type_count:
                         junior_type_count = sum(
