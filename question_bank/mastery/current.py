@@ -142,6 +142,7 @@ class CurrentMasteryCalculator:
         allowed_student_ids: frozenset[str] | None = None,
         evidence_until: datetime | None = None,
         include_unobserved: bool = True,
+        prepared_observations: list | None = None,
     ) -> dict[tuple[str, str], CurrentMastery]:
         if self.parameters is None:
             raise ValueError("current mastery parameters are unavailable")
@@ -157,7 +158,8 @@ class CurrentMasteryCalculator:
                                               as_of=as_of, parameters=self.parameters,
                                               allowed_student_ids=selected, **extra)
             return {identity: item for identity, item in all_values.items() if identity[0] in selected}
-        observations = self.model_observations(profile, exclude_training_evidence_ids=exclude_training_evidence_ids)
+        observations = (prepared_observations if prepared_observations is not None else
+                        self.model_observations(profile, exclude_training_evidence_ids=exclude_training_evidence_ids))
         if evidence_until is not None:
             observations = [o for o in observations
                             if not isinstance(o.get("occurred_at"), datetime)
@@ -322,16 +324,9 @@ class CurrentMasteryCalculator:
                     source = json.loads(row["source_json"])
                     draft_id = str(source.get("draft_id") or "")
                     if draft_id not in volumes_by_draft:
-                        draft = connection.execute(
-                            "SELECT request_json FROM personalized_recommendation_drafts WHERE draft_id=?",
-                            (draft_id,),
-                        ).fetchone() if draft_id else None
-                        request = load_stored_json(draft["request_json"]) if draft else {}
-                        frozen_scope = request.get("diagnosis", {}).get("exam_scope", {})
-                        volumes_by_draft[draft_id] = str(
-                            frozen_scope.get("curriculum_volume_id")
-                            or request.get("config", {}).get("curriculum_volume_id") or "")
-                        sessions_by_draft[draft_id] = {int(session) for session in frozen_scope.get("session_ids", [])}
+                        volume, sessions = training_scope(connection, draft_id)
+                        volumes_by_draft[draft_id] = volume
+                        sessions_by_draft[draft_id] = sessions
                     if curriculum_volume_id and (volumes_by_draft[draft_id] == curriculum_volume_id or
                             (not volumes_by_draft[draft_id] and sessions_by_draft[draft_id].intersection(semester_session_ids))):
                         scoped_rows.append(row)
@@ -412,6 +407,17 @@ class CurrentMasteryCalculator:
                         item_key=("training", source_by_id[str(row["evidence_id"])].get("bank_question_id"), str(row["criterion_version_id"]), pid),
                         activity=("training", str(row["submission_id"]), int(row["submission_revision"])), source_id=str(row["evidence_id"])))
         return result
+
+
+def training_scope(connection, draft_id):
+    """The same frozen volume/legacy exam scope for observations and invalidation."""
+    row = connection.execute(
+        "SELECT request_json FROM personalized_recommendation_drafts WHERE draft_id=?",
+        (draft_id,)).fetchone() if draft_id else None
+    request = load_stored_json(row[0]) if row else {}
+    scope = request.get("diagnosis", {}).get("exam_scope", {})
+    return (str(scope.get("curriculum_volume_id") or request.get("config", {}).get("curriculum_volume_id") or ""),
+            frozenset(int(session) for session in scope.get("session_ids", [])))
 
 
 def _saved_training_target_keys(resolver, stable_key: str) -> tuple[str, ...]:

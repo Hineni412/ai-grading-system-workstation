@@ -326,7 +326,7 @@ def test_training_diagnosis_uses_question_tag_identity(
     training_client.app.dependency_overrides[_grouping_module] = lambda: grouping
     grouped_body = {'scope': {'mode': 'student', 'student_ids': ['12']},
         'exam_scope': {'mode': 'current', 'session_ids': [14]},
-        'grouping': {'scope_keys': ['kp_test_scope'], 'curriculum_volume_id': 'bnu24-math-g8-upper',
+        'grouping': {'scope_keys': ['kp_test_scope'], 'member_ids': ['12'], 'curriculum_volume_id': 'bnu24-math-g8-upper',
                      'question_count': 10, 'difficulty_max': 8, 'exclude_current_exam_originals': True}}
     grouped = training_client.post('/api/training/diagnosis', json=grouped_body)
     assert grouped.status_code == 200, grouped.text

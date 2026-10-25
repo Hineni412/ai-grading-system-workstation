@@ -8,7 +8,6 @@ import { fetchStudents, type StudentSummary } from '../api/students'
 import {
   trainingApi,
   type TrainingDiagnosis, type TrainingPaperDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent,
-  type TrainingGroup,
   type TrainingGroupingRequest,
   type TrainingExamScopeRequest,
   type TrainingStudentScopeRequest,
@@ -17,7 +16,6 @@ import TrainingScopeBar from '../components/knowledge-training/TrainingScopeBar.
 import StudentPicker from '../components/knowledge-training/StudentPicker.vue'
 import KnowledgeRangeList from '../components/knowledge-training/KnowledgeRangeList.vue'
 import StudentQuickView from '../components/knowledge-training/StudentQuickView.vue'
-import TrainingGroupRecommendations from '../components/knowledge-training/TrainingGroupRecommendations.vue'
 import KnowledgeTrainingTabs from '../components/knowledge-training/KnowledgeTrainingTabs.vue'
 import PaperSettingsPanel from '../components/knowledge-training/PaperSettingsPanel.vue'
 import PersonalizedRecommendationDraft from '../components/training/PersonalizedRecommendationDraft.vue'
@@ -45,7 +43,7 @@ const training = useTrainingStore()
 // 出卷勾选与设置随会话暂存：切页签回来后无需重新勾选，
 // 草稿指纹才能对上并自动恢复上次生成的草稿。
 const savedPaperSelection = loadPaperSelectionSession()
-const pickMode = ref<'roster' | 'groups'>(route.query.pick === 'groups' || route.query.mode === 'chapter' || savedPaperSelection?.adoptedGroup ? 'groups' : 'roster')
+const legacyGroupScope = route.query.pick === 'groups' || route.query.mode === 'chapter' || Boolean(savedPaperSelection?.adoptedGroup)
 const rangeInitialized = ref(savedPaperSelection?.rangeSelectionVersion === 1 || savedPaperSelection?.scopeMode === 'focused')
 const students = ref<StudentSummary[]>([])
 const referenceState = ref<ReferenceState>('loading')
@@ -208,7 +206,7 @@ const chapterGroupBlockedReason = computed(() => {
   if (training.analysisState === 'loading') return '正在更新学生范围，请稍候。'
   const allowed = new Set(training.diagnosis?.students.map(student => student.student_id) ?? [])
   return adoptedGroup.value.memberIds.some(id => !allowed.has(id))
-    ? '来源范围已变化，所采用小组含范围外学生。请恢复原范围或重新选择候选小组。' : ''
+    ? '来源范围已变化，所采用小组含范围外学生。请恢复原范围或调整勾选名单。' : ''
 })
 const panelValid = computed(() => panelStudentIds.value.length > 0 && Boolean(curriculumScope.selectedVolumeId)
   && individualScope.value.keys.length > 0
@@ -330,17 +328,6 @@ async function generatePaperDraft(): Promise<void> {
   await paperDraft.value?.generate()
 }
 
-function adoptGroup(group: TrainingGroup, diagnosis: TrainingDiagnosis): void {
-  selectedTargetKeys.value = group.targets.map(target => target.knowledge_key)
-  adoptedGroup.value = { groupId: group.group_id, memberIds: group.members.map(member => member.student_id),
-    targetKeys: [...selectedTargetKeys.value], scopeKeys: [...groupingSettings.value.scope_keys] }
-  if (training.diagnosis) paperSource.value = { kind: 'ready', key: paperSourceKey.value, basis: training.diagnosis, diagnosis }
-  paperMode.value = 'shared'
-  selectedStudentIds.value = group.members.map(member => member.student_id)
-  groupMessage.value = `已选择 ${group.members.length} 人小组，请核对出卷设置。`
-  void nextTick(() => document.querySelector('.paper-settings-panel')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }))
-}
-
 function clearGroupAdoption(): void {
   adoptedGroup.value = null
   groupEditor.value = null
@@ -426,7 +413,7 @@ watch([() => curriculumScope.selectedVolume, () => training.diagnosis], ([volume
   if (rangeInitialized.value || !volume || !diagnosis) return
   const legacyKey = sectionKey.value || chapterKey.value
   const legacyRange = adoptedGroup.value?.scopeKeys
-    ?? (pickMode.value === 'groups' && purpose.value !== 'wrong_book' && legacyKey
+    ?? (legacyGroupScope && purpose.value !== 'wrong_book' && legacyKey
       && selectedPracticeRange(volume, [legacyKey]).keys.length ? [legacyKey] : null)
   const inferred = resolvePaperScope(volume, selectedStudentIds.value.length ? selectionDiagnosis.value : diagnosis,
     selectedRangeKeys.value, teachingProgressChapterId.value, 'comprehensive')
@@ -570,19 +557,10 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       <div v-else-if="referenceState === 'ready'" class="practice-layout">
         <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :classes="classes"
           :selected-class="selectedClass" :score-min="training.studentScope.scoreRateMin" :score-max="training.studentScope.scoreRateMax"
-          :show-roster="pickMode === 'roster'" @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange">
+          @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange">
           <template #mode>
-            <div class="app-segmented practice-pick-mode" role="group" aria-label="选学生方式">
-              <button type="button" :aria-pressed="pickMode === 'roster'" :class="{ 'is-active': pickMode === 'roster' }" @click="pickMode = 'roster'">名单勾选</button>
-              <button type="button" :aria-pressed="pickMode === 'groups'" :class="{ 'is-active': pickMode === 'groups' }" @click="pickMode = 'groups'">推荐小组</button>
-            </div>
             <p v-if="adoptedGroup" class="training-adopted-group">已采用 {{ adoptedGroup.memberIds.length }} 人小组，按共同目标出卷。改变名单、范围或改为一人一卷后按普通出卷处理。</p>
           </template>
-          <TrainingGroupRecommendations v-if="training.diagnosis" v-model:sort-mode="groupSort" :diagnosis="training.diagnosis"
-            :scope="sourceStudentScope" :exam-scope="personalizedExamScope" :settings="groupingSettings"
-            :editor="groupEditor" :adopted="adoptedGroup" :arrangements="arrangements"
-            :disabled="training.analysisState === 'loading' || !paperNumericSettingsValid || training.refreshing"
-            @edit="groupEditor = $event" @adopt="adoptGroup" />
         </StudentPicker>
         <KnowledgeRangeList v-if="training.diagnosis" mode="range" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
           :student-ids="selectedStudentIds" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"

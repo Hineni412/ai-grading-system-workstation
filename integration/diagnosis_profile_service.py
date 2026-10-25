@@ -303,7 +303,7 @@ class DiagnosisProfileService:
         if common:
             values = self._read_semester_publication(lambda store, revision: store.read(
                 volume, revision, as_of, parameters, student_ids=allowed_student_ids,
-                include_unobserved=include_unobserved))
+                include_unobserved=include_unobserved), volume_id=volume)
             if values is not None:
                 self.published_mastery = ((volume,
                     None if allowed_student_ids is None else frozenset(str(s) for s in allowed_student_ids),
@@ -330,11 +330,11 @@ class DiagnosisProfileService:
             return values
         return None
 
-    def _read_semester_publication(self, read):
+    def _read_semester_publication(self, read, *, volume_id):
         from integration.semester_mastery_store import SemesterMasteryStore, source_revision
 
         store = SemesterMasteryStore(self.question_bank_db_path)
-        revision = source_revision(self)
+        revision = source_revision(self, volume_id)
         result = read(store, revision)
         if result is None:
             return None
@@ -372,7 +372,7 @@ class DiagnosisProfileService:
 
         saved = self._read_semester_publication(lambda store, revision: store.read_profile(
             str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
-            view_kind=view_kind))
+            view_kind=view_kind), volume_id=str(exam_scope["curriculum_volume_id"]))
         if saved is None:
             return None
         result, mastery = saved
@@ -424,22 +424,8 @@ class DiagnosisProfileService:
             return pickle.loads(cached[0])
         error = None
         try:
-            source_scope = profile.get("exam_scope") or {}
-            same_scope = exam_scope == source_scope or (
-                source_scope.get("mode") == "semester"
-                and exam_scope == self.mastery_exam_scope(source_scope)
-            )
-            supplied = profile.get("_mastery_observations") if profile.get("_mastery_population") and same_scope else None
-            observations = self.semester_observations(exam_scope, supplied=supplied)
-            resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
-            calculation_profile = {"exam_scope": exam_scope, "_mastery_observations": observations,
-                                   "_mastery_session_times": self.mastery_session_times(exam_scope=exam_scope)}
-            # The surrounding cache already shares this computation and isolates
-            # its result. A second identical cache only serializes it twice.
-            values = CurrentMasteryCalculator(
-                self.question_bank_db_path, resolver, parameters=parameters,
-                clock=lambda: as_of, data_root=self.data_root,
-            ).calculate(calculation_profile,
+            calculator, calculation_profile = self._semester_mastery_calculation(profile, as_of, parameters)
+            values = calculator.calculate(calculation_profile,
                         exclude_training_evidence_ids=exclude_training_evidence_ids,
                         evidence_until=evidence_until, include_unobserved=include_unobserved)
             entry = (pickle.dumps(values, pickle.HIGHEST_PROTOCOL), pickle.dumps({}, pickle.HIGHEST_PROTOCOL))
@@ -453,6 +439,23 @@ class DiagnosisProfileService:
             raise
         finally:
             _release_tag_profile_flight(key, error)
+
+    def _semester_mastery_calculation(self, profile, as_of, parameters):
+        """Prepare the unchanged population and calculator for both publication and direct reads."""
+        exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
+        source_scope = profile.get("exam_scope") or {}
+        same_scope = exam_scope == source_scope or (
+            source_scope.get("mode") == "semester" and exam_scope == self.mastery_exam_scope(source_scope))
+        supplied = profile.get("_mastery_observations") if profile.get("_mastery_population") and same_scope else None
+        observations = self.semester_observations(exam_scope, supplied=supplied)
+        resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
+                    if self.question_bank_connection is not None else
+                    CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
+        calculation_profile = {"exam_scope": exam_scope, "_mastery_observations": observations,
+                               "_mastery_session_times": self.mastery_session_times(exam_scope=exam_scope)}
+        calculator = CurrentMasteryCalculator(self.question_bank_db_path, resolver,
+            parameters=parameters, clock=lambda: as_of, data_root=self.data_root)
+        return calculator, calculation_profile
 
     def build_tag_profiles(
         self,

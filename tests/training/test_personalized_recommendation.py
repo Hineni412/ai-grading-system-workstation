@@ -836,85 +836,13 @@ def test_semester_group_of_seventeen_creates_one_shared_paper_through_api(
         "difficulty_max": 8,
         "max_questions_per_skill": 10,
     }
-    metadata_reads = []
-    original_metadata = direct_module._source_practice_metadata
-
-    def read_metadata(diagnosis):
-        metadata_reads.append(len(diagnosis["students"]))
-        return original_metadata(diagnosis)
-
-    monkeypatch.setattr(direct_module, "_source_practice_metadata", read_metadata)
-    eligibility_reads = []
-    original_eligible = direct_module._eligible_candidates
-
-    def read_eligible(*args, **kwargs):
-        eligibility_reads.append(1)
-        return original_eligible(*args, **kwargs)
-
-    monkeypatch.setattr(direct_module, "_eligible_candidates", read_eligible)
-    import question_bank.recommendation.personalized as recommendation
-    preference_reads = []
-    original_preference = recommendation._direct_preference
-
-    def read_preference(*args, **kwargs):
-        preference_reads.append(1)
-        return original_preference(*args, **kwargs)
-
-    monkeypatch.setattr(recommendation, "_direct_preference", read_preference)
-    profile_hash_requests, profile_serializations = [], []
-    original_hash, original_json = recommendation._hash_payload, recommendation._json
-
-    def hash_input(value, *, _memo=None):
-        if _memo is not None and isinstance(value, dict) and "weak_points" in value:
-            profile_hash_requests.append((id(value), value["student_id"]))
-        return original_hash(value, _memo=_memo)
-
-    def serialize_input(value):
-        if isinstance(value, dict) and "student_id" in value and "weak_points" in value:
-            profile_serializations.append((id(value), value["student_id"]))
-        return original_json(value)
-
-    monkeypatch.setattr(recommendation, "_hash_payload", hash_input)
-    monkeypatch.setattr(recommendation, "_json", serialize_input)
     response = client.post(
         "/api/training/diagnosis",
         json={"scope": {"mode": "all"}, "exam_scope": exams, "grouping": settings},
     )
-    assert response.status_code == 200, response.text
-    # Each group reuses the source snapshot covering the full selected roster.
-    assert metadata_reads == [len(source["students"])]
-    cached_eligibility_reads = len(eligibility_reads)
-    cached_preference_reads = len(preference_reads)
-    assert cached_eligibility_reads < len(source["students"])
-    # The same profiles serve the first evaluation and the resulting cards.
-    # Serialize them once per grouping request, even when revisited.
-    assert profile_hash_requests == []
-    assert profile_serializations == []
-    original_entries = direct_module._candidate_entries
-
-    def entries_without_reuse(**kwargs):
-        kwargs.update(source_part_cache=None, target_match_cache=None, source_links=None, eligibility_cache=None,
-                      target_evaluation_cache=None, preference_cache=None)
-        return original_entries(**kwargs)
-
-    with monkeypatch.context() as uncached:
-        uncached.setattr(direct_module, "_candidate_entries", entries_without_reuse)
-        baseline = client.post(
-            "/api/training/diagnosis",
-            json={"scope": {"mode": "all"}, "exam_scope": exams, "grouping": settings},
-        )
-    # Reuse must preserve all members, per-student suitability and source versions.
-    assert baseline.status_code == 200, baseline.text
-    assert baseline.json() == response.json()
-    assert len(eligibility_reads) - cached_eligibility_reads > cached_eligibility_reads
-    assert len(preference_reads) - cached_preference_reads > cached_preference_reads
-    group = next(
-        group
-        for group in response.json()["grouping"]["groups"]
-        if len(group["members"]) == 17
-    )
-    assert group["ready"]
-    targets = [target["knowledge_key"] for target in group["targets"]]
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "training_group_recommendation_paused"
+    targets = [BNU_TARGET]
     def unexpected_regrouping(**kwargs):
         raise AssertionError("group adoption rebuilt automatic groups")
     monkeypatch.setattr("question_bank.recommendation.personalized._quality_group_members", unexpected_regrouping)
@@ -929,8 +857,7 @@ def test_semester_group_of_seventeen_creates_one_shared_paper_through_api(
     assert checked.status_code == 200, checked.text
     assert checked.json()['grouping']['groups'] == []
     assert checked.json()['grouping']['unassigned'] == []
-    # Adopting a checked group must only validate its members, without rebuilding
-    # every automatic group. The source-version checks remain.
+    # Explicitly selected members keep the same shared-paper and saved-draft flow.
     created = client.post(
         "/api/training/personalized-drafts",
         json={

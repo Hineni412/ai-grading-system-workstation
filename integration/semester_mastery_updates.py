@@ -1,6 +1,7 @@
 """Coalesce source revisions into the existing durable Job execution path."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -9,7 +10,8 @@ import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from integration.semester_mastery_store import SemesterMasteryStore, source_revision
+from integration.semester_mastery_store import (SemesterMasteryStore, source_revision,
+                                               semester_source_revisions, _code_identity)
 from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
 from question_bank.mastery.model import week_of
 
@@ -71,7 +73,12 @@ class SemesterMasteryUpdates:
             db = open_grading_repositories(self.paths.db_path)
             volumes.update(str(s["curriculum_volume_id"]) for s in db.sessions.list_grading_sessions()
                            if s.get("curriculum_volume_id"))
-            self.store.request(volumes, revision, now)
+            from backend.api.read_connections import request_read_context
+            with request_read_context(self.paths, materialized_mastery=False) as read:
+                revision = source_revision(read.diagnosis_service)
+                revisions = semester_source_revisions(read.diagnosis_service, volumes)
+                self.store.request(volumes, revisions, now, observed_revision=revision)
+            observed = revision, week_of(now), CURRENT_MASTERY_PARAMETERS.version
             self._observed = observed
             self._changed_at = time.monotonic()
         if self._job_id is not None:
@@ -93,9 +100,9 @@ class SemesterMasteryUpdates:
     def run(self, context):
         from backend.api.read_connections import request_read_context
         from integration.mastery_overview import _semester_overview_population
-        from question_bank.current_knowledge import CurrentKnowledgeResolver
 
         completed = 0
+        reused = 0
         volumes = self.store.pending()
         for index, volume in enumerate(volumes):
             context.raise_if_cancelled()
@@ -105,9 +112,24 @@ class SemesterMasteryUpdates:
             now = datetime.now(UTC)
             with request_read_context(self.paths, materialized_mastery=False) as read:
                 service = read.diagnosis_service
-                revision = source_revision(service)
+                observed = source_revision(service)
+                revision = source_revision(service, volume)
+                if json.loads(revision)[0] == "unclassified":
+                    return {"published_semesters": completed, "superseded": True}
                 exam_scope = {"mode": "semester", "curriculum_volume_id": volume}
-                values = service._calculate_semester_mastery({"exam_scope": exam_scope}, as_of=now)
+                calculator, fit_profile = service._semester_mastery_calculation(
+                    {"exam_scope": exam_scope}, now, CURRENT_MASTERY_PARAMETERS)
+                observations = calculator.model_observations(fit_profile)
+                from question_bank.recommendation.target_matching import target_index
+                inputs = (week_of(now), CURRENT_MASTERY_PARAMETERS, _code_identity(), volume, observations,
+                          [(node.stable_key, node.display_name) for node in calculator.resolver.nodes],
+                          [(r.source_key, r.target_key, r.relation_type) for r in calculator.resolver.relations],
+                          target_index(calculator.resolver))
+                values = self.store.reusable_fit(volume, inputs)
+                if values is None:
+                    values = calculator.calculate(fit_profile, prepared_observations=observations)
+                else:
+                    reused += 1
                 # Both existing assemblers consume the identical fitted population.
                 # Reuse this result inside the Job without a second fit or cache.
                 def prepared_mastery(_profile, *, allowed_student_ids=None, include_unobserved=True, **_):
@@ -117,16 +139,16 @@ class SemesterMasteryUpdates:
                 service.semester_mastery = prepared_mastery
                 profile, _ = service._compute_tag_profiles(
                     scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope)
-                resolver = CurrentKnowledgeResolver.from_active_database(service.question_bank_db_path)
+                resolver = calculator.resolver
                 overview = _semester_overview_population(service, exam_scope, resolver)
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
                 # A changed source keeps the old complete publication and the
                 # latest pending target. The next Job computes that target.
-                if source_revision(service, live=True) != revision:
+                if source_revision(service, live=True) != observed:
                     return {"published_semesters": completed, "superseded": True}
-                if self.store.publish(volume, revision, now, values, profile=profile, overview=overview):
+                if self.store.publish(volume, revision, now, values, profile=profile, overview=overview, mastery_inputs=inputs):
                     completed += 1
                     from backend.api.routers.training import semester_page_responses
                     rows = []
@@ -136,12 +158,12 @@ class SemesterMasteryUpdates:
                             context.raise_if_cancelled()
                             if (self._stop.is_set()
                                     or page_service.stale_semester_publication
-                                    or source_revision(page_service, live=True) != revision):
+                                    or source_revision(page_service, live=True) != observed):
                                 break
                             rows.append(row)
                         else:
                             self.store.save_responses(volume, revision, rows)
-        return {"published_semesters": completed}
+        return {"published_semesters": completed, "reused_fits": reused}
 
 
 def start_semester_mastery_updates(paths, manager):

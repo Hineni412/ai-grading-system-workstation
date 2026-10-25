@@ -5,7 +5,7 @@ import functools
 import json
 import pickle
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from hashlib import blake2b
 from pathlib import Path
 
@@ -33,7 +33,7 @@ def _code_identity() -> str:
     return digest.hexdigest()
 
 
-def source_revision(service, *, live=False) -> str:
+def source_revision(service, volume_id=None, *, live=False) -> str:
     from integration.diagnosis_profile_service import _dir_generation, _path_generation, _QB_VERSION_DOMAINS
 
     identity = (None if live else service.cache_identity) or (
@@ -45,8 +45,72 @@ def source_revision(service, *, live=False) -> str:
         stat = path.stat()
         files.append((stat.st_dev, stat.st_ino))
     causes = _dir_generation(service.data_root / "reports" / ".class_analysis")
-    return json.dumps(("semester-mastery-v1", identity, files, causes,
-                       _code_identity()), separators=(",", ":"))
+    observed = json.dumps(("semester-mastery-v1", identity, files, causes,
+                           _code_identity()), separators=(",", ":"))
+    if volume_id is None:
+        return observed
+    # Reads only consult the classified target. A new global write remains
+    # visibly refreshing until tick classifies it, even when no fit is needed.
+    with closing(SemesterMasteryStore(service.question_bank_db_path)._connect()) as connection:
+        row = connection.execute(
+            "SELECT source_revision,observed_revision FROM semester_mastery_updates WHERE volume_id=?",
+            (str(volume_id),)).fetchone()
+    if row is not None and row[1] == observed:
+        return str(row[0])
+    return json.dumps(("unclassified", observed), separators=(",", ":"))
+
+
+def semester_source_revisions(service, volumes):
+    """Classify source metadata once in the background, never in page reads."""
+    from question_bank.mastery.current import training_scope
+    from integration.diagnosis_profile_service import _session_error_file_state
+
+    with ExitStack() as stack:
+        grading = stack.enter_context(closing(service.db._connect()))
+        bank = service.question_bank_connection
+        if bank is None:
+            bank = stack.enter_context(closing(sqlite3.connect(
+                service.question_bank_db_path.resolve().as_uri() + "?mode=ro", uri=True)))
+        grading_versions = dict(grading.execute("SELECT domain,version FROM data_versions"))
+        bank_versions = dict(bank.execute("SELECT domain,version FROM data_versions"))
+        sessions = {str(volume): [] for volume in volumes}
+        for sid, volume in grading.execute(
+                "SELECT id,curriculum_volume_id FROM grading_sessions WHERE is_deleted=0 ORDER BY id"):
+            if volume in sessions:
+                sessions[volume].append(int(sid))
+        linked = {str(volume): [] for volume in volumes}
+        owners = {str(sid): volume for volume, ids in sessions.items() for sid in ids}
+        rows = bank.execute(
+            "SELECT l.grading_session_id,l.source_question_id,l.bank_question_id,l.status,COALESCE(v.version,0) "
+            "FROM grading_question_links l LEFT JOIN question_versions v ON v.question_id=l.bank_question_id "
+            "WHERE l.grading_session_id IN (SELECT value FROM json_each(?)) "
+            "ORDER BY l.grading_session_id,l.source_question_id,l.bank_question_id",
+            (json.dumps(list(owners)),))
+        for row in rows:
+            linked[owners[str(row[0])]].append(tuple(row))
+        training = {str(volume): [] for volume in volumes}
+        frozen = {}
+        for evidence, revision, payload, draft in bank.execute(
+                "SELECT evidence_id,source_review_revision,payload_hash,json_extract(source_json,'$.draft_id') "
+                "FROM training_evidence_records WHERE status='active' ORDER BY evidence_id"):
+            if draft not in frozen:
+                frozen[draft] = training_scope(bank, str(draft or ""))
+            volume, old_sessions = frozen[draft]
+            for current, ids in sessions.items():
+                if volume == current or (not volume and old_sessions.intersection(ids)):
+                    training[current].append((evidence, int(revision), payload))
+        identity = [(str(path.resolve()), path.stat().st_dev, path.stat().st_ino)
+                    for path in (service.grading_db_path, service.question_bank_db_path)]
+        shared = (identity, _code_identity(), bank_versions.get("materials_global", 0),
+                  grading_versions.get("mastery-global", 0))
+        if grading_versions.get("mastery-tracking") != 1:
+            raise RuntimeError("按学期更新需要先完成考试数据库升级。")
+        directory = service.data_root / "reports" / ".class_analysis"
+        return {volume: json.dumps(("semester-mastery-v2", volume, shared,
+                    [(sid, grading_versions.get(f"mastery-session:{sid}", 0)) for sid in ids],
+                    linked[volume], training[volume],
+                    [_session_error_file_state(directory / f"{sid}.json") for sid in ids]),
+                    separators=(",", ":")) for volume, ids in sessions.items()}
 
 
 def publication_identity(db_path, volume_id):
@@ -98,19 +162,36 @@ class SemesterMasteryStore:
                                        f"FROM semester_mastery_values WHERE {where} "
                                        "ORDER BY student_id,stable_key", args)}, stale
 
-    def request(self, volumes, revision, as_of):
+    def request(self, volumes, revision, as_of, *, observed_revision=None):
         with closing(self._connect(writable=True)) as connection, connection:
             connection.executemany(
                 "INSERT INTO semester_mastery_updates "
-                "(volume_id,source_revision,natural_week,parameter_version) VALUES(?,?,?,?) "
+                "(volume_id,source_revision,natural_week,parameter_version,observed_revision) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(volume_id) DO UPDATE SET "
                 "source_revision=excluded.source_revision,natural_week=excluded.natural_week,"
-                "parameter_version=excluded.parameter_version,requested_at=datetime('now') "
-                "WHERE source_revision<>excluded.source_revision "
+                "parameter_version=excluded.parameter_version,observed_revision=excluded.observed_revision,"
+                "requested_at=CASE WHEN source_revision<>excluded.source_revision "
+                "OR natural_week<>excluded.natural_week OR parameter_version<>excluded.parameter_version "
+                "THEN datetime('now') ELSE requested_at END "
+                "WHERE source_revision<>excluded.source_revision OR observed_revision<>excluded.observed_revision "
                 "OR natural_week<>excluded.natural_week OR parameter_version<>excluded.parameter_version",
-                ((volume, revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+                ((volume, revision[volume] if isinstance(revision, dict) else revision,
+                  week_of(as_of), CURRENT_MASTERY_PARAMETERS.version,
+                  observed_revision if observed_revision is not None else revision)
                  for volume in sorted(set(volumes))),
             )
+
+    def reusable_fit(self, volume_id, inputs):
+        """Exact input comparison during publication work; no hashing or page-time scan."""
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT fit_inputs_blob FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
+            if row is None or row[0] is None or pickle.loads(stored_blob(row[0])) != inputs:
+                return None
+            return {(str(student), str(key)): pickle.loads(blob) for student, key, blob in connection.execute(
+                "SELECT student_id,stable_key,result_blob FROM semester_mastery_values "
+                "WHERE volume_id=? ORDER BY student_id,stable_key", (volume_id,))}
 
     def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind):
         """Read selected students and their mastery from one published transaction."""
@@ -195,6 +276,7 @@ class SemesterMasteryStore:
                 "LEFT JOIN semester_mastery_publications p USING(volume_id) "
                 "WHERE p.volume_id IS NULL OR u.source_revision<>p.source_revision "
                 "OR u.natural_week<>p.natural_week OR u.parameter_version<>p.parameter_version "
+                "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id) "
                 "ORDER BY u.volume_id")]
 
     def volumes(self):
@@ -202,7 +284,7 @@ class SemesterMasteryStore:
             return [str(row[0]) for row in connection.execute(
                 "SELECT volume_id FROM semester_mastery_updates ORDER BY volume_id")]
 
-    def publish(self, volume_id, revision, as_of, values, *, profile, overview):
+    def publish(self, volume_id, revision, as_of, values, *, profile, overview, mastery_inputs=None):
         # Deleting old derived rows, inserting the complete result, and changing
         # its publication identity are one transaction. A crash preserves the old set.
         with closing(self._connect(writable=True)) as connection, connection:
@@ -226,11 +308,12 @@ class SemesterMasteryStore:
                 metadata.append(encode_stored_blob(pickle.dumps(header, pickle.HIGHEST_PROTOCOL)))
             connection.execute(
                 "INSERT INTO semester_mastery_publications "
-                "(volume_id,source_revision,natural_week,parameter_version,profile_blob,overview_blob) VALUES(?,?,?,?,?,?) "
+                "(volume_id,source_revision,natural_week,parameter_version,profile_blob,overview_blob,fit_inputs_blob) VALUES(?,?,?,?,?,?,?) "
                 "ON CONFLICT(volume_id) DO UPDATE SET source_revision=excluded.source_revision,"
                 "natural_week=excluded.natural_week,parameter_version=excluded.parameter_version,"
-                "profile_blob=excluded.profile_blob,overview_blob=excluded.overview_blob,"
-                "published_at=datetime('now')", (volume_id, *expected, *metadata),
+                "profile_blob=excluded.profile_blob,overview_blob=excluded.overview_blob,fit_inputs_blob=excluded.fit_inputs_blob,"
+                "published_at=datetime('now')", (volume_id, *expected, *metadata,
+                    encode_stored_blob(pickle.dumps(mastery_inputs, pickle.HIGHEST_PROTOCOL))),
             )
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 connection.executemany(

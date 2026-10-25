@@ -21,6 +21,8 @@
     "CREATE TABLE teacher_score_locks (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    scan_batch_id TEXT NOT NULL\n        CHECK (TRIM(scan_batch_id) <> ''),\n    student_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL\n        CHECK (TRIM(question_id) <> ''),\n    score_awarded REAL NOT NULL\n        CHECK (\n            typeof(score_awarded) IN ('integer', 'real')\n            AND score_awarded >= 0\n            AND score_awarded <= max_score\n        ),\n    max_score REAL NOT NULL\n        CHECK (\n            typeof(max_score) IN ('integer', 'real')\n            AND max_score > 0\n        ),\n    deduction_reason TEXT,\n    source_target_type TEXT NOT NULL\n        CHECK (TRIM(source_target_type) <> ''),\n    source_target_id INTEGER NOT NULL\n        CHECK (\n            typeof(source_target_id) = 'integer'\n            AND source_target_id > 0\n        ),\n    revision INTEGER NOT NULL DEFAULT 1\n        CHECK (\n            typeof(revision) = 'integer'\n            AND revision >= 1\n        ),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(session_id, scan_batch_id, student_id, question_id),\n    FOREIGN KEY(session_id) REFERENCES grading_sessions(id),\n    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE\n)",
     "CREATE TABLE workspace_ai_handoffs (\n    handoff_id TEXT PRIMARY KEY CHECK (TRIM(handoff_id) <> ''),\n    task_id TEXT NOT NULL REFERENCES workspace_ai_tasks(task_id) ON DELETE CASCADE,\n    work_item_id TEXT NOT NULL CHECK (TRIM(work_item_id) <> ''),\n    module TEXT NOT NULL CHECK (module IN ('teaching_prep', 'class_teacher')),\n    intent TEXT NOT NULL CHECK (intent IN ('create', 'append', 'follow_up', 'plan', 'review')),\n    handling_mode TEXT NOT NULL CHECK (handling_mode IN ('record', 'plan_calendar', 'sop')),\n    destination_key TEXT NOT NULL CHECK (TRIM(destination_key) <> ''),\n    subject_refs_json TEXT NOT NULL DEFAULT '[]',\n    draft_ref_id TEXT NOT NULL CHECK (TRIM(draft_ref_id) <> ''),\n    draft_revision TEXT NOT NULL CHECK (TRIM(draft_revision) <> ''),\n    adoption_state TEXT NOT NULL DEFAULT 'pending'\n        CHECK (adoption_state IN (\n            'pending', 'opened', 'adoption_started', 'adopted',\n            'discarded', 'stale'\n        )),\n    prefill_keys_json TEXT NOT NULL DEFAULT '[]',\n    missing_fields_json TEXT NOT NULL DEFAULT '[]',\n    source_turn_id TEXT,\n    return_destination_key TEXT NOT NULL,\n    return_focus_ref TEXT,\n    expires_on_source_change INTEGER NOT NULL DEFAULT 1\n        CHECK (expires_on_source_change IN (0, 1)),\n    adoption_id TEXT UNIQUE,\n    target_revision TEXT,\n    adopted_object_ref TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(task_id, work_item_id)\n)",
     "CREATE TABLE workspace_ai_tasks (\n    task_id TEXT PRIMARY KEY CHECK (TRIM(task_id) <> ''),\n    operation_id TEXT NOT NULL UNIQUE CHECK (TRIM(operation_id) <> ''),\n    module TEXT NOT NULL CHECK (module IN ('teaching_prep', 'class_teacher')),\n    task_kind TEXT NOT NULL CHECK (TRIM(task_kind) <> ''),\n    source_kind TEXT NOT NULL CHECK (TRIM(source_kind) <> ''),\n    source_ref_id TEXT NOT NULL CHECK (TRIM(source_ref_id) <> ''),\n    source_revision TEXT NOT NULL CHECK (TRIM(source_revision) <> ''),\n    context_refs_json TEXT NOT NULL DEFAULT '[]',\n    prompt_contract_version TEXT NOT NULL CHECK (TRIM(prompt_contract_version) <> ''),\n    request_fingerprint TEXT NOT NULL CHECK (LENGTH(request_fingerprint) = 64),\n    model_destination_fingerprint TEXT NOT NULL\n        CHECK (LENGTH(model_destination_fingerprint) = 64),\n    return_target TEXT NOT NULL CHECK (TRIM(return_target) <> ''),\n    status TEXT NOT NULL DEFAULT 'prepared'\n        CHECK (status IN (\n            'prepared', 'queued', 'running', 'needs_input', 'proposal_ready',\n            'failed_before_dispatch', 'failed', 'result_unknown',\n            'invalid_result', 'cancelled_before_dispatch', 'discarded'\n        )),\n    phase TEXT NOT NULL DEFAULT 'prepared'\n        CHECK (phase IN (\n            'prepared', 'queued', 'claimed', 'send_attempt_reserved',\n            'validating', 'handoff_ready', 'finished'\n        )),\n    progress REAL NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 1),\n    send_attempt_count INTEGER NOT NULL DEFAULT 0\n        CHECK (send_attempt_count IN (0, 1)),\n    dispatch_evidence TEXT NOT NULL DEFAULT 'not_started'\n        CHECK (dispatch_evidence IN (\n            'not_started', 'may_have_started', 'response_persisted'\n        )),\n    cancel_requested INTEGER NOT NULL DEFAULT 0\n        CHECK (cancel_requested IN (0, 1)),\n    proposal_ref_id TEXT,\n    proposal_revision TEXT,\n    job_id INTEGER UNIQUE REFERENCES jobs(id),\n    error_code TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT\n)",
+    "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('mastery-global', 0)",
+    "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('mastery-tracking', 1)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('results', 0)",
     "INSERT INTO sqlite_sequence (name, seq) VALUES ('answer_regions', 0)",
     "INSERT INTO sqlite_sequence (name, seq) VALUES ('exam_papers', 0)",
@@ -99,6 +101,54 @@
     "CREATE INDEX idx_workspace_ai_handoffs_task\nON workspace_ai_handoffs(task_id, created_at)",
     "CREATE INDEX idx_workspace_ai_tasks_source\nON workspace_ai_tasks(module, source_kind, source_ref_id, updated_at DESC)",
     "CREATE INDEX idx_workspace_ai_tasks_status\nON workspace_ai_tasks(status, updated_at DESC)",
+    "CREATE TRIGGER ms_annotated_results_delete AFTER DELETE ON annotated_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_annotated_results_insert AFTER INSERT ON annotated_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_annotated_results_update AFTER UPDATE ON annotated_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_answer_regions_delete AFTER DELETE ON answer_regions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_answer_regions_insert AFTER INSERT ON answer_regions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_answer_regions_update AFTER UPDATE ON answer_regions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_app_settings_delete AFTER DELETE ON app_settings BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_app_settings_insert AFTER INSERT ON app_settings BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_app_settings_update AFTER UPDATE ON app_settings BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_exam_papers_delete AFTER DELETE ON exam_papers BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_exam_papers_insert AFTER INSERT ON exam_papers BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_exam_papers_update AFTER UPDATE ON exam_papers BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_run_items_delete AFTER DELETE ON grading_run_items BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM grading_runs WHERE id=OLD.run_id),1 WHERE (SELECT session_id FROM grading_runs WHERE id=OLD.run_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_run_items_insert AFTER INSERT ON grading_run_items BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM grading_runs WHERE id=NEW.run_id),1 WHERE (SELECT session_id FROM grading_runs WHERE id=NEW.run_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_run_items_update AFTER UPDATE ON grading_run_items BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM grading_runs WHERE id=OLD.run_id),1 WHERE (SELECT session_id FROM grading_runs WHERE id=OLD.run_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM grading_runs WHERE id=NEW.run_id),1 WHERE (SELECT session_id FROM grading_runs WHERE id=NEW.run_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_runs_delete AFTER DELETE ON grading_runs BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_runs_insert AFTER INSERT ON grading_runs BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_runs_update AFTER UPDATE ON grading_runs BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_sessions_delete AFTER DELETE ON grading_sessions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.id,1 WHERE OLD.id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_sessions_insert AFTER INSERT ON grading_sessions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.id,1 WHERE NEW.id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_grading_sessions_update AFTER UPDATE ON grading_sessions BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.id,1 WHERE OLD.id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.id,1 WHERE NEW.id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_diagnostics_delete AFTER DELETE ON import_answer_diagnostics BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_diagnostics_insert AFTER INSERT ON import_answer_diagnostics BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_diagnostics_update AFTER UPDATE ON import_answer_diagnostics BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_pages_delete AFTER DELETE ON import_answer_pages BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_pages_insert AFTER INSERT ON import_answer_pages BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_answer_pages_update AFTER UPDATE ON import_answer_pages BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_fill_checks_delete AFTER DELETE ON import_fill_checks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_fill_checks_insert AFTER INSERT ON import_fill_checks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_import_fill_checks_update AFTER UPDATE ON import_fill_checks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_attendance_delete AFTER DELETE ON session_attendance BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_attendance_insert AFTER INSERT ON session_attendance BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_attendance_update AFTER UPDATE ON session_attendance BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_details_delete AFTER DELETE ON session_details BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM session_results WHERE id=OLD.result_id),1 WHERE (SELECT session_id FROM session_results WHERE id=OLD.result_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_details_insert AFTER INSERT ON session_details BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM session_results WHERE id=NEW.result_id),1 WHERE (SELECT session_id FROM session_results WHERE id=NEW.result_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_details_update AFTER UPDATE ON session_details BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM session_results WHERE id=OLD.result_id),1 WHERE (SELECT session_id FROM session_results WHERE id=OLD.result_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || (SELECT session_id FROM session_results WHERE id=NEW.result_id),1 WHERE (SELECT session_id FROM session_results WHERE id=NEW.result_id) IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_results_delete AFTER DELETE ON session_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_results_insert AFTER INSERT ON session_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_results_update AFTER UPDATE ON session_results BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_templates_delete AFTER DELETE ON session_templates BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_templates_insert AFTER INSERT ON session_templates BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_session_templates_update AFTER UPDATE ON session_templates BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_students_delete AFTER DELETE ON students BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_students_insert AFTER INSERT ON students BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_students_update AFTER UPDATE ON students BEGIN\n  INSERT INTO data_versions(domain,version) VALUES('mastery-global',1)\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_teacher_score_locks_delete AFTER DELETE ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_teacher_score_locks_insert AFTER INSERT ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER ms_teacher_score_locks_update AFTER UPDATE ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER session_details_knowledge_ids_valid_insert\nBEFORE INSERT ON session_details\nWHEN EXISTS (\n    SELECT 1\n    FROM json_each(NEW.knowledge_ids)\n    WHERE type <> 'text' OR TRIM(CAST(value AS TEXT)) = ''\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_details.knowledge_ids items must be nonblank text');\nEND",
     "CREATE TRIGGER session_details_knowledge_ids_valid_update\nBEFORE UPDATE OF knowledge_ids ON session_details\nWHEN EXISTS (\n    SELECT 1\n    FROM json_each(NEW.knowledge_ids)\n    WHERE type <> 'text' OR TRIM(CAST(value AS TEXT)) = ''\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_details.knowledge_ids items must be nonblank text');\nEND",
     "CREATE TRIGGER trg_grading_sessions_unique_name_insert\nBEFORE INSERT ON grading_sessions\nFOR EACH ROW\nWHEN EXISTS (\n    SELECT 1 FROM grading_sessions\n    WHERE lower(trim(session_name)) = lower(trim(NEW.session_name))\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_name_conflict');\nEND",
@@ -172,6 +222,10 @@
     [
       "016_import_data_version_triggers",
       "15e81105ee9deb4e6171089da7f9ddde"
+    ],
+    [
+      "017_semester_source_versions",
+      "8b46496ac2bbd3bdcd07a5ed1d992c9f"
     ]
   ],
   "schema": {
@@ -540,6 +594,246 @@
         "trigger",
         "dv_teacher_score_locks_upd",
         "create trigger dv_teacher_score_locks_upd after update on teacher_score_locks for each row begin update data_versions set version = version + 1 where domain = 'results'; end"
+      ],
+      [
+        "trigger",
+        "ms_annotated_results_delete",
+        "create trigger ms_annotated_results_delete after delete on annotated_results begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_annotated_results_insert",
+        "create trigger ms_annotated_results_insert after insert on annotated_results begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_annotated_results_update",
+        "create trigger ms_annotated_results_update after update on annotated_results begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_answer_regions_delete",
+        "create trigger ms_answer_regions_delete after delete on answer_regions begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_answer_regions_insert",
+        "create trigger ms_answer_regions_insert after insert on answer_regions begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_answer_regions_update",
+        "create trigger ms_answer_regions_update after update on answer_regions begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_app_settings_delete",
+        "create trigger ms_app_settings_delete after delete on app_settings begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_app_settings_insert",
+        "create trigger ms_app_settings_insert after insert on app_settings begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_app_settings_update",
+        "create trigger ms_app_settings_update after update on app_settings begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_exam_papers_delete",
+        "create trigger ms_exam_papers_delete after delete on exam_papers begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_exam_papers_insert",
+        "create trigger ms_exam_papers_insert after insert on exam_papers begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_exam_papers_update",
+        "create trigger ms_exam_papers_update after update on exam_papers begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_run_items_delete",
+        "create trigger ms_grading_run_items_delete after delete on grading_run_items begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from grading_runs where id=old.run_id),1 where (select session_id from grading_runs where id=old.run_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_run_items_insert",
+        "create trigger ms_grading_run_items_insert after insert on grading_run_items begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from grading_runs where id=new.run_id),1 where (select session_id from grading_runs where id=new.run_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_run_items_update",
+        "create trigger ms_grading_run_items_update after update on grading_run_items begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from grading_runs where id=old.run_id),1 where (select session_id from grading_runs where id=old.run_id) is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from grading_runs where id=new.run_id),1 where (select session_id from grading_runs where id=new.run_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_runs_delete",
+        "create trigger ms_grading_runs_delete after delete on grading_runs begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_runs_insert",
+        "create trigger ms_grading_runs_insert after insert on grading_runs begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_runs_update",
+        "create trigger ms_grading_runs_update after update on grading_runs begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_sessions_delete",
+        "create trigger ms_grading_sessions_delete after delete on grading_sessions begin insert into data_versions(domain,version) select 'mastery-session:' || old.id,1 where old.id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_sessions_insert",
+        "create trigger ms_grading_sessions_insert after insert on grading_sessions begin insert into data_versions(domain,version) select 'mastery-session:' || new.id,1 where new.id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_grading_sessions_update",
+        "create trigger ms_grading_sessions_update after update on grading_sessions begin insert into data_versions(domain,version) select 'mastery-session:' || old.id,1 where old.id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.id,1 where new.id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_diagnostics_delete",
+        "create trigger ms_import_answer_diagnostics_delete after delete on import_answer_diagnostics begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_diagnostics_insert",
+        "create trigger ms_import_answer_diagnostics_insert after insert on import_answer_diagnostics begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_diagnostics_update",
+        "create trigger ms_import_answer_diagnostics_update after update on import_answer_diagnostics begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_pages_delete",
+        "create trigger ms_import_answer_pages_delete after delete on import_answer_pages begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_pages_insert",
+        "create trigger ms_import_answer_pages_insert after insert on import_answer_pages begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_answer_pages_update",
+        "create trigger ms_import_answer_pages_update after update on import_answer_pages begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_fill_checks_delete",
+        "create trigger ms_import_fill_checks_delete after delete on import_fill_checks begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_fill_checks_insert",
+        "create trigger ms_import_fill_checks_insert after insert on import_fill_checks begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_import_fill_checks_update",
+        "create trigger ms_import_fill_checks_update after update on import_fill_checks begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_attendance_delete",
+        "create trigger ms_session_attendance_delete after delete on session_attendance begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_attendance_insert",
+        "create trigger ms_session_attendance_insert after insert on session_attendance begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_attendance_update",
+        "create trigger ms_session_attendance_update after update on session_attendance begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_details_delete",
+        "create trigger ms_session_details_delete after delete on session_details begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from session_results where id=old.result_id),1 where (select session_id from session_results where id=old.result_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_details_insert",
+        "create trigger ms_session_details_insert after insert on session_details begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from session_results where id=new.result_id),1 where (select session_id from session_results where id=new.result_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_details_update",
+        "create trigger ms_session_details_update after update on session_details begin insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from session_results where id=old.result_id),1 where (select session_id from session_results where id=old.result_id) is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || (select session_id from session_results where id=new.result_id),1 where (select session_id from session_results where id=new.result_id) is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_results_delete",
+        "create trigger ms_session_results_delete after delete on session_results begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_results_insert",
+        "create trigger ms_session_results_insert after insert on session_results begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_results_update",
+        "create trigger ms_session_results_update after update on session_results begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_templates_delete",
+        "create trigger ms_session_templates_delete after delete on session_templates begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_templates_insert",
+        "create trigger ms_session_templates_insert after insert on session_templates begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_session_templates_update",
+        "create trigger ms_session_templates_update after update on session_templates begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_students_delete",
+        "create trigger ms_students_delete after delete on students begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_students_insert",
+        "create trigger ms_students_insert after insert on students begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_students_update",
+        "create trigger ms_students_update after update on students begin insert into data_versions(domain,version) values('mastery-global',1) on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_teacher_score_locks_delete",
+        "create trigger ms_teacher_score_locks_delete after delete on teacher_score_locks begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_teacher_score_locks_insert",
+        "create trigger ms_teacher_score_locks_insert after insert on teacher_score_locks begin insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "ms_teacher_score_locks_update",
+        "create trigger ms_teacher_score_locks_update after update on teacher_score_locks begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
       ],
       [
         "trigger",
