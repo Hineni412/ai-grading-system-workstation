@@ -332,6 +332,8 @@ interface QuestionRow {
   rate: number | null
   stem: string | null
   stemTitle: string | null
+  primaryType: string | null
+  title: string | null
   subIndex: number | null
   answer: string | null
   answerFull: string | null
@@ -404,6 +406,11 @@ const questionRows = computed<QuestionRow[]>(() => {
     }
     const stem = analysisQuestion?.stem_summary ?? null
     const sub = subQuestionLabelFor(question.question_id, stem, stemList)
+    const primaryType = members !== undefined
+      ? null
+      : (analysisQuestion?.primary_type ?? null)
+    const stemTitle = sub?.parentStem ?? stem
+    const answerFull = sub ? (analysisQuestion?.canonical_answer ?? null) : null
     const structure = members !== undefined
       ? groupStructureFor(studentsInScope.value, question.question_id, members)
       : scopeScoreStructure.value.get(question.question_id)
@@ -416,10 +423,16 @@ const questionRows = computed<QuestionRow[]>(() => {
         ? groupRateFor(studentsInScope.value, question.question_id, members)
         : scopeQuestionRates.value.get(question.question_id) ?? null,
       stem,
-      stemTitle: sub?.parentStem ?? stem,
+      stemTitle,
+      primaryType,
+      title: primaryType === null
+        ? stemTitle
+        : [stemTitle, answerFull ? `答案 ${answerFull}` : null]
+          .filter((part): part is string => typeof part === 'string' && part.length > 0)
+          .join('\n') || null,
       subIndex: sub?.index ?? null,
       answer: sub ? displayAnswer(analysisQuestion?.canonical_answer ?? null) : null,
-      answerFull: sub ? (analysisQuestion?.canonical_answer ?? null) : null,
+      answerFull,
       structure,
       zeroShare: zeroShareOf(structure),
       classRates,
@@ -1443,17 +1456,19 @@ onMounted(() => {
               {{ row.questionId }}
               <i v-if="row.combinedGroup" class="overview__combined" title="这几题合起来给一个总分">合并</i>
             </span>
-            <span class="overview__stem" :title="row.stemTitle ?? undefined">
+            <span class="overview__stem" :title="row.title ?? undefined">
               <Skeleton
                 v-if="analysisState === 'loading'"
                 class="overview__skeleton-text"
                 aria-hidden="true"
               />
               <template v-else-if="row.subIndex !== null">
-                第 {{ row.subIndex }} 小问<template v-if="row.answer">
+                第 {{ row.subIndex }} 小问<template v-if="row.primaryType"> · {{ row.primaryType }}</template>
+                <template v-else-if="row.answer">
                   · 答案 <span :title="row.answerFull ?? undefined"><QuestionHtmlBlock :text="row.answer" inline typeset-text /></span>
                 </template>
               </template>
+              <template v-else-if="row.primaryType">{{ row.primaryType }}</template>
               <QuestionHtmlBlock
                 v-else-if="row.stem"
                 :text="row.stem"

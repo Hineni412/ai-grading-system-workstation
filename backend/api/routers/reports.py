@@ -462,6 +462,21 @@ def get_class_analysis(
             infer_data_root(Path(db.db_path)), int(session_id)),
     )
     bank_path = question_bank_db_path(Path(db.db_path))
+    if page_data is not None:
+        from backend.error_patterns import session_primary_types
+        from backend.session_analysis import parent_question_id
+
+        primary_types = session_primary_types(bank_path, int(session_id))
+        for question in page_data.get("questions") or []:
+            if not isinstance(question, dict):
+                continue
+            question["primary_type"] = (
+                None
+                if question.get("question_type") == "combined"
+                else primary_types.get(
+                    parent_question_id(str(question.get("question_id") or ""))
+                )
+            )
     if page_data is not None and bank_path is not None:
         from backend.step_diagnosis import build_session_step_diagnosis, apply_step_diagnosis
         step_diagnosis = build_session_step_diagnosis(

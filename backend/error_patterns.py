@@ -223,6 +223,83 @@ def session_bank_context(
         connection.close()
 
 
+def session_primary_types(
+    question_bank_path: Path | None, session_id: int,
+) -> dict[str, str]:
+    """{本场父级题号: 题库主题型名}；仅本场确认关联，读取失败返回 {}。"""
+    path = Path(question_bank_path) if question_bank_path else None
+    if path is None or not path.is_file():
+        return {}
+    try:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True,
+            isolation_level=None, timeout=5.0,
+        )
+    except (OSError, sqlite3.Error):
+        return {}
+    try:
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "grading_question_links" not in tables or "question_tags" not in tables:
+            return {}
+        own = connection.execute(
+            "SELECT source_question_id, bank_question_id FROM grading_question_links"
+            " WHERE CAST(grading_session_id AS INTEGER)=? AND status='confirmed'"
+            " AND bank_question_id IS NOT NULL",
+            (int(session_id),),
+        ).fetchall()
+        if not own:
+            return {}
+        bank_ids = sorted({int(bank_id) for _, bank_id in own})
+        marks = ",".join("?" * len(bank_ids))
+        from question_bank.question_types import is_type_key
+        candidates: dict[int, list[str]] = {}
+        for qid, tag_value, _row_id in connection.execute(
+            "SELECT question_id, tag_value, id FROM question_tags"
+            f" WHERE tag_type='knowledge_point' AND question_id IN ({marks})"
+            " ORDER BY tag_value, id",
+            bank_ids,
+        ):
+            if is_type_key(tag_value):
+                candidates.setdefault(int(qid), []).append(str(tag_value))
+        if not candidates:
+            return {}
+        from question_bank.current_knowledge import (
+            CurrentKnowledgeResolver,
+            CurrentKnowledgeUnavailable,
+        )
+        try:
+            resolver = CurrentKnowledgeResolver.from_active_database(path)
+        except (CurrentKnowledgeUnavailable, OSError, TypeError, ValueError):
+            return {}
+        names: dict[int, str] = {}
+        for qid, values in candidates.items():
+            for value in values:
+                node = resolver.node(value)
+                if node is None:
+                    continue
+                name = re.sub(
+                    r"^题型[·・：:]\s*", "",
+                    re.split(r"[｜|]", str(node.display_name))[-1].strip(),
+                )
+                if name:
+                    names[qid] = name
+                    break
+        out: dict[str, str] = {}
+        for source_qid, bank_id in own:
+            name = names.get(int(bank_id))
+            if name:
+                out.setdefault(_parent_qid(str(source_qid)), name)
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+
+
 def session_bank_map(
     question_bank_path: Path | None, session_id: int,
 ) -> dict[str, int]:

@@ -108,6 +108,8 @@ export interface ClassAnalysisQuestion {
   class_rate: number
   stem_summary: string | null
   canonical_answer: string | null
+  /** 题库确认关联的主题型名；未关联为 null/缺省。 */
+  primary_type?: string | null
   records: ClassAnalysisRecord[]
   causes?: ClassCause[]
   key_steps?: KeyStepStats[]
@@ -328,6 +330,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     || !isFiniteNumber(value.class_rate)
     || !isNullableString(value.stem_summary)
     || !isNullableString(value.canonical_answer)
+    || !(value.primary_type === undefined || isNullableString(value.primary_type))
     || !(value.question_type === undefined || typeof value.question_type === 'string')
     || !Array.isArray(value.records)
     || !(value.causes_grouped === undefined || typeof value.causes_grouped === 'boolean')
@@ -353,6 +356,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     class_rate: value.class_rate,
     stem_summary: value.stem_summary,
     canonical_answer: value.canonical_answer,
+    ...(value.primary_type === undefined ? {} : { primary_type: value.primary_type }),
     records: value.records.map(decodeRecord),
     ...(value.key_steps === undefined ? {} : { key_steps: decodeKeyStepStats(value.key_steps) }),
     ...(Array.isArray(value.causes) ? { causes: value.causes.map(decodeCause) } : {}),
