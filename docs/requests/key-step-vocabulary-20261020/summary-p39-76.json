@@ -1,0 +1,48 @@
+{
+  "scope": {
+    "import_paper_index_start": 39,
+    "import_paper_index_end": 76,
+    "all_questions": 953,
+    "all_solution_questions": 344,
+    "usable_solution_questions": 341,
+    "solution_questions_with_nonobjective_points": 340,
+    "unusable_solution_questions": 3,
+    "excluded_exact_objective_solution_points": 156,
+    "nonobjective_points": 1552,
+    "nonobjective_point_modes": {
+      "process_required": 1372,
+      "short_answer_points": 90,
+      "visual_construction": 90
+    }
+  },
+  "round1": {
+    "linked_points": 1029,
+    "points_denominator": 1552,
+    "questions_with_any_link": 321,
+    "questions_with_all_points_linked": 110,
+    "questions_denominator": 340
+  },
+  "round2": {
+    "linked_points": 1075,
+    "points_denominator": 1552,
+    "questions_with_any_link": 332,
+    "questions_with_all_points_linked": 118,
+    "questions_denominator": 340,
+    "reason_counts": {
+      "ambiguous": 4,
+      "compound": 353,
+      "existing_missed": 37,
+      "matched": 1028,
+      "result_only": 120,
+      "vocabulary_gap": 10
+    }
+  },
+  "review_method": "人工逐题判读所有非客观判定点；针对无法唯一归属的点，结合题干、参考解答的相关段落及必要原处配图复核；最终结果点另逐题回读参考解答结尾。代码仅列示与承接人工决定，不按关键词自动分配。",
+  "boundary": "中位数、由边比求三角函数值等单一可复用操作即使判定资料只写结果，也可在题意和解答确认后关联。多个不同操作合写、复杂推导的最后汇总、重复写前序结果不强挂单一标签。只有最终目标名而需要未单列的多步几何推导时，不把全部推导归为目标名标签。",
+  "limitations": [
+    "只预演候选关联，没有写入题库或激活词表，也没有新增学生逐步证据。",
+    "复合判定点保留空关联；一次关联一条用于验证单一失分步骤的保守口径，不等于这些题无可用关键步骤。",
+    "二次方程只给最终根但没有独立解法义务的点不强制挂某一具体解法。",
+    "本轮引用父任务统一的候选边界扩展与第二轮候选，最终稳定ID由父任务归一。"
+  ]
+}

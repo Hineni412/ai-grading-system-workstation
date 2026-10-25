@@ -1,0 +1,42 @@
+{
+  "active_release": "kgr_bnu_math_curriculum_2026_10_v14",
+  "full_governance_load": true,
+  "publication_valid": true,
+  "original_v13_preserved": true,
+  "unchanged_business_tables": {
+    "questions": 3229,
+    "question_tags": 35622,
+    "question_solution_evidence_versions": 4654,
+    "training_criterion_versions": 2655,
+    "training_criterion_heads": 1709
+  },
+  "unchanged_effective_links": 37061,
+  "health": {
+    "http_status": 200,
+    "status": "ok",
+    "service": "ai-grading-api",
+    "version": "v1.5.0"
+  },
+  "database": {
+    "integrity_ok": true,
+    "foreign_keys_ok": true
+  },
+  "removed_added_aliases": 8,
+  "inherited_versions": 4654,
+  "real_model_calls": 0,
+  "tests": {
+    "passed_existing_cases": 7,
+    "files_before_after": [
+      22,
+      22
+    ],
+    "functions_before_after": [
+      113,
+      113
+    ],
+    "backend_cases_before_after": [
+      114,
+      114
+    ]
+  }
+}

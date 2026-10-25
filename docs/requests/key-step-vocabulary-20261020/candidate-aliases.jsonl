@@ -1,0 +1,6 @@
+{"candidate_id":"sk_bnu24_math_g9_upper_2_3_902","action":"merge_into_existing","canonical_id":"sk_bnu24_math_g7_lower_1_3_203","alias":"用两根和积改写对称式","reason":"核心操作同为用平方和与乘积关系改写两数的组合式；根与系数关系另挂九上2_3_901。"}
+{"candidate_id":"sk_bnu24_math_g9_upper_5_2_906","action":"merge_into_existing","canonical_id":"sk_bnu24_math_g7_upper_3_2_204","alias":"由恒等条件比较系数或确定定点","reason":"同为利用与某字母无关令相关系数为零；可扩展旧定义，不能重复建身份。"}
+{"candidate_id":"sk_bnu24_math_g9_upper_5_4_902","action":"merge_into_existing","canonical_id":"sk_bnu24_math_g8_upper_4_4_209","alias":"按抛物线与直线高低确定不等式范围","reason":"旧定义已用交点横坐标和图象上下关系确定范围；曲线类型不构成新操作。"}
+{"candidate_id":"sk_bnu24_math_g9_upper_6_1_901","action":"merge_into_existing","canonical_id":"sk_bnu24_math_g7_lower_3_3_201","alias":"用树状图或表格列多步等可能结果","reason":"旧定义已包括有序、不重不漏、等可能的结果列举；图表形式和阶段数只扩展适用边界。"}
+{"candidate_id":"sk_bnu24_math_g9_lower_2_3_902","action":"merge_into_existing","canonical_id":"sk_bnu24_math_g8_upper_4_4_209","alias":"按双曲线分支与交点确定不等式范围","reason":"核心仍为图象高低确定范围；x=0禁值通过分式允许取值操作分别核对。"}
+{"candidate_id":"sk_bnu24_math_g9_lower_3_4_902","action":"reject_composite","canonical_ids":["sk_bnu24_math_g8_upper_1_3_101","sk_bnu24_math_g9_lower_3_1_903"],"alias":"连接正多边形中心转为等腰或直角三角形","reason":"包含构造直角与垂径平分两个已有操作；应随判定点证据分开，不另建组合步骤。"}

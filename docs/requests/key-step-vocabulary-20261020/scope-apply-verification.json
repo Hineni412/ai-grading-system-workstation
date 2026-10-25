@@ -1,0 +1,9 @@
+{
+  "questions": 419,
+  "repair_questions": 363,
+  "direct_link_questions": 137,
+  "overlap_questions": 81,
+  "scope_rows": 419,
+  "active_release": "kgr_bnu_math_curriculum_2026_10_v13",
+  "all_scope_rows_use_active_release": true
+}

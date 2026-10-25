@@ -1,0 +1,14 @@
+{
+  "database": {
+    "integrity_ok": true,
+    "foreign_keys_ok": true
+  },
+  "release_id": "kgr_bnu_math_curriculum_2026_10_v14",
+  "release_validation": {
+    "release_id": "kgr_bnu_math_curriculum_2026_10_v14",
+    "valid": true,
+    "error_count": 0,
+    "warning_count": 0,
+    "issues": []
+  }
+}

@@ -1,0 +1,2193 @@
+{
+  "original_points": 154,
+  "questions": 137,
+  "current_lineage_verified": 154,
+  "statuses": {
+    "expected_skill_retained": 130,
+    "specific_operation_after_revision": 16,
+    "no_algorithm_inference_from_common_goal": 8
+  },
+  "points": [
+    {
+      "question_id": 1511,
+      "old_evidence_version_id": "338bd6397e1d59dccc1d23e0581540b584d310334eb19c92da44e0af882600c7",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "338bd6397e1d59dccc1d23e0581540b584d310334eb19c92da44e0af882600c7",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1536,
+      "old_evidence_version_id": "65e9f5cde46867d30734458cd8c9d11037195bbf9dcb8890dcad19cf6c789d1c",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "65e9f5cde46867d30734458cd8c9d11037195bbf9dcb8890dcad19cf6c789d1c",
+      "current_point_ids": [
+        "p3_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1538,
+      "old_evidence_version_id": "cb1423f0f6ab57e72c94a17fcd40ed94377ed0506def55b2a18ab2fd248f7750",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "8db3c395e6bcd223d5c92af406a5ae0f9c5fbdf80d6f78a354948f0d59da6c4b",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1563,
+      "old_evidence_version_id": "5526f42d8b7026737f6b396e1bf319865709b0f563d9b192fd0ff6ed7577ef49",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "341696388abda4e8987f838fea0c638ed6fbbca76cdccd134da826b426c63970",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1579,
+      "old_evidence_version_id": "383c96d96b1f3eb4f765ed2b10b06e712f48de6a3118acac54a5726b3c09498e",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_2_201",
+      "current_evidence_version_id": "0c854b73d9365409986b61c57dbf92d304d6102fa3d204b8acb055b7f9d26aa4",
+      "current_point_ids": [
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_2_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1585,
+      "old_evidence_version_id": "a188660213c75d502093dccfa96d6a4ea7d94980de71b622b7504f47a33a929a",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "ff22bb8310cb8cb5f2bce89be8c73e60d6da163ed2fc2aa14107ab761ce9c5f9",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1586,
+      "old_evidence_version_id": "6d0f6bcf400dff72977253946d0668ec73ddd418e22da0d821c19188075b9d03",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "c981597c7403d00c09064d9907ce9b041eaf8e26a4536d441e86414794bdfbb0",
+      "current_point_ids": [
+        "p2_r20_7"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_7_2_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1604,
+      "old_evidence_version_id": "e7218dd1671ba0a8ca2f62f7a292db3aa60a5db92e847be76966a42f146d2a74",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "e7218dd1671ba0a8ca2f62f7a292db3aa60a5db92e847be76966a42f146d2a74",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1607,
+      "old_evidence_version_id": "48bf7692f466e0c640e5883399d14e442fe225a397c0ba749e34c965f9104949",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_4_1_101",
+      "current_evidence_version_id": "aa02f8c9961167b8cb7dadc7074fa8b4d3da047df6722f977eb92d5a9d4dabef",
+      "current_point_ids": [
+        "p2_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_1_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1608,
+      "old_evidence_version_id": "9d72e7af5a33eb1bc49e2f8b76a6a3263e6cac74580c91d4c98c40c7f92bd832",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g9_lower_1_1_901",
+      "current_evidence_version_id": "e7e2bc9c8b91a390dd9b804b61133f88972466ccec19ce227e956dbe543aa084",
+      "current_point_ids": [
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_1_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1609,
+      "old_evidence_version_id": "2a4d7076fe914ff950886c4ad043ea537a99f6a05a9f479a9fc050a880b14d0c",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_4_4_971",
+      "current_evidence_version_id": "2a4d7076fe914ff950886c4ad043ea537a99f6a05a9f479a9fc050a880b14d0c",
+      "current_point_ids": [
+        "p3_s4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_4_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1610,
+      "old_evidence_version_id": "cf6cffb29ab83694e660f6e8daed58d12cf13cf62ea3ca88aed23118dd72abab",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_8_0_102",
+      "current_evidence_version_id": "24c441b7321e1b93ca970c16053c870fa14c206a2c740a4e9a4c006109d8b316",
+      "current_point_ids": [
+        "p2_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_8_0_102"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1629,
+      "old_evidence_version_id": "f6d3c8cb06b7c7f494851d37f2dea100c30365e4a0999b30dccf2af3da0c2f8e",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "f6d3c8cb06b7c7f494851d37f2dea100c30365e4a0999b30dccf2af3da0c2f8e",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1630,
+      "old_evidence_version_id": "e3e2e05e8e5cda0f4d08c25b9fd00e577efcc0bd54fb92376f1e7760e5763bc7",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_lower_2_1_971",
+      "current_evidence_version_id": "e3e2e05e8e5cda0f4d08c25b9fd00e577efcc0bd54fb92376f1e7760e5763bc7",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_1_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1656,
+      "old_evidence_version_id": "1b56848b4d05b81abb81235ac307ddcd4cc580c8a88eb1bcc677b492812163f6",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_4_3_101",
+      "current_evidence_version_id": "1b56848b4d05b81abb81235ac307ddcd4cc580c8a88eb1bcc677b492812163f6",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_3_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1662,
+      "old_evidence_version_id": "4bfb13e6049b92d4764e33b62d02e76e24c26efbdd6bf6d8f6dc96630fd2dc24",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "4bfb13e6049b92d4764e33b62d02e76e24c26efbdd6bf6d8f6dc96630fd2dc24",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1685,
+      "old_evidence_version_id": "235e96426dcbe30491088010c458b860773b609b92f2b58f88479dd77340da7c",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_101",
+      "current_evidence_version_id": "412277d5a88ef9e926fdf7ad8b83e5b3a4b3882aa2a9538787b966e03a47a022",
+      "current_point_ids": [
+        "p1_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1687,
+      "old_evidence_version_id": "53095b4d5c85eb29f7c4cb4e733c8fe42309e285cf0b28b68665f035a7275ff4",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_4_3_101",
+      "current_evidence_version_id": "53095b4d5c85eb29f7c4cb4e733c8fe42309e285cf0b28b68665f035a7275ff4",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_3_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1688,
+      "old_evidence_version_id": "8b4006b2f9f324917cac8a66ffa6c436582c412ef8ff4b38fbab0ab0b4756962",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "8b4006b2f9f324917cac8a66ffa6c436582c412ef8ff4b38fbab0ab0b4756962",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1690,
+      "old_evidence_version_id": "24a6b56d1b2eae8ace95ff35ab6babc577d01f7ee070b0ffecb3be47c8675124",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_3_206",
+      "current_evidence_version_id": "c84b45c101786ec9ae044c25441e9f2cb2206d6e14cbe1e9dc0114aeb7d10200",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_3_206"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1712,
+      "old_evidence_version_id": "92ab888a0663fe8e755d7669a8f111c0befb1b74aab9b5f38e06a2c0e25c4648",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "f55ef71a8adf2c025856664f8945282f299a80c9e39b86b29cedbfd922ff5e71",
+      "current_point_ids": [
+        "p2_r20_8"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_7_2_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1713,
+      "old_evidence_version_id": "68bb4234ede5be49e8fcf4c96b3be47f54a2af5cbeea1bd1d7fdcc25e74941ad",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_204",
+      "current_evidence_version_id": "8f178c7b5972b54e7ab1975152a26e9d25ee852231568bb14e5e366ad4b7cead",
+      "current_point_ids": [
+        "p2_r20_6"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1754,
+      "old_evidence_version_id": "3e4eefe33087210baa35e770e41c237ce0e4ab9409f527cd8eb60f07c09d77de",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_8_0_102",
+      "current_evidence_version_id": "3e4eefe33087210baa35e770e41c237ce0e4ab9409f527cd8eb60f07c09d77de",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_8_0_102"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1757,
+      "old_evidence_version_id": "8a6d1c660a4b0a7d2df13f9f1da893647578f19ceb0792f73a7afc0152f91fd9",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "17ec6ea18364dcef80bd5ad02b024900795115edaf9a9a7e81aec06f048a118a",
+      "current_point_ids": [
+        "p2_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_7_2_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1780,
+      "old_evidence_version_id": "73f1dadb17ae4e203dad83ba7970fa3dae4ed9ec284bfd9cafca705524400eb0",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_3_206",
+      "current_evidence_version_id": "73f1dadb17ae4e203dad83ba7970fa3dae4ed9ec284bfd9cafca705524400eb0",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_3_206"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1783,
+      "old_evidence_version_id": "cf909701cadf90dcf2107223f18ae3fd617fc1dcb3dcf405457a1a49dfd0f535",
+      "old_point_id": "p1_s3",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "733729c460b71c6017b545a62d4ac821d1ee633d4bd6ac1625757783ae9b5126",
+      "current_point_ids": [
+        "p1_r20_7"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_7_2_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1783,
+      "old_evidence_version_id": "cf909701cadf90dcf2107223f18ae3fd617fc1dcb3dcf405457a1a49dfd0f535",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g9_lower_1_1_901",
+      "current_evidence_version_id": "733729c460b71c6017b545a62d4ac821d1ee633d4bd6ac1625757783ae9b5126",
+      "current_point_ids": [
+        "p2_r20_6"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_1_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1785,
+      "old_evidence_version_id": "addecaf3ecbe002a30db254687c9c3153b03fbc28bfe1ecc4ed56bfe29b5f8e4",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_5_2_101",
+      "current_evidence_version_id": "addecaf3ecbe002a30db254687c9c3153b03fbc28bfe1ecc4ed56bfe29b5f8e4",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1801,
+      "old_evidence_version_id": "38ca7aace3982ecba6bc1cecb93b66c0c3fd7345b37faad105aed26138fab6df",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_4_3_101",
+      "current_evidence_version_id": "38ca7aace3982ecba6bc1cecb93b66c0c3fd7345b37faad105aed26138fab6df",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_3_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1803,
+      "old_evidence_version_id": "e8ac4d58b431bc8da76d4753a595c9cad612e860cec6250490dc5d76f91f2aac",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_101",
+      "current_evidence_version_id": "e8ac4d58b431bc8da76d4753a595c9cad612e860cec6250490dc5d76f91f2aac",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1807,
+      "old_evidence_version_id": "9ab5e32c9e85cfd6da0fd855b7782b53b26a32898d2b8fe281e63af67addd213",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_3_206",
+      "current_evidence_version_id": "9ab5e32c9e85cfd6da0fd855b7782b53b26a32898d2b8fe281e63af67addd213",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_3_206"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1824,
+      "old_evidence_version_id": "0ecfbcdc37e2ad0dc7bb30ddd25c5ede321b10ed1aa0e2e38fecfac250bcbd79",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_1_2_203",
+      "current_evidence_version_id": "0ecfbcdc37e2ad0dc7bb30ddd25c5ede321b10ed1aa0e2e38fecfac250bcbd79",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_1_2_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1826,
+      "old_evidence_version_id": "762c0bab2a86cb05b4fe5ed42203537b1c1e5ed399782017c27dc90e4f39c414",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_101",
+      "current_evidence_version_id": "762c0bab2a86cb05b4fe5ed42203537b1c1e5ed399782017c27dc90e4f39c414",
+      "current_point_ids": [
+        "p3_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1830,
+      "old_evidence_version_id": "6400f3740b635af8e8bfba59af4821d56d4ea5f689b8fd67ea5b4b40da0f821b",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_3_206",
+      "current_evidence_version_id": "6400f3740b635af8e8bfba59af4821d56d4ea5f689b8fd67ea5b4b40da0f821b",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_3_206"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1887,
+      "old_evidence_version_id": "84c1c911d732af283dd98f5e24dbaf6c2931375eb61b6c2cdd3a5c6cdc09d05e",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "212eb7c54a0fa3005885957d8e720d019a91c40433422dc9148996fd95658b16",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1907,
+      "old_evidence_version_id": "fc52aff8e5e57c48e2d5c89d5470d962eec32e4dfa6734940cecdc1d76a171a4",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_1_2_203",
+      "current_evidence_version_id": "fc52aff8e5e57c48e2d5c89d5470d962eec32e4dfa6734940cecdc1d76a171a4",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_1_2_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1912,
+      "old_evidence_version_id": "e3404a59250f4aff4903774df179482712ff2310fae3959c89ebfa79c42cbdc8",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "00e9c5d504292b80290b9c08c2637c42344f0450d643d2596ebc8952aa1c07cb",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1929,
+      "old_evidence_version_id": "45f7fae2d9a96ff98d6d01f6a12af3c74ad298f578609664a93678caa0f18860",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_1_2_203",
+      "current_evidence_version_id": "45f7fae2d9a96ff98d6d01f6a12af3c74ad298f578609664a93678caa0f18860",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_1_2_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1932,
+      "old_evidence_version_id": "ad20018a9a105fcea738c406f16f6fd0e75b75ca6b8b12dc5eea92b0404f9446",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g9_upper_2_2_981",
+      "current_evidence_version_id": "ad20018a9a105fcea738c406f16f6fd0e75b75ca6b8b12dc5eea92b0404f9446",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_2_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1935,
+      "old_evidence_version_id": "3ecf2cac08b0a56000afcf248cf89a4a78a453132e7a3e2db65d606612b61e11",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "150268ee66fada31b6bc5e0b5b129caf9781d025beae02711f9f623a5816c876",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1936,
+      "old_evidence_version_id": "578019598235ebd8521bdb7635705d873cdac68b827a2e012720202fe03dea23",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_2_2_102",
+      "current_evidence_version_id": "45b8c7d7cee8b02ed60c0a96e9e2dd0bad75fab78eca05e9c0614d91a3a48c89",
+      "current_point_ids": [
+        "p2_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_2_2_102"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1937,
+      "old_evidence_version_id": "1be7dced48d29001358a6c114095e1a365d86141cf24ff9c72310b56aee9641d",
+      "old_point_id": "p3_s5",
+      "old_skill": "sk_bnu24_math_g8_lower_2_4_972",
+      "current_evidence_version_id": "88e41a816ab2ae043816fa45eb3254d9f2d7fa14f77e83c0ab57e8a018935dbf",
+      "current_point_ids": [
+        "p3_r20_8"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_4_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1961,
+      "old_evidence_version_id": "94667d3b704337928e797828d229d3aea21307fa7b45f1aa9eeff91c7a7f09ab",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "6b6adad1d8f9b7bd2b1080d2af3a91b7445f722a418558cc67cfc75dc6cd0290",
+      "current_point_ids": [
+        "p2_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1962,
+      "old_evidence_version_id": "0525c37f4eef506bcd6dae648d52719a6509679a48db294b6c8a44ddf29723ac",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "5ae35d3ea9308dc1d3e139899b7029f3b949a9db92581cec9b4908fbb1810da6",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1979,
+      "old_evidence_version_id": "30764a732d5dacb462acabe5ec7117840157edb26a7256772a4cf5bad1524222",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "30764a732d5dacb462acabe5ec7117840157edb26a7256772a4cf5bad1524222",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1984,
+      "old_evidence_version_id": "6f8e633a5fd03bf19763ce4aa0b2c087479a6fa57b3d6c9a7fcdd84e476f9cb7",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "ac66dc75fc808aeb69320623155923b30c05180053a4e09d9685470e1344d6ca",
+      "current_point_ids": [
+        "p1_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 1985,
+      "old_evidence_version_id": "085c1311ebdabbb69c8dbaabda0c56604dab405cfea465c7903501b25eb44a11",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "bfe8f762ea639025237026abbbc0c3f520a6319c8e220ff17a91408c27301c01",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2007,
+      "old_evidence_version_id": "6be5872fcba78b93200fa8bebbd0cb73d8cbf5315046fe17d9132f6cfc2a5cf3",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "c615f7af6fcd0205f90eda0b9b54b7908e558f24df1ed4dc892d8703594c32d8",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2035,
+      "old_evidence_version_id": "4e4ee147fbcd183be0b52121d89b8a3e17afbd41c555f6a3f9762ca8db4b09d8",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "fc7e802cfef03fa4aa83454ee38aa416e12c9ed4c1174479ccb880652498cdca",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2055,
+      "old_evidence_version_id": "269a7a42dd00cdddeeb9a9c6087e3c4a38ab6adf9c2d10a6705163c890c404c4",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_lower_2_1_901",
+      "current_evidence_version_id": "269a7a42dd00cdddeeb9a9c6087e3c4a38ab6adf9c2d10a6705163c890c404c4",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_2_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2059,
+      "old_evidence_version_id": "7ecc510a2b53295e0b6e57abaf3e529f2687a8e19386589088b75e981efba422",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "e72b69772369180f75ef41ac051058493df55b764eb5321afe70a0f311e7130f",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2076,
+      "old_evidence_version_id": "39b84729018a0ddebd6aa37d6d91ac2ff43ed15abf9e67c2f6f6fdc40d967438",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_1_1_102",
+      "current_evidence_version_id": "c9e3c38b99531969e38d0e78f210c19e135e8e8919f4a631383a5a8fc068d7f9",
+      "current_point_ids": [
+        "p2_r20_8",
+        "p2_r20_9"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_1_1_104",
+        "sk_bnu24_math_g7_upper_4_1_201"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2083,
+      "old_evidence_version_id": "c094e1d707306974a97e162d17cb0c604df495e8c434e35b385da750333b8748",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_5_2_101",
+      "current_evidence_version_id": "c094e1d707306974a97e162d17cb0c604df495e8c434e35b385da750333b8748",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2104,
+      "old_evidence_version_id": "69a4940e2d39b5ec2cbeb12ccc4103e1ac6e03b94922e6afeaec5c53eebf6708",
+      "old_point_id": "p1_s3",
+      "old_skill": "sk_bnu24_math_g8_upper_6_3_202",
+      "current_evidence_version_id": "69a4940e2d39b5ec2cbeb12ccc4103e1ac6e03b94922e6afeaec5c53eebf6708",
+      "current_point_ids": [
+        "p1_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_6_3_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2104,
+      "old_evidence_version_id": "69a4940e2d39b5ec2cbeb12ccc4103e1ac6e03b94922e6afeaec5c53eebf6708",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_6_3_201",
+      "current_evidence_version_id": "69a4940e2d39b5ec2cbeb12ccc4103e1ac6e03b94922e6afeaec5c53eebf6708",
+      "current_point_ids": [
+        "p3_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_6_3_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2128,
+      "old_evidence_version_id": "afc5b95759d3e4ff98db1628bfb68e06e4404596edef8c5eab3d0b2d5c0b4777",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_901",
+      "current_evidence_version_id": "afc5b95759d3e4ff98db1628bfb68e06e4404596edef8c5eab3d0b2d5c0b4777",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2130,
+      "old_evidence_version_id": "aadf9665c1846c02868e4fbfebfb54c6832b19eb223afa8cdee8b27258e91c86",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "aadf9665c1846c02868e4fbfebfb54c6832b19eb223afa8cdee8b27258e91c86",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2133,
+      "old_evidence_version_id": "a738ea4a83e4f689ccb22433178489a579cf107ce5ceadf358eb528b44f09cde",
+      "old_point_id": "p1_s3",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "c7f74c77450a73598c46ed6eaa71a3c399a69f485988b7ffc701b1ddbfffa5da",
+      "current_point_ids": [
+        "p1_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_7_2_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2134,
+      "old_evidence_version_id": "afe989b9ac34eba9fbe1b9bed7bca0d5b8f8ba574d521dd3fa86028a82a59e50",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "8bf436c50694befc28947cf3ab929da7e7b41e991ca5f8843291f244115c545d",
+      "current_point_ids": [
+        "p1_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2134,
+      "old_evidence_version_id": "afe989b9ac34eba9fbe1b9bed7bca0d5b8f8ba574d521dd3fa86028a82a59e50",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_lower_2_4_972",
+      "current_evidence_version_id": "8bf436c50694befc28947cf3ab929da7e7b41e991ca5f8843291f244115c545d",
+      "current_point_ids": [
+        "p3_r20_8"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_4_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2150,
+      "old_evidence_version_id": "750f9f96b7a6620b269dcfdc9271b609e76da3095b35ae220515b07306320282",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_901",
+      "current_evidence_version_id": "750f9f96b7a6620b269dcfdc9271b609e76da3095b35ae220515b07306320282",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2153,
+      "old_evidence_version_id": "6effec75dc29d95b7eb9f40715d4cc73bbfe8d0701966f4f6ef632772bc0d55d",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_5_2_101",
+      "current_evidence_version_id": "6effec75dc29d95b7eb9f40715d4cc73bbfe8d0701966f4f6ef632772bc0d55d",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2154,
+      "old_evidence_version_id": "198a704ccb0c794eb867f0d1679d13ed120142e71b2e41bfe444c3be49c897c1",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_2_3_101",
+      "current_evidence_version_id": "2f32556ceba6b2c74fa77728b1d4e5bcc6bd04e97f4d0191928f8146f2b8b73e",
+      "current_point_ids": [
+        "p1_r20_3",
+        "p1_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_2_3_101",
+        "sk_bnu24_math_g8_upper_7_3_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2154,
+      "old_evidence_version_id": "198a704ccb0c794eb867f0d1679d13ed120142e71b2e41bfe444c3be49c897c1",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_lower_4_1_203",
+      "current_evidence_version_id": "2f32556ceba6b2c74fa77728b1d4e5bcc6bd04e97f4d0191928f8146f2b8b73e",
+      "current_point_ids": [
+        "p2_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_1_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2185,
+      "old_evidence_version_id": "77293b7bebfb936012e84d9576728a11327f88fdbf125aab5bf6f21d0883d6b8",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "f2cd5f0bcfcf68c65414c94ded38cbe453c63811accd3cde91436e5585860826",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2206,
+      "old_evidence_version_id": "366acf92203b6936a4970a98810557a99039a8bd06e01f9aee4941805b762413",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "366acf92203b6936a4970a98810557a99039a8bd06e01f9aee4941805b762413",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2227,
+      "old_evidence_version_id": "aa2321b16e3be64758bdfa3aeaec533d9fc5bd278c83fc8a38f205af0ad4d011",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_901",
+      "current_evidence_version_id": "aa2321b16e3be64758bdfa3aeaec533d9fc5bd278c83fc8a38f205af0ad4d011",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2257,
+      "old_evidence_version_id": "5beb01d1a702c09cdd81ae170e202977938e94c0fd822dc23cd57253d15078cb",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_4_3_205",
+      "current_evidence_version_id": "d7535ff4dc41590a56d57f4f0e05d18966112c7215bb0a132b1b4a9dcb0a82e7",
+      "current_point_ids": [
+        "p3_r20_1",
+        "p3_r20_2",
+        "p3_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_3_205",
+        "sk_bnu24_math_g8_upper_4_3_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2260,
+      "old_evidence_version_id": "37a1c005ae73f5edfc274b8d0ce3fd9b94d5c61148a549e81d3a673875725645",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "cf8fa0a584224c7b16f6cdd32f1cc26697b01aa6b496f2aaeaf5c463e8b654ea",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2280,
+      "old_evidence_version_id": "e5f4ac9f415f50086571cbf80da1c55a21f6787dfaf0fe57d571373e79b4a787",
+      "old_point_id": "p5_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_6_1_206",
+      "current_evidence_version_id": "e5f4ac9f415f50086571cbf80da1c55a21f6787dfaf0fe57d571373e79b4a787",
+      "current_point_ids": [
+        "p5_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_6_1_206"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2310,
+      "old_evidence_version_id": "623e7aaf582f23cc11eae6564db0935c57a162220160d747866d1655d8f30b0c",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_204",
+      "current_evidence_version_id": "11a5ad53abcccd3ffe1c7d66f87e3a80b2218a0b7edb3c95e9f6ac65ad0e34a5",
+      "current_point_ids": [
+        "p2_r20_2",
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2328,
+      "old_evidence_version_id": "023fbc834356b7bb3f3fcfbabf4210957ed4978f9240628ba5a657f4df8f1314",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "023fbc834356b7bb3f3fcfbabf4210957ed4978f9240628ba5a657f4df8f1314",
+      "current_point_ids": [
+        "p3_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2334,
+      "old_evidence_version_id": "182f846733c50705578a264608a90bc957e857627d28d43d54829a0a35bc080b",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_lower_2_4_972",
+      "current_evidence_version_id": "00cd6721ba785f26a45b01feda1b751f3adb58401d67fa2b0e8588c88317153c",
+      "current_point_ids": [
+        "p3_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_4_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2358,
+      "old_evidence_version_id": "09af75d3f09fa38e1ef96ccd393fa8396d39346c1b93c866cc5cd0cde612991b",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "7438be491c386b9ff72f05ea00a36e6ffe29b84f941cc158fe5ba31998da12af",
+      "current_point_ids": [
+        "p2_r20_1",
+        "p2_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_1_3_901",
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2359,
+      "old_evidence_version_id": "74ca5467810ff3233ad8c516167dff14cff17408fea01095fc6a0bc22e0e3e61",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "8b412cfeddf6842482251b59e810ffa73f64bbf67068fb66bc183e1b473c72b8",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2377,
+      "old_evidence_version_id": "28cb665e88e385650c1fad5d48956f44cb07c64aadc87895fd9f462fa7ea535c",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "bd7ff50f72e986546f8e707fb3441fb3817b6e575af6b558c5f45ac159ccba95",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2378,
+      "old_evidence_version_id": "9c84d90cd5af306a490b3475d243727505c7545ed4bfb4ebe21f4754680c1aad",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_3_2_901",
+      "current_evidence_version_id": "8f1861a1c928f482291cd94fb07ad3fe600bff0df7caecf368a2ffc4a0468686",
+      "current_point_ids": [
+        "p2_r20_6"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_3_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2404,
+      "old_evidence_version_id": "e24aca5d2b1c5a73814498cd5ef1a6d67285a8fafec3ff3503ee21494ef5956c",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_5_2_981",
+      "current_evidence_version_id": "e24aca5d2b1c5a73814498cd5ef1a6d67285a8fafec3ff3503ee21494ef5956c",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2450,
+      "old_evidence_version_id": "5c16bbfbbf547a6f340db151607a63f8219b91839fe60fb3636187b5dc1d1a28",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_2_2_981",
+      "current_evidence_version_id": "5c16bbfbbf547a6f340db151607a63f8219b91839fe60fb3636187b5dc1d1a28",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_2_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2451,
+      "old_evidence_version_id": "ce0df70e9584f30ca33b37ecf9657d4446e1edde532ce21575623864af9dae37",
+      "old_point_id": "p1_s3",
+      "old_skill": "sk_bnu24_math_g7_lower_4_1_102",
+      "current_evidence_version_id": "3c4609ea5223fe0fcca373a7a67490986e5e7dde976d8c081d448bb34d605661",
+      "current_point_ids": [
+        "p1_r20_7"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_1_102"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2471,
+      "old_evidence_version_id": "7a0b3863380a1d41f664fb5d6946c6396363c20f1abcb1781c5ed6db49370cac",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_904",
+      "current_evidence_version_id": "1d53a6606a945077eba037c57ee8a5d09296ec4580221f9df876e44c9f6a8bfe",
+      "current_point_ids": [
+        "p2_r20_1",
+        "p2_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_904",
+        "sk_bnu24_math_g8_lower_5_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2478,
+      "old_evidence_version_id": "08af7295cff421ac24cca5f4fcce18498396cdfdca9f88d90792d28721f24d9d",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "6c63a1e165562d649f61aa34d8cf58f21edd3f45c08f2fbf8219d9318e27db9d",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_5_2_981"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2501,
+      "old_evidence_version_id": "9144efa69c41dd5f95c200f9033e477ac696a095d0eb9583ab6955d0764c2a78",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_5_1_901",
+      "current_evidence_version_id": "9144efa69c41dd5f95c200f9033e477ac696a095d0eb9583ab6955d0764c2a78",
+      "current_point_ids": [
+        "p1_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_1_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2524,
+      "old_evidence_version_id": "fef9101426b5f096929c1e8692f5bcf4b7efc2c151f6651e8b9672180cd35ab7",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g9_upper_3_1_901",
+      "current_evidence_version_id": "c40029ac0bee4fd92f46b459cf2cd85529014077d0a04b6ea8caeee01709e3e7",
+      "current_point_ids": [
+        "p3_r20_1",
+        "p3_r20_2",
+        "p3_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_3_2_901",
+        "sk_bnu24_math_g9_upper_3_1_901",
+        "sk_bnu24_math_g8_upper_1_1_106"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2524,
+      "old_evidence_version_id": "fef9101426b5f096929c1e8692f5bcf4b7efc2c151f6651e8b9672180cd35ab7",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g7_lower_4_1_971",
+      "current_evidence_version_id": "c40029ac0bee4fd92f46b459cf2cd85529014077d0a04b6ea8caeee01709e3e7",
+      "current_point_ids": [
+        "p3_r20_9",
+        "p3_r20_10"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_1_971",
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2525,
+      "old_evidence_version_id": "1d6bd0e7908db04d5786a6ebc044b3bbc92bf4b20717d3f69ec13300d4a72ec3",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "400e3080e5aad4add4776f3396cd444a798b44e5e218d23db2db6143d087b1e2",
+      "current_point_ids": [
+        "p3_r20_2"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 2544,
+      "old_evidence_version_id": "9f958e66f4a9d7411632976c4545718347339f2c67ad03ad5107185d895ffc18",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_201",
+      "current_evidence_version_id": "311b06a953ec48e5d3479302347ba02338d01698d6044b0e60132993712eb49e",
+      "current_point_ids": [
+        "p2_r20_1",
+        "p2_r20_2",
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_2_3_101",
+        "sk_bnu24_math_g8_lower_5_1_903"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2550,
+      "old_evidence_version_id": "ccdf112dfa0466b8f1f7ef03d540e495a25aed2cc5b37c60bccb2f0085688473",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "303cf39eda5dd31c0897a5aacd50a7967329828b344db44ef547478f0dd9f0b7",
+      "current_point_ids": [
+        "p3_r20_7"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2570,
+      "old_evidence_version_id": "54a580d91dc9a29c14dac1122d298b83e34d1fb3d407ac04eaa0765874350abb",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_201",
+      "current_evidence_version_id": "ad027055956ca27f0629b197f78a94ff4866d4a4dd25df39a0d525827cd40d1f",
+      "current_point_ids": [
+        "p3_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_1_1_106"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2589,
+      "old_evidence_version_id": "6ab616ecf48be84a4714898c24ab2f7453ab76e577f4f356fc0f51caf0cfe87b",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "abd64fba11187206b8bbf66c6cc951d6ce370b39174b79dd8c7d1355001521d1",
+      "current_point_ids": [
+        "p2_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2593,
+      "old_evidence_version_id": "a378f8fed9d117dc0e50b3e32850d8cbe8af91f78bd6b6e3ee50b156becce673",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "90832e47221f004d7bb462632c4a9abfddb1a765da59520c04528b9b830c8de5",
+      "current_point_ids": [
+        "p3_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2613,
+      "old_evidence_version_id": "34182213fb93c15fa71a8269cafbc1e192224832fbd5f38fc4311c06709959ff",
+      "old_point_id": "p1_s5",
+      "old_skill": "sk_bnu24_math_g7_lower_6_3_101",
+      "current_evidence_version_id": "1edfa2360d140aa9f2382299e67f3be00411f21efc1660ef0b4ccf5b8ae187d5",
+      "current_point_ids": [
+        "p1_r20_5",
+        "p1_r20_6"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2614,
+      "old_evidence_version_id": "0cfe0975e1c90d3077b05356d4b1a7f7ed3e78fd83002290bc1258af66e0c575",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "0cfe0975e1c90d3077b05356d4b1a7f7ed3e78fd83002290bc1258af66e0c575",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2636,
+      "old_evidence_version_id": "d4296cbecc7915347951c9c9078a598a8dc51c05bfdfd11793e43b4be70c982d",
+      "old_point_id": "p1_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "d4296cbecc7915347951c9c9078a598a8dc51c05bfdfd11793e43b4be70c982d",
+      "current_point_ids": [
+        "p1_s4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2637,
+      "old_evidence_version_id": "e965104e89ae776c632beea387e0a1c9f93b6cd0ca677cd2fde6135fcb249710",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_2_2_981",
+      "current_evidence_version_id": "e965104e89ae776c632beea387e0a1c9f93b6cd0ca677cd2fde6135fcb249710",
+      "current_point_ids": [
+        "p3_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_2_2_981"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2641,
+      "old_evidence_version_id": "190131199016c2a1781c42728559f9682434ac87293f7812bf0f61d81864b4c3",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_101",
+      "current_evidence_version_id": "a3a877dc4c3f676d5827a3025b3b183a4c0a5a38342d74f7cad85adcdec85041",
+      "current_point_ids": [
+        "p2_r20_1",
+        "p2_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_3_202",
+        "sk_bnu24_math_g8_upper_3_2_204"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2641,
+      "old_evidence_version_id": "190131199016c2a1781c42728559f9682434ac87293f7812bf0f61d81864b4c3",
+      "old_point_id": "p4_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_204",
+      "current_evidence_version_id": "a3a877dc4c3f676d5827a3025b3b183a4c0a5a38342d74f7cad85adcdec85041",
+      "current_point_ids": [
+        "p4_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_1_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2659,
+      "old_evidence_version_id": "17bab8b02374d486f81277960fcf3546f185405b2028820bdc4c6b05812992b7",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_904",
+      "current_evidence_version_id": "17bab8b02374d486f81277960fcf3546f185405b2028820bdc4c6b05812992b7",
+      "current_point_ids": [
+        "p1_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_904"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2694,
+      "old_evidence_version_id": "f939da4fc5cce61950b020c69806562cfdae177c154fadf2f7fe84dfc59ebfc7",
+      "old_point_id": "p1_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_7_2_971",
+      "current_evidence_version_id": "651c716ed203ae6ce6be55067652b21f910b5b98789599872eebe57ef2ec5003",
+      "current_point_ids": [
+        "p1_r20_1"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 2720,
+      "old_evidence_version_id": "2518c698531da9ab05edd6f16d14ecc58fd19422782516fc24c5cabe41a9a56c",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "74bd4f8621bea95750ea711aaa6b70bfef039ad529500b4ecb13830c9fb85ae4",
+      "current_point_ids": [
+        "p3_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_204"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2744,
+      "old_evidence_version_id": "2bbe337993e039fc591fa31529c68ee97b31fe3e69213af6a72ec6309e87151c",
+      "old_point_id": "p4_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_6_4_101",
+      "current_evidence_version_id": "2bbe337993e039fc591fa31529c68ee97b31fe3e69213af6a72ec6309e87151c",
+      "current_point_ids": [
+        "p4_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_6_4_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2773,
+      "old_evidence_version_id": "5c7d51b861833a45b3d14a35f00590fa4c72530066469501aca7872e5955bbda",
+      "old_point_id": "p1_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "0ffd24fb5911ede607fedb60e82c54590c1ed266f95a19f021351b021403d022",
+      "current_point_ids": [
+        "p1_r20_5"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_3_203"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2774,
+      "old_evidence_version_id": "81a1674232f2643416eb4ac51a7cd624df8670b7948f13307f17f7e58d7c13f1",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "81a1674232f2643416eb4ac51a7cd624df8670b7948f13307f17f7e58d7c13f1",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2777,
+      "old_evidence_version_id": "e6880332bb92038a17bc6ef0687207d07ff293f844ab992e721d0bfb7d1b893e",
+      "old_point_id": "p4_s2",
+      "old_skill": "sk_bnu24_math_g9_upper_3_1_901",
+      "current_evidence_version_id": "93f6809c313fed74e673e0f9c8579e9bd03b0521490d75d6c5b5878eb7cf5902",
+      "current_point_ids": [
+        "p4_r20_1",
+        "p4_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_5_3_901"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2778,
+      "old_evidence_version_id": "1697bdc35f96bcf20f0d4bc6dedb07f621175e0c94e31b428f3dc4f098886bf9",
+      "old_point_id": "p4_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "1c5a9e60c3b71e7dde98027a252154bb855fd6b95b112db887a34a39c695c92c",
+      "current_point_ids": [
+        "p4_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2803,
+      "old_evidence_version_id": "57bb89b1038ad2a32ff72f4046a396196ad8e093064e1813ee029e575c1b1e3f",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "0de16db7adcdbd9a0a583eb3fa14d888f4e2afea5ccd38b7d07811731932d7e7",
+      "current_point_ids": [
+        "p1_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2805,
+      "old_evidence_version_id": "d04dd8ac3c8c408e1b32dd1baaaa4ec847cc17206730585009d7c96d0da52b83",
+      "old_point_id": "p3_s3",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_204",
+      "current_evidence_version_id": "894baadbfe154122646aafe28d550709eda130f8f7dac64689e842891c911e20",
+      "current_point_ids": [
+        "p3_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2806,
+      "old_evidence_version_id": "4c71b357aa84dadb7963626b35587b32f9b30c3abf247bf94b2c443748f422f3",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "e719c1cb5090ef746945901914fb5a30a6c671df7c3a6ff657a478f15390a0e9",
+      "current_point_ids": [
+        "p2_r20_4",
+        "p2_r20_5",
+        "p2_r20_6",
+        "p2_r20_7",
+        "p2_r20_8",
+        "p2_r20_9"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_2_202",
+        "sk_bnu24_math_g7_lower_5_2_101",
+        "sk_bnu24_math_g7_lower_4_1_101",
+        "sk_bnu24_math_g7_upper_4_1_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2833,
+      "old_evidence_version_id": "07e5975c5937098bf0ec705c4f654a2e3d66510243ab574f88ee27b078a2d7a5",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g9_lower_1_2_901",
+      "current_evidence_version_id": "07e5975c5937098bf0ec705c4f654a2e3d66510243ab574f88ee27b078a2d7a5",
+      "current_point_ids": [
+        "p3_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_1_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2833,
+      "old_evidence_version_id": "07e5975c5937098bf0ec705c4f654a2e3d66510243ab574f88ee27b078a2d7a5",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "07e5975c5937098bf0ec705c4f654a2e3d66510243ab574f88ee27b078a2d7a5",
+      "current_point_ids": [
+        "p3_s4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2858,
+      "old_evidence_version_id": "fa99ad6a8bc0b347c5bb1d9001a12b769f202306181342467af77cc2aadc383c",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_972",
+      "current_evidence_version_id": "fa99ad6a8bc0b347c5bb1d9001a12b769f202306181342467af77cc2aadc383c",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_1_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2858,
+      "old_evidence_version_id": "fa99ad6a8bc0b347c5bb1d9001a12b769f202306181342467af77cc2aadc383c",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "fa99ad6a8bc0b347c5bb1d9001a12b769f202306181342467af77cc2aadc383c",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2859,
+      "old_evidence_version_id": "cde037a91ec73623251f98c259839579a9fcdc40dbf55860eb6448a00322e7bc",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_1_1_106",
+      "current_evidence_version_id": "7380bb6009000071444d2810ff1d6fb5774f4b244fe280df709aceb56fe85e1c",
+      "current_point_ids": [
+        "p3_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_1_201"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2860,
+      "old_evidence_version_id": "7f1ebda9c13da0aef5de03de46b55c450e4a8628172f025732ed7153db2e9ea9",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_lower_2_1_973",
+      "current_evidence_version_id": "9440175f25214377a5b8fe207b5c93d913da2dc6debaa49881d56758310f0f97",
+      "current_point_ids": [
+        "p2_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_1_973"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2860,
+      "old_evidence_version_id": "7f1ebda9c13da0aef5de03de46b55c450e4a8628172f025732ed7153db2e9ea9",
+      "old_point_id": "p5_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "9440175f25214377a5b8fe207b5c93d913da2dc6debaa49881d56758310f0f97",
+      "current_point_ids": [
+        "p5_r20_5"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 2910,
+      "old_evidence_version_id": "f85348b4bbc4766a2ec7d61d3d74215b72c2d3d6c2994edc40cae0051ce8878a",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "f85348b4bbc4766a2ec7d61d3d74215b72c2d3d6c2994edc40cae0051ce8878a",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2912,
+      "old_evidence_version_id": "7f6f8a67edfb78da7c32f70a2a91e38feadbe4d956ce92ead9abf40622900659",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_6_4_101",
+      "current_evidence_version_id": "ab2dad85df596dd6496408d87596881fab59b722377f845b83676fcc5195f3c6",
+      "current_point_ids": [
+        "p2_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_6_4_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2912,
+      "old_evidence_version_id": "7f6f8a67edfb78da7c32f70a2a91e38feadbe4d956ce92ead9abf40622900659",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_3_2_101",
+      "current_evidence_version_id": "ab2dad85df596dd6496408d87596881fab59b722377f845b83676fcc5195f3c6",
+      "current_point_ids": [
+        "p3_r20_8"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_3_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2913,
+      "old_evidence_version_id": "5cb9fa6a58d946dc63a36010f21cd48d17966d3f6aa91a42a9be97d4b6f32eff",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g7_lower_4_1_103",
+      "current_evidence_version_id": "79d76caec7248aefc1db87376b18b3653f2958186d78f85d34f5242079c45070",
+      "current_point_ids": [
+        "p3_r20_3",
+        "p3_r20_4"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 2934,
+      "old_evidence_version_id": "05ac3b140c7c9c65d575db05025e9e404ae02a0a848ac83ca25c186633597222",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g8_upper_6_3_203",
+      "current_evidence_version_id": "05ac3b140c7c9c65d575db05025e9e404ae02a0a848ac83ca25c186633597222",
+      "current_point_ids": [
+        "p3_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_6_3_203"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2935,
+      "old_evidence_version_id": "0f4d7a4f36dfba4373e9098dd68ad88516f967e92362f743f25bd1f2d6fb58fa",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g9_lower_2_3_901",
+      "current_evidence_version_id": "3fde55306921eaf1bfa4145efe61602736d7fb5b17c02c233801d01d4e6c3501",
+      "current_point_ids": [
+        "p1_r20_2",
+        "p1_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_2_1_902",
+        "sk_bnu24_math_g8_upper_3_2_101"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 2937,
+      "old_evidence_version_id": "1e2203218d73a2e907e16ec26781388667edd0315ff62590bfd8574cc26f8bea",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_972",
+      "current_evidence_version_id": "d5486342be17c46c294688f1ee101e6b7edd61395a2562a569a3fa06f96fcfd9",
+      "current_point_ids": [
+        "p3_r20_1"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 2939,
+      "old_evidence_version_id": "2ebc16bd51e02fd8916b35f001a9fb37d5bf349cf0a7c343ff9d8cad80a0a920",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_5_1_201",
+      "current_evidence_version_id": "113a90416bbbf3f456de26318af85f3a316ea0581a9bc216dbe6baf27cda7e73",
+      "current_point_ids": [
+        "p2_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_1_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2939,
+      "old_evidence_version_id": "2ebc16bd51e02fd8916b35f001a9fb37d5bf349cf0a7c343ff9d8cad80a0a920",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_5_1_201",
+      "current_evidence_version_id": "113a90416bbbf3f456de26318af85f3a316ea0581a9bc216dbe6baf27cda7e73",
+      "current_point_ids": [
+        "p3_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_1_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2983,
+      "old_evidence_version_id": "6db0b48e62e109128b5a161e36fba8bb29b09a3fefbe59eb52cd29924c0b5e18",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "6db0b48e62e109128b5a161e36fba8bb29b09a3fefbe59eb52cd29924c0b5e18",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 2983,
+      "old_evidence_version_id": "6db0b48e62e109128b5a161e36fba8bb29b09a3fefbe59eb52cd29924c0b5e18",
+      "old_point_id": "p3_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "6db0b48e62e109128b5a161e36fba8bb29b09a3fefbe59eb52cd29924c0b5e18",
+      "current_point_ids": [
+        "p3_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3006,
+      "old_evidence_version_id": "b2d2e67cb5f62122cef0dabfdf46809a652e106fad95b251b82b11fce4f1f335",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "b2d2e67cb5f62122cef0dabfdf46809a652e106fad95b251b82b11fce4f1f335",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3031,
+      "old_evidence_version_id": "c71c6448b027af7135488f491d2b62532f0c23a6b26c17002607d5323a633a64",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_6_1_204",
+      "current_evidence_version_id": "c71c6448b027af7135488f491d2b62532f0c23a6b26c17002607d5323a633a64",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_6_1_204"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3053,
+      "old_evidence_version_id": "9586aeada692a82b4c54182e5f61eaaed003aca6c08512360f97322a684d4dcc",
+      "old_point_id": "p5_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "9586aeada692a82b4c54182e5f61eaaed003aca6c08512360f97322a684d4dcc",
+      "current_point_ids": [
+        "p5_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3053,
+      "old_evidence_version_id": "9586aeada692a82b4c54182e5f61eaaed003aca6c08512360f97322a684d4dcc",
+      "old_point_id": "p5_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_2_1_207",
+      "current_evidence_version_id": "9586aeada692a82b4c54182e5f61eaaed003aca6c08512360f97322a684d4dcc",
+      "current_point_ids": [
+        "p5_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_2_1_207"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3054,
+      "old_evidence_version_id": "2e173e8e6f561c43f946093f9b4a990868c383e3d58c9eb984d360b67450a215",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g7_lower_4_3_202",
+      "current_evidence_version_id": "6afc547fb482f3ac3801d84ab5fe3638665ec13f334ffb1415a7d3bca8019f7b",
+      "current_point_ids": [
+        "p3_r20_1"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 3079,
+      "old_evidence_version_id": "bf19f029e87c71146bdf18fcb971c40a7e68f8ae918d753c68e068f04e8247f5",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "77b8d4dcb204c35abcca0600da31b8f4648a974a9592b13e95ec8a20075eff52",
+      "current_point_ids": [
+        "p2_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_upper_4_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3100,
+      "old_evidence_version_id": "ac8d8abba93170b66245c5672371180aa269f9b8d60e30e65344ee9f72a9a21d",
+      "old_point_id": "p2_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_972",
+      "current_evidence_version_id": "ac8d8abba93170b66245c5672371180aa269f9b8d60e30e65344ee9f72a9a21d",
+      "current_point_ids": [
+        "p2_s2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_1_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3100,
+      "old_evidence_version_id": "ac8d8abba93170b66245c5672371180aa269f9b8d60e30e65344ee9f72a9a21d",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_972",
+      "current_evidence_version_id": "ac8d8abba93170b66245c5672371180aa269f9b8d60e30e65344ee9f72a9a21d",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_1_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3101,
+      "old_evidence_version_id": "e25c455f4ada4b4ffeb44f41af7c93b41f7d4f012f1ef66b3226b557fc18ff09",
+      "old_point_id": "p3_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "d8085f2ba5c2a0f646fe2718c5c567e6540f3b451b732cf09f47bcf8b3066ddc",
+      "current_point_ids": [
+        "p3_r20_6"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3125,
+      "old_evidence_version_id": "a2c279922161bf76260779a95e0a7d4a3ae586dfa5e32fb33beeb381b2292212",
+      "old_point_id": "p4_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "a2c279922161bf76260779a95e0a7d4a3ae586dfa5e32fb33beeb381b2292212",
+      "current_point_ids": [
+        "p4_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3149,
+      "old_evidence_version_id": "7a3d6bea7edbc2651170a7240f52263d041f1fc583e61a914af5e48206f65238",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "7a3d6bea7edbc2651170a7240f52263d041f1fc583e61a914af5e48206f65238",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3152,
+      "old_evidence_version_id": "c38d355989b0c2f30ddd8b2d32b43318639ba7c2763f0fd49c8223f0c30bbb44",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g9_upper_2_2_904",
+      "current_evidence_version_id": "602c02962292734df84d67d6fdfd4dd3b730da4334aa3281c3e5eed126b846f5",
+      "current_point_ids": [
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_upper_2_2_904"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3178,
+      "old_evidence_version_id": "4faea4c83de20c0bba920c8fa293c5891ac5d487ddda5e942fcdfa8d6e045791",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_5_1_201",
+      "current_evidence_version_id": "4faea4c83de20c0bba920c8fa293c5891ac5d487ddda5e942fcdfa8d6e045791",
+      "current_point_ids": [
+        "p3_s4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_1_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3204,
+      "old_evidence_version_id": "8ecaa2ac295fed57f2f32dcd1fd40e38e6ef87c50736cd854a569ed00c15c37b",
+      "old_point_id": "p3_s3",
+      "old_skill": "sk_bnu24_math_g8_lower_2_4_972",
+      "current_evidence_version_id": "8396e30ab9198d98783741d06b15d11f4157952a2ba4d43730bf56a87f80558c",
+      "current_point_ids": [
+        "p3_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_4_972"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3204,
+      "old_evidence_version_id": "8ecaa2ac295fed57f2f32dcd1fd40e38e6ef87c50736cd854a569ed00c15c37b",
+      "old_point_id": "p4_s2",
+      "old_skill": "sk_bnu24_math_g8_upper_4_4_207",
+      "current_evidence_version_id": "8396e30ab9198d98783741d06b15d11f4157952a2ba4d43730bf56a87f80558c",
+      "current_point_ids": [
+        "p4_r20_2",
+        "p4_r20_3"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 3204,
+      "old_evidence_version_id": "8ecaa2ac295fed57f2f32dcd1fd40e38e6ef87c50736cd854a569ed00c15c37b",
+      "old_point_id": "p4_s3",
+      "old_skill": "sk_bnu24_math_g8_lower_2_1_971",
+      "current_evidence_version_id": "8396e30ab9198d98783741d06b15d11f4157952a2ba4d43730bf56a87f80558c",
+      "current_point_ids": [
+        "p4_r20_4"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_2_1_971"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3229,
+      "old_evidence_version_id": "be885626ceac7dce39e7276e7531bca190f76183ad0185693bd78d40775b7ceb",
+      "old_point_id": "p3_s5",
+      "old_skill": "sk_bnu24_math_g8_lower_5_2_901",
+      "current_evidence_version_id": "46d72bd9fa806c3b79e349ffdc2105cd5420d99358de3acc36a67ada3d9ffca9",
+      "current_point_ids": [
+        "p3_r20_11"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_5_2_901"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3248,
+      "old_evidence_version_id": "13f17abddf4e070ff33d7d9b83368e778085b8e6f2816d34d76fe32be5746b8a",
+      "old_point_id": "p2_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_201",
+      "current_evidence_version_id": "13f17abddf4e070ff33d7d9b83368e778085b8e6f2816d34d76fe32be5746b8a",
+      "current_point_ids": [
+        "p2_s1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_4_1_201"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3248,
+      "old_evidence_version_id": "13f17abddf4e070ff33d7d9b83368e778085b8e6f2816d34d76fe32be5746b8a",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g7_lower_4_2_101",
+      "current_evidence_version_id": "13f17abddf4e070ff33d7d9b83368e778085b8e6f2816d34d76fe32be5746b8a",
+      "current_point_ids": [
+        "p2_s3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_4_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3253,
+      "old_evidence_version_id": "f93d90ada0c4bd903fe713329b4021259ef0df9c7e94b204b61328768423e27a",
+      "old_point_id": "p3_s1",
+      "old_skill": "sk_bnu24_math_g7_upper_4_1_972",
+      "current_evidence_version_id": "d9dc760cc26773474dca5148d4f0f81cb8c51d7d240d8e8009e9887b2f52b1a9",
+      "current_point_ids": [
+        "p3_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g8_lower_6_3_901"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 3254,
+      "old_evidence_version_id": "24c29b503146272a4b0cd25f6b7f843dbb25a0228d0523dbe1c80aceb5bd3eef",
+      "old_point_id": "p4_s5",
+      "old_skill": "sk_bnu24_math_g9_upper_3_1_901",
+      "current_evidence_version_id": "b6e498f7ed738cd806c6bccb72232a32472b0a80a51a610e728cf1958be585aa",
+      "current_point_ids": [
+        "p4_r20_11"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    },
+    {
+      "question_id": 3255,
+      "old_evidence_version_id": "664757f4304b1ce09d38fe75d0a843fd211071228477cb0dec2785cd97fdf5fa",
+      "old_point_id": "p1_s2",
+      "old_skill": "sk_bnu24_math_g7_upper_5_2_101",
+      "current_evidence_version_id": "c8c3b803f07ae9fbe94a93c21df80a3c648f1f37d39c8597482870ae02d989a1",
+      "current_point_ids": [
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3275,
+      "old_evidence_version_id": "c396cbceae9aa4aa2686aa8ce6d4154808d06bc9208a29ea2777286e0a0523eb",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g9_lower_3_1_905",
+      "current_evidence_version_id": "7f507e4833cbcfc264976100a5e9a8d6fd598fa4fe86d01d3e527114c9678050",
+      "current_point_ids": [
+        "p1_r20_1",
+        "p1_r20_2"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_3_1_905",
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3277,
+      "old_evidence_version_id": "085d9737af506f3f29bae7e3afc631ffd715fbb93be6bf6e8a9fe3eb1191fa78",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g7_lower_5_2_101",
+      "current_evidence_version_id": "48915b89ee2d8b6d411a93cf9b4c2b1f5a3acf5563d2544466b32266d1a0b558",
+      "current_point_ids": [
+        "p1_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_lower_5_2_101"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3301,
+      "old_evidence_version_id": "9a03509c3296038edd237f5362abe877083ff3c6582b6074cd34e603661f52fe",
+      "old_point_id": "p2_s4",
+      "old_skill": "sk_bnu24_math_g7_upper_3_1_202",
+      "current_evidence_version_id": "4d0a02c76dea0903dc4049931a069843e8cfa5bde6fab1ff9f45f13b5d66b615",
+      "current_point_ids": [
+        "p2_r20_6",
+        "p2_r20_7"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_5_3_203",
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3302,
+      "old_evidence_version_id": "ce9726496864718153c0e6e684f0291707fc96fdc565b70be4438779a42b5027",
+      "old_point_id": "p3_s4",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "208f387c1fe331345ce21ef8b3ea8bae432d48fc70be951c5b4cd85547425fe8",
+      "current_point_ids": [
+        "p3_r20_6"
+      ],
+      "current_skills": [],
+      "lineage_status": "no_algorithm_inference_from_common_goal"
+    },
+    {
+      "question_id": 3330,
+      "old_evidence_version_id": "531b477fa623f28c3f42bf69bb1da752de253c8b3729735725d3cea9a5d0f716",
+      "old_point_id": "p1_s1",
+      "old_skill": "sk_bnu24_math_g9_lower_3_1_904",
+      "current_evidence_version_id": "2c3591dbf7eb19b0284bf986d188c8187b6c15e8f358d07e707e9c61b4260e9c",
+      "current_point_ids": [
+        "p1_r20_1"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g9_lower_3_1_904"
+      ],
+      "lineage_status": "expected_skill_retained"
+    },
+    {
+      "question_id": 3331,
+      "old_evidence_version_id": "0dc81720115035e5ada09453aa74e212f32e5144d2a5b1fd040a9e52eecba654",
+      "old_point_id": "p2_s3",
+      "old_skill": "sk_bnu24_math_g8_upper_4_1_202",
+      "current_evidence_version_id": "20c6a8cf9b9848a4a091fefcbc02b229ccec9954d27efeb46ac68e4424b6e84d",
+      "current_point_ids": [
+        "p2_r20_3"
+      ],
+      "current_skills": [
+        "sk_bnu24_math_g7_upper_3_1_202"
+      ],
+      "lineage_status": "specific_operation_after_revision"
+    }
+  ]
+}

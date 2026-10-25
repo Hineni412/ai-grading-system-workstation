@@ -1,0 +1,51 @@
+{
+  "reviewed_original_points": 965,
+  "reviewed_questions": 465,
+  "actions": {
+    "split_required": 595,
+    "link_new_operation": 16,
+    "repair_criterion": 73,
+    "restore_existing_single": 138,
+    "keep_result": 143
+  },
+  "prior_reason_actions": {
+    "compound": {
+      "split_required": 560,
+      "link_new_operation": 12,
+      "repair_criterion": 53,
+      "restore_existing_single": 63,
+      "keep_result": 22
+    },
+    "ambiguous": {
+      "split_required": 15,
+      "keep_result": 4,
+      "link_new_operation": 1,
+      "restore_existing_single": 5,
+      "repair_criterion": 7
+    },
+    "result_only": {
+      "keep_result": 117,
+      "restore_existing_single": 70,
+      "repair_criterion": 13,
+      "link_new_operation": 3,
+      "split_required": 20
+    }
+  },
+  "directly_linkable_additions": 154,
+  "split_operation_obligations": 1672,
+  "split_questions": 343,
+  "repair_questions": 56,
+  "rebuild_questions": 363,
+  "keep_result_kinds": {
+    "not_subtyped": 82,
+    "redundant_summary_or_finish": 59,
+    "direct_answer_only": 2
+  },
+  "formal_activation": false,
+  "application_model_requests": 0,
+  "historical_scores_changed": false,
+  "original_point_denominator": 3212,
+  "input_versions_verified": 465,
+  "new_candidate_terms": 4,
+  "meaning": "拆分操作数是修订义务草案数量，尚未构建或启用新证据版本；旧整点失败不转成子点独立失败。"
+}
