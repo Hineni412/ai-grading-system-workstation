@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick, type App } from 'vue';
+import { createPinia } from 'pinia';
 
 import { ApiError } from '../api/errors';
 import { questionBankApi } from '../api/question-bank';
 import { questionBankCriteriaApi, type TrainingCriterionVersion, type TrainingCriterionWorkspace } from '../api/question-bank-criteria';
 import TrainingCriterionReview from '../components/question-bank/TrainingCriterionReview.vue'
+import QuestionBankTodo from '../components/question-bank/QuestionBankTodo.vue'
 import ConfirmDialogHost from '../components/design-system/ConfirmDialogHost.vue'
+import { useCurriculumScopeStore } from '../stores/curriculum-scope'
+import { useQuestionBankStore } from '../stores/question-bank'
 
 const version: TrainingCriterionVersion = {
   version_id: 'a'.repeat(64),
@@ -248,5 +252,119 @@ describe('training criterion review', () => {
     })
     expect(start.mock.calls[0]?.[0]).toEqual([17])
     expect(start.mock.calls[0]?.[2]).toBe('regenerate')
+  })
+
+  it('keeps the todo list rendered and reselects the next row after a criterion save', async () => {
+    const repairItem = (id: number, questionNumber: string) => ({
+      id,
+      question_number: questionNumber,
+      paper_title: `TEST-试卷${id}`,
+      missing: ['knowledge_points'],
+      blocked_reason: '题目内容或图片无法读取，请先检查原题',
+      blocked_kind: 'source',
+      type_pending_reason: '',
+      no_match: {},
+      type_scope: 'volume',
+      legacy_unclassified: false,
+      stem_preview: '',
+      revision: `rev${id}`,
+    })
+    const previewPayload = (items: unknown[]) => ({
+      curriculum_volume_id: 'vol-1',
+      kind: 'all',
+      fingerprint: 'f'.repeat(64),
+      skills_required: false,
+      pool_review_job_id: null,
+      model_calls: 0,
+      scanned_count: 2,
+      question_count: 2,
+      repairable_count: 0,
+      counts: { tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0 },
+      items,
+    })
+    const item1 = repairItem(1, '1')
+    const item2 = repairItem(2, '2')
+    let saved = false
+    const previewSpy = vi.spyOn(questionBankApi, 'repairPreview')
+      .mockImplementation(() => Promise.resolve(
+        previewPayload(saved ? [item2] : [item1, item2]) as never))
+    vi.spyOn(questionBankApi, 'listQuestions').mockResolvedValue({ items: [], total: 0 } as never)
+    vi.spyOn(questionBankApi, 'getQuestion').mockImplementation((id) => Promise.resolve({
+      id,
+      revision: `rev${id}`,
+      question_text: `TEST-题干${id}`,
+      rich_content: { question_blocks: [], answer_blocks: [] },
+      previews: [],
+      tags: [],
+      criteria_needs_review: false,
+      labels: { knowledge_points: [], skills: [] },
+    } as never))
+    vi.spyOn(questionBankApi, 'getCurriculum').mockResolvedValue({ volumes: [] } as never)
+    vi.spyOn(questionBankApi, 'getSolutionEvidence').mockResolvedValue({
+      question_id: 1,
+      available: false,
+      evidence_version_id: null,
+      status: null,
+      evidence: null,
+    })
+    vi.spyOn(questionBankApi, 'standardSummary').mockResolvedValue({
+      counts: { ready: 0 }, pending_suggestion_count: 0,
+      approved_unpublished_skill_count: 0, active_run: null,
+    } as never)
+    vi.spyOn(questionBankApi, 'skillCandidateSummary').mockResolvedValue({
+      counts: { ready: 0 }, pending_suggestion_count: 0,
+      approved_unpublished_skill_count: 0, active_run: null,
+    } as never)
+    vi.spyOn(questionBankCriteriaApi, 'getWorkspace').mockResolvedValue(workspace())
+    vi.spyOn(questionBankCriteriaApi, 'saveDraft').mockImplementation(async () => {
+      saved = true
+      window.dispatchEvent(new CustomEvent('api-data-written', {
+        detail: '/api/question-bank/criteria/questions/1/drafts',
+      }))
+      return workspace(version)
+    })
+    vi.spyOn(questionBankCriteriaApi, 'review').mockImplementation(async () => {
+      window.dispatchEvent(new CustomEvent('api-data-written', {
+        detail: '/api/question-bank/criteria/questions/1/review',
+      }))
+      return workspace({ ...version, status: 'approved' as const })
+    })
+
+    const pinia = createPinia()
+    const scope = useCurriculumScopeStore(pinia)
+    scope.selectedVolumeId = 'vol-1'
+    const bank = useQuestionBankStore(pinia)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp(QuestionBankTodo, { index: null, pendingCount: 0 })
+    app.use(pinia)
+    app.mount(host)
+    mounted.push(app)
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll('.qb-todo-row')).toHaveLength(2)
+    })
+    const todoRows = () => [...host.querySelectorAll<HTMLElement>('.qb-todo-row')]
+    todoRows()[0]!.click()
+    await vi.waitFor(() => {
+      expect(host.querySelector('.qb-todo-pane .qb-annotation')).toBeTruthy()
+    })
+    ;[...host.querySelectorAll<HTMLButtonElement>('.qb-task-bar button')]
+      .find((button) => button.textContent?.includes('修改判定点'))!.click()
+    await vi.waitFor(() => {
+      expect(
+        [...host.querySelectorAll<HTMLButtonElement>('section.qb-evidence-summary header button')]
+          .some((button) => button.textContent?.trim() === '保存'),
+      ).toBe(true)
+    })
+    ;[...host.querySelectorAll<HTMLButtonElement>('section.qb-evidence-summary header button')]
+      .find((button) => button.textContent?.trim() === '保存')!.click()
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('.qb-todo-lanes')).toBeTruthy()
+      expect(bank.selectedQuestionId).toBe(2)
+    })
+    expect(host.querySelector('.qb-todo-row.is-selected')?.textContent).toContain('TEST-试卷2')
+    expect(previewSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })

@@ -114,7 +114,8 @@ const rows = computed(() => (
     : lanes.value.rows.filter(row => row.kind === filter.value)
 ))
 const displayRows = computed(() => rows.value.slice(0, itemLimit.value))
-const selectedRow = computed(() => rows.value.find(row => row.id === selectedId.value) ?? null)
+const lastRow = ref<TodoRow | null>(null)
+const selectedRow = computed(() => rows.value.find(row => row.id === selectedId.value) ?? (lastRow.value?.id === selectedId.value ? lastRow.value : null))
 const panelTask = computed(() => (selectedRow.value && bank.detail?.id === selectedRow.value.id
   ? { kind: selectedRow.value.kind, title: taskTitles[selectedRow.value.kind], reason: selectedRow.value.problem }
   : undefined))
@@ -132,7 +133,6 @@ function choose(row: TodoRow) {
   selectedId.value = row.id
   void bank.selectQuestion(row.id)
 }
-const lastRow = ref<TodoRow | null>(null)
 watch(selectedRow, row => { if (row) lastRow.value = row })
 watch(rows, list => {
   if (selectedId.value !== null) {
