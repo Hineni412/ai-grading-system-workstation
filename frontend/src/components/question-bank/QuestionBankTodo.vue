@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown } from '@lucide/vue'
-import { questionBankApi, type QuestionBankListItem, type QuestionRepairKind, type QuestionSkillIndex, type SkillCandidateSummary } from '../../api/question-bank'
+import { questionBankApi, type QuestionBankListItem, type QuestionRepairKind, type QuestionRepairPreview, type QuestionSkillIndex, type SkillCandidateSummary } from '../../api/question-bank'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppButton from '../design-system/AppButton.vue'
@@ -30,7 +30,10 @@ const runDialogOpen = ref(false)
 const reviewOpen = ref(false)
 const gapActive = computed(() => !!candidateSummary.value?.active_run)
 const reviewDisabled = computed(() => !candidateSummary.value || (!candidateSummary.value.pending_suggestion_count && !candidateSummary.value.approved_unpublished_skill_count))
-const repairPreview = computed(() => scope.selectedVolumeId ? bank.repairPreviews.get(`${scope.selectedVolumeId}:all`) ?? null : null)
+const storedPreview = computed(() => scope.selectedVolumeId ? bank.repairPreviews.get(`${scope.selectedVolumeId}:all`) ?? null : null)
+const kept = ref<{ volumeId: string; preview: QuestionRepairPreview } | null>(null)
+watch(storedPreview, value => { if (value) kept.value = { volumeId: scope.selectedVolumeId || '', preview: value } })
+const repairPreview = computed(() => storedPreview.value ?? (kept.value?.volumeId === scope.selectedVolumeId ? kept.value.preview : null))
 const skillsRequired = computed(() => repairPreview.value?.skills_required === true)
 const previewFailed = ref(false)
 const previewLoading = ref(false)
@@ -118,22 +121,29 @@ const panelTask = computed(() => (selectedRow.value && bank.detail?.id === selec
 function setFilter(kind: TodoFilter) {
   filter.value = kind
   itemLimit.value = 20
+  if (selectedId.value !== null && !rows.value.some(row => row.id === selectedId.value)) {
+    const first = rows.value[0] ?? null
+    selectedId.value = first?.id ?? null
+    void bank.selectQuestion(first?.id ?? null)
+  }
 }
 function choose(row: TodoRow) {
   if (row.id === selectedId.value) return
   selectedId.value = row.id
   void bank.selectQuestion(row.id)
 }
+const lastRow = ref<TodoRow | null>(null)
+watch(selectedRow, row => { if (row) lastRow.value = row })
 watch(rows, list => {
-  if (!list.length) {
-    if (selectedId.value !== null) { selectedId.value = null; void bank.selectQuestion(null) }
+  if (selectedId.value !== null) {
+    if (list.some(row => row.id === selectedId.value) || lastRow.value?.id === selectedId.value) return
+    const first = list[0] ?? null
+    selectedId.value = first?.id ?? null
+    void bank.selectQuestion(first?.id ?? null)
     return
   }
-  const first = list[0]
-  if (first && !list.some(row => row.id === selectedId.value)) {
-    selectedId.value = first.id
-    void bank.selectQuestion(first.id)
-  }
+  const first = list[0] ?? null
+  if (first) { selectedId.value = first.id; void bank.selectQuestion(first.id) }
 })
 watch(() => bank.selectedQuestionId, id => {
   if (id && id !== selectedId.value && lanes.value.rows.some(row => row.id === id)) selectedId.value = id
@@ -154,6 +164,7 @@ async function afterSaved() {
 
 let reviewController: AbortController | null = null
 let previewSequence = 0
+watch(() => bank.readRevision, () => { void loadPreview(); void loadReview() })
 async function loadPreview() {
   const volumeId = scope.selectedVolumeId
   if (!volumeId) return
@@ -164,6 +175,7 @@ async function loadPreview() {
   catch { if (sequence === previewSequence) previewFailed.value = true }
   finally { if (sequence === previewSequence) previewLoading.value = false }
 }
+const reviewLoading = ref(false)
 async function loadReview() {
   reviewController?.abort()
   const volumeId = scope.selectedVolumeId
@@ -171,10 +183,12 @@ async function loadReview() {
   const request = new AbortController()
   reviewController = request
   reviewError.value = false
+  reviewLoading.value = true
   try {
     const result = await questionBankApi.listQuestions({ page: 1, pageSize: 100, curriculumVolumeIds: [volumeId], criteriaNeedsReview: true }, request.signal, 60_000)
     if (!request.signal.aborted) criteriaItems.value = result.items
   } catch { if (!request.signal.aborted) reviewError.value = true }
+  finally { if (reviewController === request) reviewLoading.value = false }
 }
 function afterCandidateChange() { void summaryRef.value?.refresh(); void loadPreview(); void loadReview() }
 function openMaintenance(event: Event) {
@@ -188,6 +202,8 @@ watch(() => scope.selectedVolumeId, () => {
   criteriaItems.value = []
   previewFailed.value = false
   reviewError.value = false
+  kept.value = null
+  lastRow.value = null
   filter.value = 'all'
   selectedId.value = null
   itemLimit.value = 20
@@ -273,6 +289,7 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
             <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key, 'is-pool': entry.pool }" :aria-pressed="filter === entry.key" @click="setFilter(entry.key)">{{ entry.label }}</button>
           </nav>
           <p v-if="reviewError" class="qb-workflow-read-error" role="alert">判定点待核对清单读取失败。<AppButton variant="ghost" size="small" @click="loadReview">重试</AppButton></p>
+          <p v-else-if="reviewLoading" class="qb-todo-lane__note" role="status">正在读取「判定点已退回」的题，读取完成后会补进列表。</p>
           <StatePanel v-if="!rows.length" kind="empty" :title="filter === 'pool' ? '新题型储备为空' : '需要你处理的题已全部处理完'" />
           <div v-else class="qb-todo-columns">
             <div class="qb-todo-rows" aria-label="待处理题目">

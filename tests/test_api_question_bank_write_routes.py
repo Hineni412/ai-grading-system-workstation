@@ -246,6 +246,16 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                       release_payload['content_hash'], release_id))
     resolver = CurrentKnowledgeResolver.from_active_database(service.db_path)
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all')
+    # 路由层预览缓存键必须随写入失效：直接调路由应返回与即时计算相同的清单。
+    import backend.api.app  # 先加载 app，避免 routers 包初始化顺序问题
+    from backend.api.routers.question_bank import question_repair_preview
+    preview_route_manager = SimpleNamespace(
+        store=SimpleNamespace(find_latest_job_by_payload=lambda **kwargs: None))
+    preview_route = json.loads(question_repair_preview(
+        volume['id'], 'all',
+        service=QuestionBankReadService(service.db_path, data_root=service.data_root),
+        manager=preview_route_manager).body)
+    assert preview_route['items'] == preview['items']
     # 本册无匹配结论有效：题型进入全初中候选（junior），不阻断其余缺失补齐。
     assert preview['items'][0]['type_scope'] == 'junior'
     assert 'types' not in preview['items'][0]['no_match']
@@ -268,6 +278,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert junior_outcome['items'][0]['tag_status'] == 'succeeded'
     pool_preview = repair_preview(QuestionBankReadService(
         service.db_path, data_root=service.data_root), volume['id'], 'all')
+    pool_route = json.loads(question_repair_preview(
+        volume['id'], 'all',
+        service=QuestionBankReadService(service.db_path, data_root=service.data_root),
+        manager=preview_route_manager).body)
+    assert pool_route['items'] == pool_preview['items']
     # junior 无匹配进入储备语义：题型部分不再提交；本题其他缺失仍可补，故不整体阻断。
     assert 'AI 已核对全初中候选题型' in pool_preview['items'][0]['no_match']['types']
     assert pool_preview['items'][0]['type_scope'] == 'volume'

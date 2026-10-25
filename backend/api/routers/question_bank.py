@@ -97,7 +97,7 @@ from backend.file_access import (
 from question_bank.atomic_files import write_json_atomic
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.question_bank_repair import repair_preview
-from integration.data_generation import data_version_token
+from integration.data_generation import commit_generation, data_version_token
 from integration.result_cache import ResultCache
 from backend.jobs.store import (
     JobRecord,
@@ -113,6 +113,7 @@ from question_bank.services.question_read_service import (
     QuestionBankSnapshotError,
     QuestionMediaNotFound,
     QuestionReadFilters,
+    _taxonomy_generation_token,
 )
 from question_bank.services.question_write_service import (
     ConfirmedQuestionTag,
@@ -1709,8 +1710,9 @@ def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', '
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
         manager: JobManager = Depends(get_job_manager)) -> Response:
     key = ('repair-preview', str(service.db_path),
-           data_version_token(service.db_path, ('materials', 'training_records')),
-           curriculum_volume_id, kind)
+           data_version_token(service.db_path, 'materials', 'training_records')
+           or commit_generation(service.db_path),
+           _taxonomy_generation_token(), curriculum_volume_id, kind)
     try:
         content = _REPAIR_PREVIEW_CACHE.get_or_compute(
             key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, kind)))
