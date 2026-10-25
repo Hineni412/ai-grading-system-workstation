@@ -6,7 +6,7 @@ import math
 import re
 import secrets
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -36,6 +36,7 @@ from question_bank.question_types import (
 from question_bank.recommendation.recommendation_engine import normalize_question_text, text_similarity
 from question_bank.recommendation.target_matching import (
     MATCH_LABELS,
+    TYPE_NEAR_MATCH_SIMILARITY,
     _question_evidence_metadata,
     match_target,
     part_facets,
@@ -2668,7 +2669,8 @@ class PersonalizedRecommendationModule:
                 eligibility_cache[eligibility_key] = eligible
         entries, warnings = [], []
         scope = set(supplement_keys)
-        supplement_scope = {key for key in scope if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
+        supplement_scope = (set() if core_only else
+                            {key for key in scope if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)})
         ordered_supplement_scope = tuple(sorted(supplement_scope))
         index = target_index(self.current_knowledge)
         links = source_links if source_links is not None else self._links_for_metadata(metadata)
@@ -2969,8 +2971,9 @@ class PersonalizedRecommendationModule:
                     "eligible_ids": eligible_ids, "matched_ids": target_matched,
                     "suitable_ids": target_suitable, "warnings": target_warnings,
                     "entries": {entry["candidate"]["question_id"]: entry for entry in entries[target_start:]}}
-        unlinked = _unlinked_loss_count(profile, scope, lambda r: self._enrich_source_ref(
-            r, metadata, links, source_part_cache, copy_fields=not _borrow_inputs), resolver=self.current_knowledge)
+        # The class shortlist does not display per-student gap warnings.
+        unlinked = (0 if core_only else _unlinked_loss_count(profile, scope, lambda r: self._enrich_source_ref(
+            r, metadata, links, source_part_cache, copy_fields=not _borrow_inputs), resolver=self.current_knowledge))
         if unlinked:
             warnings.append(f"有 {unlinked} 处失分所在的判定点尚未关联技能，未计入补弱；可在题库“未挂技能”中补齐后重新生成。")
         if targets and not entries:
@@ -2982,8 +2985,8 @@ class PersonalizedRecommendationModule:
         return entries, warnings
 
     def _candidate_scope(self, diagnosis: Mapping[str, Any], config: PersonalizedRecommendationConfig) -> tuple[str, ...]:
-        relations = tuple({"relation_type": r.relation_type, "source_key": r.source_key, "target_key": r.target_key}
-                          for r in self.current_knowledge.relations)
+        relations = ({"relation_type": r.relation_type, "source_key": r.source_key, "target_key": r.target_key}
+                     for r in self.current_knowledge.relations if r.relation_type == "parent")
         return _scope_leaves(config.scope_keys or config.group_scope_keys or config.target_keys,
                              diagnosis=diagnosis, relations=relations, resolver=self.current_knowledge,
                              volume_id=config.curriculum_volume_id)
@@ -3010,7 +3013,11 @@ class PersonalizedRecommendationModule:
         metadata = source_metadata if source_metadata is not None else self._source_practice_metadata(diagnosis)
         matching_keys = None
         secondary_targets = ()
+        matching_texts = None
+        source_secondary = set()
         if core_only and config.target_keys:
+            if mastery is None:
+                mastery = self._mastery_snapshot(diagnosis, target_keys=config.target_keys)
             # The shortlist keeps core matches only. Read their possible keys
             # before preparing evidence, while retaining the original scope.
             index = target_index(self.current_knowledge)
@@ -3020,25 +3027,28 @@ class PersonalizedRecommendationModule:
                         and target_kind_for_key(key, self.current_knowledge, config.curriculum_volume_id) in {"type", "knowledge"}}
             matching_keys = selected | {key for key, node in index.items() if node.get("section") in sections}
             secondary_targets = tuple(key for key in selected if is_type_key(key))
+            refs = [ref for (_, key), point in mastery.items() if key in selected
+                    for ref in point.get("source_question_refs", ())]
+            sources = [metadata.get(int(ref.get("bank_question_id") or 0), {}) for ref in refs]
             if secondary_targets:
-                matching_keys.update(key for source in metadata.values()
-                                     for key in source.get("secondary_type_keys", ()) if is_type_key(key))
-                matching_keys.update(key for student in diagnosis["students"]
-                                     for point in student.get("weak_points", ())
-                                     for ref in point.get("source_question_refs", ())
-                                     for key in ref.get("secondary_type_keys", ()) if is_type_key(key))
+                source_secondary = {key for source in [*refs, *sources]
+                                    for key in source.get("secondary_type_keys", ()) if is_type_key(key)}
+                matching_keys.update(source_secondary)
+            matching_texts = tuple(sorted({str(source["question_text"]) for source in [*refs, *sources]
+                                           if source.get("question_text")}))
         if candidates is None:
             candidates, _, _ = self._source_snapshot(knowledge_keys=scope, candidate_config=config,
                 deferred_question_ids=excluded | _recent_material_exclusions(recent, shared=config.paper_mode == "shared"),
-                matching_keys=matching_keys, secondary_targets=secondary_targets)
+                matching_keys=matching_keys, secondary_targets=secondary_targets,
+                source_texts=matching_texts, source_secondary_keys=source_secondary,
+                include_relations=False)
         candidates = self._exam_reference_candidates(candidates)
         if direct_only:
             selected = set(config.target_keys or scope)
             candidates = tuple(candidate for candidate in candidates
                                if selected.intersection(candidate["stable_keys"]))
         if mastery is None:
-            mastery = (self._mastery_snapshot(diagnosis, target_keys=config.target_keys)
-                       if core_only and config.target_keys else self._mastery_snapshot(diagnosis))
+            mastery = self._mastery_snapshot(diagnosis)
         explicit = {key for key in (config.target_keys or scope)
                     if is_training_target(key, self.current_knowledge, config.curriculum_volume_id)}
         limited_personal = config.remediation_only and config.paper_mode == "individual" and bool(config.scope_keys or config.target_keys)
@@ -3346,6 +3356,9 @@ class PersonalizedRecommendationModule:
         deferred_question_ids: set[int] | None = None,
         matching_keys: Sequence[str] | None = None,
         secondary_targets: Sequence[str] = (),
+        source_texts: Sequence[str] | None = None,
+        source_secondary_keys: Sequence[str] = (),
+        include_relations: bool = True,
     ) -> tuple:
         from question_bank.services.question_projection import candidate_question_ids
 
@@ -3357,11 +3370,32 @@ class PersonalizedRecommendationModule:
                 excluded=excluded_question_ids or set(), deferred=deferred_question_ids or set(),
                 matching_keys=matching_keys, secondary_targets=secondary_targets,
             )
+            if source_texts is not None and candidate_config is not None:
+                # Exact/secondary hits survive without a text comparison.
+                # Nearby-section hits need the same stem threshold as matching.
+                direct_keys = set(candidate_config.target_keys) | set(source_secondary_keys)
+                nearby_ids = [qid for qid, deferred, keys in selected
+                              if not deferred and not direct_keys.intersection(keys)]
+                near_matches = set()
+                if nearby_ids:
+                    rows = connection.execute(
+                        "SELECT q.id,q.question_text,EXISTS (SELECT 1 FROM question_tags qt "
+                        "WHERE qt.question_id=q.id AND qt.tag_type='secondary_type' "
+                        "AND TRIM(qt.tag_value) IN (SELECT value FROM json_each(?))) "
+                        "FROM questions q WHERE q.id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(sorted(secondary_targets)), json.dumps(nearby_ids)))
+                    near_matches = {int(qid) for qid, text, secondary in rows
+                                    if secondary or any(_stem_similarity(source, str(text or ""))
+                                                        >= TYPE_NEAR_MATCH_SIMILARITY for source in source_texts)}
+                # Retain the original representative and candidate order.
+                selected = [(qid, deferred, keys) for qid, deferred, keys in selected
+                            if deferred or direct_keys.intersection(keys) or qid in near_matches]
         readable = [qid for qid, deferred, _ in selected if not deferred]
         if readable:
-            candidates, relations, _ = self._load_candidate_materials(question_ids=readable)
+            candidates, relations, _ = self._load_candidate_materials(
+                question_ids=readable, include_relations=include_relations)
         else:
-            candidates, relations = (), self._candidate_relations()
+            candidates, relations = (), self._candidate_relations() if include_relations else ()
         by_id = {item["question_id"]: item for item in candidates}
         if candidate_config is not None:
             for item in candidates:
@@ -3388,6 +3422,7 @@ class PersonalizedRecommendationModule:
         question_ids: Sequence[int],
         eligible_out: dict | None = None,
         selection_keys_out: dict | None = None,
+        include_relations: bool = True,
     ) -> tuple[
         tuple[dict[str, Any], ...],
         tuple[dict[str, Any], ...],
@@ -3395,7 +3430,7 @@ class PersonalizedRecommendationModule:
     ]:
         selected_ids = sorted(qid for qid in set(question_ids) if -(1 << 63) <= qid < (1 << 63))
         if not selected_ids:
-            return (), self._candidate_relations(), ""
+            return (), self._candidate_relations() if include_relations else (), ""
         id_batches = [selected_ids[start:start + 64]
                       for start in range(0, len(selected_ids), 64)]
         rows, knowledge_rows, skill_rows, feature_rows = [], [], [], []
@@ -3792,7 +3827,7 @@ class PersonalizedRecommendationModule:
                     readable.add(qid)
             identity_cache.put_many(updated_sources)
             candidates = [item for item in candidates if item['question_id'] in readable]
-        relations = self._candidate_relations()
+        relations = self._candidate_relations() if include_relations else ()
         if eligible_out is not None:
             # 筛选投影保留去重前的合格题，查询时才按范围与难度确定代表题。
             for candidate in candidates:
@@ -3816,7 +3851,9 @@ class PersonalizedRecommendationModule:
             data_root=self.data_root,
             semester_mastery=self.semester_mastery,
         )
-        calculated = calculated if calculated is not None else calculator.calculate(diagnosis)
+        if calculated is None:
+            calculated = (calculator.calculate(diagnosis, target_keys=frozenset(target_keys))
+                          if target_keys else calculator.calculate(diagnosis))
         return self._prepare_mastery_snapshot(
             diagnosis, calculated, calculator, target_keys=target_keys)
 
@@ -4755,7 +4792,7 @@ def _scope_leaves(
     scope_keys: Sequence[str],
     *,
     diagnosis: Mapping[str, Any],
-    relations: Sequence[Mapping[str, Any]],
+    relations: Iterable[Mapping[str, Any]],
     resolver=None, volume_id="",
 ) -> tuple[str, ...]:
     if not scope_keys:
@@ -4838,6 +4875,11 @@ def _apply_diagnosis_mastery(
         for item in weak_points:
             if not isinstance(item, Mapping):
                 continue
+            if target_keys:
+                raw_key = str(item.get("knowledge_key") or item.get("knowledge_point") or "").strip()
+                node = resolver.node(raw_key)
+                if node is not None and node.stable_key not in target_keys:
+                    continue
             raw_value = item.get("mastery")
             if raw_value is None:
                 continue

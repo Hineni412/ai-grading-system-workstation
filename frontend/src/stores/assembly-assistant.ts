@@ -6,7 +6,6 @@ import { requestWithRefresh } from '../api/display-refresh'
 
 const STORAGE_KEY = 'ai-grading:assembly-assistant-filters:v1'
 const PAGE_SIZE = 12
-const PREFETCH_TARGET_COUNT = 1
 
 export const useAssemblyAssistantStore = defineStore('assembly-assistant', () => {
   let previous: Partial<AssemblyAssistantRequest> = {}
@@ -43,11 +42,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   let scheduled: ReturnType<typeof setTimeout> | undefined
   let serial = 0
   let controller: AbortController | null = null
-  let prefetchGeneration = 0
-  let prefetchController: AbortController | null = null
-  let prefetchInflight: { signature: string; key: string; promise: Promise<void> } | null = null
-  let prefetchKeys: string[] = []
-  let runningGeneration = -1
   const requestKey = computed(() => JSON.stringify(filters))
   const isStale = computed(() => Boolean(result.value) && appliedKey.value !== requestKey.value)
   const canSearch = computed(() => Boolean((filters.class_ids?.length || filters.class_id) && filters.curriculum_volume_id) && state.value !== 'loading')
@@ -55,7 +49,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const selectedKey = computed(() => filters.target_keys?.[0] ?? result.value?.selected_target_keys[0] ?? '')
 
   function cancelScheduled(): void { clearTimeout(scheduled); waiting.value = false }
-  onScopeDispose(() => { cancelScheduled(); controller?.abort(); examController?.abort(); stopPrefetch() })
+  onScopeDispose(() => { cancelScheduled(); controller?.abort(); examController?.abort() })
 
   function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'session_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(filters[key as keyof AssemblyAssistantRequest]) === JSON.stringify(value))) return
@@ -68,7 +62,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     controller?.abort()
     cancelScheduled()
     serial += 1
-    stopPrefetch()
     refreshing.value = false
     refreshMessage.value = ''
     Object.assign(filters, patch, { target_keys: null })
@@ -92,10 +85,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       exclude_exam_originals: body.exclude_exam_originals, exclude_recent: body.exclude_recent,
       recent_activity_count: body.recent_activity_count, purpose: body.purpose,
     })
-  }
-
-  function filterSignature(): string {
-    return cacheSignature(filters)
   }
 
   function requestSnapshot(targetKeys: AssemblyAssistantRequest['target_keys'] = filters.target_keys): AssemblyAssistantRequest {
@@ -132,92 +121,14 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   async function selectSkill(key: string): Promise<void> {
     if (selectedKey.value === key && (filters.target_keys ?? result.value?.selected_target_keys ?? []).length === 1) return
     filters.target_keys = [key]
-    const signature = filterSignature()
-    const inflight = prefetchInflight
-    if (inflight?.signature === signature && inflight.key === key) prefetchKeys = []
-    else stopPrefetch()
-    const cached = resultCache.get(`${signature}|${key}`)
-    if (cached) {
-      await applyCached(cached)
-      return
-    }
-    const stillSelected = () => filters.target_keys?.length === 1 && filters.target_keys[0] === key
-    if (inflight && inflight.signature === signature && inflight.key === key) {
-      state.value = 'loading'
-      await inflight.promise
-      const ready = resultCache.get(`${signature}|${key}`)
-      if (ready && signature === filterSignature() && stillSelected()) {
-        await applyCached(ready)
-        return
-      }
-    }
-    if (stillSelected()) await search(true)
-  }
-
-  function stopPrefetch(): void {
-    prefetchGeneration += 1
-    prefetchController?.abort()
-    prefetchController = null
-    prefetchKeys = []
-  }
-
-  function prefetch(keys: string[]): void {
-    const current = keys.indexOf(selectedKey.value)
-    prefetchKeys = keys.slice(current + 1, current + 1 + PREFETCH_TARGET_COUNT)
-    // A loop for the current generation picks the keys up; a stale loop that is
-    // still draining restarts itself from its finally block.
-    if (runningGeneration === -1) startPrefetchLoop()
-  }
-
-  function startPrefetchLoop(): void {
-    const generation = prefetchGeneration
-    runningGeneration = generation
-    void (async () => {
-      try {
-        while (true) {
-          const signature = filterSignature()
-          if (generation !== prefetchGeneration) return
-          const key = prefetchKeys.find(k => !resultCache.has(`${signature}|${k}`) && k !== selectedKey.value)
-          if (key === undefined) return
-          prefetchKeys = prefetchKeys.filter(k => k !== key)
-          while (state.value === 'loading' || loadingMore.value || waiting.value || examState.value === 'loading' || prefetchInflight) {
-            const pending = prefetchInflight
-            if (pending) {
-              await pending.promise
-              if (generation !== prefetchGeneration) return
-              continue
-            }
-            await new Promise(resolve => setTimeout(resolve, 60))
-            if (generation !== prefetchGeneration || signature !== filterSignature()) return
-          }
-          const own = new AbortController()
-          prefetchController = own
-          const body = requestSnapshot([key])
-          const promise = (async () => {
-            try {
-              const next = await fetchAssemblyCandidates(body, own.signal)
-              if (generation !== prefetchGeneration || signature !== filterSignature()) return
-              rememberResult(body, next)
-              resultCache.set(`${signature}|${key}`, next)
-              await resolvePreviews(next.candidates.slice(0, PAGE_SIZE).map(item => item.question_id), own.signal)
-            } catch { /* Prefetch is speculative; the foreground path still works. */ }
-          })()
-          prefetchInflight = { signature, key, promise }
-          await promise
-          prefetchInflight = null
-        }
-      } finally {
-        const stale = generation !== prefetchGeneration
-        if (runningGeneration === generation) runningGeneration = -1
-        if (stale && prefetchKeys.length && runningGeneration !== prefetchGeneration) startPrefetchLoop()
-      }
-    })()
+    const cached = resultCache.get(`${cacheSignature(filters)}|${key}`)
+    if (cached) await applyCached(cached)
+    else await search(true)
   }
 
   function scheduleSearch(delay = 250): void {
     if (!result.value) return
     cancelScheduled()
-    stopPrefetch()
     controller?.abort()
     serial += 1
     state.value = 'ready'
@@ -253,7 +164,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   async function search(reusePreviews = false): Promise<void> {
     if (!(filters.class_ids?.length || filters.class_id) || !filters.curriculum_volume_id) return
     cancelScheduled()
-    stopPrefetch()
     const token = ++serial
     controller?.abort()
     controller = new AbortController()
@@ -324,7 +234,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
 
   async function loadMore(): Promise<void> {
     if (!hasMore.value || isStale.value || loadingMore.value || state.value !== 'ready') return
-    stopPrefetch()
     const token = serial
     const key = requestKey.value
     const signal = controller!.signal
@@ -343,7 +252,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   async function loadExams(): Promise<void> {
-    stopPrefetch()
     const token = ++examSerial
     examController?.abort()
     controller?.abort()
@@ -383,6 +291,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     } catch { if (token === examSerial) { examState.value = 'error'; message.value = '考试依据暂时无法读取，请重试。' } }
   }
 
-  return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, prefetch, stopPrefetch, scheduleSearch, search, loadMore, previewsFor,
+  return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, scheduleSearch, search, loadMore, previewsFor,
     examResult, examState, threshold, sort, includeTraining, loadExams, refreshing, refreshMessage }
 })

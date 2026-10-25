@@ -96,7 +96,6 @@ const needSections=computed<NeedSection[]>(()=>{
 function toggleFold(fold:'noskill'|'out'){if(fold==='noskill')noskillOpen.value=!noskillOpen.value;else outOpen.value=!outOpen.value}
 function toggleChapter(c:string){needChapters.value=needChapters.value.includes(c)?needChapters.value.filter(v=>v!==c):[...needChapters.value,c]}
 const needFlat=computed(()=>needSections.value.flatMap(s=>s.items))
-const visibleSkillKeys=computed(()=>needFlat.value.flatMap(i=>i.kind==='skill'&&!i.item.outOfVolume?[i.item.key]:[]))
 const selectedNoSkill=computed(()=>examQs.value.find(q=>q.key===selectedNoSkillKey.value)??null)
 const currentOriginal=computed(()=>activeOriginalKey.value?examQs.value.find(q=>q.key===activeOriginalKey.value)??null:null)
 const originalReasonCounts=computed(()=>reasonCounts(currentOriginal.value?[currentOriginal.value]:[]))
@@ -192,7 +191,8 @@ const paperFull=computed(()=>addabilityBase.value.length>=rules.value.question_c
 const addabilityBasis=computed(()=>JSON.stringify([addabilityBase.value,rules.value,selectedClasses.value,assistant.filters.session_ids??[],assistant.filters.curriculum_volume_id]))
 const addabilityVerdictBasis=ref('')
 let addabilitySerial=0,addabilityTimer:ReturnType<typeof setTimeout>|undefined
-watch(()=>[addabilityIds.value.join(','),addabilityBasis.value],()=>{const n=++addabilitySerial;clearTimeout(addabilityTimer)
+watch(()=>[addabilityIds.value.join(','),addabilityBasis.value,busy.value],()=>{const n=++addabilitySerial;clearTimeout(addabilityTimer)
+ if(busy.value)return
  addabilityTimer=setTimeout(async()=>{const pending=addabilityIds.value.filter(id=>!addabilityBase.value.includes(id))
   if(!pending.length){if(n===addabilitySerial)addability.value=new Map();return}
   try{const r=await fetchAssemblyAddability({order_ids:[...addabilityBase.value],candidate_ids:pending,rules:{...rules.value},class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id})
@@ -214,12 +214,12 @@ async function changeExams(ids:number[]){if(!ids.length)return;assistant.changeS
 async function chooseFirst(){const first=needFlat.value[0];if(first)await selectItem(first);else if(assistant.canSearch)await assistant.search()}
 watch(()=>assistant.examState,s=>{if(s==='ready'&&!assistant.result)void chooseFirst()})
 watch([needFlat,()=>assistant.result],()=>{if(!assistant.result||!needFlat.value.length||assistant.state==='loading')return;const ids=needFlat.value.map(itemId);if(!ids.includes(selectedId.value)){void selectItem(needFlat.value[0]!);return}const sel=needFlat.value.find(i=>itemId(i)===selectedId.value);if(sel?.kind==='skill'&&!activeOriginalKey.value)activeOriginalKey.value=sel.item.related[0]?.key??''},{immediate:true})
-watch([visibleSkillKeys,()=>assistant.state,()=>assistant.examState,()=>assistant.waiting,()=>assistant.loadingMore,()=>JSON.stringify(assistant.filters)],()=>{if(assistant.state==='ready'&&assistant.examState==='ready'&&!assistant.waiting&&!assistant.loadingMore)assistant.prefetch(visibleSkillKeys.value)})
 watch(()=>[rules.value.recent_activity_count,rules.value.difficulty_max,rules.value.purpose],()=>{Object.assign(assistant.filters,{recent_activity_count:rules.value.recent_activity_count,difficulty_max:rules.value.difficulty_max,purpose:rules.value.purpose});assistant.scheduleSearch()},{immediate:true})
 watch(()=>assistant.filters.question_type,()=>assistant.scheduleSearch())
 let originalSerial=0
-watch(currentOriginal,async q=>{
+watch([currentOriginal,busy],async ([q,loading])=>{
  const n=++originalSerial;original.value=null
+ if(loading)return
  if(q?.bank_question_id)try{const items=await assistant.previewsFor([q.bank_question_id]);if(n===originalSerial)original.value=items[0]??null}
  catch{if(n===originalSerial)original.value=null}
 },{immediate:true})
@@ -260,7 +260,7 @@ function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more
 function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
 async function keys(e:KeyboardEvent){if(e.key==='Escape'){closePops();return}if(e.ctrlKey||e.metaKey||e.altKey||(e.target instanceof Element&&e.target.closest('input,select,textarea,[contenteditable]')))return;if(e.key.toLowerCase()==='b'){basketOpen.value=!basketOpen.value;return}const d=e.key.toLowerCase()==='w'?-1:e.key.toLowerCase()==='s'?1:0;if(!d)return;e.preventDefault();const list=needFlat.value;const i=list.findIndex(item=>itemId(item)===selectedId.value);const item=list[Math.max(0,Math.min(list.length-1,i+d))];if(item)await selectItem(item);await nextTick();leftList.value?.querySelector('.is-selected')?.scrollIntoView?.({block:'nearest'})}
 onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{classes.value=[...new Set((await fetchStudents()).flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult)await assistant.loadExams()}catch{actionMessage.value='班级名册暂时无法读取，请重试。'}})
-onUnmounted(()=>{window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer);assistant.stopPrefetch()})
+onUnmounted(()=>{window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
 </script>
 
 <template>

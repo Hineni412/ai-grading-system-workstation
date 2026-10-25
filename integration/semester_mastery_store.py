@@ -131,7 +131,7 @@ class SemesterMasteryStore:
         return connection
 
     def read(self, volume_id, revision, as_of, parameters, *, student_ids=None,
-             include_unobserved=True):
+             include_unobserved=True, target_keys=()):
         """None means not published. An empty dict is a published empty semester.
 
         A stale publication still answers: the caller flags the response for
@@ -157,6 +157,9 @@ class SemesterMasteryStore:
                 # json_each avoids SQLite's parameter limit for a large selection.
                 where += " AND student_id IN (SELECT value FROM json_each(?))"
                 args.append(json.dumps(ids))
+            if target_keys:
+                where += " AND stable_key IN (SELECT value FROM json_each(?))"
+                args.append(json.dumps(sorted(set(target_keys))))
             return {(str(student), str(key)): pickle.loads(blob) for student, key, blob in
                     connection.execute("SELECT student_id,stable_key,result_blob "
                                        f"FROM semester_mastery_values WHERE {where} "

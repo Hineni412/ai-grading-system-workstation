@@ -584,6 +584,30 @@ class ResultRepository:
         rows = self.session.connection.execute(query, params).fetchall()
         return [_detail_row_with_knowledge_ids(dict(row)) for row in rows]
 
+    def get_graded_exam_participation(self, *, student_ids: list[int]) -> list[dict[str, Any]]:
+        """Actual scored participation with the same detail/teacher-lock joins."""
+        if not student_ids:
+            return []
+        rows = self.session.connection.execute(
+            """SELECT DISTINCT sr.student_id,sr.session_id
+               FROM session_results sr
+               JOIN grading_sessions gs ON gs.id=sr.session_id
+               JOIN students s ON s.id=sr.student_id
+               JOIN exam_papers ep ON ep.id=sr.paper_id
+               WHERE COALESCE(gs.is_deleted,0)=0
+                 AND sr.student_id IN (SELECT value FROM json_each(?))
+                 AND EXISTS (
+                     SELECT 1 FROM session_details sd
+                     LEFT JOIN teacher_score_locks tsl
+                       ON tsl.session_id=sr.session_id AND tsl.student_id=sr.student_id
+                      AND tsl.question_id=sd.question_id
+                     WHERE sd.result_id=sr.id
+                       AND COALESCE(tsl.score_awarded,sd.score_awarded) IS NOT NULL)
+               ORDER BY sr.student_id,sr.session_id""",
+            (json.dumps(student_ids),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_active_assessment_rows(
         self,
         *,
@@ -1238,6 +1262,11 @@ class ResultRepositoryGateway:
                 student_id,
                 session_ids,
             )
+
+    def get_graded_exam_participation(self, *, student_ids: list[str] | tuple[str, ...]) -> list[dict[str, Any]]:
+        with self._sessions.session(read_only=True) as session:
+            return ResultRepository(session).get_graded_exam_participation(
+                student_ids=[int(value) for value in student_ids])
 
     def get_active_assessment_rows(
         self,

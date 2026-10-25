@@ -42,8 +42,8 @@ from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
 from integration.result_cache import ResultCache
 from integration.semester_mastery_store import publication_identity
-from question_bank.recommendation.personalized import _candidate_training_keys
-from question_bank.recommendation.personalized import PersonalizedRecommendationModule, PersonalizedRecommendationError
+from question_bank.question_types import training_keys
+from question_bank.recommendation.personalized import PersonalizedRecommendationModule, PersonalizedRecommendationError, _candidate_training_keys
 from question_bank.services.assembly_assistant import shortlist_candidates
 from question_bank.services.assembly_workspace_service import (
     AssemblyDraft,
@@ -220,10 +220,6 @@ def compute_assistant_candidates(
         graded_activities = diagnosis_service.graded_activities(
             [str(item["student_id"]) for item in diagnosis.get("students", [])]
         )
-        # Compatibility flags no longer select different history definitions.
-        excluded = recommendations.current_exam_question_ids(
-            diagnosis, graded_activities=graded_activities, recent_activity_count=recent_activity_count, purpose=purpose,
-        )
         published = getattr(diagnosis_service, "published_mastery_for", None)
         result = shortlist_candidates(
             diagnosis=diagnosis, read_service=read_service,
@@ -232,7 +228,8 @@ def compute_assistant_candidates(
             teaching_progress_chapter_id=teaching_progress_chapter_id,
             target_keys=target_keys, question_type=question_type,
             difficulty_min=difficulty_min, difficulty_max=difficulty_max,
-            excluded_question_ids=excluded,
+            # Shared evaluation already excludes the same recent-original union.
+            excluded_question_ids=set(),
             recommendations=recommendations,
             graded_activities=graded_activities,
             recent_activity_count=recent_activity_count, purpose=purpose,
@@ -632,7 +629,7 @@ def resolve_assembly_questions(
         if question_id not in ordered_ids:
             ordered_ids.append(question_id)
     try:
-        rows = service.get_questions(ordered_ids)
+        rows = service.get_questions(ordered_ids, include_analysis=False)
     except QuestionBankSnapshotError as exc:
         raise ApiError(
             503,
@@ -640,14 +637,18 @@ def resolve_assembly_questions(
             "Question bank is temporarily unavailable",
         ) from exc
     found = {int(row["id"]) for row in rows}
-    try:
-        descriptors, _, _ = PersonalizedRecommendationModule(db_path=service.db_path, data_root=service.data_root or service.db_path.parent.parent)._source_snapshot(question_ids=ordered_ids)
-        skills = {q['question_id']: [k for k in q['stable_keys'] if k in _candidate_training_keys(q)] for q in descriptors}
-    except (ValueError, PersonalizedRecommendationError):
-        skills = {}
-    from question_bank.services.question_projection import exam_reference_assessments
+    from question_bank.services.question_projection import candidate_question_ids, exam_reference_assessments
     from question_bank.services.question_read_service import _read_connection
     with _read_connection(service.db_path) as conn:
+        try:
+            selected = candidate_question_ids(conn, service.db_path, service.data_root,
+                knowledge_keys=(), config=None, resolver=service.current_knowledge, question_ids=ordered_ids)
+            skills = {}
+            for qid, _, keys in selected:
+                targets = training_keys(keys, service.current_knowledge)
+                skills[qid] = [key for key in keys if key in targets]
+        except (ValueError, PersonalizedRecommendationError):
+            skills = {}
         assessments = exam_reference_assessments(
             conn, service.db_path, service.data_root, [int(row["id"]) for row in rows])
     items = [

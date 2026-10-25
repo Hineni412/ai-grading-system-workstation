@@ -143,6 +143,7 @@ class CurrentMasteryCalculator:
         evidence_until: datetime | None = None,
         include_unobserved: bool = True,
         prepared_observations: list | None = None,
+        target_keys: frozenset[str] = frozenset(),
     ) -> dict[tuple[str, str], CurrentMastery]:
         if self.parameters is None:
             raise ValueError("current mastery parameters are unavailable")
@@ -154,10 +155,13 @@ class CurrentMasteryCalculator:
             extra = {"evidence_until": evidence_until} if evidence_until is not None else {}
             if not include_unobserved:
                 extra["include_unobserved"] = False
+            if target_keys:
+                extra["target_keys"] = target_keys
             all_values = self.semester_mastery(profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
                                               as_of=as_of, parameters=self.parameters,
                                               allowed_student_ids=selected, **extra)
-            return {identity: item for identity, item in all_values.items() if identity[0] in selected}
+            return {identity: item for identity, item in all_values.items()
+                    if identity[0] in selected and (not target_keys or identity[1] in target_keys)}
         observations = (prepared_observations if prepared_observations is not None else
                         self.model_observations(profile, exclude_training_evidence_ids=exclude_training_evidence_ids))
         if evidence_until is not None:
@@ -208,6 +212,8 @@ class CurrentMasteryCalculator:
         difficulty_slope = model.difficulty_slope
         for (student, key), records in sorted(counts.items()):
             if allowed_student_ids is not None and student not in allowed_student_ids:
+                continue
+            if target_keys and key not in target_keys:
                 continue
             node = self.resolver.node(key)
             trend = None

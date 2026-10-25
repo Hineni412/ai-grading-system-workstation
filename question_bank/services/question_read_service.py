@@ -2976,8 +2976,9 @@ class QuestionBankReadService:
                     return _analysis_from_question(candidate)
         return None
 
-    def get_questions(self, question_ids: Iterable[int]) -> list[dict[str, Any]]:
-        return self._get_questions_by_id(question_ids, include_storage_fields=False)
+    def get_questions(self, question_ids: Iterable[int], *, include_analysis: bool = True) -> list[dict[str, Any]]:
+        return self._get_questions_by_id(question_ids, include_storage_fields=False,
+                                         include_analysis=include_analysis)
 
     def task_papers(
         self, *, question_ids: Iterable[int] = (), paper_ids: Iterable[int] = (),
@@ -3052,6 +3053,7 @@ class QuestionBankReadService:
         question_ids: Iterable[int],
         *,
         include_storage_fields: bool,
+        include_analysis: bool = True,
     ) -> list[dict[str, Any]]:
         # An empty/invalid id list must not require a database connection;
         # the dedupe keeps parity with _load_questions_by_id's own guard.
@@ -3063,10 +3065,12 @@ class QuestionBankReadService:
         if not ordered_ids:
             return []
         with _read_connection(self.db_path):
-            return self._load_questions_by_id(ordered_ids, include_storage_fields=include_storage_fields)
+            return self._load_questions_by_id(ordered_ids, include_storage_fields=include_storage_fields,
+                                              include_analysis=include_analysis)
 
     def _load_questions_by_id(
         self, question_ids: Iterable[int], *, include_storage_fields: bool,
+        include_analysis: bool = True,
     ) -> list[dict[str, Any]]:
         ordered_ids: list[int] = []
         for value in question_ids:
@@ -3124,7 +3128,7 @@ class QuestionBankReadService:
                 current_knowledge=self.current_knowledge,
             )
             revisions = question_revisions(conn, list(rows_by_id))
-            review_ids = self._criteria_needs_review_ids(conn, list(rows_by_id))
+            review_ids = self._criteria_needs_review_ids(conn, list(rows_by_id)) if include_analysis else set()
 
         items: list[dict[str, Any]] = []
         for question_id in ordered_ids:
@@ -3135,8 +3139,10 @@ class QuestionBankReadService:
                 rows_by_id[question_id],
                 tags_by_question.get(question_id, []),
                 revision=revisions[question_id],
+                include_duplicate_info=include_analysis,
             )
-            item["criteria_needs_review"] = question_id in review_ids
+            if include_analysis:
+                item["criteria_needs_review"] = question_id in review_ids
             if include_storage_fields:
                 raw_question_text = str(row["question_text"] or "")
                 raw_answer_text = (
@@ -3166,6 +3172,7 @@ class QuestionBankReadService:
         tags: list[dict[str, Any]],
         *,
         revision: str,
+        include_duplicate_info: bool = True,
     ) -> dict[str, Any]:
         question_id = int(row["id"])
         rich_payload = self._load_rich_content(question_id)
@@ -3186,6 +3193,8 @@ class QuestionBankReadService:
             asset_paths,
             question_number=str(row["question_number"] or ""),
         )
+        if not include_duplicate_info:
+            return item
         item["duplicate_of_question_id"] = None
         item["duplicate_labels_reused"] = False
         with _read_connection(self.db_path) as conn:

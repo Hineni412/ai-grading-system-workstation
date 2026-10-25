@@ -286,7 +286,7 @@ class DiagnosisProfileService:
         finally:
             _release_tag_profile_flight(key, error)
 
-    def semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None):
+    def semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None, target_keys=()):
         """Query a published current semester; retain exact fitting for rare conditions."""
         from question_bank.mastery.model import week_of
 
@@ -303,19 +303,23 @@ class DiagnosisProfileService:
         if common:
             values = self._read_semester_publication(lambda store, revision: store.read(
                 volume, revision, as_of, parameters, student_ids=allowed_student_ids,
-                include_unobserved=include_unobserved), volume_id=volume)
+                include_unobserved=include_unobserved, target_keys=target_keys), volume_id=volume)
             if values is not None:
-                self.published_mastery = ((volume,
-                    None if allowed_student_ids is None else frozenset(str(s) for s in allowed_student_ids),
-                    include_unobserved), values)
+                # A target-only read cannot stand in for a full publication.
+                if not target_keys:
+                    self.published_mastery = ((volume,
+                        None if allowed_student_ids is None else frozenset(str(s) for s in allowed_student_ids),
+                        include_unobserved), values)
                 return values
         values = self._calculate_semester_mastery(
             profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
             as_of=as_of, parameters=parameters, evidence_until=evidence_until,
             include_unobserved=include_unobserved)
-        if allowed_student_ids is not None:
+        if allowed_student_ids is not None or target_keys:
+            selected = frozenset(target_keys)
             return {identity: value for identity, value in values.items()
-                    if identity[0] in allowed_student_ids}
+                    if (allowed_student_ids is None or identity[0] in allowed_student_ids)
+                    and (not selected or identity[1] in selected)}
         return values
 
     def published_mastery_for(self, profile):
@@ -996,9 +1000,7 @@ class DiagnosisProfileService:
         sessions = {str(item["id"]): item for item in self.db.sessions.list_grading_sessions()
                     if not item.get("is_deleted")}
         activities: dict[tuple[str, str], dict[str, Any]] = {}
-        for row in self.db.results.get_active_assessment_evidence(student_ids=ids):
-            if row.get("score_awarded") is None:
-                continue
+        for row in self.db.results.get_graded_exam_participation(student_ids=ids):
             sid, session = str(row["student_id"]), str(row["session_id"])
             if session not in sessions:
                 continue

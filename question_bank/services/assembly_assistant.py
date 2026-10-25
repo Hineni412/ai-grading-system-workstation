@@ -140,7 +140,8 @@ def shortlist_candidates(
     mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
                if published_mastery is not None else None)
     evaluated = module.evaluate_candidates(diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
-                                           graded_activities=graded_activities, core_only=True, mastery=mastery)
+                                           graded_activities=graded_activities, core_only=True, mastery=mastery,
+                                           _borrow_inputs=True)
     groups = defaultdict(list)
     for entries in evaluated["pools"].values():
         for entry in entries:
