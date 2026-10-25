@@ -112,6 +112,7 @@ class ExamReferences:
     rows: dict[int, dict]
     index: SimilarQuestionIndex | None
     aliases: dict[int, int] = field(default_factory=dict)
+    by_question: dict[int, SimilarityQuestion] | None = None
     numbers: dict[tuple[int, int], str] = field(default_factory=dict)
     originals: set[int] = field(default_factory=set)
     groups: list[dict] = field(default_factory=list)
@@ -123,7 +124,8 @@ class ExamReferences:
     _tiers: dict[int, dict] | None = field(default=None, init=False)
 
     def __post_init__(self):
-        self.by_question = {q.qid: q for q in self.index.questions} if self.index else {}
+        self.by_question = (dict(self.by_question) if self.by_question is not None
+                            else ({q.qid: q for q in self.index.questions} if self.index else {}))
         self.sources = defaultdict(set)
         seen = {}
         for pid, paper in self.papers.items():
@@ -345,6 +347,117 @@ class ExamReferences:
         pending = not reasons or all("资料" in reason for reason in reasons)
         return {**base, "status": "pending" if pending else "unmatched",
                 "reason": "参考资料待补齐" if pending else "未达到参考要求：" + next((r for r in reasons if "资料" not in r), reasons[0])}
+
+
+def load_reference_state(conn) -> dict:
+    """Shared papers/rows/aliases/members/numbers input for reference rules.
+
+    Identical loading for the request-time report and the stored projection
+    refresh: duplicate roots come from saved links and content identities,
+    and reference members get their saved stems backfilled for rule text.
+    """
+    papers = {int(row["id"]): dict(row) for row in conn.execute(
+        "SELECT * FROM papers WHERE COALESCE(import_status,'')<>'deleted'")}
+    rows = {int(row["id"]): dict(row) for row in conn.execute(
+        "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty,q.question_type "
+        "FROM questions q JOIN papers p ON p.id=q.paper_id "
+        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
+    # Reuse persisted duplicate identities. No file hashing or writes.
+    parents = {qid: qid for qid in rows}
+
+    def root(qid):
+        while parents[qid] != qid:
+            qid = parents[qid]
+        return qid
+
+    def merge(a, b):
+        if a in parents and b in parents:
+            a, b = root(a), root(b)
+            parents[max(a, b)] = min(a, b)
+
+    for a, b in conn.execute("SELECT question_id,duplicate_of_question_id FROM question_duplicate_links"):
+        merge(int(a), int(b))
+    identities = {}
+    for qid, identity in conn.execute("SELECT question_id,content_key FROM question_content_index"):
+        if qid in rows and identity:
+            merge(qid, identities.setdefault(identity, qid))
+    aliases = {qid: root(qid) for qid in rows}
+    members, numbers = {}, {}
+    for pid, qid, number in conn.execute(
+            "SELECT paper_id,id,question_number FROM questions UNION ALL "
+            "SELECT paper_id,question_id,question_number FROM paper_question_occurrences"):
+        if pid in papers and qid in aliases:
+            canonical = aliases[qid]
+            members.setdefault(pid, set()).add(canonical)
+            numbers.setdefault((pid, canonical), str(number or ""))
+    starred = any(p.get("is_exam_reference") for p in papers.values())
+    relevant = set()
+    if starred:
+        relevant = set().union(*(members.get(pid, set()) for pid, p in papers.items()
+                                 if is_entrance_paper(p)))
+        relevant_ids = sorted(relevant)
+        for start in range(0, len(relevant_ids), 500):
+            batch = relevant_ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            for qid, text in conn.execute(
+                    f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
+                rows[int(qid)]["question_text"] = text
+    return {"papers": papers, "rows": rows, "aliases": aliases, "members": members,
+            "numbers": numbers, "starred": starred, "relevant": relevant}
+
+
+def tier_scope(papers: dict, members: dict, groups: list) -> set[int]:
+    """Questions whose tier inputs the correspondence reads."""
+    needed: set[int] = set()
+    for pid, paper in papers.items():
+        if is_entrance_paper(paper):
+            needed.update(members.get(pid, ()))
+    for group in groups:
+        needed.update(group["question_ids"])
+    return needed
+
+
+def build_tier_data(rows: dict, needed, knowledge_by_question) -> dict[int, dict]:
+    """Knowledge/form/difficulty inputs for the 3-tier correspondence.
+
+    K(q) = saved direct fine-knowledge keys (sk_ skills and type keys
+    excluded); sections = level-2 curriculum nodes of K(q); form =
+    normalized answer form; difficulty = saved question difficulty.
+    """
+    from question_bank.question_types import is_type_key
+    from question_bank.taxonomy.curriculum_catalog import (
+        curriculum_knowledge_ancestors, curriculum_knowledge_node)
+    needed = set(needed)
+    if not needed:
+        return {}
+
+    def sections_of(keys) -> set[str]:
+        found = set()
+        for key in keys:
+            node = curriculum_knowledge_node(key)
+            if node is None:
+                continue
+            if int(node.get("level") or 0) == 2:
+                found.add(key)
+                continue
+            for ancestor in curriculum_knowledge_ancestors(key):
+                parent = curriculum_knowledge_node(ancestor)
+                if parent is not None and int(parent.get("level") or 0) == 2:
+                    found.add(ancestor)
+        return found
+
+    data = {}
+    for qid in needed:
+        keys = {k for k in knowledge_by_question.get(qid, ())
+                if not str(k).startswith("sk_") and not is_type_key(str(k))}
+        row = rows.get(qid) or {}
+        data[qid] = {
+            "knowledge": keys,
+            "sections": sections_of(keys),
+            "form": _answer_form(row.get("question_type")),
+            "difficulty": row.get("difficulty"),
+        }
+    return data
 
 
 def automatic_candidate(result: Mapping) -> bool:

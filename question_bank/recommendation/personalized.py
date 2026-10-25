@@ -3221,13 +3221,17 @@ class PersonalizedRecommendationModule:
                 'group_basis': {'method': 'teacher_fixed_class'}, 'warnings': []}
 
     def _exam_reference_candidates(self, candidates):
-        from question_bank.services.question_read_service import QuestionBankReadService
         from question_bank.services.exam_reference import automatic_candidate
-        refs = QuestionBankReadService(self.db_path, data_root=self.data_root).exam_references()
+        from question_bank.services.question_projection import exam_reference_assessments
+        from question_bank.services.question_read_service import _read_connection
+        ids = [int(candidate["question_id"]) for candidate in candidates]
+        with _read_connection(self.db_path) as conn:
+            assessments = exam_reference_assessments(
+                conn, self.db_path, self.data_root, ids)
         result = []
         for candidate in candidates:
-            assessment = refs.assess(int(candidate["question_id"]))
-            if automatic_candidate(assessment):
+            assessment = assessments.get(int(candidate["question_id"]))
+            if assessment is None or automatic_candidate(assessment):
                 result.append({**candidate, "exam_reference": assessment})
         return tuple(result)
 

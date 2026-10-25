@@ -197,6 +197,14 @@ class SimilarQuestionIndex:
 
 def build_index(rows, public_tags, resolver, *, db_path, connection, data_root) -> SimilarQuestionIndex:
     """Project the same current, source-valid inputs used by original B."""
+    return SimilarQuestionIndex(
+        build_similarity_questions(rows, public_tags, resolver,
+                                   db_path=db_path, connection=connection, data_root=data_root))
+
+
+def build_similarity_questions(rows, public_tags, resolver, *, db_path, connection,
+                               data_root) -> list[SimilarityQuestion]:
+    """The SimilarityQuestion projection without the BM25/postings index."""
     ids = [int(row["id"]) for row in rows]
     index = target_index(resolver) if resolver is not None else {}
     profiles = load_profiles(db_path, ids, connection=connection, data_root=data_root) if resolver is not None else {}
@@ -241,4 +249,4 @@ def build_index(rows, public_tags, resolver, *, db_path, connection, data_root) 
             difficulty = None
         questions.append(SimilarityQuestion(qid, row["question_text"] or "", difficulty,
                                             {k: frozenset(v) for k, v in tags.items()}, tuple(parts)))
-    return SimilarQuestionIndex(questions)
+    return questions

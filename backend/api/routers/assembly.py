@@ -645,11 +645,15 @@ def resolve_assembly_questions(
         skills = {q['question_id']: [k for k in q['stable_keys'] if k in _candidate_training_keys(q)] for q in descriptors}
     except (ValueError, PersonalizedRecommendationError):
         skills = {}
-    references = service.exam_references()
+    from question_bank.services.question_projection import exam_reference_assessments
+    from question_bank.services.question_read_service import _read_connection
+    with _read_connection(service.db_path) as conn:
+        assessments = exam_reference_assessments(
+            conn, service.db_path, service.data_root, [int(row["id"]) for row in rows])
     items = [
         {
             "id": row["id"],
-            "exam_reference": references.assess(int(row["id"])),
+            "exam_reference": assessments.get(int(row["id"])),
             "skill_keys": skills.get(row['id'], []),
             "revision": row["revision"],
             "question_number": row["question_number"],

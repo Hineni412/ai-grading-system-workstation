@@ -1757,9 +1757,8 @@ class QuestionBankReadService:
             where.append("q.id IN (" + ",".join("?" for _ in ids) + ")" if ids else "1=0")
             params.extend(sorted(ids))
         if filters.type_keys and not filters.question_ids:
-            from question_bank.services.exam_reference import automatic_candidate
-            refs = self.exam_references()
-            blocked = [qid for qid in refs.rows if not automatic_candidate(refs.assess(qid))]
+            from question_bank.services.question_projection import blocked_exam_reference_ids
+            blocked = blocked_exam_reference_ids(conn, self.db_path, self.data_root)
             if blocked:
                 where.append("q.id NOT IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
                 params.append(json.dumps(blocked))
@@ -1942,10 +1941,13 @@ class QuestionBankReadService:
             )
             for row in rows
         ]
-        references = self.exam_references()
+        from question_bank.services.question_projection import exam_reference_assessments
+        with _read_connection(self.db_path) as conn:
+            assessments = exam_reference_assessments(
+                conn, self.db_path, self.data_root, [int(item["id"]) for item in items])
         for item in items:
             item["criteria_needs_review"] = int(item["id"]) in review_ids
-            item["exam_reference"] = deepcopy(references.assess(int(item["id"])))
+            item["exam_reference"] = assessments.get(int(item["id"]))
         if filters.include_skills:
             from question_bank.services.question_skill_index import short_node_name
             snapshot = self._skill_snapshot(question_ids=tuple(int(item["id"]) for item in items))
@@ -2387,66 +2389,28 @@ class QuestionBankReadService:
                     _SIMILAR_INDEX_CACHE.popitem(last=False)
             return index
 
-    def exam_references(self, *, include_details: bool = True):
-        """One saved-evidence rule set shared by browsing and both recommenders."""
-        from question_bank.services.exam_reference import ExamReferences, RULE_VERSION
+    def exam_references(self):
+        """One saved-evidence rule set for the entrance-exam report paths.
+
+        Per-question assessments live in the projection file and are read
+        through ``exam_reference_assessments``; this keeps only the group,
+        tier and label data the summary and report endpoints need.
+        """
+        from question_bank.services.exam_reference import (
+            ExamReferences, RULE_VERSION, load_reference_state)
         generation = _source_generation_token(self.db_path)
         assets = self._asset_generation()[0]
-        key = ("exam_references", generation, self._cache_data_root, _taxonomy_generation_token(), assets, RULE_VERSION, include_details)
+        key = ("exam_references", generation, self._cache_data_root, _taxonomy_generation_token(), assets, RULE_VERSION)
         cached = _read_result_cache_get(key, shared=True) if generation is not None and assets is not None else _CACHE_MISS
         if cached is not _CACHE_MISS:
             return cached
         with _read_connection(self.db_path) as conn:
-            papers = {int(row["id"]): dict(row) for row in conn.execute(
-                "SELECT * FROM papers WHERE COALESCE(import_status,'')<>'deleted'")}
-            rows = {int(row["id"]): dict(row) for row in conn.execute(
-                "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty,q.question_type "
-                "FROM questions q JOIN papers p ON p.id=q.paper_id "
-                "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
-            # Reuse persisted duplicate identities. No file hashing or writes.
-            parents = {qid: qid for qid in rows}
-            def root(qid):
-                while parents[qid] != qid:
-                    qid = parents[qid]
-                return qid
-            def merge(a, b):
-                if a in parents and b in parents:
-                    a, b = root(a), root(b)
-                    parents[max(a, b)] = min(a, b)
-            for a, b in conn.execute("SELECT question_id,duplicate_of_question_id FROM question_duplicate_links"):
-                merge(int(a), int(b))
-            identities = {}
-            for qid, identity in conn.execute("SELECT question_id,content_key FROM question_content_index"):
-                if qid in rows and identity:
-                    merge(qid, identities.setdefault(identity, qid))
-            aliases = {qid: root(qid) for qid in rows}
-            members, numbers = {}, {}
-            for pid, qid, number in conn.execute(
-                    "SELECT paper_id,id,question_number FROM questions UNION ALL "
-                    "SELECT paper_id,question_id,question_number FROM paper_question_occurrences"):
-                if pid in papers and qid in aliases:
-                    canonical = aliases[qid]
-                    members.setdefault(pid, set()).add(canonical)
-                    numbers.setdefault((pid, canonical), str(number or ""))
-            index = None
-            starred = any(p.get("is_exam_reference") for p in papers.values())
-            if starred:
-                from question_bank.services.exam_reference import is_entrance_paper
-                relevant = set().union(*(members.get(pid, set()) for pid, p in papers.items() if is_entrance_paper(p)))
-                relevant_ids = sorted(relevant)
-                for start in range(0, len(relevant_ids), 500):
-                    batch = relevant_ids[start:start + 500]
-                    marks = ",".join("?" for _ in batch)
-                    for qid, text in conn.execute(f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
-                        rows[int(qid)]["question_text"] = text
-                if include_details:
-                    selected = [rows[qid] for qid in sorted(relevant)]
-                    tags = _load_page_tags(conn, sorted(relevant), current_knowledge=self.current_knowledge)
-                    index = build_similar_question_index(selected, tags, self.current_knowledge,
-                        db_path=self.db_path, connection=conn, data_root=self.data_root)
-            result = ExamReferences(papers, members, rows, index, aliases=aliases, numbers=numbers)
-            if starred:
-                result.tier_data = self._exam_tier_data(result, papers, members, rows)
+            state = load_reference_state(conn)
+            result = ExamReferences(state["papers"], state["members"], state["rows"], None,
+                                    aliases=state["aliases"], numbers=state["numbers"])
+            if state["starred"]:
+                result.tier_data = self._exam_tier_data(
+                    result, state["papers"], state["members"], state["rows"])
         if generation is not None and assets is not None and generation == _source_generation_token(self.db_path) and assets == self._asset_generation(refresh=True)[0]:
             _read_result_cache_put(key, result)
         return result
@@ -2458,58 +2422,21 @@ class QuestionBankReadService:
         excluded); sections = level-2 curriculum nodes of K(q); form =
         normalized answer form; difficulty = saved question difficulty.
         """
-        from question_bank.question_types import is_type_key
-        from question_bank.services.exam_reference import (
-            _answer_form, is_entrance_paper, is_shenzhen_paper)
-        from question_bank.taxonomy.curriculum_catalog import (
-            curriculum_knowledge_ancestors, curriculum_knowledge_node)
-        needed = set()
-        for pid, paper in papers.items():
-            if is_entrance_paper(paper):
-                needed.update(members.get(pid, ()))
-        for group in refs.groups:
-            needed.update(group["question_ids"])
+        from question_bank.services.exam_reference import build_tier_data, tier_scope
+        needed = tier_scope(papers, members, refs.groups)
         if not needed:
             return {}
         snapshot = self._skill_snapshot(question_ids=tuple(sorted(needed)))
-        knowledge = snapshot["knowledge_by_question"]
-
-        def sections_of(keys) -> set[str]:
-            found = set()
-            for key in keys:
-                node = curriculum_knowledge_node(key)
-                if node is None:
-                    continue
-                if int(node.get("level") or 0) == 2:
-                    found.add(key)
-                    continue
-                for ancestor in curriculum_knowledge_ancestors(key):
-                    parent = curriculum_knowledge_node(ancestor)
-                    if parent is not None and int(parent.get("level") or 0) == 2:
-                        found.add(ancestor)
-            return found
-
-        data = {}
-        for qid in needed:
-            keys = {k for k in knowledge.get(qid, ())
-                    if not str(k).startswith("sk_") and not is_type_key(str(k))}
-            row = rows.get(qid) or {}
-            data[qid] = {
-                "knowledge": keys,
-                "sections": sections_of(keys),
-                "form": _answer_form(row.get("question_type")),
-                "difficulty": row.get("difficulty"),
-            }
-        return data
+        return build_tier_data(rows, needed, snapshot["knowledge_by_question"])
 
     def entrance_exam_profile(self, volume_id: str | None = None) -> dict:
-        return self.exam_references(include_details=False).summary()
+        return self.exam_references().summary()
 
     def entrance_correspondence(self, question_id: int, tier: str) -> dict:
         """Other-region questions matching one reference question at a tier."""
         from question_bank.services.exam_reference import (
             is_entrance_paper, is_shenzhen_paper)
-        refs = self.exam_references(include_details=False)
+        refs = self.exam_references()
         tier = str(tier or "").strip().upper()
         qid = refs.aliases.get(int(question_id), int(question_id))
         if tier not in {"A", "B", "C"}:
@@ -2541,7 +2468,7 @@ class QuestionBankReadService:
         import re
         from collections import defaultdict
         from question_bank.services.question_skill_index import short_node_name
-        refs = self.exam_references(include_details=False)
+        refs = self.exam_references()
         volume = curriculum_volume(volume_id=curriculum_volume_id)
         if volume is None:
             raise ValueError("学期知识目录尚未就绪")

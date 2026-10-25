@@ -25,7 +25,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 5
+PROJECTION_RULES = 6
 _BATCH = 500
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -103,6 +103,16 @@ CREATE TABLE IF NOT EXISTS question_exam_frequency (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS question_text_fts USING fts5(
     question_text, answer_text, tokenize='trigram'
+);
+CREATE TABLE IF NOT EXISTS question_exam_reference (
+    question_id INTEGER PRIMARY KEY,
+    version INTEGER NOT NULL,
+    alias_root INTEGER NOT NULL,
+    assessment TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS exam_reference_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    basis TEXT NOT NULL
 );
 """
 
@@ -268,7 +278,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     for table in ("question_projection", "question_projection_skill",
                                   "question_projection_knowledge", "volume_exam_profile",
                                   "question_exam_frequency", "question_text_fts",
-                                  "question_candidate_filter", "question_candidate_target", "question_original_identity"):
+                                  "question_candidate_filter", "question_candidate_target", "question_original_identity",
+                                  "question_exam_reference", "exam_reference_state"):
                         store.execute(f"DELETE FROM {table}")
                     store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?)",
                                   (*identity, materials))
@@ -318,12 +329,175 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
     return path
 
 
+def _data_version(bank: sqlite3.Connection, domain: str) -> int:
+    row = bank.execute("SELECT version FROM data_versions WHERE domain=?", (domain,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: Path | None) -> None:
+    """Keep per-question entrance-reference assessments inside the projection file.
+
+    Every input moves with ``question_versions`` (tags, evidence, paper rows
+    fan out to members, occurrence and duplicate-link writes bump both sides),
+    ``materials_global`` (shared rule inputs such as releases) or the taxonomy
+    governance token (tag normalisation). An unchanged ``materials`` domain
+    proves a no-change hit before any loading; otherwise only rows whose
+    question version or alias root moved are recomputed, and a used-group
+    version/membership or rules change rebuilds every row.
+    """
+    from question_bank.services.exam_reference import (
+        ExamReferences, RULE_VERSION, build_tier_data, is_entrance_paper,
+        is_shenzhen_paper, load_reference_state)
+    path = projection_path(db_path, data_root)
+    attach_projection(bank, db_path, data_root)
+    try:
+        from question_bank.services.question_read_service import _taxonomy_generation_token
+        taxonomy = _taxonomy_generation_token()
+    except (AttributeError, OSError, ImportError):
+        taxonomy = None
+    # Normalize through JSON so tuple members (the token's file-stat triples)
+    # compare equal to the persisted basis on every caller and process.
+    quick = json.loads(json.dumps({
+        "rules": RULE_VERSION,
+        "identity": list(_identity(bank)),
+        "materials": _data_version(bank, "materials"),
+        "materials_global": _data_version(bank, "materials_global"),
+        "taxonomy": taxonomy,
+    }, ensure_ascii=False, sort_keys=True))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _lock(path), closing(sqlite3.connect(path)) as store:
+        store.execute("PRAGMA journal_mode=WAL")
+        try:
+            row = store.execute("SELECT basis FROM exam_reference_state WHERE id=1").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        try:
+            previous = json.loads(row[0]) if row else {}
+        except ValueError:
+            previous = {}
+        if previous and all(previous.get(k) == v for k, v in quick.items()):
+            return
+        store.executescript(_SCHEMA)
+        state = load_reference_state(bank)
+        versions = {int(qid): int(version) for qid, version in bank.execute(
+            "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
+            "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0")}
+        refs = ExamReferences(state["papers"], state["members"], state["rows"], None,
+                              aliases=state["aliases"], numbers=state["numbers"])
+        basis = {**quick, "groups": [{
+            "id": group["id"], "paper_ids": sorted(group["paper_ids"]),
+            "year": group["year"], "weight": group["weight"], "used": bool(group["used"]),
+            "members": {str(qid): versions.get(qid, 0) for qid in group["question_ids"]},
+        } for group in sorted(refs.groups, key=lambda group: group["id"])]}
+        stored = {int(qid): (int(version), int(root)) for qid, version, root in store.execute(
+            "SELECT question_id, version, alias_root FROM question_exam_reference")}
+        active = set(state["rows"])
+        removed = [qid for qid in stored if qid not in active]
+        # A lone materials bump is per-question work; only rules/global/
+        # taxonomy/group input changes rebuild every row.
+        full = not stored or any(
+            previous.get(k) != v for k, v in basis.items() if k != "materials")
+        if full:
+            changed = sorted(active)
+        else:
+            changed = [qid for qid in sorted(active)
+                       if stored.get(qid, (-1, 0))[0] != versions.get(qid, 0)]
+            affected = {stored[qid][1] for qid in changed if qid in stored}
+            affected |= {state["aliases"].get(qid, qid) for qid in changed}
+            changed = sorted(set(changed)
+                             | {qid for qid, (_, root) in stored.items() if root in affected}
+                             | {qid for qid in active
+                                if state["aliases"].get(qid, qid) in affected})
+        if not changed and not removed:
+            with store:
+                store.execute("INSERT OR REPLACE INTO exam_reference_state VALUES (1, ?)",
+                              (json.dumps(basis, ensure_ascii=False, sort_keys=True),))
+            return
+        # Only non-Shenzhen entrance roots reach pair eligibility/tier, and
+        # only when reference groups exist; group references get
+        # SimilarityQuestion objects just for those roots.
+        if full:
+            needs = {qid for pid, paper in state["papers"].items()
+                     if is_entrance_paper(paper) and not is_shenzhen_paper(paper)
+                     for qid in state["members"].get(pid, ())}
+        else:
+            other_region = {qid for pid, paper in state["papers"].items()
+                            if is_entrance_paper(paper) and not is_shenzhen_paper(paper)
+                            for qid in state["members"].get(pid, ())}
+            roots = {state["aliases"].get(qid, qid) for qid in changed}
+            needs = roots & other_region
+        if needs and refs.groups:
+            from question_bank.current_knowledge import (
+                CurrentKnowledgeResolver, CurrentKnowledgeUnavailable)
+            from question_bank.services.question_read_service import _load_page_tags
+            from question_bank.services.similar_question_ranker import build_similarity_questions
+            needed = needs | {rid for group in refs.used_groups
+                              for rid in group["question_ids"]}
+            try:
+                resolver = CurrentKnowledgeResolver.from_connection(bank)
+            except CurrentKnowledgeUnavailable:
+                resolver = None
+            selected = [state["rows"][qid] for qid in sorted(needed)]
+            tags = _load_page_tags(bank, sorted(needed), current_knowledge=resolver)
+            refs.by_question = {question.qid: question for question in build_similarity_questions(
+                selected, tags, resolver, db_path=db_path, connection=bank, data_root=data_root)}
+            knowledge = load_snapshot(bank, db_path, data_root, sorted(needed))[
+                "knowledge_by_question"]
+            refs.tier_data = build_tier_data(state["rows"], needed, knowledge)
+        rows_out = [(qid, versions.get(qid, 0), int(state["aliases"].get(qid, qid)),
+                     json.dumps(refs.assess(qid), ensure_ascii=False, separators=(",", ":")))
+                    for qid in changed]
+        with store:
+            for start in range(0, len(removed), _BATCH):
+                batch = removed[start:start + _BATCH]
+                marks = ",".join("?" for _ in batch)
+                store.execute(
+                    f"DELETE FROM question_exam_reference WHERE question_id IN ({marks})", batch)
+            store.executemany(
+                "INSERT OR REPLACE INTO question_exam_reference VALUES (?,?,?,?)", rows_out)
+            store.execute("INSERT OR REPLACE INTO exam_reference_state VALUES (1, ?)",
+                          (json.dumps(basis, ensure_ascii=False, sort_keys=True),))
+
+
+def exam_reference_assessments(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
+                               question_ids) -> dict[int, dict[str, Any]]:
+    """Stored entrance-reference assessments keyed by question id.
+
+    Reads a fresh connection to the projection file: the request connection's
+    deferred-transaction snapshot predates any refresh it triggered, so a
+    ``proj.``-attached read would miss rows written seconds earlier.
+    """
+    refresh_exam_references(bank, db_path, data_root)
+    ids = list(dict.fromkeys(int(qid) for qid in question_ids))
+    found: dict[int, dict[str, Any]] = {}
+    with closing(sqlite3.connect(projection_path(db_path, data_root))) as store:
+        for start in range(0, len(ids), _BATCH):
+            batch = ids[start:start + _BATCH]
+            marks = ",".join("?" for _ in batch)
+            for qid, text in store.execute(
+                    "SELECT question_id, assessment FROM question_exam_reference "
+                    f"WHERE question_id IN ({marks})", batch):
+                found[int(qid)] = json.loads(text)
+    return found
+
+
+def blocked_exam_reference_ids(bank: sqlite3.Connection, db_path: Path,
+                               data_root: Path | None) -> list[int]:
+    """Questions whose stored assessment is not an automatic candidate."""
+    refresh_exam_references(bank, db_path, data_root)
+    with closing(sqlite3.connect(projection_path(db_path, data_root))) as store:
+        return [int(qid) for (qid,) in store.execute(
+            "SELECT question_id FROM question_exam_reference "
+            "WHERE json_extract(assessment,'$.status') NOT IN ('ordinary','matched','unconfigured')")]
+
+
 def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path | None) -> None:
     """Refresh and attach the projection as schema ``proj`` on a read connection."""
     if any(row[1] == "proj" for row in bank.execute("PRAGMA database_list")):
         return
     path = refresh_projection(db_path, data_root, bank)
     bank.execute("ATTACH DATABASE ? AS proj", (str(path),))
+    refresh_exam_references(bank, db_path, data_root)
 
 
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
