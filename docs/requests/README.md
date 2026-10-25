@@ -4,6 +4,7 @@
 
 | 主题 | 保留入口 | 用途与未完成范围 |
 |---|---|---|
+| S4 学期学情重复重算 | [详细调查与 AI 交接](semester-mastery-s4-investigation-20261025.md)、[可视化概览](semester-mastery-s4-investigation-20261025.html) | 只调查，未实施：核对全册失效链路、数值与推荐依赖、隔离样本 204.1 秒及 15 次推荐请求的 160.8 秒；区分已证实事实和待验证推断，列出按学期更新的边界与对照方法 |
 | 试卷提取通用性与耗时 | [评估报告](paper-extraction-evaluation-20261024.md)、[实施与验证](paper-extraction-implementation-20261024.md) | 已修复题号、Word 答案表与冲突提示、PDF 题干答案分离，并实施原文件内公式去重和候选请求精简；6 份原文件本地解析与保存重开通过。其中月考样本已完成真实 Gemini 入库，证据见下方月考复验；其余样本的真实模型、真实扫描件及复杂版式尚未验收 |
 | 已有成绩导入界面原型 | [三版交互原型与故障说明](existing-exam-import-prototype-20261022/README.md)、[打开原型](existing-exam-import-prototype-20261022/index.html) | 保留普通批改考试结构，比较导入分支的三种布局；正式前端尚未改造。Word 重复配图导致接收失败的共用解析修复已通过隔离验证 |
 | 已有考试导入与原卷诊断 | [详细方案](existing-exam-import-plan-20261021/README.md)、[流程图](existing-exam-import-plan-20261021/index.html)、[交付说明](existing-exam-import-plan-20261021/delivery.md)、[月考真实流程复验与修复](monthly-flow-reverification-20261024.md) | 月考样本已完成 20 题 Gemini 入库、84 份原成绩及 168 张答题卡保存重进，分数与 Excel 导出逐项一致；原卷读取、批注 PDF、小问提示及合并组显示合计已修复并通过合成页面与回归验证，新分析增加标题层级约束；未重跑真实模型或真实学生作答诊断 |
