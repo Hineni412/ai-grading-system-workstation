@@ -2581,6 +2581,8 @@ function decodeExamReference(value: unknown): ExamReferenceProfile {
   return value as unknown as ExamReferenceProfile
 }
 
+export type EntranceLearnedState = 'learned' | 'partial' | 'unlearned' | 'unknown'
+
 export interface EntranceCell {
   question_id: number
   number: string
@@ -2588,9 +2590,53 @@ export interface EntranceCell {
   points: number | null
   difficulty: number | null
   primary_type: { key: string; name: string } | null
+  type_key: string | null
+  type_row_key?: string
   sections: { key: string; name: string; volume_id: string }[]
-  learned: 'learned' | 'partial' | 'unlearned' | 'unknown'
-  correspondence: { A: number; B: number; C: number }
+  learned: EntranceLearnedState
+}
+
+export interface EntranceTypeOccurrence {
+  paper_id: number
+  year: number | null
+  question_id: number
+  position: string
+  position_key: string
+  points: number | null
+  difficulty: number | null
+  learned: EntranceLearnedState
+}
+
+export type EntranceTypeTag = 'all_years' | 'fixed_position' | 'high_points' | 'new_in_newest' | 'absent_in_newest' | 'difficulty_up'
+
+export interface EntranceTypeRow {
+  key: string
+  name: string
+  kind: 'type' | 'knowledge'
+  type_pending: boolean
+  home_volume_id: string
+  years: number[]
+  paper_count: number
+  positions: string[]
+  points_by_year: Record<string, number>
+  total_points: number
+  difficulty_min: number | null
+  difficulty_max: number | null
+  learned: EntranceLearnedState
+  occurrences: EntranceTypeOccurrence[]
+  tags: EntranceTypeTag[]
+  same_type_counts: { ordinary: number; entrance: number } | null
+}
+
+export interface EntranceSameTypeItem {
+  question_id: number
+  kind: 'ordinary' | 'entrance'
+  paper_title: string
+  question_number: string
+  year: number | string | null
+  difficulty: number | null
+  difficulty_gap: number | null
+  relation: '相当' | '偏难' | '偏易' | '待核对'
 }
 
 export interface EntranceProfileReport {
@@ -2604,10 +2650,8 @@ export interface EntranceProfileReport {
   scope: { id: string; label: string; order: number; learned: boolean }[]
   structure: Record<string, Record<string, { count: number; points: number }>>
   positions: { key: string; form: string; ordinal: number; label: string; cells: Record<string, EntranceCell> }[]
-  topics: Record<string, { name: string; kind: string; type_pending: boolean; chapter: string; years: number[]; paper_count: number; 题次: number; points_by_year: Record<string, number>; question_ids: number[]; positions: string[]; status: string | null }[]>
+  types: EntranceTypeRow[]
   volume_points_by_year: Record<string, Record<string, number>>
-  cross_volume_question_ids: number[]
-  changes: { structure: Record<string, unknown>; difficulty_shift: { position: string; oldest: number; newest: number }[]; topics: Record<string, { new: string[]; stable: string[]; dropped: string[] }> } | null
   gaps: { missing_type: number; missing_knowledge: number; missing_difficulty: number; missing_points: number; pending_years: number }
   used_years: number[]
 }
@@ -2626,7 +2670,7 @@ export const questionBankApi = {
   entranceProfile(volumeId: string, signal?: AbortSignal): Promise<EntranceProfileReport> {
     return apiClient.request(`/api/question-bank/entrance-profile?${new URLSearchParams({ curriculum_volume_id: volumeId })}`, {
       decode: value => {
-        if (!isRecord(value) || !isRecord(value.reference) || !Array.isArray(value.positions) || !Array.isArray(value.scope)) throw new Error('中考考情数据格式不正确')
+        if (!isRecord(value) || !isRecord(value.reference) || !Array.isArray(value.positions) || !Array.isArray(value.scope) || !Array.isArray(value.types)) throw new Error('中考考情数据格式不正确')
         return value as unknown as EntranceProfileReport
       }, signal, timeoutMs: 120_000 })
   },
@@ -2635,6 +2679,13 @@ export const questionBankApi = {
       decode: value => {
         if (!isRecord(value) || !Array.isArray(value.items)) throw new Error('外地同类题数据格式不正确')
         return value as unknown as { items: EntranceCorrespondenceItem[] }
+      }, signal, timeoutMs: 60_000 })
+  },
+  entranceSameType(questionId: number, signal?: AbortSignal): Promise<{ items: EntranceSameTypeItem[] }> {
+    return apiClient.request(`/api/question-bank/entrance-profile/same-type?${new URLSearchParams({ question_id: String(questionId) })}`, {
+      decode: value => {
+        if (!isRecord(value) || !Array.isArray(value.items)) throw new Error('深圳同型题数据格式不正确')
+        return value as unknown as { items: EntranceSameTypeItem[] }
       }, signal, timeoutMs: 60_000 })
   },
   examReference(volumeId?: string, signal?: AbortSignal): Promise<ExamReferenceProfile> {

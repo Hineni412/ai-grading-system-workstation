@@ -424,6 +424,17 @@ def get_entrance_correspondence(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/entrance-profile/same-type")
+def get_entrance_same_type(
+    question_id: Annotated[int, Query(gt=0)],
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+) -> dict[str, Any]:
+    try:
+        return service.entrance_same_type(question_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.patch("/papers/{paper_id}/exam-reference")
 def set_exam_reference(
     paper_id: int,
