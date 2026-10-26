@@ -9,6 +9,7 @@ so the model side can be a configured service or an offline driver.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -106,28 +107,135 @@ def link_request_schema() -> dict[str, Any]:
             'required': ['questions']}
 
 
+def _receive_link_response(
+    parsed: Mapping[str, Any],
+) -> tuple[dict[int, list[dict[str, Any]]], dict[int, str]]:
+    """统一接收知识关联响应：外壳解包、points/parts 两种结构、字段别名。
+
+    返回 {question_id: points} 与 {question_id: 接收失败原因}；无法识别题目
+    编号或形状不合的条目只影响该题，不挂到任何其他题目。
+    """
+    from question_bank.solution_evidence.normalization import model_question_id
+
+    questions = parsed.get("questions")
+    if not isinstance(questions, list):
+        for wrapper in ("result", "data"):
+            nested = parsed.get(wrapper)
+            if isinstance(nested, Mapping) and isinstance(nested.get("questions"), list):
+                questions = nested["questions"]
+                break
+    if not isinstance(questions, list):
+        raise ValueError("knowledge link response must contain questions")
+    by_question: dict[int, list[dict[str, Any]]] = {}
+    errors: dict[int, str] = {}
+    for entry in questions:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            question_id = model_question_id(entry.get("question_id"))
+        except ValueError:
+            continue
+        raw_points = entry.get("points")
+        if not isinstance(raw_points, list):
+            parts = entry.get("parts")
+            raw_points = (
+                [
+                    {**point, "part_id": part["part_id"]}
+                    if "part_id" in part and "part_id" not in point
+                    else point
+                    for part in parts
+                    if isinstance(part, Mapping)
+                    for point in (
+                        part.get("points")
+                        if isinstance(part.get("points"), list)
+                        else []
+                    )
+                    if isinstance(point, Mapping)
+                ]
+                if isinstance(parts, list)
+                else None
+            )
+        if raw_points is None:
+            errors[question_id] = "响应缺少可用判定点列表"
+            continue
+        points: list[dict[str, Any]] = []
+        for point in raw_points:
+            if not isinstance(point, Mapping):
+                continue
+            links = []
+            for link in point.get("links") or []:
+                if not isinstance(link, Mapping):
+                    continue
+                term_id = str(
+                    link.get("fine_term_id") or link.get("knowledge_id") or ""
+                ).strip()
+                role = str(link.get("role") or link.get("relation") or "").strip()
+                if not term_id or not role:
+                    continue
+                links.append({"fine_term_id": term_id, "role": role})
+            points.append(
+                {
+                    key: value
+                    for key, value in point.items()
+                    if key != "links"
+                }
+                | {"links": links}
+            )
+        if question_id in by_question and by_question[question_id] != points:
+            errors[question_id] = "同一题目返回了两份不同的关联结果"
+            continue
+        by_question[question_id] = points
+    for question_id in errors:
+        by_question.pop(question_id, None)
+    return by_question, errors
+
+
 def build_knowledge_link_gateway(service: Any) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
     """Reuse the configured tagging protocol; call only when a job has gaps."""
     from uuid import uuid4
 
     from backend.llm import LLMRequestKind
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
     from backend.llm.json_repair import parse_json_object_locally
-    operation_id = f'knowledge_link:{uuid4().hex}'
 
     def gateway(request: Mapping[str, Any]) -> Mapping[int, Any]:
+        gateway.receive_errors = {}
+        gateway.reused_saved_response = False
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
         schema = link_request_schema()
         prompt = _LINK_RULES + '\n' + json.dumps(request, ensure_ascii=False)
+        # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
+        operation_id = 'knowledge_link:' + hashlib.sha256(
+            (
+                str(service.model) + "\n" + prompt + "\n"
+                + json.dumps(schema, sort_keys=True)
+            ).encode("utf-8")
+        ).hexdigest()[:32]
+        saved = JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
+        if saved:
+            try:
+                received, errors = _receive_link_response(
+                    parse_json_object_locally(saved).payload
+                )
+            except Exception:
+                received, errors = None, {}
+            if received is not None:
+                gateway.receive_errors = errors
+                gateway.reused_saved_response = True
+                return received
         response = service._protocol_adapter().responses(
             request_kind=LLMRequestKind.TAGGING, model=service.model,
-            request_id=f'knowledge_link:{uuid4().hex}', operation_id=operation_id, allow_retry=False,
+            request_id=(operation_id if not saved else f'{operation_id}:{uuid4().hex[:8]}'),
+            operation_id=operation_id, allow_retry=False,
             kwargs={'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
                                        'strict': True, 'schema': schema}}, 'input': prompt})
         parsed = parse_json_object_locally(str(getattr(response, 'output_text', '') or '')).payload
-        if not isinstance(parsed, Mapping) or not isinstance(parsed.get('questions'), list):
+        if not isinstance(parsed, Mapping):
             raise ValueError('knowledge link response must contain questions')
-        return {int(item['question_id']): item['points'] for item in parsed['questions']}
+        received, errors = _receive_link_response(parsed)
+        gateway.receive_errors = errors
+        return received
 
     return gateway
 
@@ -305,6 +413,8 @@ def _run_knowledge_link_job(
         "downgraded_links": [],
         "vocabulary_gap_points": [],
         "no_match_question_ids": [],
+        "receive_failures": [],
+        "reused_saved_response": 0,
         "audit": [{'question_id': qid, 'action': 'input_failed', 'reason_code': code}
                   for qid, code in load_failures.items()],
     }
@@ -600,19 +710,40 @@ def _run_knowledge_link_job(
                     continue
         try:
             response = link_gateway(request) or {}
-        except Exception:
+        except Exception as exc:
             summary["questions_failed"] = int(
                 summary["questions_failed"]
             ) + len(batch)
+            for item in batch:
+                summary["receive_failures"].append(  # type: ignore[union-attr]
+                    {
+                        "question_id": item["question_id"],
+                        "reason": f"模型请求失败（{type(exc).__name__}: {str(exc)[:120]}）",
+                    }
+                )
             context.report(
                 0.05 + 0.85 * (start + len(batch)) / len(work_items),
                 "knowledge_link",
-                "gateway failed",
+                f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
             continue
+        receive_errors = getattr(link_gateway, "receive_errors", None) or {}
+        if getattr(link_gateway, "reused_saved_response", False):
+            summary["reused_saved_response"] = int(
+                summary["reused_saved_response"]
+            ) + 1
 
         for item in batch:
             question_id = item["question_id"]
+            if question_id in receive_errors:
+                summary["questions_failed"] = int(summary["questions_failed"]) + 1
+                summary["receive_failures"].append(  # type: ignore[union-attr]
+                    {
+                        "question_id": question_id,
+                        "reason": receive_errors[question_id],
+                    }
+                )
+                continue
             allowed = allowed_by_question[question_id]
             supporting_only = _supporting_only_ids(question_id)
             valid_points = {

@@ -6,6 +6,7 @@ from time import perf_counter
 from typing import Any
 
 from backend.llm import LLMRequestKind, usage_fields
+from backend.llm.json_repair import parse_json_object_locally
 from backend.training_assessment.contracts import (
     AssessmentGatewayResponse,
     AssessmentUsage,
@@ -46,9 +47,9 @@ class OpenAITrainingAssessmentGateway:
                 "input": _assessment_prompt(request),
             },
         )
-        payload = json.loads(
-            str(getattr(response, "output_text", "") or "").strip()
-        )
+        payload = parse_json_object_locally(
+            str(getattr(response, "output_text", "") or "")
+        ).payload
         if not isinstance(payload, Mapping):
             raise ValueError(
                 "training assessment response must be an object"

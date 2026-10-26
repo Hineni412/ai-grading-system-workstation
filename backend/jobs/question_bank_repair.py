@@ -478,6 +478,7 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
                      and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
                      and item['id'] not in analysis_ids and item['id'] not in link_ids]
     result['skill_count'] = len(link_ids)
+    link_failures: dict[int, str] = {}
     if link_ids:
         child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_skills'})
         link_runner(context=child, question_bank_db_path=question_bank_db_path,
@@ -485,13 +486,17 @@ def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: 
                     taxonomy_governance=taxonomy_governance)
     if knowledge_ids:
         child = replace(context, payload={'question_ids': knowledge_ids, 'mode': 'missing_knowledge'})
-        link_runner(context=child, question_bank_db_path=question_bank_db_path,
+        link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
                     data_root=data_root, link_gateway=link_gateway_factory(),
                     taxonomy_governance=taxonomy_governance)
+        for failure in (link_result or {}).get('receive_failures', []):
+            if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
+                link_failures[int(failure['question_id'])] = str(failure['reason']).strip()
     context.raise_if_cancelled()
     final = repair_preview(service, payload['curriculum_volume_id'], 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
         'missing': item['missing'], 'reason': item['blocked_reason'] or analysis_failures.get(item['id'])
+        or link_failures.get(item['id'])
         or '；'.join(item.get('no_match', {}).values())
         or item.get('type_pending_reason') or
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}

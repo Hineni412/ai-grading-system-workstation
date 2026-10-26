@@ -571,6 +571,57 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4])
     assert preview['items'][0]['blocked_reason'] == '' and preview['repairable_count'] == 1
 
+    # 统一接收：parts 嵌套与 knowledge_id/relation 别名被规整后照常进入逐题流程；
+    # 无法识别题目编号的条目不挂到任何题，缺判定点列表的题记接收失败。
+    from backend.jobs.knowledge_link_job import _receive_link_response, build_knowledge_link_gateway
+    received, errors = _receive_link_response({'questions': [
+        {'question_id': 'x', 'points': []},
+        {'question_id': '6', 'parts': [{'part_id': 'part-1', 'points': [
+            {'evidence_point_id': '6p1',
+             'links': [{'knowledge_id': 'kp_TEST', 'relation': 'direct'}]}]}]},
+        {'question_id': 7},
+    ]})
+    assert received == {6: [{'part_id': 'part-1', 'evidence_point_id': '6p1',
+                             'links': [{'fine_term_id': 'kp_TEST', 'role': 'direct'}]}]}
+    assert errors == {7: '响应缺少可用判定点列表'}
+
+    def nested_gateway(request):
+        calls['gateway'] += 1
+        received, _errors = _receive_link_response({'questions': [
+            {'question_id': entry['question_id'], 'parts': [
+                {'part_id': part['part_id'], 'points': [
+                    {'evidence_point_id': point['evidence_point_id'],
+                     'links': [{'knowledge_id': 'kp_TEST', 'relation': 'direct'}]}
+                    for point in part['points']]}
+                for part in entry['parts']]}
+            for entry in request['questions']]})
+        return received
+    summary = run_knowledge_link_job(
+        context=JobContext(job_id=904, job_type='knowledge_link',
+                           payload={'mode': 'missing_knowledge', 'question_ids': [6]}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=nested_gateway, taxonomy_governance=governance)
+    assert calls['gateway'] == 3 and summary['questions_failed'] == 0
+    assert {'question_id': 6, 'evidence_point_id': '6p1',
+            'submitted_id': 'kp_TEST', 'reason_code': 'outside_candidates'} in summary['unresolved_links']
+    # 已计费响应本地再接收：命中诊断记录时不再请求模型。
+    from unittest.mock import patch
+    nested_json = json.dumps({'result': {'questions': [
+        {'question_id': '6', 'parts': [{'part_id': 'part-1', 'points': [
+            {'evidence_point_id': '6p1',
+             'links': [{'knowledge_id': 'kp_TEST', 'relation': 'direct'}]}]}]}]}})
+    fake_service = SimpleNamespace(
+        mock_mode=False, model='TEST-model', taxonomy_governance=governance,
+        _protocol_adapter=lambda: pytest.fail('已保存响应不得再次请求模型'))
+    gateway = build_knowledge_link_gateway(fake_service)
+    with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response',
+               return_value=nested_json):
+        reused = gateway({'questions': [{'question_id': 6}]})
+    assert getattr(gateway, 'reused_saved_response', False) is True
+    assert getattr(gateway, 'receive_errors', None) == {}
+    assert reused == {6: [{'part_id': 'part-1', 'evidence_point_id': '6p1',
+                           'links': [{'fine_term_id': 'kp_TEST', 'role': 'direct'}]}]}
+
     # 人工选题型可用判定点直接小节关联到的其他章；未关联章仍被拒。
     all_type_keys = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)]
     chapter2_type = next(key for key in all_type_keys if key.startswith('kp_bnu24_math_g8_upper_2_'))

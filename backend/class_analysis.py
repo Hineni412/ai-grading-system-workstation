@@ -379,9 +379,9 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
     }
 
     def ids(value: Any) -> set[str]:
-        if not isinstance(value, list) or any(not isinstance(item, str) or item not in known for item in value):
+        if not isinstance(value, list):
             raise ValueError("invalid evidence reference")
-        return set(value)
+        return {item for item in value if isinstance(item, str) and item in known}
 
     groups: dict[tuple[str, str], dict[tuple[str, str | None], set[str]]] = {}
     meta: dict[tuple[str, str], dict[str, Any]] = {}
@@ -398,9 +398,11 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
             if category is None or category not in CAUSE_KIND_CATEGORIES[kind]:
                 raise ValueError("invalid cause category")
         members = ids(group.get("evidence_ids"))
+        if not members:
+            continue
         previous_id = group.get("source_question_id")
         if kind == "carry_forward":
-            if not isinstance(previous_id, str) or not members or any(
+            if not isinstance(previous_id, str) or any(
                 previous_id not in {
                     item["question_id"]
                     for item in source_evidence[units.get(key, (key,))[0]].get("previous_answers", [])

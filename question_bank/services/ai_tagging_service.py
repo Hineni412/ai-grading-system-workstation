@@ -19,6 +19,7 @@ from backend.llm import (
     policy_overrides_from_profile,
 )
 from backend.llm.errors import LLMErrorCategory, classify_transport_error
+from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.llm_client import (
     LLMClient,
     LLMOutputTruncatedError,
@@ -521,7 +522,7 @@ class AITaggingService:
             response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
                 model=self.model, allow_retry=False,
                 kwargs={"text": {"format": response_format}, "input": messages})
-            parsed = json.loads(str(getattr(response, "output_text", "") or ""))
+            parsed = parse_json_object_locally(str(getattr(response, "output_text", "") or "")).payload
         if not isinstance(parsed, Mapping):
             raise TaxonomySuggestionModelResponseError("章节题型整理返回不是对象")
         return dict(parsed)
@@ -542,7 +543,7 @@ class AITaggingService:
             response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
                 model=self.model, allow_retry=False,
                 kwargs={"text": {"format": response_format}, "input": messages})
-            parsed = json.loads(str(getattr(response, "output_text", "") or ""))
+            parsed = parse_json_object_locally(str(getattr(response, "output_text", "") or "")).payload
         if not isinstance(parsed, Mapping):
             raise TaxonomySuggestionModelResponseError("新题型整理返回不是对象")
         return dict(parsed)
