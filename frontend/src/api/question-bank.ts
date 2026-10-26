@@ -621,6 +621,7 @@ export interface QuestionBankFilters {
   missingKnowledge?: boolean
   skillKeys?: string[]
   skillUnlinked?: boolean
+  examSameType?: boolean
   includeSkills?: boolean
   page?: number
   pageSize?: number
@@ -1855,6 +1856,7 @@ function questionListPath(filters: QuestionBankFilters): string {
   if (filters.missingKnowledge) parameters.set('missing_knowledge', 'true')
   appendTexts(parameters, 'skill_keys', filters.skillKeys)
   if (filters.skillUnlinked) parameters.set('skill_unlinked', 'true')
+  if (filters.examSameType) parameters.set('exam_same_type', 'true')
   if (filters.includeSkills) parameters.set('include_skills', 'true')
   appendTexts(parameters, 'abilities', filters.abilities)
   appendTexts(parameters, 'methods', filters.methods)
@@ -2521,10 +2523,22 @@ export function chapterTypeCostNote(plan: ChapterTypePlan): string {
 export interface ExamReferenceSource {
   paper_id: number; year: number | null; question_id: number; question_number: string; part_id?: string
 }
+export interface ExamSameTypeMatch {
+  paper_id: number; paper_title: string; year: number | null; question_id: number
+  question_number: string; position?: string
+  reference_difficulty: number | null; difficulty_gap: number | null
+  relation: '相当' | '偏难' | '偏易' | '待核对'
+}
+export interface ExamSameType {
+  type_key: string; type_name: string
+  paper_count: number; reference_count: number
+  matches: ExamSameTypeMatch[]
+}
 export interface ExamAssessment {
   status: 'ordinary' | 'matched' | 'reference' | 'unmatched' | 'pending' | 'unconfigured'
   reason: string; reference_count: number; matched_paper_count: number; recent_weight: number
   matches: (ExamReferenceSource & { paper_title: string; reason: string; weight: number | null; tier?: 'A' | 'B' | 'C' | null; position?: string })[]
+  same_type?: ExamSameType | null
 }
 export interface ExamReferenceRow {
   key?: string; name: string; type_name?: string; paper_count: number; recent_weight: number; sources: ExamReferenceSource[]
@@ -2541,6 +2555,16 @@ export function isExamAssessment(value: unknown): value is ExamAssessment {
     && typeof value.recent_weight === 'number' && Array.isArray(value.matches) && value.matches.every(m =>
       isRecord(m) && isPositiveInteger(m.paper_id) && isPositiveInteger(m.question_id) && typeof m.question_number === 'string'
       && typeof m.paper_title === 'string' && typeof m.reason === 'string' && (m.year === null || isPositiveInteger(m.year)))
+    && (value.same_type == null || (isRecord(value.same_type)
+      && typeof value.same_type.type_key === 'string' && typeof value.same_type.type_name === 'string'
+      && isNonnegativeInteger(value.same_type.paper_count) && isNonnegativeInteger(value.same_type.reference_count)
+      && Array.isArray(value.same_type.matches) && value.same_type.matches.every(m =>
+        isRecord(m) && isPositiveInteger(m.paper_id) && isPositiveInteger(m.question_id)
+        && typeof m.paper_title === 'string' && typeof m.question_number === 'string'
+        && (m.year === null || isPositiveInteger(m.year))
+        && (m.reference_difficulty === null || typeof m.reference_difficulty === 'number')
+        && (m.difficulty_gap === null || typeof m.difficulty_gap === 'number')
+        && ['相当', '偏难', '偏易', '待核对'].includes(String(m.relation)))))
 }
 function decodeExamReference(value: unknown): ExamReferenceProfile {
   if (!isRecord(value) || typeof value.active !== 'boolean' || !isNonnegativeInteger(value.paper_count)

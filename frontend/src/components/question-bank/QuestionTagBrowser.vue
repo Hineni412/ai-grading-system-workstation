@@ -37,14 +37,22 @@ const sourceSearchInput = ref<HTMLInputElement | null>(null)
 const sourceSearch = ref('')
 const facets = ref<QuestionBankFacets | null>(null)
 const facetsError = ref('')
-const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
-  paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest' })
+const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
+  paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
 const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
   return volume ? `${volume.grade}${volume.semester.startsWith('上') ? '上册' : volume.semester.startsWith('下') ? '下册' : ''}` : ''
 })
 const chapters = computed(() => props.index?.chapters ?? [])
 const duplicateCount = computed(() => bank.questions.reduce((count, question) => count + (question.duplicate_members?.length ?? 0), 0))
+const referenceActive = ref(false)
+function refreshReferenceActive() {
+  void bank.loadExamReference().then(profile => {
+    referenceActive.value = profile.active
+    // 参考卷取消星标后同型筛选没有结果来源，一并清掉避免隐藏条件残留。
+    if (!profile.active) filters.sameType = false
+  }).catch(() => {})
+}
 const sourcePapers = computed(() => bank.papers.filter(paper => paper.curriculum_volume_id === scope.selectedVolumeId || paper.is_entrance_exam))
 const filteredSourcePapers = computed(() => {
   const needle = sourceSearch.value.trim().toLowerCase()
@@ -89,7 +97,7 @@ function chooseChapters(values: string[]) {
 }
 function clearConditions() {
   notice.value = ''
-  Object.assign(filters, { keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest' })
+  Object.assign(filters, { keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
   writeSelection(parseTagSelection({}))
 }
 function requestFilters(): QuestionBankFilters {
@@ -100,7 +108,8 @@ function requestFilters(): QuestionBankFilters {
     methods: [...picked.methods], models: [...picked.models], specialTypes: [...picked.specialTypes], errorPatternCategories: [...picked.errorPatternCategories],
     keyword: filters.keyword, questionTypes: [...filters.questionTypes], difficultyMin: filters.difficultyMin, difficultyMax: filters.difficultyMax,
     paperIds: filters.paper ? [Number(filters.paper)] : [], collapseDuplicates: filters.collapse, teachingProgressChapter: filters.progress,
-    tagStatus: filters.tagStatus, criteriaNeedsReview: filters.criteriaReview, sort: filters.questionSort }
+    tagStatus: filters.tagStatus, criteriaNeedsReview: filters.criteriaReview, sort: filters.questionSort,
+    examSameType: filters.sameType }
 }
 let facetController: AbortController | null = null
 let questionReadVersion: number | undefined
@@ -150,7 +159,7 @@ async function reload() {
     }
   } catch { if (!controller.signal.aborted) facetsError.value = '题数暂时无法读取' }
 }
-watch([selectionKey, () => props.index, () => bank.readRevision, () => route.query.tab], () => { bank.clearSelection(); void reload() }, { immediate: true })
+watch([selectionKey, () => props.index, () => bank.readRevision, () => route.query.tab], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
 watch(filters, () => {
   bank.clearSelection()
   void bank.selectQuestion(null)
@@ -229,6 +238,9 @@ onBeforeUnmount(() => {
             <button v-for="type in ['填空题', '解答题']" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.includes(type) }" :aria-pressed="filters.questionTypes.includes(type)" @click="toggleAnswerType(type)">{{ type.slice(0, 2) }}</button>
           </div></div>
           <div class="qb-filter-row"><small>难度</small><DifficultyRangeFilter v-model:min="filters.difficultyMin" v-model:max="filters.difficultyMax" compact /></div>
+          <div v-if="referenceActive" class="qb-filter-row"><small>参照</small>
+            <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.sameType }" :aria-pressed="filters.sameType" @click="filters.sameType = !filters.sameType">深圳同型</button>
+          </div>
           <div class="qb-filter-row"><small>来源</small>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper }" :aria-pressed="!filters.paper" @click="chooseSource('')">全部</button>
             <details ref="sourcePopover" class="qb-label-popover qb-source-filter" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
@@ -248,7 +260,7 @@ onBeforeUnmount(() => {
             <QuestionSortControl v-model="filters.questionSort" />
             <label><input type="checkbox" :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="selectPage">选择本页</label>
           </div></details>
-          <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
+          <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
         </div>
       </section>
       <StatePanel v-if="bank.listState === 'empty'" compact kind="empty" title="没有同时满足全部条件的题"><template #actions><AppButton variant="secondary" @click="clearConditions">清空条件</AppButton></template></StatePanel>

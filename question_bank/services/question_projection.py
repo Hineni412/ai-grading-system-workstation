@@ -440,24 +440,37 @@ def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: 
                             for qid in state["members"].get(pid, ())}
             roots = {state["aliases"].get(qid, qid) for qid in changed}
             needs = roots & other_region
-        if needs and refs.groups:
+        used_rids = {rid for group in refs.used_groups
+                     for rid in group["question_ids"]}
+        tier_needed = (needs | used_rids) if needs and refs.groups else set()
+        if tier_needed:
             from question_bank.current_knowledge import (
                 CurrentKnowledgeResolver, CurrentKnowledgeUnavailable)
             from question_bank.services.question_read_service import _load_page_tags
             from question_bank.services.similar_question_ranker import build_similarity_questions
-            needed = needs | {rid for group in refs.used_groups
-                              for rid in group["question_ids"]}
             try:
                 resolver = CurrentKnowledgeResolver.from_connection(bank)
             except CurrentKnowledgeUnavailable:
                 resolver = None
-            selected = [state["rows"][qid] for qid in sorted(needed)]
-            tags = _load_page_tags(bank, sorted(needed), current_knowledge=resolver)
+            selected = [state["rows"][qid] for qid in sorted(tier_needed)]
+            tags = _load_page_tags(bank, sorted(tier_needed), current_knowledge=resolver)
             refs.by_question = {question.qid: question for question in build_similarity_questions(
                 selected, tags, resolver, db_path=db_path, connection=bank, data_root=data_root)}
-            knowledge = load_snapshot(bank, db_path, data_root, sorted(needed))[
-                "knowledge_by_question"]
-            refs.tier_data = build_tier_data(state["rows"], needed, knowledge)
+        # 深圳同型标注读取被评估根题与已用参考题的主题型；增量刷新只覆盖
+        # 变化题的别根，参考题标签版本在 basis 中，其变化已触发整批重建。
+        snapshot_ids = set(tier_needed)
+        if changed and used_rids:
+            snapshot_ids |= {state["aliases"].get(qid, qid) for qid in changed} | used_rids
+        if snapshot_ids:
+            from question_bank.services.question_skill_index import short_node_name
+            snapshot = load_snapshot(bank, db_path, data_root, sorted(snapshot_ids))
+            if tier_needed:
+                refs.tier_data = build_tier_data(
+                    state["rows"], tier_needed, snapshot["knowledge_by_question"])
+            refs.primary_types = snapshot["primary_types"]
+            refs.type_names = {
+                key: short_node_name(str((snapshot["nodes"].get(key) or {}).get("display_name") or key))
+                for key in dict.fromkeys(snapshot["primary_types"].values())}
         rows_out = [(qid, versions.get(qid, 0), int(state["aliases"].get(qid, qid)),
                      json.dumps(refs.assess(qid), ensure_ascii=False, separators=(",", ":")))
                     for qid in changed]
@@ -503,6 +516,16 @@ def blocked_exam_reference_ids(bank: sqlite3.Connection, db_path: Path,
         return [int(qid) for (qid,) in store.execute(
             "SELECT question_id FROM question_exam_reference "
             "WHERE json_extract(assessment,'$.status') NOT IN ('ordinary','matched','unconfigured')")]
+
+
+def same_type_question_ids(bank: sqlite3.Connection, db_path: Path,
+                           data_root: Path | None) -> list[int]:
+    """Questions whose stored assessment carries a 深圳同型 match."""
+    refresh_exam_references(bank, db_path, data_root)
+    with closing(sqlite3.connect(projection_path(db_path, data_root))) as store:
+        return [int(qid) for (qid,) in store.execute(
+            "SELECT question_id FROM question_exam_reference "
+            "WHERE json_extract(assessment,'$.same_type') IS NOT NULL")]
 
 
 def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path | None) -> None:

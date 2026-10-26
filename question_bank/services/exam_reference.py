@@ -16,8 +16,17 @@ if TYPE_CHECKING:
 YEAR_DECAY = .8
 MAX_DIFFICULTY_GAP = 2.0
 TIER_A_DIFFICULTY_GAP = 1.5
+# 同型标注的难度关系沿用班级组卷“相对原题难度”的 ±0.8 档。
+SAME_TYPE_DIFFICULTY_GAP = .8
 USED_GROUP_LIMIT = 3
-RULE_VERSION = "sz-reference-v2"
+RULE_VERSION = "sz-reference-v3"
+
+
+def _difficulty_value(row: Mapping | None) -> float | None:
+    try:
+        return float((row or {}).get("difficulty"))
+    except (TypeError, ValueError):
+        return None
 
 
 def _answer_form(question_type: object) -> str:
@@ -120,6 +129,11 @@ class ExamReferences:
     # covering used-group reference questions and other-region entrance
     # candidates; supplied by the read service from the skill snapshot.
     tier_data: dict[int, dict] = field(default_factory=dict)
+    # Primary type keys and their short display names for the 深圳同型 label;
+    # supplied by the projection refresh for the assessed roots and used
+    # reference members. Empty maps simply produce no same_type labels.
+    primary_types: dict[int, str] = field(default_factory=dict)
+    type_names: dict[str, str] = field(default_factory=dict)
     _results: dict[int, dict] = field(default_factory=dict)
     _tiers: dict[int, dict] | None = field(default=None, init=False)
 
@@ -190,7 +204,7 @@ class ExamReferences:
         for group in self.groups:
             forms: dict[str, list[tuple[float, int]]] = defaultdict(list)
             for qid in group["question_ids"]:
-                form = _answer_form((self.tier_data.get(qid) or {}).get("form"))
+                form = _answer_form((self.rows.get(qid) or {}).get("question_type"))
                 raw = self.numbers.get((group["id"], qid), "")
                 try:
                     number = float(str(raw).strip() or "0")
@@ -282,11 +296,70 @@ class ExamReferences:
         """The candidate's best tier bundle, or None when no tier applies."""
         return self._tier_index().get(self.aliases.get(question_id, question_id))
 
+    def _same_type_index(self) -> dict[str, list[tuple[dict, int]]]:
+        """Primary-type -> (used group, reference qid) map, computed once."""
+        cached = getattr(self, "_same_type_map", None)
+        if cached is not None:
+            return cached
+        index: dict[str, list[tuple[dict, int]]] = defaultdict(list)
+        for group in self.used_groups:
+            for rid in group["question_ids"]:
+                key = self.primary_types.get(rid)
+                if key:
+                    index[key].append((group, rid))
+        self._same_type_map = index
+        return index
+
+    def _same_type(self, qid: int) -> dict | None:
+        """深圳同型标注：主题型与已用参考卷中某题相同的候选对照。
+
+        Browsing evidence only; it never feeds ``status``, tiers or
+        recommendation rules.
+        """
+        used = self.used_groups
+        if not used:
+            return None
+        # Reference questions describe the benchmark, not themselves.
+        if any(qid in group["question_ids"] for group in used):
+            return None
+        type_key = self.primary_types.get(qid)
+        if not type_key:
+            return None
+        labels = self._position_labels()
+        difficulty = _difficulty_value(self.rows.get(qid))
+        matches = []
+        for group, rid in self._same_type_index().get(type_key, ()):
+            reference_difficulty = _difficulty_value(self.rows.get(rid))
+            gap = (round(difficulty - reference_difficulty, 1)
+                   if difficulty is not None and reference_difficulty is not None
+                   else None)
+            relation = ("待核对" if gap is None
+                        else "相当" if abs(gap) <= SAME_TYPE_DIFFICULTY_GAP
+                        else "偏难" if gap > 0 else "偏易")
+            matches.append({"paper_id": group["id"], "paper_title": group["title"],
+                            "year": group["year"], "question_id": rid,
+                            "question_number": self.numbers.get(
+                                (group["id"], rid),
+                                str((self.rows.get(rid) or {}).get("question_number") or "")),
+                            "position": labels.get((group["id"], rid), ("", ""))[1],
+                            "reference_difficulty": reference_difficulty,
+                            "difficulty_gap": gap, "relation": relation})
+        if not matches:
+            return None
+        matches.sort(key=lambda match: (
+            -(match["year"] or 0),
+            abs(match["difficulty_gap"]) if match["difficulty_gap"] is not None else float("inf")))
+        return {"type_key": type_key,
+                "type_name": self.type_names.get(type_key) or type_key,
+                "paper_count": len({match["paper_id"] for match in matches}),
+                "reference_count": len(used), "matches": matches}
+
     def assess(self, qid: int) -> dict:
         qid = self.aliases.get(qid, qid)
         if qid in self._results:
             return self._results[qid]
         result = self._assess(qid)
+        result["same_type"] = self._same_type(qid)
         self._results[qid] = result
         return result
 

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中考考情 · 统一版原型</title>
+<style>
+:root { --bg:#f6f7f9; --card:#fff; --line:#e3e6eb; --text:#1f2937; --muted:#6b7280; --primary:#2563eb;
+  --ok:#15803d; --ok-bg:#e8f5ec; --warn:#b45309; --warn-bg:#fdf3e2; --no:#9ca3af; --no-bg:#f1f2f4; --hot:#c2410c; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif; color:var(--text); background:var(--bg); }
+.bar { position:sticky; top:0; z-index:5; display:flex; gap:16px; align-items:center; flex-wrap:wrap; padding:8px 20px; background:#111827; color:#e5e7eb; font-size:13px; }
+.bar strong { color:#fff; } .bar select { font:inherit; padding:2px 6px; }
+main { max-width:1440px; margin:0 auto; padding:16px 20px 40px; }
+.head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; }
+.head h1 { margin:0; font-size:20px; }
+.meta { color:var(--muted); font-size:13px; margin:4px 0 0; }
+.sources { font-size:13px; } .sources summary { cursor:pointer; color:var(--primary); }
+.sources div { margin-top:6px; padding:10px 12px; background:var(--card); border:1px solid var(--line); border-radius:6px; max-width:420px; color:var(--muted); }
+.strip { display:flex; gap:20px; flex-wrap:wrap; margin:12px 0 16px; padding:10px 14px; background:var(--card); border:1px solid var(--line); border-radius:8px; font-size:13px; }
+.strip b { font-size:15px; }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:20px; align-items:start; }
+section.block { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:16px; }
+section.block > h2 { margin:0 0 4px; font-size:16px; }
+section.block > .hint { margin:0 0 10px; color:var(--muted); font-size:12px; }
+table { border-collapse:collapse; width:100%; font-size:13px; }
+th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:middle; }
+th { color:var(--muted); font-weight:600; white-space:nowrap; }
+tr.row { cursor:pointer; } tr.row:hover { background:#f3f6fd; } tr.row.is-sel { background:#e8efff; }
+.dots i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:3px; background:var(--line); }
+.dots i.on { background:var(--primary); }
+.tag { display:inline-block; padding:0 6px; margin:1px 4px 1px 0; border-radius:10px; font-size:12px; line-height:18px; background:#eef2ff; color:#3730a3; white-space:nowrap; }
+.tag.hot { background:#fff1e8; color:var(--hot); } .tag.new { background:#e0f2fe; color:#0369a1; } .tag.gone { background:var(--no-bg); color:var(--muted); }
+.st { display:inline-block; padding:0 6px; border-radius:4px; font-size:12px; white-space:nowrap; }
+.st.learned { background:var(--ok-bg); color:var(--ok); } .st.partial { background:var(--warn-bg); color:var(--warn); } .st.unlearned { background:var(--no-bg); color:var(--muted); }
+.filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+.filters button, .tabs button { font:inherit; font-size:12px; padding:2px 10px; border:1px solid var(--line); border-radius:14px; background:#fff; cursor:pointer; }
+.filters button.on, .tabs button.on { border-color:var(--primary); color:var(--primary); background:#eef4ff; }
+.map td.cell { padding:4px; }
+.cellbtn { display:block; width:100%; text-align:left; border:1px solid var(--line); border-left-width:4px; border-radius:4px; padding:3px 6px; background:#fff; cursor:pointer; font:inherit; font-size:12px; }
+.cellbtn.learned { border-left-color:var(--ok); } .cellbtn.partial { border-left-color:var(--warn); } .cellbtn.unlearned { border-left-color:var(--no); color:var(--muted); }
+.cellbtn.is-sel { outline:2px solid var(--primary); } .cellbtn.dim { opacity:.3; }
+.cellbtn small { color:var(--muted); display:block; }
+.same { color:var(--primary); font-weight:600; }
+.chg { font-size:12px; color:var(--muted); white-space:nowrap; }
+.trend-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; }
+.trend-grid h3 { margin:0 0 6px; font-size:14px; }
+.stack { display:flex; height:16px; border-radius:3px; overflow:hidden; margin:2px 0 8px; }
+.stack span { display:block; height:100%; }
+.legend { font-size:12px; color:var(--muted); } .legend i { display:inline-block; width:10px; height:10px; margin:0 3px 0 8px; border-radius:2px; vertical-align:-1px; }
+.diffbar { display:inline-block; height:8px; background:var(--primary); border-radius:2px; vertical-align:middle; margin-right:6px; }
+.note { color:var(--muted); font-size:12px; background:var(--no-bg); padding:6px 10px; border-radius:6px; margin:8px 0 0; }
+aside.detail { position:sticky; top:52px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; max-height:calc(100vh - 70px); overflow:auto; }
+aside.detail h2 { margin:0; font-size:16px; } aside.detail h3 { font-size:14px; margin:14px 0 6px; }
+.stem { margin:10px 0; padding:10px 12px; background:#fafafa; border:1px dashed var(--line); border-radius:6px; color:var(--muted); }
+.occ { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+.occ button { font:inherit; font-size:12px; padding:2px 8px; border:1px solid var(--line); border-radius:4px; background:#fff; cursor:pointer; }
+.occ button.on { border-color:var(--primary); color:var(--primary); }
+.list { list-style:none; padding:0; margin:0; } .list li { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); font-size:13px; }
+.rel { white-space:nowrap; font-size:12px; } .rel.eq { color:var(--ok); } .rel.up { color:var(--hot); } .rel.down { color:#0369a1; }
+.tabs { display:flex; gap:6px; margin-bottom:6px; }
+.more { margin-top:6px; font-size:12px; color:var(--primary); background:none; border:none; cursor:pointer; padding:0; }
+@media (max-width:1100px) { .layout { grid-template-columns:1fr; } aside.detail { position:static; max-height:none; } }
+</style>
+<script src="data.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="bar">
+  <strong>交互原型</strong><span>全部为合成示例数据，不连接题库</span>
+  <label>参照样本 <select id="sample"><option value="3">3 套（2024–2026）</option><option value="1">1 套（2026）</option></select></label>
+  <label>教学学期 <select id="semester"><option value="3">八年级上册</option><option value="6">九年级下册</option></select></label>
+</div>
+<main>
+  <header class="head">
+    <div><h1>中考考情</h1><p class="meta" id="scope"></p></div>
+    <details class="sources"><summary>参照来源与统计口径</summary><div id="sources"></div></details>
+  </header>
+  <div class="strip" id="strip"></div>
+  <div class="filters" id="map-filters" aria-label="按当前学期筛选"></div>
+  <div class="layout">
+    <div>
+      <section class="block">
+        <h2>重点题型</h2>
+        <p class="hint" id="rank-hint"></p>
+        <table><thead><tr><th>题型</th><th>出现</th><th>题位</th><th>分值</th><th>难度</th><th id="state-head">当前学期</th><th>同型题</th></tr></thead><tbody id="rank"></tbody></table>
+        <button class="more" id="rank-more" type="button"></button>
+      </section>
+      <section class="block">
+        <h2>卷面地图</h2>
+        <p class="hint" id="map-hint"></p>
+        <table class="map"><thead id="map-head"></thead><tbody id="map"></tbody></table>
+      </section>
+      <section class="block">
+        <h2>变化趋势</h2>
+        <p class="hint">只陈述本批参照卷的情况，不代表下一年一定如此。</p>
+        <div class="trend-grid" id="trends"></div>
+      </section>
+    </div>
+    <aside class="detail" id="detail" aria-live="polite"></aside>
+  </div>
+</main>
+</body>
+</html>

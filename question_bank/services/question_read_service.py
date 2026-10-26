@@ -595,6 +595,7 @@ class QuestionReadFilters:
     missing_knowledge: bool = False
     skill_keys: tuple[str, ...] = ()
     skill_unlinked: bool = False
+    exam_same_type: bool = False
     include_skills: bool = False
 
 
@@ -1769,6 +1770,13 @@ class QuestionBankReadService:
                 ids &= snapshot["unlinked"]
             where.append("q.id IN (" + ",".join("?" for _ in ids) + ")" if ids else "1=0")
             params.extend(sorted(ids))
+        if filters.exam_same_type:
+            from question_bank.services.question_projection import same_type_question_ids
+            with _read_connection(self.db_path) as conn:
+                ids = same_type_question_ids(conn, self.db_path, self.data_root)
+            where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))" if ids else "1=0")
+            if ids:
+                params.append(json.dumps(sorted(ids)))
         if filters.type_keys and not filters.question_ids:
             from question_bank.services.question_projection import blocked_exam_reference_ids
             blocked = blocked_exam_reference_ids(conn, self.db_path, self.data_root)
