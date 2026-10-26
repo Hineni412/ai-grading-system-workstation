@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { type EntranceCell, type EntranceProfileReport, type EntranceTypeOccurrence, type EntranceTypeRow, type EntranceLearnedState } from '../../api/question-bank'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -7,6 +7,28 @@ import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import EntranceQuestionDetail from './EntranceQuestionDetail.vue'
+
+const EntranceTrendReport = defineAsyncComponent(() => import('./EntranceTrendReport.vue'))
+const trendsOpen = ref(false)
+let returnFocus: HTMLElement | null = null
+let returnScroll: { element: HTMLElement; top: number }[] = []
+function openTrends(event: MouseEvent) {
+  returnFocus = event.currentTarget as HTMLElement
+  returnScroll = []
+  let element: HTMLElement | null = returnFocus
+  while (element) {
+    if (element.scrollHeight > element.clientHeight) returnScroll.push({ element, top: element.scrollTop })
+    element = element.parentElement
+  }
+  trendsOpen.value = true
+  void nextTick(() => returnScroll.forEach(item => { item.element.scrollTop = 0 }))
+}
+async function closeTrends() {
+  trendsOpen.value = false
+  await nextTick()
+  returnScroll.forEach(item => { item.element.scrollTop = item.top })
+  returnFocus?.focus({ preventScroll: true })
+}
 
 const bank = useQuestionBankStore()
 const scope = useCurriculumScopeStore()
@@ -237,10 +259,12 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 </script>
 
 <template>
-  <section class="entrance-profile" aria-label="中考考情">
+  <EntranceTrendReport v-if="trendsOpen" :profile="data" :initial-volume-id="scope.selectedVolumeId" @close="closeTrends" />
+  <section v-show="!trendsOpen" class="entrance-profile" aria-label="中考考情">
     <header class="entrance-profile__header">
       <div><h2>中考考情</h2><p class="entrance-profile__meta">{{ scopeText }}</p></div>
       <div class="entrance-profile__header-side">
+        <AppButton size="small" @click="openTrends">三年趋势分析</AppButton>
         <RouterLink class="entrance-profile__manage" :to="{ query: { tab: 'paper' } }">星标管理</RouterLink>
         <details class="entrance-profile__sources"><summary>参照来源与统计口径</summary>
           <div v-if="data">

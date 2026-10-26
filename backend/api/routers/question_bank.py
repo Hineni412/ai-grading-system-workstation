@@ -47,6 +47,7 @@ from backend.api.schemas.question_bank import (
     QuestionPaperPermanentDeleteResponse,
     QuestionPaperStateChangeRequest,
     ExamReferenceChangeRequest,
+    EntranceTrendSubmitRequest,
     QuestionPaperStateWriteResponse,
     QuestionRefListItem,
     QuestionRefListResponse,
@@ -404,6 +405,46 @@ def get_entrance_profile(
         return service.entrance_profile(curriculum_volume_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/entrance-trends")
+def get_entrance_trends(
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+    manager: JobManager = Depends(get_job_manager),
+) -> dict[str, Any]:
+    from question_bank.services.entrance_trends import read_report
+    try:
+        return read_report(service, manager)
+    except ValueError as exc:
+        raise ApiError(422, "entrance_trend_invalid", str(exc)) from exc
+
+
+@router.post("/entrance-trends/prepare")
+def prepare_entrance_trends(
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+) -> dict[str, Any]:
+    from question_bank.services.ai_tagging_service import AITaggingService
+    from question_bank.services.entrance_trends import prepare_report
+    gateway = AITaggingService()
+    try:
+        return prepare_report(service, model=str(gateway.model), configured=not gateway.mock_mode)
+    except ValueError as exc:
+        raise ApiError(422, "entrance_trend_invalid", str(exc)) from exc
+
+
+@router.post("/entrance-trends/jobs", response_model=JobResponse, status_code=202)
+def submit_entrance_trends(
+    body: EntranceTrendSubmitRequest,
+    service: QuestionBankReadService = Depends(get_question_bank_read_service),
+    manager: JobManager = Depends(get_job_manager),
+) -> JobResponse:
+    from question_bank.services.entrance_trends import submit_report
+    try:
+        return _job_response(submit_report(service, manager, body.request_id))
+    except UnsupportedJobTypeError as exc:
+        raise ApiError(503, "job_type_not_supported", "趋势分析任务暂不可用") from exc
+    except ValueError as exc:
+        raise ApiError(409, "entrance_trend_changed", str(exc)) from exc
 
 
 @router.get("/entrance-profile/correspondence")

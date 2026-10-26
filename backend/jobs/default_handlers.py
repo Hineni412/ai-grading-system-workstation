@@ -324,6 +324,12 @@ def register_default_job_handlers(
             publication_guard=lambda: manager.standard_publication_guard(context))
 
     manager.register('question_type_pool', pool_type_handler)
+    def entrance_trends_handler(context):
+        from .entrance_trends import run_entrance_trends
+        return run_entrance_trends(context=context, data_root=base_data_root,
+                                   ai_service_factory=resolved_tagging_factory)
+
+    manager.register('question_entrance_trends', entrance_trends_handler)
     manager.register('question_type_pool_publish', pool_type_publish_handler)
     manager.register('question_bank_repair', lambda context: run_question_bank_repair_job(
         context=context, question_bank_db_path=resolved_question_bank_db, data_root=base_data_root,

@@ -582,6 +582,11 @@ class QuestionRepairJobRequest(_QuestionBankModel):
     client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
 
 
+class EntranceTrendSubmitRequest(_QuestionBankModel):
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    confirmed: Literal[True]
+
+
 class QuestionPoolTypeJobRequest(_QuestionBankModel):
     question_ids: list[int] = Field(min_length=1, max_length=60)
     input_fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')

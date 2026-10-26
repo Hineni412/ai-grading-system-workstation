@@ -15,6 +15,7 @@ const names: Record<string, string> = {
   question_import: '试卷导入', tagging_sync: '题目标签与判定点分析',
   criterion_backfill: '补齐题目判定点', question_bank_repair: '补齐题库资料',
   question_type_pool: '整理新题型储备', question_type_pool_publish: '发布新题型',
+  question_entrance_trends: '生成中考趋势报告',
   knowledge_link: '关联知识点与关键步骤', taxonomy_suggestion: '整理知识标准建议',
   assembly_export: '导出组卷', wrong_question_export: '导出错题本',
   personalized_handout_export: '导出训练讲义', answer_draft: '生成答案草稿',
@@ -203,6 +204,9 @@ export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | nul
     return { route: { path: '/settings', query: { section: 'ai' } }, source: 'settings', sessionId: null }
   }
   const target = pageTargets[job.job_type]
+  if (job.job_type === 'question_entrance_trends') {
+    return { route: { path: '/question-bank', query: { tab: 'entrance' } }, source: 'question-bank', sessionId: null }
+  }
   if (!target) return null
   return {
     route: { path: target.path, query: target.source === 'question-bank' && paperId ? { paper: paperId } : {} },

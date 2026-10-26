@@ -43,6 +43,8 @@
 
 题库的深圳中考参照存于 `papers.is_exam_reference`，教师确认年份状态存于 `papers.year_confirmed`，随题库备份恢复。`QuestionBankReadService.exam_references()` 复用当前判定资料、直接知识关联和已登记重复题身份，`exam_reference.py` 统一判断候选资格；班级组卷、个性化推荐与按题型浏览共用结果。星标按试卷更新时间写入并使材料版本失效。`GET /api/question-bank/exam-reference` 提供全局摘要及分学期报告；`PATCH /api/question-bank/papers/{paper_id}/exam-reference` 保存星标。它们不修改考试分数、推荐草稿、冻结快照或训练证据。
 
+中考趋势补充报告由题库内 `entrance_trends.py` 准备固定输入、读取报告和提交已确认任务，`entrance_trend_contract.py` 核对返回结构与引用，`backend/jobs/entrance_trends.py` 复用任务中心与内容生成模型。`GET /api/question-bank/entrance-trends` 只读报告、材料版本和任务状态；`POST /entrance-trends/prepare` 准备范围，`POST /entrance-trends/jobs` 绑定请求编号提交，通用任务接口不能绕过确认。正文、返回和发送回执保存在 `user_data/question_bank/entrance_trends/requests/`，当前报告为该目录上一级的 `latest.json`，不增加数据库表。重开报告和切换学期不调用模型，不改变题目标签、组卷、评分或训练证据。
+
 ## 数据与结构更新
 
 | 默认位置 | 内容 |

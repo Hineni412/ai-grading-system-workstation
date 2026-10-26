@@ -534,6 +534,22 @@ class AITaggingService:
             raise TaxonomySuggestionModelResponseError("新题型整理返回不是对象")
         return dict(parsed)
 
+    def analyze_entrance_trends(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if self.mock_mode:
+            raise RuntimeError("未配置可用于趋势分析的大模型")
+        from question_bank.services.entrance_trend_contract import TREND_PROMPT, trend_response_format
+        messages = [{"role": "system", "content": TREND_PROMPT},
+                    {"role": "user", "content": json.dumps(dict(payload), ensure_ascii=False)}]
+        response_format = trend_response_format()
+        response = self._protocol_adapter().responses(
+            request_kind=LLMRequestKind.TAGGING, model=self.model, allow_retry=False,
+            kwargs={"text": {"format": response_format}, "input": messages,
+                    "max_output_tokens": 16000})
+        parsed = parse_json_object_locally(str(getattr(response, "output_text", "") or "")).payload
+        if not isinstance(parsed, Mapping):
+            raise TaxonomySuggestionModelResponseError("趋势分析返回不是对象")
+        return dict(parsed)
+
     def analyze_review_question(
         self,
         context: TaggingContext,
