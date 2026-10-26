@@ -2668,12 +2668,30 @@ export interface EntranceCorrespondenceItem {
   question_number: string
 }
 
+function entranceDifficulty(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  const number = Number(value)
+  return Number.isFinite(number) && number >= 1 && number <= 10 ? number : null
+}
+
 export const questionBankApi = {
   entranceProfile(volumeId: string, signal?: AbortSignal): Promise<EntranceProfileReport> {
     return apiClient.request(`/api/question-bank/entrance-profile?${new URLSearchParams({ curriculum_volume_id: volumeId })}`, {
       decode: value => {
         if (!isRecord(value) || !isRecord(value.reference) || !Array.isArray(value.positions) || !Array.isArray(value.scope) || !Array.isArray(value.types)) throw new Error('中考考情数据格式不正确')
-        return value as unknown as EntranceProfileReport
+        const report = value as unknown as EntranceProfileReport
+        return {
+          ...report,
+          positions: report.positions.map(row => ({ ...row, cells: Object.fromEntries(
+            Object.entries(row.cells).map(([id, cell]) => [id, { ...cell, difficulty: entranceDifficulty(cell.difficulty) }]),
+          ) })),
+          types: report.types.map(row => ({
+            ...row,
+            difficulty_min: entranceDifficulty(row.difficulty_min),
+            difficulty_max: entranceDifficulty(row.difficulty_max),
+            occurrences: row.occurrences.map(occ => ({ ...occ, difficulty: entranceDifficulty(occ.difficulty) })),
+          })),
+        }
       }, signal, timeoutMs: 120_000 })
   },
   entranceCorrespondence(questionId: number, tier: 'A' | 'B' | 'C', signal?: AbortSignal): Promise<{ items: EntranceCorrespondenceItem[] }> {

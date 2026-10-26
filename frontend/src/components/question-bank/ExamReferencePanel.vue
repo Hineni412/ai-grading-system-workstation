@@ -8,15 +8,15 @@ import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import EntranceQuestionDetail from './EntranceQuestionDetail.vue'
 
-const props = defineProps<{ compact?: boolean }>()
 const bank = useQuestionBankStore()
 const scope = useCurriculumScopeStore()
-const summary = ref<Awaited<ReturnType<typeof bank.loadExamReference>> | null>(null)
 const data = ref<EntranceProfileReport | null>(null)
 const error = ref('')
 const loading = ref(false)
 const filter = ref<'all' | EntranceLearnedState>('all')
 const showAll = ref(false)
+const expandedChanges = ref<Record<string, boolean>>({})
+const detailAnchor = ref<HTMLElement | null>(null)
 const selected = ref<{ key: string | null; occ: EntranceTypeOccurrence | null }>({ key: null, occ: null })
 let controller: AbortController | null = null
 let lastVolume: string | undefined
@@ -25,25 +25,22 @@ async function load() {
   controller?.abort()
   const request = new AbortController()
   controller = request
-  const volume = props.compact ? undefined : scope.selectedVolumeId ?? undefined
+  const volume = scope.selectedVolumeId ?? undefined
   error.value = ''
-  if (!props.compact && !volume) { loading.value = false; data.value = null; return }
-  if (!props.compact && volume !== lastVolume) {
+  if (!volume) { loading.value = false; data.value = null; return }
+  if (volume !== lastVolume) {
     lastVolume = volume
     filter.value = 'all'
     showAll.value = false
+    expandedChanges.value = {}
+    data.value = null
   }
   loading.value = true
   try {
-    if (props.compact) {
-      const result = await bank.loadExamReference(volume, request.signal)
-      if (!request.signal.aborted) summary.value = result
-    } else {
-      const cached = bank.entranceProfiles.get(volume!)
-      if (cached) data.value = cached
-      const result = await bank.loadEntranceProfile(volume!, request.signal)
-      if (!request.signal.aborted) { data.value = result; ensureSelection() }
-    }
+    const cached = bank.entranceProfiles.get(volume)
+    if (cached) data.value = cached
+    const result = await bank.loadEntranceProfile(volume, request.signal)
+    if (!request.signal.aborted) { data.value = result; ensureSelection() }
   } catch (e) {
     if (!request.signal.aborted) error.value = e instanceof Error ? e.message : '读取中考考情失败'
   } finally { if (!request.signal.aborted) loading.value = false }
@@ -105,8 +102,10 @@ const strip = computed(() => {
     unknownCount: stats.unknown.count, unknownPoints: stats.unknown.points,
   }
 })
-const newInNewest = computed(() => types.value.filter(t => t.tags.includes('new_in_newest')).map(t => t.name))
-const absentInNewest = computed(() => types.value.filter(t => t.tags.includes('absent_in_newest')).map(t => t.name))
+const typeChanges = computed(() => [
+  { key: 'new', label: '新出现', description: '本年出现，此前参照卷未出现', rows: types.value.filter(t => t.tags.includes('new_in_newest')) },
+  { key: 'absent', label: '未出现', description: '此前参照卷出现，本年未出现', rows: types.value.filter(t => t.tags.includes('absent_in_newest')) },
+])
 
 function displayName(name: string): string {
   return name.replace(/^\s*[\d☆]+(?:[.．]\d+)*[、.．]?\s*/, '').replace(/^题型[·：:]\s*/, '')
@@ -194,13 +193,15 @@ function changeText(row: EntranceProfileReport['positions'][number]): string {
   return `题型不变${Math.abs(d) >= 0.8 ? ` · 难度 ${d > 0 ? '↑' : '↓'}${Math.abs(d).toFixed(1)}` : ''}`
 }
 const paperDiffStats = computed(() => {
-  const out = new Map<number, { avg: number | null; hard: number; hardest: EntranceCell | null }>()
+  const out = new Map<number, { avg: number | null; count: number; total: number; hard: number; hardest: EntranceCell | null }>()
   for (const paper of usedPapers.value) {
     const cells = (data.value?.positions ?? []).map(r => r.cells[String(paper.id)]).filter((c): c is EntranceCell => Boolean(c))
     const diffs = cells.map(c => c.difficulty).filter((d): d is number => d != null)
     const hardest = cells.filter(c => c.difficulty != null).sort((a, b) => (b.difficulty ?? 0) - (a.difficulty ?? 0))[0] ?? null
     out.set(paper.id, {
       avg: diffs.length ? diffs.reduce((s, d) => s + d, 0) / diffs.length : null,
+      count: diffs.length,
+      total: cells.length,
       hard: diffs.filter(d => d >= 7).length,
       hardest,
     })
@@ -215,16 +216,28 @@ const volumeBars = computed(() => {
 function onRowKeydown(event: KeyboardEvent, row: EntranceTypeRow) {
   if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectType(row) }
 }
+function showTrendType(row: EntranceTypeRow) {
+  selectType(row)
+  revealDetail()
+}
+function showHardest(cell: EntranceCell, paperId: number) {
+  selectCell(cell, paperId)
+  revealDetail()
+}
+function revealDetail() {
+  if (window.matchMedia('(max-width: 1199px)').matches) detailAnchor.value?.scrollIntoView({ block: 'start' })
+}
+const FORMS = ['选择', '填空', '解答'] as const
+function percent(points: number, total: number): string {
+  return total > 0 ? `${points / total * 100}%` : '0%'
+}
+function unassignedPoints(paper: EntranceProfileReport['reference']['used'][number]): number {
+  return Math.max(0, paper.total_points - volumeBars.value.reduce((sum, v) => sum + (v.years[String(paper.year)] ?? 0), 0))
+}
 </script>
 
 <template>
-  <aside v-if="compact" class="exam-reference-note" aria-live="polite">
-    <span v-if="loading">正在读取中考参照…</span>
-    <span v-else-if="error">中考参照读取失败 <AppButton variant="ghost" size="small" @click="load">重试</AppButton></span>
-    <RouterLink v-else-if="summary?.active" :to="{ path: '/question-bank', query: { tab: 'entrance' } }">深圳中考参照 · {{ summary.paper_count }} 套<span v-if="summary.pending_year_count"> · {{ summary.pending_year_count }} 套年份待核对</span></RouterLink>
-    <RouterLink v-else :to="{ path: '/question-bank', query: { tab: 'paper' } }">尚未设置中考参照 · 到试卷库星标深圳中考卷</RouterLink>
-  </aside>
-  <section v-else class="entrance-profile" aria-label="中考考情">
+  <section class="entrance-profile" aria-label="中考考情">
     <header class="entrance-profile__header">
       <div><h2>中考考情</h2><p class="entrance-profile__meta">{{ scopeText }}</p></div>
       <div class="entrance-profile__header-side">
@@ -294,58 +307,105 @@ function onRowKeydown(event: KeyboardEvent, row: EntranceTypeRow) {
               </tbody>
             </table>
           </section>
-          <section class="entrance-block">
-            <h3>变化趋势</h3>
-            <p class="entrance-profile__meta">只陈述本批参照卷的情况，不代表下一年一定如此。</p>
+          <section class="entrance-block entrance-trends" aria-labelledby="entrance-trend-title">
+            <h3 id="entrance-trend-title">历年对比</h3>
+            <p class="entrance-profile__meta">比较 {{ years.join('、') }} 年参照卷的整卷情况，不随上方已学筛选变化，也不预测下一年。</p>
             <div class="entrance-trend-grid">
-              <div>
+              <section class="entrance-trend-section entrance-difficulty" aria-labelledby="entrance-difficulty-title">
+                <h4 id="entrance-difficulty-title">平均难度</h4>
+                <p class="entrance-chart-note">难度 1–10，数值越大越难；按整题等权平均。</p>
+                <div class="entrance-difficulty-axis" aria-hidden="true"><span>1</span><span>4</span><span>7</span><span>10</span></div>
+                <div v-for="paper in usedAsc" :key="paper.id" class="entrance-difficulty-row">
+                  <div class="entrance-difficulty-main">
+                    <strong>{{ paper.year }}</strong>
+                    <div class="entrance-difficulty-track" aria-hidden="true">
+                      <span v-if="paperDiffStats.get(paper.id)?.avg != null" class="entrance-difficulty-fill" :style="{ width: `${(paperDiffStats.get(paper.id)!.avg! - 1) / 9 * 100}%` }" />
+                      <span v-if="paperDiffStats.get(paper.id)?.avg != null" class="entrance-difficulty-dot" :style="{ left: `${(paperDiffStats.get(paper.id)!.avg! - 1) / 9 * 100}%` }" />
+                    </div>
+                    <b class="entrance-average">{{ paperDiffStats.get(paper.id)?.avg?.toFixed(1) ?? '—' }}</b>
+                  </div>
+                  <p class="entrance-difficulty-meta">
+                    <span>纳入 {{ paperDiffStats.get(paper.id)?.count ?? 0 }}/{{ paperDiffStats.get(paper.id)?.total ?? 0 }} 题</span>
+                    <span>难度 ≥7：{{ paperDiffStats.get(paper.id)?.hard ?? 0 }} 题</span>
+                  </p>
+                  <button v-if="paperDiffStats.get(paper.id)?.hardest" type="button" class="entrance-hardest" :disabled="!typeRowFor(paperDiffStats.get(paper.id)!.hardest!)" @click="showHardest(paperDiffStats.get(paper.id)!.hardest!, paper.id)">
+                    最难 · {{ paperDiffStats.get(paper.id)!.hardest!.position }} <b>{{ paperDiffStats.get(paper.id)!.hardest!.difficulty }}</b><span>看题</span>
+                  </button>
+                  <p v-else class="entrance-chart-note">难度待核对，暂不计算平均值。</p>
+                </div>
+                <p class="entrance-chart-note">缺失或无效难度不计入平均值；≥7 题数仅统计已标难度的题。</p>
+              </section>
+              <section class="entrance-trend-section entrance-structure" aria-label="卷面结构">
                 <h4>卷面结构</h4>
-                <table class="entrance-table">
-                  <thead><tr><th>年份</th><th>选择</th><th>填空</th><th>解答</th></tr></thead>
+                <p class="entrance-chart-note">条长表示分值占比，每段标出分值。</p>
+                <div v-for="paper in usedAsc" :key="paper.id" class="entrance-structure-row">
+                  <div class="entrance-chart-row-head"><strong>{{ paper.year }}</strong><span>{{ paper.question_count }} 题 · 已知 {{ paper.total_points }} 分</span></div>
+                  <div class="entrance-stack entrance-structure-stack" :aria-label="`${paper.year} 卷面分值结构`">
+                    <span v-for="(form, i) in FORMS" :key="form" :class="`is-form-${i}`" :style="{ flex: structureOf(paper.id, form).points }" :title="`${form} ${structureOf(paper.id, form).count} 题 / ${structureOf(paper.id, form).points} 分`">
+                      <template v-if="structureOf(paper.id, form).points">{{ structureOf(paper.id, form).points }}</template>
+                    </span>
+                  </div>
+                  <p class="entrance-structure-counts"><span v-for="(form, i) in FORMS" :key="form"><i :class="`is-form-${i}`" />{{ form }} {{ structureOf(paper.id, form).count }} 题</span></p>
+                </div>
+                <p v-if="data.gaps.missing_points" class="entrance-chart-note">{{ data.gaps.missing_points }} 道题分值待核对，图中只计已知分值。</p>
+              </section>
+              <section class="entrance-trend-section entrance-volume-section" aria-label="各册分值">
+                <h4>各册分值</h4>
+                <p class="entrance-chart-note">按题目主要小节所属册统计；条长为该册分值 ÷ 本卷已知总分。</p>
+                <div v-for="paper in usedAsc" :key="paper.id" class="entrance-volume-row">
+                  <strong>{{ paper.year }}</strong>
+                  <div class="entrance-stack entrance-volume-stack" :aria-label="`${paper.year} 各册分值`">
+                    <template v-for="v in volumeBars" :key="v.id">
+                      <span v-if="v.years[String(paper.year)]" :style="{ width: percent(v.years[String(paper.year)]!, paper.total_points), background: volumeColor(v.id) }" :title="`${v.label} ${v.years[String(paper.year)]} 分`" />
+                    </template>
+                    <span v-if="unassignedPoints(paper)" class="is-unassigned" :style="{ width: percent(unassignedPoints(paper), paper.total_points) }" :title="`册别待核对 ${unassignedPoints(paper)} 分`" />
+                  </div>
+                  <span>{{ paper.total_points }} 分</span>
+                </div>
+                <table class="entrance-volume-values">
+                  <thead><tr><th scope="col">册别</th><th v-for="paper in usedAsc" :key="paper.id" scope="col">{{ paper.year }}</th></tr></thead>
                   <tbody>
-                    <tr v-for="paper in usedPapers" :key="paper.id">
-                      <th>{{ paper.year ?? '年份待核对' }}</th>
-                      <td v-for="form in ['选择','填空','解答']" :key="form">{{ structureOf(paper.id, form).count }} 题 / {{ structureOf(paper.id, form).points }} 分</td>
-                    </tr>
+                    <tr v-for="v in volumeBars" :key="v.id"><th scope="row"><i :style="{ background: volumeColor(v.id) }" />{{ v.label }}</th><td v-for="paper in usedAsc" :key="paper.id">{{ v.years[String(paper.year)] ?? 0 }} 分</td></tr>
+                    <tr v-if="usedAsc.some(p => unassignedPoints(p) > 0)"><th scope="row">册别待核对</th><td v-for="paper in usedAsc" :key="paper.id">{{ unassignedPoints(paper) }} 分</td></tr>
                   </tbody>
                 </table>
-              </div>
-              <div>
-                <h4>难度</h4>
-                <p v-for="paper in usedPapers" :key="paper.id" class="entrance-trend__diff">
-                  {{ paper.year ?? '年份待核对' }}：<template v-if="paperDiffStats.get(paper.id)?.avg != null"><span class="entrance-diffbar" :style="{ width: `${(paperDiffStats.get(paper.id)!.avg ?? 0) * 14}px` }" />平均 {{ paperDiffStats.get(paper.id)!.avg!.toFixed(1) }} · 难度不低于 7 的 {{ paperDiffStats.get(paper.id)!.hard }} 题<template v-if="paperDiffStats.get(paper.id)!.hardest"> · 最难 {{ paperDiffStats.get(paper.id)!.hardest!.position }} {{ paperDiffStats.get(paper.id)!.hardest!.difficulty }}</template></template><template v-else>难度待核对</template>
-                </p>
-              </div>
-              <div>
-                <h4>各册分值（按题目主要小节所属册）</h4>
-                <div v-for="paper in usedAsc" :key="paper.id" class="entrance-trend__vols">
-                  <span class="entrance-trend__vols-year">{{ paper.year }}</span>
-                  <div class="entrance-stack"><span v-for="v in volumeBars" :key="v.id" :style="{ width: `${(v.years[String(paper.year)] ?? 0)}%`, background: volumeColor(v.id) }" :title="`${v.label} ${v.years[String(paper.year)] ?? 0} 分`" /></div>
+              </section>
+              <section class="entrance-trend-section entrance-changes" aria-labelledby="entrance-changes-title">
+                <h4 id="entrance-changes-title">{{ newestYear }} 题型变化</h4>
+                <p v-if="multi" class="entrance-chart-note">与 {{ years.slice(0, -1).join('、') }} 年参照卷比较。每行一个题型，圆点表示当年出现；点击题型看题。</p>
+                <div v-if="multi" class="entrance-change-groups" :style="{ '--entrance-year-count': years.length }">
+                  <section v-for="group in typeChanges" :key="group.key" class="entrance-change-group" :class="`is-${group.key}`" :aria-label="group.label">
+                    <header><h5>{{ group.label }} <b>{{ group.rows.length }}</b><span> 个题型</span></h5><p>{{ group.description }}</p></header>
+                    <div v-if="group.rows.length" class="entrance-change-axis" aria-hidden="true"><span>题型</span><span v-for="year in years" :key="year">{{ year }}</span></div>
+                    <ul>
+                      <li v-for="row in expandedChanges[group.key] ? group.rows : group.rows.slice(0, 6)" :key="row.key">
+                        <button type="button" class="entrance-change-item" :aria-pressed="selected.key === row.key" @click="showTrendType(row)">
+                          <span>{{ displayName(row.name) }}</span>
+                          <span v-for="year in years" :key="year" class="entrance-change-presence" :aria-label="`${year} 年${row.years.includes(year) ? '出现' : '未出现'}`"><i v-if="row.years.includes(year)" aria-hidden="true" /><span v-else aria-hidden="true">—</span></span>
+                        </button>
+                      </li>
+                    </ul>
+                    <p v-if="!group.rows.length" class="entrance-chart-note">本批参照卷没有{{ group.label }}的题型。</p>
+                    <button v-if="group.rows.length > 6" type="button" class="entrance-change-more" :aria-expanded="Boolean(expandedChanges[group.key])" @click="expandedChanges[group.key] = !expandedChanges[group.key]">{{ expandedChanges[group.key] ? '收起列表' : `展开全部 ${group.rows.length} 个题型` }}</button>
+                  </section>
                 </div>
-                <p class="entrance-legend"><span v-for="v in volumeBars" :key="v.id"><i :style="{ background: volumeColor(v.id) }" />{{ v.label }}</span></p>
-              </div>
-              <div>
-                <h4>题型变化</h4>
-                <template v-if="multi">
-                  <p><b>{{ newestYear }} 新出现</b>（{{ newInNewest.length }}）：{{ newInNewest.map(displayName).join('、') || '无' }}</p>
-                  <p><b>{{ newestYear }} 未出现</b>（{{ absentInNewest.length }}）：{{ absentInNewest.map(displayName).join('、') || '无' }}</p>
-                </template>
                 <p v-else class="entrance-note">只有 1 套参照卷，无法比较。再星标 2 套年份已知的往年深圳中考卷，这里显示新出现与未出现的题型。</p>
-              </div>
+              </section>
             </div>
           </section>
         </div>
-        <EntranceQuestionDetail :row="selectedRow" :occurrence="selected.occ" :cell="currentCell"
+        <div ref="detailAnchor" class="entrance-profile__detail"><EntranceQuestionDetail :row="selectedRow" :occurrence="selected.occ" :cell="currentCell"
           :volumes="catalog" :selected-order="selectedOrder" :newest-year="newestYear" :year-count="years.length"
-          @select="onSelectOccurrence" />
+          @select="onSelectOccurrence" /></div>
       </div>
     </template>
   </section>
 </template>
 
 <style scoped>
-.exam-reference-note { color: var(--color-text-secondary); font-size: 13px; padding: 6px 12px; }
 .entrance-profile { padding: 20px; overflow: auto; }
+.entrance-profile__layout > div { min-width: 0; }
+.entrance-profile__detail { scroll-margin-top: 20px; }
 .entrance-profile h2 { font-size: 20px; margin: 0; }
 .entrance-profile h3 { font-size: 16px; margin: 0 0 4px; }
 .entrance-profile h4 { font-size: 14px; margin: 0 0 6px; }
@@ -391,18 +451,90 @@ function onRowKeydown(event: KeyboardEvent, row: EntranceTypeRow) {
 .entrance-cellbtn small { color: var(--color-text-secondary); display: block; }
 .entrance-same { color: var(--color-accent); font-weight: 600; }
 .entrance-map__chg { font-size: 12px; color: var(--color-text-secondary); white-space: nowrap; }
-.entrance-trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-.entrance-trend__diff { font-size: 13px; margin: 4px 0; }
-.entrance-diffbar { display: inline-block; height: 8px; background: var(--color-accent); border-radius: 2px; vertical-align: middle; margin-right: 6px; }
-.entrance-trend__vols { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; font-size: 13px; }
-.entrance-stack { display: flex; height: 16px; border-radius: 3px; overflow: hidden; flex: 1; }
-.entrance-stack span { display: block; height: 100%; }
-.entrance-legend { font-size: 12px; color: var(--color-text-secondary); }
-.entrance-legend i { display: inline-block; width: 10px; height: 10px; margin: 0 3px 0 8px; border-radius: 2px; vertical-align: -1px; }
+.entrance-trends { container: entrance-trends / inline-size; }
+.entrance-trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; margin-top: 24px; }
+.entrance-trend-section { min-width: 0; padding-bottom: 24px; font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; }
+.entrance-trend-section h4 { font-size: var(--font-size-body); font-weight: 600; }
+.entrance-chart-note { margin: 4px 0 16px; color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: 1.6; }
+.entrance-difficulty-axis { display: flex; justify-content: space-between; margin: 0 54px 0 68px; color: var(--color-text-secondary); }
+.entrance-difficulty-row { padding: 16px 0; border-bottom: 1px solid var(--color-border-subtle); }
+.entrance-difficulty-main { display: grid; grid-template-columns: 56px minmax(0, 1fr) 42px; align-items: center; gap: 12px; }
+.entrance-difficulty-main > strong { font-size: var(--font-size-dense); }
+.entrance-difficulty-track { position: relative; height: 10px; background: var(--color-bg-subtle); border-radius: 3px; }
+.entrance-difficulty-fill { display: block; height: 100%; border-radius: inherit; background: var(--color-accent); }
+.entrance-difficulty-dot { position: absolute; top: 50%; width: 14px; height: 14px; border: 2px solid var(--color-bg-surface); border-radius: 50%; background: var(--color-accent); transform: translate(-50%, -50%); }
+.entrance-average { text-align: right; font-size: var(--font-size-h2); line-height: 1.2; }
+.entrance-difficulty-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0 68px; color: var(--color-text-secondary); }
+.entrance-hardest { display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 4px 0 0 68px; border: 0; padding: 3px 0; background: none; color: var(--color-text-secondary); font: inherit; cursor: pointer; text-align: left; }
+.entrance-hardest > span { color: var(--color-accent); }
+.entrance-hardest:hover { color: var(--color-accent); }
+.entrance-hardest:disabled { cursor: default; }
+.entrance-hardest:disabled > span { display: none; }
+.entrance-difficulty > .entrance-chart-note:last-child { margin: 12px 0 0; }
+.entrance-chart-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.entrance-chart-row-head > strong { font-size: var(--font-size-dense); }
+.entrance-chart-row-head > span { color: var(--color-text-secondary); }
+.entrance-structure-row { padding: 16px 0; border-bottom: 1px solid var(--color-border-subtle); }
+.entrance-stack { display: flex; overflow: hidden; border-radius: 4px; background: var(--color-bg-subtle); }
+.entrance-stack > span { height: 100%; min-width: 0; }
+.entrance-structure-stack { height: 32px; }
+.entrance-structure-stack > span { display: flex; align-items: center; justify-content: center; color: var(--color-bg-surface); font-weight: 600; }
+.entrance-structure-stack > span + span { border-left: 2px solid var(--color-bg-surface); }
+.entrance-structure-stack .is-form-0 { color: var(--color-text-primary); }
+.is-form-0 { background: #b9cfc9; }
+.is-form-1 { background: #526f7f; }
+.is-form-2 { background: var(--color-accent); }
+.entrance-structure-counts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; color: var(--color-text-secondary); }
+.entrance-structure-counts > span { display: inline-flex; align-items: center; gap: 5px; }
+.entrance-structure-counts i, .entrance-volume-values i { display: inline-block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 2px; }
+.entrance-volume-section, .entrance-changes { grid-column: 1 / -1; border-top: 1px solid var(--color-border-default); padding-top: 24px; }
+.entrance-volume-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 64px; gap: 12px; align-items: center; margin-bottom: 12px; }
+.entrance-volume-row > span { text-align: right; color: var(--color-text-secondary); }
+.entrance-volume-stack { height: 26px; }
+.entrance-volume-stack > span { flex-shrink: 0; border-right: 2px solid var(--color-bg-surface); }
+.entrance-volume-stack > span:last-child { border-right: 0; }
+.entrance-volume-stack .is-unassigned { background: var(--color-border-strong); }
+.entrance-volume-values { border-collapse: collapse; width: 100%; margin-top: 18px; }
+.entrance-volume-values th, .entrance-volume-values td { border-bottom: 1px solid var(--color-border-subtle); padding: 7px 10px; text-align: right; }
+.entrance-volume-values th:first-child { text-align: left; }
+.entrance-volume-values thead { color: var(--color-text-secondary); }
+.entrance-volume-values tbody th { font-weight: 500; }
+.entrance-volume-values i { margin-right: 8px; }
+.entrance-changes { padding-bottom: 0; }
+.entrance-change-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
+.entrance-change-group { min-width: 0; }
+.entrance-change-group h5 { margin: 0; font-size: var(--font-size-dense); font-weight: 600; }
+.entrance-change-group h5 b { margin-left: 8px; font-size: var(--font-size-h2); font-weight: 600; }
+.entrance-change-group h5 span { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: 400; }
+.entrance-change-group.is-new h5 { color: var(--color-accent); }
+.entrance-change-group header p { margin: 4px 0 16px; color: var(--color-text-secondary); line-height: 1.6; }
+.entrance-change-group ul { list-style: none; margin: 0; padding: 0; }
+.entrance-change-axis, .entrance-change-item { display: grid; grid-template-columns: minmax(0, 1fr) repeat(var(--entrance-year-count), 34px); align-items: center; gap: 6px; }
+.entrance-change-axis { padding: 0 8px 8px; font-size: 12px; color: var(--color-text-secondary); }
+.entrance-change-axis > span:not(:first-child) { text-align: center; }
+.entrance-change-item { width: 100%; min-height: 52px; padding: 10px 8px; border: 0; border-top: 1px solid var(--color-border-subtle); background: none; color: var(--color-text-primary); font: inherit; line-height: 1.6; text-align: left; cursor: pointer; }
+.entrance-change-item > span:first-child { overflow-wrap: anywhere; }
+.entrance-change-item:hover { background: var(--color-bg-subtle); }
+.entrance-change-item[aria-pressed="true"] { background: var(--color-accent-subtle); }
+.entrance-change-presence { display: flex; justify-content: center; color: var(--color-text-muted); }
+.entrance-change-presence i { width: 9px; height: 9px; border-radius: 50%; background: var(--color-accent); }
+.entrance-change-more { min-height: 44px; width: 100%; margin-top: 6px; padding: 8px; border: 0; border-top: 1px solid var(--color-border-subtle); background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
+.entrance-change-more:hover { background: var(--color-bg-subtle); }
+.entrance-change-item:focus-visible, .entrance-change-more:focus-visible, .entrance-hardest:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
+@container entrance-trends (max-width: 760px) {
+  .entrance-trend-grid, .entrance-change-groups { grid-template-columns: minmax(0, 1fr); }
+  .entrance-structure { border-top: 1px solid var(--color-border-default); padding-top: 24px; }
+}
 .entrance-note { color: var(--color-text-secondary); font-size: 12px; background: var(--color-bg-subtle); padding: 6px 10px; border-radius: 6px; }
 @media (min-width: 1200px) {
   .entrance-profile__layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); gap: 24px; align-items: start; }
   .entrance-profile__layout > :last-child { position: sticky; top: 12px; max-height: calc(100vh - 110px); overflow-y: auto; }
 }
-@media (max-width: 650px) { .entrance-table { font-size: 12px; } }
+@media (max-width: 650px) {
+  .entrance-profile { padding: 12px; }
+  .entrance-profile__header { flex-direction: column; }
+  .entrance-profile__header-side { align-items: flex-start; }
+  .entrance-block { padding: 14px 12px; }
+  .entrance-table { font-size: 12px; }
+}
 </style>
