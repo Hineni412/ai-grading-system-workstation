@@ -2458,6 +2458,8 @@
 .question-bank > header.page-header .page-header__lead { flex-wrap: wrap; gap: 5px 10px; }
 .question-bank > header.page-header .page-header__actions { flex-wrap: nowrap; gap: 10px; }
 .question-bank > header.page-header .page-header__meta { white-space: normal; }
+.qb-todo-tab-count { display: inline-flex; align-items: center; justify-content: center; inline-size: 3.5em; flex: none; padding-block: var(--space-1); border-radius: var(--radius-control); background: var(--color-warning-subtle); color: var(--color-text-primary); font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; line-height: 1; }
+.qb-todo-tab-count.is-empty { visibility: hidden; }
 @media (max-width: 1250px) {
   .question-bank > header.page-header { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'lead actions' 'tabs tabs'; gap: 8px 12px; }
   .question-bank > header.page-header .page-header__lead { grid-area: lead; }

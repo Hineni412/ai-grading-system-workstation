@@ -102,6 +102,12 @@ const taskReason = computed(() => (
     : props.task?.reason ?? ''
 ))
 const taskNote = computed(() => {
+  if (props.task?.kind === 'criteria') {
+    const decisionBy = criterion.value?.current_version?.decision_by ?? ''
+    return decisionBy.startsWith('model:')
+      ? '退回来源：上次模型分析。模型提出了疑点，不代表判定点已确认有错；请结合原题与参考解答核对。'
+      : '这是已保存的退回状态。请结合退回理由、原题与参考解答核对；确认后可选择“确认无误”或修改判定点。'
+  }
   if (props.task?.kind === 'no_link') return '可修改判定点或编辑标签与小节；不处理不影响考试分数。'
   if (props.task?.kind === 'pool') return '有把握可以现在手动选题型；不选也可以，本题不计入题型掌握度，考试分数不变。'
   return ''

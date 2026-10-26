@@ -12,9 +12,9 @@ import PoolTypeDialog from './PoolTypeDialog.vue'
 import SkillCandidateRunDialog from './SkillCandidateRunDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
 import {
-  itemRepairSteps, noMatchReason, repairStepMeta, repairStepOrder,
-  todoKindLabels, todoLane, todoManualKinds,
-  type RepairItem, type TodoKind,
+  groupTodoItems, itemRepairSteps, repairStepMeta, repairStepOrder,
+  todoKindLabels, todoManualKinds,
+  type TodoKind, type TodoRow,
 } from './repair-workflow'
 import '../../styles/skill-candidates.css'
 import '../../styles/question-bank-workflow.css'
@@ -42,53 +42,20 @@ const previewLoading = ref(false)
 const itemLimit = ref(20)
 const selectedId = ref<number | null>(null)
 
-interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string }
 const taskTitles: Record<TodoKind, string> = {
   criteria: '判定点已退回', source: '需核对资料', no_link: 'AI 找不到合适关联', pool: '新题型储备',
 }
 const manualLaneNotes: Record<string, string> = {
-  criteria: '退回说明待你确认，可直接确认或修改判定点',
+  criteria: '查看退回来源与理由；核对后可确认无误或修改判定点',
   source: '题面、判定点或资料需要人工核对',
   no_link: 'AI 已核对当前标准，没有合适条目',
 }
-const criteriaItems = computed(() => repairPreview.value?.criteria_review ?? [])
-const criteriaIds = computed(() => new Set(criteriaItems.value.map(question => question.id)))
-
-function itemProblem(item: RepairItem, kind: TodoKind): string {
-  if (kind === 'criteria') return '判定点已退回，待确认'
-  if (kind === 'pool') return item.blocked_reason || item.no_match?.types || item.type_pending_reason || ''
-  if (kind === 'no_link') {
-    return item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
-  }
-  return item.blocked_reason
-}
-const lanes = computed(() => {
-  const ai: RepairItem[] = []
-  const rows: TodoRow[] = []
-  const counts: Record<TodoKind, number> = { criteria: 0, source: 0, no_link: 0, pool: 0 }
-  const seen = new Set<number>()
-  for (const item of repairPreview.value?.items ?? []) {
-    seen.add(item.id)
-    const kind = todoLane(item, criteriaIds.value.has(item.id))
-    if (kind === 'ai') { ai.push(item); continue }
-    counts[kind] += 1
-    rows.push({ id: item.id, kind, question_number: item.question_number, paper_title: item.paper_title, problem: itemProblem(item, kind) })
-  }
-  for (const question of criteriaItems.value) {
-    if (seen.has(question.id)) continue
-    counts.criteria += 1
-    rows.push({
-      id: question.id, kind: 'criteria', question_number: question.question_number,
-      paper_title: question.paper_title, problem: '判定点已退回，待确认',
-    })
-  }
-  return { ai, rows, counts }
-})
+const lanes = computed(() => groupTodoItems(repairPreview.value))
 const aiCount = computed(() => lanes.value.ai.length)
 const manualCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + lanes.value.counts[kind], 0))
 const poolCount = computed(() => lanes.value.counts.pool)
 const poolEligibleCount = computed(() => (repairPreview.value?.items ?? [])
-  .filter(item => item.blocked_kind === 'type_pool' && !criteriaIds.value.has(item.id)).length)
+  .filter(item => item.blocked_kind === 'type_pool' && !lanes.value.criteriaIds.has(item.id)).length)
 const typePendingCount = computed(() => poolCount.value - poolEligibleCount.value)
 const poolReviewJobId = computed(() => repairPreview.value?.pool_review_job_id ?? null)
 const poolDialogOpen = ref(false)
@@ -100,6 +67,7 @@ async function afterPoolRefresh() {
 const aiSteps = computed(() => repairStepOrder
   .map(key => ({ key, meta: repairStepMeta[key], count: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)).length }))
   .filter(step => step.count > 0))
+const legacyTypeCount = computed(() => lanes.value.ai.filter(item => item.legacy_unclassified && item.missing.includes('types')).length)
 type TodoFilter = 'all' | TodoKind
 const filter = ref<TodoFilter>('all')
 const chips = computed(() => [
@@ -194,7 +162,7 @@ onBeforeUnmount(() => { previewSequence++ })
       <header class="qb-todo-heading">
         <div>
           <h2>题目处理 · 全部试卷 · 待处理 {{ aiCount + manualCount }} 题</h2>
-          <p class="qb-todo-sub">可交给 AI {{ aiCount }} 题，需要你处理 {{ manualCount }} 题；新题型储备 {{ poolCount }} 题另计。</p>
+          <p class="qb-todo-sub">可交给 AI {{ aiCount }} 题，需要你处理 {{ manualCount }} 题；新题型储备 {{ poolCount }} 题另计。待处理表示资料待补或结论待确认，不等于题目有错。</p>
         </div>
       </header>
       <div class="qb-todo-list">
@@ -212,6 +180,8 @@ onBeforeUnmount(() => { previewSequence++ })
                     <div v-for="step in aiSteps" :key="step.key" class="qb-todo-lane__row">
                       <strong>{{ step.meta.title }} · {{ step.count }} 题</strong>
                       <span>{{ step.meta.do }}</span>
+                      <span v-if="step.key === 'types' && legacyTypeCount">其中 {{ legacyTypeCount }} 题保留旧的“未归类”标记，未记录无匹配理由，需重新确认题型。</span>
+                      <span v-if="step.key === 'knowledge_points'">已有题型或小节标签，也可能缺少具体知识点关联；选择、填空按作答结果关联，解答题按判定点关联。</span>
                     </div>
                   </div>
                   <div class="qb-todo-lane__foot">
@@ -241,7 +211,7 @@ onBeforeUnmount(() => { previewSequence++ })
               </div>
             </section>
             <section class="qb-todo-lane qb-todo-lane--manual">
-              <header class="qb-todo-lane__head"><h3>需要你处理 · {{ manualCount }} 题</h3><span class="qb-todo-lane__note">AI 做不了，需要你确认</span></header>
+              <header class="qb-todo-lane__head"><h3>需要你处理 · {{ manualCount }} 题</h3><span class="qb-todo-lane__note">需要你核对或确认</span></header>
               <div class="qb-todo-lane__body">
                 <p v-if="!manualCount" class="qb-todo-lane__empty">需要你处理的题已全部处理完</p>
                 <div v-else class="qb-todo-lane__rows">

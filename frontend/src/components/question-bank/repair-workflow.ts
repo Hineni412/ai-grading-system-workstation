@@ -11,7 +11,7 @@ export const repairPartLabels: Record<QuestionRepairPart, string> = {
 // 共用清单展示口径；是否允许发起请求仍以后台 blocked_reason 为准。
 export function repairStage(item: RepairItem): RepairStage {
   if (item.blocked_reason) {
-    if (item.blocked_kind === 'standard' || item.blocked_kind === 'type_pending' || item.blocked_kind === 'no_match') return 'organize'
+    if (item.blocked_kind === 'standard' || item.blocked_kind === 'type_pending' || item.blocked_kind === 'type_pool' || item.blocked_kind === 'no_match') return 'organize'
     // 兼容旧服务／缓存：只有阻断原因就是待归类原因时才归入整理。
     if (!item.blocked_kind && (item.blocked_reason === '当前知识标准不可用'
       || (!!item.type_pending_reason && item.blocked_reason === item.type_pending_reason))) return 'organize'
@@ -58,6 +58,36 @@ export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind
     return 'no_link'
   }
   return 'ai'
+}
+
+export interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string }
+
+// 页签提示与待处理清单共用归位结果；新题型储备另计。
+export function groupTodoItems(preview: QuestionRepairPreview | null) {
+  const ai: RepairItem[] = []
+  const rows: TodoRow[] = []
+  const counts: Record<TodoKind, number> = { criteria: 0, source: 0, no_link: 0, pool: 0 }
+  const criteriaIds = new Set((preview?.criteria_review ?? []).map(question => question.id))
+  const seen = new Set<number>()
+  for (const item of preview?.items ?? []) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    const kind = todoLane(item, criteriaIds.has(item.id))
+    if (kind === 'ai') { ai.push(item); continue }
+    counts[kind] += 1
+    const problem = kind === 'criteria' ? '判定点已退回，待确认'
+      : kind === 'pool' ? item.blocked_reason || item.no_match?.types || item.type_pending_reason || ''
+      : kind === 'no_link' ? item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
+      : item.blocked_reason
+    rows.push({ id: item.id, kind, question_number: item.question_number, paper_title: item.paper_title, problem })
+  }
+  for (const question of preview?.criteria_review ?? []) {
+    if (seen.has(question.id)) continue
+    seen.add(question.id)
+    counts.criteria += 1
+    rows.push({ ...question, kind: 'criteria', problem: '判定点已退回，待确认' })
+  }
+  return { ai, rows, counts, criteriaIds }
 }
 
 /* ===== AI 补齐步骤：按题缺失部分推导，no_match 的部分不再提交 ===== */

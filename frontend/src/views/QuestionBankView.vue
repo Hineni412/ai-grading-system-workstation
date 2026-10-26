@@ -4,7 +4,6 @@ import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import AppButton from '../components/design-system/AppButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
-import { Sparkles } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useAssemblyStore } from '../stores/assembly'
@@ -17,6 +16,7 @@ import ChapterExamProfile from '../components/question-bank/ChapterExamProfile.v
 import ExamReferencePanel from '../components/question-bank/ExamReferencePanel.vue'
 import PaperTags from '../components/question-bank/PaperTags.vue'
 import QuestionRepairDialog from '../components/question-bank/QuestionRepairDialog.vue'
+import { groupTodoItems, todoManualKinds } from '../components/question-bank/repair-workflow'
 
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -75,23 +75,22 @@ const repairOpen = ref(false)
 const repairKind = ref<QuestionRepairKind>('all')
 function openRepair(kind: QuestionRepairKind = 'all') { repairKind.value = kind; repairOpen.value = true }
 const repairPreview = computed(() => bank.repairPreviews.get('all') ?? null)
+const todoGroups = computed(() => groupTodoItems(repairPreview.value))
+const manualTodoCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + todoGroups.value.counts[kind], 0))
+const todoCount = computed(() => repairPreview.value ? todoGroups.value.ai.length + manualTodoCount.value : null)
+const todoHint = computed(() => {
+  if (todoCount.value === null) return bank.repairPreviewLoading.has('all') ? '正在读取全部试卷的待处理数量' : '待处理数量暂未读到，点击查看清单'
+  return `全部试卷：待处理 ${todoCount.value} 题，其中可交给 AI ${todoGroups.value.ai.length} 题，需要你处理 ${manualTodoCount.value} 题；新题型储备 ${todoGroups.value.counts.pool} 题另计`
+})
 function prefetchRepairPreview() {
   void bank.loadRepairPreview('all').catch(() => {})
 }
 watch(() => scope.selectedVolumeId, () => { repairOpen.value = false }, { immediate: true })
-const repairPrefetchVolume = computed(() => {
-  const volumeId = scope.selectedVolumeId
-  if (!volumeId || tab.value === 'todo' || tab.value === 'entrance' || !bank.skillIndexes.has(volumeId)) return ''
-  if (bank.skillIndexes.get(volumeId)?.question_count === 0) return ''
-  if (tab.value === 'exam' && !bank.chapterExamProfiles.has(volumeId)) return ''
-  return volumeId
-})
-watch(repairPrefetchVolume, volumeId => { if (volumeId) prefetchRepairPreview() }, { immediate: true })
+watch(() => bank.readRevision, prefetchRepairPreview)
 function afterRepairRefresh() {
   bank.invalidateRepairPreviews()
   bank.invalidateReadSnapshots()
   void bank.loadPapers()
-  prefetchRepairPreview()
 }
 async function loadIndex() {
   indexController?.abort()
@@ -152,6 +151,7 @@ onMounted(() => {
   // loaded on demand when the teacher opens the review workspace.
   // 任务恢复与试卷列表并行发起，不再固定等待，卡片状态能尽早显示。
   void taxonomyReview.loadSummary()
+  prefetchRepairPreview()
   void scope.initialize()
   void jobStore.initialize()
   if (assembly.loadState === 'idle') void assembly.load()
@@ -247,7 +247,26 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
 
 <template>
   <section class="question-bank">
-    <PageHeader title="题库管理"><template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 · 题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题 · 知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template><template #navigation><nav class="page-tabs" aria-label="题库视图"><button v-for="item in VIEW_TABS" :key="item.key" type="button" :class="{ 'is-active': tab === item.key }" :aria-current="tab === item.key ? 'page' : undefined" @click="setTab(item.key)">{{ item.label }}</button></nav></template><template #actions><AppButton variant="secondary" :aria-pressed="basketOpen" @click="basketOpen = !basketOpen">试卷篮 · {{ assembly.selectedQuestionCount }}</AppButton><AppButton v-if="tab !== 'todo'" variant="secondary" :title="repairPreview ? `全部试卷中可由 AI 补齐 ${repairPreview.repairable_count} 题，需人工处理 ${repairPreview.question_count - repairPreview.repairable_count} 题` : undefined" @click="openRepair()"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 补齐{{ repairPreview ? ` · ${repairPreview.repairable_count} 题` : '' }}</AppButton><div id="qb-library-actions" /></template></PageHeader>
+    <PageHeader title="题库管理">
+      <template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 · 题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题 · 知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template>
+      <template #navigation>
+        <nav class="page-tabs" aria-label="题库视图">
+          <button v-for="item in VIEW_TABS" :key="item.key" type="button"
+            :class="{ 'is-active': tab === item.key }"
+            :aria-current="tab === item.key ? 'page' : undefined"
+            :aria-label="item.key === 'todo' ? `待处理，${todoHint}` : undefined"
+            :title="item.key === 'todo' ? todoHint : undefined"
+            @click="setTab(item.key)">
+            {{ item.label }}
+            <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 }" aria-hidden="true">{{ todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
+          </button>
+        </nav>
+      </template>
+      <template #actions>
+        <AppButton variant="secondary" :aria-pressed="basketOpen" @click="basketOpen = !basketOpen">试卷篮 · {{ assembly.selectedQuestionCount }}</AppButton>
+        <div id="qb-library-actions" />
+      </template>
+    </PageHeader>
     <div class="qb-workspace-wrap">
     <div class="qb-workspace">
     <FeedbackBanner v-if="bank.lastDeleted" role="status" tone="warning" :description="bank.writeMessage" action-label="立即恢复" @action="bank.restoreLastDeleted()" />
