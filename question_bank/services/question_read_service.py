@@ -1706,16 +1706,16 @@ class QuestionBankReadService:
             data_root=self.data_root,
         )
         if across_semesters:
-            from question_bank.services.question_projection import knowledge_keys
+            from question_bank.services.question_skill_index import entrance_ids_by_volume
             with _read_connection(self.db_path) as conn:
                 inventory = self._skill_inventory(conn, None)
                 # Entrance-exam questions also count for every volume their direct
                 # knowledge points belong to.
-                entrance = knowledge_keys(conn, self.db_path, self.data_root, inventory['entrance_ids'])
+                entrance, _unplaced = entrance_ids_by_volume(
+                    conn, self.db_path, self.data_root, inventory,
+                    filters.curriculum_volume_ids)
             ids = set().union(*(inventory['volumes'].get(v, ()) for v in filters.curriculum_volume_ids))
-            ids.update(qid for qid, keys in entrance.items()
-                       if any((node := curriculum_knowledge_node(k)) and node["volume_id"] in filters.curriculum_volume_ids
-                              for k in keys))
+            ids.update(entrance)
             where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             params.append(json.dumps(sorted(ids)))
             if not ids:

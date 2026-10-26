@@ -900,6 +900,120 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     repub = client.post(f'/api/question-bank/pool-type-jobs/{pending_rec.id}/publish',
                         json={'type_ids': ['new_pool_a']})
     assert repub.status_code == 202 and repub.json()['id'] != pub_rec.id, repub.text
+
+    # 中考题按直接知识点进入对应学期待处理；尚无知识点的中考题每个学期都列。
+    # 首轮题型候选已是全初中，已核对无匹配的结论直入新题型储备，不重复送检。
+    other_volume = curriculum_volume(volume_id='bnu24-math-g7-upper')
+    kp_g8 = next(node.stable_key for node in resolver.nodes
+                 if not is_type_key(node.stable_key)
+                 and (lambda n: n is not None and n['level'] == 3
+                      and n['volume_id'] == volume['id'])(
+                     curriculum_knowledge_node(node.stable_key)))
+    entrance_loader = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root)
+
+    def seed_entrance_question(question_id: int, number: str, *, knowledge: bool) -> None:
+        """完整标签与判定点证据齐备的中考题；knowledge=False 时不挂任何知识点。"""
+        entrance_evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
+            {'evidence_point_id': f'{number}p1', 'target': 'TEST-中考判定点'}]}]}
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) "
+                         "VALUES (?, 99, ?, ?, 5)", (question_id, number, f'TEST-中考题{number}'))
+            for tag_type, value in (('ability', '运算能力'), ('curriculum_section', 'TEST-章节'),
+                                    ('knowledge_point', 'TEST-知识点')):
+                conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
+                             "VALUES (?, ?, ?, 1.0, 'ai')", (question_id, tag_type, value))
+        loaded = entrance_loader.load([question_id], curriculum_volume_id=volume['id'])[0]
+        version_id = f'{question_id:064x}'
+        active_release_id = load_active_release(service.db_path).release_id
+        with connect(service.db_path) as conn:
+            conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
+                "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,"
+                "created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved',"
+                "'combined_model','TEST-entrance','test',?)",
+                (version_id, question_id, solution_evidence_source_content_hash(loaded), version_id,
+                 json.dumps(entrance_evidence), active_release_id))
+            if knowledge:
+                conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
+                    "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
+                    "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
+                    (version_id, question_id, f'{number}p1', active_release_id, kp_g8, kp_g8))
+
+    # 已核对全初中无匹配的中考题：判定点只挂八上知识点，缺题型但保存有效结论。
+    seed_entrance_question(20, '20', knowledge=True)
+    typed20 = _with_type_contracts(
+        entrance_loader.load([20], curriculum_volume_id=volume['id']), service.db_path, governance)[0]
+    junior20 = _with_type_contracts(
+        entrance_loader.load([20], curriculum_volume_id=volume['id']), service.db_path, governance,
+        junior_ids={20})[0]
+    # 中考题的册别候选与全初中候选是同一批：保存的核对结论同时命中两份合同。
+    assert typed20.taxonomy_contract.get('question_type_mode') is True
+    assert (type_candidate_fingerprint(typed20.taxonomy_contract)
+            == type_candidate_fingerprint(junior20.taxonomy_contract))
+    # 无知识点关联的中考题：证据已审但没有任何 direct 知识点。
+    seed_entrance_question(21, '21', knowledge=False)
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+                     "VALUES(20,'tag_status',?,'taxonomy',NULL)",
+                     (json.dumps({'status': 'type_unclassified', 'review_source': 'model_result',
+                                  'operation_id': 'TEST-entrance-no-match',
+                                  'release_id': junior20.taxonomy_snapshot.knowledge_graph_release_id,
+                                  'source_hash': junior20.source_content_hash,
+                                  'type_candidate_fingerprint': type_candidate_fingerprint(junior20.taxonomy_contract),
+                                  'reason': 'TEST-全初中无合适题型'},
+                                 ensure_ascii=False, sort_keys=True),))
+        refresh_projection(service.db_path, service.data_root, conn)
+
+    read = QuestionBankReadService(service.db_path, data_root=service.data_root)
+    preview = repair_preview(read, volume['id'], 'all')
+    items = {item['id']: item for item in preview['items']}
+    assert 20 in items and 21 in items and 99 in items
+    # 已核对无匹配直入新题型储备；不进入“到全初中题型里找”步骤。
+    assert items[20]['missing'] == ['types']
+    assert items[20]['blocked_kind'] == 'type_pool'
+    assert items[20]['type_scope'] != 'junior'
+    assert 'AI 已核对全初中候选题型' in items[20]['no_match']['types']
+    # 中考题不报关键步骤缺口；学期卷上同样未挂接的题在该学期仍正常报。
+    assert 'skills' not in items[20]['missing'] and 'skills' not in items[21]['missing']
+    assert 'skills' not in items[99]['missing']
+    assert ('skills' in items[2]['missing']) == preview['skills_required']
+    # 兜底：即使 junior 合同与首轮指纹不一致，保存的有效结论仍直入储备，
+    # 不回落到“到全初中题型里找”重复送检。
+    from backend.jobs import question_bank_repair as repair_module
+    real_contracts = repair_module._with_type_contracts
+
+    def skewed_contracts(questions, db_path, governance=None, junior_ids=None):
+        planned = real_contracts(questions, db_path, governance=governance,
+                                 junior_ids=junior_ids)
+        if not junior_ids:
+            return planned
+        skewed = []
+        for question in planned:
+            contract = dict(question.taxonomy_contract)
+            candidates = dict(contract.get('candidates', {}))
+            knowledge = list(candidates.get('knowledge', ()))
+            drop = next((row for row in knowledge if is_type_key(row.get('id'))), None)
+            if drop is not None:
+                knowledge.remove(drop)
+            candidates['knowledge'] = knowledge
+            contract['candidates'] = candidates
+            skewed.append(replace(question, taxonomy_contract=contract))
+        return skewed
+
+    repair_module._with_type_contracts = skewed_contracts
+    try:
+        skewed = repair_preview(read, volume['id'], 'all', [20])
+    finally:
+        repair_module._with_type_contracts = real_contracts
+    assert skewed['items'][0]['blocked_kind'] == 'type_pool'
+    assert skewed['items'][0]['type_scope'] != 'junior'
+    other_items = {item['id']: item for item in
+                   repair_preview(read, other_volume['id'], 'all')['items']}
+    # 有八上知识点的中考题只进八上；无知识点的每个学期都列。
+    assert 20 not in other_items and 21 in other_items and 99 in other_items
+    subset = repair_preview(read, other_volume['id'], 'all', [21])
+    assert [item['id'] for item in subset['items']] == [21]
+    with pytest.raises(ValueError, match='补齐题目已不在当前教学学期'):
+        repair_preview(read, other_volume['id'], 'all', [20])
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),

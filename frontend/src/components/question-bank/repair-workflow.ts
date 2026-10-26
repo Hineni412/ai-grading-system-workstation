@@ -65,7 +65,7 @@ export type RepairStepKey = 'analysis' | 'types' | 'types_junior' | 'knowledge_p
 export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_junior', 'knowledge_points', 'skills']
 export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; keep: string; miss: string }> = {
   analysis: { title: '补基础分析', do: '补齐缺失的判定点、解题证据或基础标签与难度', keep: '已有合格内容保留', miss: '留在清单并写明原因' },
-  types: { title: '确认题型', do: '从本册候选题型中选主题型', keep: '不改判定点与知识点', miss: '下次转入「到全初中题型里找」' },
+  types: { title: '确认题型', do: '从本册候选题型中选主题型；中考题直接用全初中题型', keep: '不改判定点与知识点', miss: '下次转入「到全初中题型里找」' },
   types_junior: { title: '到全初中题型里找', do: '本册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「新题型储备」' },
   knowledge_points: { title: '补知识点关联', do: '为判定点挂上知识点', keep: '不改判定点正文', miss: '转入「需要你处理」' },
   skills: { title: '补关键步骤关联', do: '为判定点挂上关键步骤', keep: '不改判定点正文', miss: '转入「辅助维护 · 关键步骤缺口」' },

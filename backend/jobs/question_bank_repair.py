@@ -177,7 +177,8 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
     from question_bank.services.question_projection import analysis_states, load_snapshot
-    from question_bank.services.question_skill_index import load_skill_inventory, volume_uses_key_steps
+    from question_bank.services.question_skill_index import (
+        entrance_ids_by_volume, load_skill_inventory, volume_uses_key_steps)
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     if curriculum_volume(volume_id=volume_id) is None:
         raise ValueError('请选择有效的教学学期')
@@ -188,16 +189,26 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
         skills_required = volume_uses_key_steps(conn, volume_id)
         if kind == 'skills' and not skills_required:
             return _preview(volume_id, kind, [], 0, skills_required=False)
-        scoped = set(inventory['volumes'].get(volume_id, ()))
+        semester_scoped = set(inventory['volumes'].get(volume_id, ()))
+        # Entrance-exam questions join a volume's scope through their direct
+        # knowledge — the same rule the question list applies; entrance
+        # questions without resolvable direct knowledge list in every volume.
+        placed, unplaced = entrance_ids_by_volume(
+            conn, db, service.data_root, inventory, (volume_id,))
+        entrance_scoped = (placed | unplaced) - semester_scoped
+        scoped = semester_scoped | placed | unplaced
         if question_ids is not None:
             if not set(question_ids).issubset(scoped):
                 raise ValueError('补齐题目已不在当前教学学期')
             scoped.intersection_update(question_ids)
+            entrance_scoped.intersection_update(question_ids)
         # Readiness and skill links come from the stored projection; question
         # content is loaded below only for questions that land in the gap list.
         snapshot = load_snapshot(conn, db, service.data_root, sorted(scoped), inventory=inventory)
         if kind == 'skills':
+            # Key-step gaps stay limited to this volume's own semester papers.
             scoped.intersection_update(snapshot['unlinked'])
+            scoped.difference_update(entrance_scoped)
         ids = sorted(scoped)
         states = analysis_states(conn, db, service.data_root, ids)
     if not ids:
@@ -232,7 +243,7 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
             missing.append('evidence')
         if not state['criteria_ready']:
             missing.append('criteria')
-        if skills_required and qid in snapshot['unlinked']:
+        if skills_required and qid in snapshot['unlinked'] and qid not in entrance_scoped:
             missing.append('skills')
         if qid not in snapshot.get('primary_types', {}):
             missing.append('types')
@@ -355,14 +366,20 @@ def _compute_repair_preview(service: QuestionBankReadService, volume_id: str, ki
                         type_review = _current_type_review(value, inputs[qid])
                         if type_review is not None:
                             break
+                # 中考题首轮候选已是全初中题型：有效结论直接按 junior 复核计，
+                # 不走“到全初中题型里找”，也不重复送检同一候选范围。
+                entrance_item = qid in entrance_scoped
+                if entrance_item and type_review is not None:
+                    junior_reviews.setdefault(qid, type_review)
                 type_scope = 'junior' if (
-                    type_review is not None and qid not in junior_reviews) else 'volume'
-                if type_review is not None and type_scope == 'volume':
+                    type_review is not None and qid not in junior_reviews
+                    and not entrance_item) else 'volume'
+                if type_review is not None and type_scope == 'volume' and not entrance_item:
                     type_pending = '已核对当前候选，暂无合适题型；保留待归类，整理题型或调整候选范围后再匹配'
                 no_match: dict[str, str] = {}
                 if qid in junior_reviews:
                     no_match['types'] = f"AI 已核对全初中候选题型：{junior_reviews[qid]['reason'].strip()}"
-                elif type_review is not None and type_scope == 'volume':
+                elif type_review is not None and type_scope == 'volume' and not entrance_item:
                     no_match['types'] = f"AI 已核对当前候选题型：{type_review['reason'].strip()}"
                 elif type_pending:
                     no_match['types'] = type_pending

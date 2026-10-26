@@ -111,6 +111,36 @@ def load_skill_inventory(conn: sqlite3.Connection) -> dict[str, Any]:
             "members": dict(members), "volumes": dict(volumes), "entrance_ids": entrance_ids}
 
 
+def entrance_ids_by_volume(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    data_root: Path | None,
+    inventory: dict[str, Any],
+    volume_ids,
+) -> tuple[set[int], set[int]]:
+    """Entrance-exam question ids scoped to the given teaching volumes.
+
+    Returns ``(placed, unplaced)``: ``placed`` questions carry direct
+    knowledge resolving to one of ``volume_ids`` — the same rule the
+    question list applies; ``unplaced`` questions have no direct knowledge
+    resolving to any volume (e.g. not yet analysed) and may be surfaced in
+    every volume by callers that need them.
+    """
+    from question_bank.services.question_projection import knowledge_keys
+    wanted = {str(volume_id) for volume_id in volume_ids}
+    keys = knowledge_keys(conn, db_path, data_root, inventory["entrance_ids"])
+    placed: set[int] = set()
+    unplaced: set[int] = set()
+    for qid in inventory["entrance_ids"]:
+        volumes = {node["volume_id"] for key in keys.get(qid, ())
+                   if (node := curriculum_knowledge_node(key))}
+        if not volumes:
+            unplaced.add(qid)
+        elif volumes & wanted:
+            placed.add(qid)
+    return placed, unplaced
+
+
 def build_skill_snapshot(
     conn: sqlite3.Connection, db_path: Path, data_root: Path | None,
     *, inventory: dict[str, Any] | None = None, question_ids: tuple[int, ...] | None = None,
