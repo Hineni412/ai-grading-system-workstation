@@ -196,17 +196,22 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 
 
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
-# 只重算该题；知识标准、词表修订或本规则变化时全部重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 1
+# 只重算该题；知识标准或本规则变化时全部重算。词表修订号变化只影响
+# “AI 已核对，没有合适条目”的知识点与关键步骤结论，只重算带这类结论的题；
+# 打标签写入词表状态文件但修订号不变时不重算。付费前仍由任务现场核对。
+REPAIR_ROW_RULES = 2
 _REPAIR_SCHEMA = """
+DROP TABLE IF EXISTS repair_row_state;
 CREATE TABLE IF NOT EXISTS question_repair_row (
     question_id INTEGER PRIMARY KEY,
     version TEXT NOT NULL,
     item TEXT
 );
-CREATE TABLE IF NOT EXISTS repair_row_state (
+CREATE TABLE IF NOT EXISTS repair_rows_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    basis TEXT NOT NULL
+    basis TEXT NOT NULL,
+    taxonomy_token TEXT NOT NULL,
+    taxonomy_revision INTEGER
 );
 """
 _REPAIR_ROW_LOCK = threading.Lock()
@@ -214,8 +219,20 @@ _REPAIR_ROW_LOCK = threading.Lock()
 
 def _repair_basis(conn) -> str:
     from question_bank.services.question_projection import _identity
-    return sha256(json.dumps([REPAIR_ROW_RULES, _identity(conn), _taxonomy_generation_token()],
+    return sha256(json.dumps([REPAIR_ROW_RULES, _identity(conn)],
                              default=str, ensure_ascii=False).encode()).hexdigest()
+
+
+def _taxonomy_revision_now() -> int | None:
+    try:
+        return int(get_taxonomy_governance().snapshot()['revision'])
+    except Exception:
+        return None
+
+
+def _has_link_no_match(item_text: str) -> bool:
+    no_match = json.loads(item_text).get('no_match') or {}
+    return 'knowledge_points' in no_match or 'skills' in no_match
 
 
 def _repair_row_tokens(conn) -> dict[int, str]:
@@ -244,18 +261,27 @@ def refresh_repair_rows(service: QuestionBankReadService) -> Path:
         with _read_connection(db) as conn:
             basis = _repair_basis(conn)
             versions = _repair_row_tokens(conn)
+        token = json.dumps(_taxonomy_generation_token(), default=str)
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as store:
             store.execute("PRAGMA journal_mode=WAL")
             store.executescript(_REPAIR_SCHEMA)
-            state = store.execute("SELECT basis FROM repair_row_state").fetchone()
+            state = store.execute(
+                "SELECT basis, taxonomy_token, taxonomy_revision FROM repair_rows_state").fetchone()
+            # 词表状态文件每次打标签都会改写；文件变了才读一次修订号。
+            revision = state[2] if state is not None and state[1] == token else _taxonomy_revision_now()
             if state is not None and state[0] == basis:
                 stored = dict(store.execute("SELECT question_id, version FROM question_repair_row"))
+                if revision != state[2]:
+                    for qid, text in store.execute(
+                            "SELECT question_id, item FROM question_repair_row WHERE item IS NOT NULL"):
+                        if _has_link_no_match(text):
+                            stored.pop(int(qid), None)
             else:
                 stored = {}
                 with store:
                     store.execute("DELETE FROM question_repair_row")
-                    store.execute("INSERT OR REPLACE INTO repair_row_state VALUES (1, '')")
+                    store.execute("INSERT OR REPLACE INTO repair_rows_state VALUES (1, '', '', NULL)")
             changed = sorted(qid for qid, version in versions.items() if stored.get(qid) != version)
             removed = [qid for qid in stored if qid not in versions]
             if changed:
@@ -269,7 +295,8 @@ def refresh_repair_rows(service: QuestionBankReadService) -> Path:
             with store:
                 store.executemany("DELETE FROM question_repair_row WHERE question_id=?",
                                   [(qid,) for qid in removed])
-                store.execute("INSERT OR REPLACE INTO repair_row_state VALUES (1, ?)", (basis,))
+                store.execute("INSERT OR REPLACE INTO repair_rows_state VALUES (1, ?, ?, ?)",
+                              (basis, token, revision))
     return path
 
 
@@ -578,7 +605,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 revision = [dict(row), heads.get(qid), profile.get('evidence_version_id'),
                             inputs[qid].source_content_hash if qid in inputs else '', snapshot['release'],
                             snapshot.get('primary_types', {}).get(qid), sorted(snapshot.get('knowledge_coverage_by_question', {}).get(qid, ())),
-                            inputs[qid].taxonomy_contract.get('candidate_fingerprint') if qid in inputs else '',
+                            # 只取题型候选（来自知识标准），新增词条不改变修订号。
+                            type_candidate_fingerprint(inputs[qid].taxonomy_contract) if qid in inputs else '',
                             type_reviews.get(qid, ())]
                 item['revision'] = sha256(json.dumps(revision, sort_keys=True, default=str).encode()).hexdigest()
                 items.append(item)

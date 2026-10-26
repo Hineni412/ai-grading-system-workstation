@@ -1027,6 +1027,25 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         repair_module._compute_repair_preview = real_compute
     assert recomputed == [[21]]
     assert stored[21] == repair_preview(read, 'all', [21])['items'][0]
+    # 打标签改写词表状态文件但修订号不变：不重算；修订号变化只重算带知识点/关键步骤
+    # 无匹配结论的题（此处没有），其余题不重算。
+    real_token, real_revision = repair_module._taxonomy_generation_token, repair_module._taxonomy_revision_now
+    revision_now = real_revision()
+    recomputed.clear()
+    repair_module._compute_repair_preview = lambda service_, kind, ids: (
+        recomputed.append(sorted(ids)), real_compute(service_, kind, ids))[1]
+    try:
+        repair_module._taxonomy_generation_token = lambda: ('TEST-词表文件改写',)
+        assert repair_preview(read, 'all')['items'] == list(stored.values())
+        repair_module._taxonomy_generation_token = lambda: ('TEST-词表文件再次改写',)
+        repair_module._taxonomy_revision_now = lambda: (revision_now or 0) + 1
+        repair_preview(read, 'all')
+    finally:
+        repair_module._compute_repair_preview = real_compute
+        repair_module._taxonomy_generation_token, repair_module._taxonomy_revision_now = real_token, real_revision
+    link_no_match = [item['id'] for item in stored.values()
+                     if {'knowledge_points', 'skills'} & set(item.get('no_match') or {})]
+    assert recomputed == ([sorted(link_no_match)] if link_no_match else [])
     # 提交只核对已保存的逐题修订号：过期修订号被拒，不发起任务。
     stale = client.post('/api/question-bank/repair-jobs', json={
         'kind': 'all', 'question_ids': [21], 'revisions': {'21': '0' * 64},
