@@ -147,7 +147,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from question_bank.taxonomy.governance import TaxonomyGovernance
     from question_bank.training_criteria.adapters import ExistingTagProjectionWriter, OpenAICombinedAnalysisGateway
     from question_bank.training_criteria import CombinedAnalysisRepository, CombinedQuestionAnalysisModule, QuestionAnalysisWorkItem
-    governance = TaxonomyGovernance(knowledge_graph_db_path=service.db_path)
+    governance = TaxonomyGovernance(state_path=service.data_root / 'taxonomy_state.json',
+                                    knowledge_graph_db_path=service.db_path)
     scoped_question = replace(question, tagging_context=replace(question.tagging_context, curriculum_volume_id=volume['id']))
     typed_question = _with_type_contracts([scoped_question], service.db_path, governance)[0]
     tag_writer = ExistingTagProjectionWriter(write_service=service, tagging_service=SimpleNamespace())
@@ -532,6 +533,19 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert item4['blocked_kind'] == 'no_match' and item4['blocked_reason']
     assert 'knowledge_points' in item5['no_match'] and not item5['blocked_reason']
     assert [item['id'] for item in preview['items'] if not item['blocked_reason']] == [5]
+    assert preview['repairable_count'] == 1
+    # AI 打标签记录待审新词会推进词表修订号；已核对的无匹配结论不失效。
+    revision_before = governance.snapshot()['revision']
+    governance.constrain(
+        {'knowledge': [], 'proposed_tags': [{'dimension': 'knowledge', 'name': 'TEST-词表建议'}]},
+        context={'persist_proposals': True, 'expected_revision': revision_before,
+                 'question_ref': '4', 'model': 'TEST'})
+    assert governance.snapshot()['revision'] > revision_before
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4, 5])
+    item4 = next(item for item in preview['items'] if item['id'] == 4)
+    item5 = next(item for item in preview['items'] if item['id'] == 5)
+    assert 'knowledge_points' in item4['no_match'] and item4['blocked_kind'] == 'no_match'
+    assert 'knowledge_points' in item5['no_match']
     assert preview['repairable_count'] == 1
     # 补齐任务仍复核预览：已核对部分不提交，未核对部分（如题型）照常走原流程。
     result = run_question_bank_repair_job(
@@ -1027,25 +1041,6 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         repair_module._compute_repair_preview = real_compute
     assert recomputed == [[21]]
     assert stored[21] == repair_preview(read, 'all', [21])['items'][0]
-    # 打标签改写词表状态文件但修订号不变：不重算；修订号变化只重算带知识点/关键步骤
-    # 无匹配结论的题（此处没有），其余题不重算。
-    real_token, real_revision = repair_module._taxonomy_generation_token, repair_module._taxonomy_revision_now
-    revision_now = real_revision()
-    recomputed.clear()
-    repair_module._compute_repair_preview = lambda service_, kind, ids: (
-        recomputed.append(sorted(ids)), real_compute(service_, kind, ids))[1]
-    try:
-        repair_module._taxonomy_generation_token = lambda: ('TEST-词表文件改写',)
-        assert repair_preview(read, 'all')['items'] == list(stored.values())
-        repair_module._taxonomy_generation_token = lambda: ('TEST-词表文件再次改写',)
-        repair_module._taxonomy_revision_now = lambda: (revision_now or 0) + 1
-        repair_preview(read, 'all')
-    finally:
-        repair_module._compute_repair_preview = real_compute
-        repair_module._taxonomy_generation_token, repair_module._taxonomy_revision_now = real_token, real_revision
-    link_no_match = [item['id'] for item in stored.values()
-                     if {'knowledge_points', 'skills'} & set(item.get('no_match') or {})]
-    assert recomputed == ([sorted(link_no_match)] if link_no_match else [])
     # 提交只核对已保存的逐题修订号：过期修订号被拒，不发起任务。
     stale = client.post('/api/question-bank/repair-jobs', json={
         'kind': 'all', 'question_ids': [21], 'revisions': {'21': '0' * 64},

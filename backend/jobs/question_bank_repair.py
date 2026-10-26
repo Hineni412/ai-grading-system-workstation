@@ -70,10 +70,24 @@ def analysis_volumes(conn, question_ids, entrance_ids) -> dict[int, str | None]:
     return {qid: result.get(qid) for qid in ids}
 
 
+_GOVERNANCE_BY_DB: dict[tuple[str, str], TaxonomyGovernance] = {}
+_GOVERNANCE_LOCK = threading.Lock()
+
+
+def _governance_for(db_path: Path) -> TaxonomyGovernance:
+    """One long-lived governance per state file and question-bank database."""
+    state_path = get_taxonomy_governance().state_path
+    key = (str(state_path), str(db_path))
+    with _GOVERNANCE_LOCK:
+        if key not in _GOVERNANCE_BY_DB:
+            _GOVERNANCE_BY_DB[key] = TaxonomyGovernance(
+                state_path=state_path, knowledge_graph_db_path=db_path)
+        return _GOVERNANCE_BY_DB[key]
+
+
 def _with_type_contracts(questions, db_path: Path, governance=None,
                          junior_ids: set[int] | None = None):
-    governance = governance or TaxonomyGovernance(
-        state_path=get_taxonomy_governance().state_path, knowledge_graph_db_path=db_path)
+    governance = governance or _governance_for(db_path)
     taxonomy_token = _taxonomy_generation_token()
     qv_state = question_version_state(db_path)
     generation = (None if qv_state is not None
@@ -172,14 +186,8 @@ def _repair_model_name() -> str | None:
     构造方式完全一致（resolved_link_gateway_factory 由同一服务构建），
     分析步骤与关联步骤共用同一模型名。
     """
-    try:
-        from question_bank.services.ai_tagging_service import AITaggingService
-        service = AITaggingService(taxonomy_governance=get_taxonomy_governance())
-    except Exception:
-        return None
-    if getattr(service, 'llm_client', None) is None and not getattr(service, 'api_key', ''):
-        return None
-    return str(getattr(service, 'model', '') or '').strip() or None
+    from question_bank.services.ai_tagging_service import resolved_tagging_model_name
+    return resolved_tagging_model_name()
 
 
 def repair_preview(service: QuestionBankReadService, kind: str,
@@ -196,22 +204,20 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 
 
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
-# 只重算该题；知识标准或本规则变化时全部重算。词表修订号变化只影响
-# “AI 已核对，没有合适条目”的知识点与关键步骤结论，只重算带这类结论的题；
-# 打标签写入词表状态文件但修订号不变时不重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 2
+# 只重算该题；知识标准发布新版本或本规则变化时全部重算；词表状态或修订号变化
+# 不触发重算。付费前仍由任务现场核对。
+REPAIR_ROW_RULES = 3
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
+DROP TABLE IF EXISTS repair_rows_state;
 CREATE TABLE IF NOT EXISTS question_repair_row (
     question_id INTEGER PRIMARY KEY,
     version TEXT NOT NULL,
     item TEXT
 );
-CREATE TABLE IF NOT EXISTS repair_rows_state (
+CREATE TABLE IF NOT EXISTS repair_row_basis (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    basis TEXT NOT NULL,
-    taxonomy_token TEXT NOT NULL,
-    taxonomy_revision INTEGER
+    basis TEXT NOT NULL
 );
 """
 _REPAIR_ROW_LOCK = threading.Lock()
@@ -221,18 +227,6 @@ def _repair_basis(conn) -> str:
     from question_bank.services.question_projection import _identity
     return sha256(json.dumps([REPAIR_ROW_RULES, _identity(conn)],
                              default=str, ensure_ascii=False).encode()).hexdigest()
-
-
-def _taxonomy_revision_now() -> int | None:
-    try:
-        return int(get_taxonomy_governance().snapshot()['revision'])
-    except Exception:
-        return None
-
-
-def _has_link_no_match(item_text: str) -> bool:
-    no_match = json.loads(item_text).get('no_match') or {}
-    return 'knowledge_points' in no_match or 'skills' in no_match
 
 
 def _repair_row_tokens(conn) -> dict[int, str]:
@@ -261,27 +255,18 @@ def refresh_repair_rows(service: QuestionBankReadService) -> Path:
         with _read_connection(db) as conn:
             basis = _repair_basis(conn)
             versions = _repair_row_tokens(conn)
-        token = json.dumps(_taxonomy_generation_token(), default=str)
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as store:
             store.execute("PRAGMA journal_mode=WAL")
             store.executescript(_REPAIR_SCHEMA)
-            state = store.execute(
-                "SELECT basis, taxonomy_token, taxonomy_revision FROM repair_rows_state").fetchone()
-            # 词表状态文件每次打标签都会改写；文件变了才读一次修订号。
-            revision = state[2] if state is not None and state[1] == token else _taxonomy_revision_now()
+            state = store.execute("SELECT basis FROM repair_row_basis").fetchone()
             if state is not None and state[0] == basis:
                 stored = dict(store.execute("SELECT question_id, version FROM question_repair_row"))
-                if revision != state[2]:
-                    for qid, text in store.execute(
-                            "SELECT question_id, item FROM question_repair_row WHERE item IS NOT NULL"):
-                        if _has_link_no_match(text):
-                            stored.pop(int(qid), None)
             else:
                 stored = {}
                 with store:
                     store.execute("DELETE FROM question_repair_row")
-                    store.execute("INSERT OR REPLACE INTO repair_rows_state VALUES (1, '', '', NULL)")
+                    store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, '')")
             changed = sorted(qid for qid, version in versions.items() if stored.get(qid) != version)
             removed = [qid for qid in stored if qid not in versions]
             if changed:
@@ -295,8 +280,8 @@ def refresh_repair_rows(service: QuestionBankReadService) -> Path:
             with store:
                 store.executemany("DELETE FROM question_repair_row WHERE question_id=?",
                                   [(qid,) for qid in removed])
-                store.execute("INSERT OR REPLACE INTO repair_rows_state VALUES (1, ?, ?, ?)",
-                              (basis, token, revision))
+                store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, ?)",
+                              (basis,))
     return path
 
 
@@ -448,19 +433,18 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         # Contracts and inputs are shared across the whole preview; batching
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
-            governance = TaxonomyGovernance(
-                state_path=get_taxonomy_governance().state_path,
-                knowledge_graph_db_path=db)
-            taxonomy_revision_state: dict[str, Any] = {}
+            governance = _governance_for(db)
 
-            def _taxonomy_revision() -> int | None:
-                # 只在确有 link_unmatched 记录候选时才读治理快照。
-                if 'value' not in taxonomy_revision_state:
-                    try:
-                        taxonomy_revision_state['value'] = governance.snapshot()['revision']
-                    except Exception:
-                        taxonomy_revision_state['value'] = None
-                return taxonomy_revision_state['value']
+            def _with_type_candidates(questions, junior: bool = False):
+                # 清单只需题型候选；完整候选目录只在付费任务里构建。
+                contexts = {question.question_id: (
+                    replace(question.tagging_context, type_candidate_scope='junior') if junior
+                    else question.tagging_context).to_dict() for question in questions}
+                rows = governance.type_candidates(contexts)
+                return [replace(question, taxonomy_contract={
+                    'question_type_mode': bool(rows[question.question_id]),
+                    'candidates': {'knowledge': rows[question.question_id]},
+                    **({'type_candidate_scope': 'junior'} if junior else {})}) for question in questions]
 
             def _link_no_match_text(values, part: str, evidence_version_id: str,
                                     release_id: str) -> str:
@@ -470,9 +454,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                                and str(marker.get('evidence_version_id') or '') == evidence_version_id
                                and str(marker.get('graph_release_id') or '') == release_id), None)
                 if record is None:
-                    return ''
-                revision = _taxonomy_revision()
-                if revision is None or record.get('taxonomy_revision') != revision:
                     return ''
                 if record.get('review_source') == 'model_result':
                     return ('AI 已核对当前知识细项，没有合适条目' if part == 'knowledge_points'
@@ -485,9 +466,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             load_failures: dict[int, str] = {}
             inputs = {q.question_id: q for q in load_inputs_by_volume(
                 db, root, pending, load_failures=load_failures, entrance_ids=entrance_ids)}
-            type_questions = _with_type_contracts(
-                [question for qid, question in inputs.items() if 'types' in pending[qid]],
-                db, governance=governance)
+            type_questions = _with_type_candidates(
+                [question for qid, question in inputs.items() if 'types' in pending[qid]])
             inputs.update({question.question_id: question for question in type_questions})
             # 与 knowledge_link_job 相同的来源核对：保存的判定点不再对应
             # 当前题面时，补知识细项没有可用输入，需先重新分析。
@@ -511,9 +491,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         for value in type_reviews.get(qid, ()))]
             junior_reviews: dict[int, dict[str, Any]] = {}
             if junior_eligible:
-                junior_inputs = {question.question_id: question for question in _with_type_contracts(
-                    [inputs[qid] for qid in junior_eligible], db, governance=governance,
-                    junior_ids=set(junior_eligible))}
+                junior_inputs = {question.question_id: question for question in _with_type_candidates(
+                    [inputs[qid] for qid in junior_eligible], junior=True)}
                 for qid, question in junior_inputs.items():
                     if not junior_type_count:
                         junior_type_count = sum(

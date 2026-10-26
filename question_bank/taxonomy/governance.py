@@ -1251,6 +1251,41 @@ def _knowledge_release_prompt_contract(
     }
 
 
+def _scoped_volume_contract(values: Mapping[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+    """The question's volume contract; entrance papers expand to every volume."""
+
+    from question_bank.services.exam_reference import is_entrance_paper
+    entrance = bool(is_entrance_paper(values))
+    volume_contract = curriculum_volume_contract(values.get("curriculum_volume_id"))
+    if entrance and volume_contract is not None:
+        contracts = [curriculum_volume_contract(v["id"]) for v in load_curriculum_catalog()["volumes"]]
+        volume_contract = {**volume_contract,
+            "chapters": [c for contract in contracts for c in contract["chapters"]],
+            "sections": [s for contract in contracts for s in contract["sections"]],
+            "eligible_knowledge_volume_ids": contracts[-1]["eligible_knowledge_volume_ids"],
+            "eligible_knowledge_count": contracts[-1]["eligible_knowledge_count"]}
+    return entrance, volume_contract
+
+
+def _type_candidate_rows(
+    values: Mapping[str, Any],
+    volume_contract: Mapping[str, Any] | None,
+    knowledge_release: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    type_terms = knowledge_release.get("type_terms") or {}
+    section_ids = {str(row.get("knowledge_id") or row.get("id") or "")
+                   for row in (volume_contract or {}).get("sections", [])}
+    if _text(values.get("type_candidate_scope")) == "junior":
+        # 跨册题型候选：只有题型候选范围扩到全初中已发布小节，
+        # 教材归属与知识点候选不变。
+        section_ids |= {
+            str(row.get("knowledge_id") or row.get("id") or "")
+            for volume in load_curriculum_catalog()["volumes"]
+            for row in (curriculum_volume_contract(volume["id"]) or {}).get("sections", [])
+        }
+    return [dict(row) for row in type_terms.values() if row.get("parent_id") in section_ids]
+
+
 def _term_public(term: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "id": term["id"],
@@ -1810,6 +1845,29 @@ class TaxonomyGovernance:
     def prompt_contract(self, context: object = None) -> dict[str, Any]:
         return self.prompt_contracts({"single": context})["single"]
 
+    def type_candidates(
+        self,
+        contexts: Mapping[object, object],
+    ) -> dict[object, list[dict[str, Any]]]:
+        """Type rows prompt_contracts would offer per context, without term scoring."""
+
+        catalog = self._prompt_catalog()
+        knowledge_release = _knowledge_release_prompt_contract(
+            self.knowledge_graph_db_path,
+            taxonomy_revision=int(catalog["revision"]),
+        )
+        by_scope: dict[tuple, list[dict[str, Any]]] = {}
+        result: dict[object, list[dict[str, Any]]] = {}
+        for key, context in contexts.items():
+            values = _context_mapping(context)
+            entrance, volume_contract = _scoped_volume_contract(values)
+            scope = (str((volume_contract or {}).get("id") or ""), entrance,
+                     _text(values.get("type_candidate_scope")))
+            if scope not in by_scope:
+                by_scope[scope] = _type_candidate_rows(values, volume_contract, knowledge_release)
+            result[key] = [dict(row) for row in by_scope[scope]]
+        return result
+
     def _prompt_contract_from_snapshot(
         self,
         context: object,
@@ -1820,18 +1878,7 @@ class TaxonomyGovernance:
         knowledge_release: Mapping[str, Any],
     ) -> dict[str, Any]:
         values = _context_mapping(context)
-        from question_bank.services.exam_reference import is_entrance_paper
-        entrance = bool(is_entrance_paper(values))
-        volume_contract = curriculum_volume_contract(
-            values.get("curriculum_volume_id")
-        )
-        if entrance and volume_contract is not None:
-            contracts = [curriculum_volume_contract(v["id"]) for v in load_curriculum_catalog()["volumes"]]
-            volume_contract = {**volume_contract,
-                "chapters": [c for contract in contracts for c in contract["chapters"]],
-                "sections": [s for contract in contracts for s in contract["sections"]],
-                "eligible_knowledge_volume_ids": contracts[-1]["eligible_knowledge_volume_ids"],
-                "eligible_knowledge_count": contracts[-1]["eligible_knowledge_count"]}
+        entrance, volume_contract = _scoped_volume_contract(values)
         scoped_knowledge_nodes = (
             eligible_curriculum_knowledge_nodes(load_curriculum_catalog()["volumes"][-1]["id"] if entrance else volume_contract["id"])
             if volume_contract is not None
@@ -2145,19 +2192,9 @@ class TaxonomyGovernance:
                 "模型返回 curriculum_sections，本地程序据此派生所属章节。"
             )
             result["output_shape"]["curriculum_sections"] = ["section-id"]
-        type_terms = knowledge_release.get("type_terms") or {}
-        section_ids = {str(row.get("knowledge_id") or row.get("id") or "")
-                       for row in (volume_contract or {}).get("sections", [])}
         if _text(values.get("type_candidate_scope")) == "junior":
-            # 跨册题型候选：只有题型候选范围扩到全初中已发布小节，
-            # 教材归属与知识点候选不变。
-            section_ids |= {
-                str(row.get("knowledge_id") or row.get("id") or "")
-                for volume in load_curriculum_catalog()["volumes"]
-                for row in (curriculum_volume_contract(volume["id"]) or {}).get("sections", [])
-            }
             result["type_candidate_scope"] = "junior"
-        selected_types = [dict(row) for row in type_terms.values() if row.get("parent_id") in section_ids]
+        selected_types = _type_candidate_rows(values, volume_contract, knowledge_release)
         if selected_types:
             result["candidates"]["knowledge"].extend(selected_types)
             result["allowed_term_ids"]["knowledge"].extend(row["id"] for row in selected_types)

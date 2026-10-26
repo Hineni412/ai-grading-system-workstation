@@ -556,9 +556,6 @@ def _run_knowledge_link_job(
     def _record_link_no_match(item: dict[str, Any], review_source: str) -> None:
         """模型确认无合适项时保存结论，输入未变时不再重复提交该部分。"""
         revision = (contracts.get(item['question_id']) or {}).get('taxonomy_revision')
-        if type(revision) is not int:
-            # 缺少词表修订号无法判断“标准未变”，不保存结论，保持可重试。
-            return
         point_ids = sorted(
             str(point['evidence_point_id'])
             for part in item['parts'] for point in part['points']

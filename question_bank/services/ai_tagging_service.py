@@ -188,25 +188,11 @@ class AITaggingService:
 
         if direct_injection:
             self.llm_client = None
-        elif tagging_api_key:
-            dedicated_base_url = str(
-                self.env.get("QUESTION_BANK_TAGGING_BASE_URL")
-                or "https://api.openai.com/v1"
-            ).strip()
-            settings = LLMSettings(
-                api_key=tagging_api_key,
-                base_url=dedicated_base_url,
-                ocr_model=self.model,
-                grading_model=self.model,
-                config_model=self.model,
-                config_api_key=tagging_api_key,
-                config_base_url=dedicated_base_url,
-            )
-            self.llm_client = LLMClient(settings)
         elif llm_client is not None:
             self.llm_client = llm_client
         else:
-            self.llm_client = _llm_client_from_saved_profile(self.env) if env is None else None
+            settings = _tagging_llm_settings(self.env, self.model) if env is None else None
+            self.llm_client = LLMClient(settings) if settings is not None else None
         if self.llm_client is not None:
             saved_settings = getattr(self.llm_client, "settings", None)
             saved_model = str(getattr(saved_settings, "config_model", "") or "").strip()
@@ -1602,11 +1588,46 @@ def _find_env_file() -> Path | None:
     return None
 
 
-def _llm_client_from_saved_profile(env: Mapping[str, str]) -> LLMClient | None:
-    settings = _llm_settings_from_env(env) or _llm_settings_from_profile()
-    if settings is None:
+def _tagging_llm_settings(env: Mapping[str, str], model: str) -> LLMSettings | None:
+    """默认构造路径的模型设置：专用密钥优先，其次环境变量与已保存的模型资料。"""
+    tagging_api_key = str(env.get("QUESTION_BANK_TAGGING_API_KEY") or "").strip()
+    if tagging_api_key:
+        dedicated_base_url = str(
+            env.get("QUESTION_BANK_TAGGING_BASE_URL")
+            or "https://api.openai.com/v1"
+        ).strip()
+        return LLMSettings(
+            api_key=tagging_api_key,
+            base_url=dedicated_base_url,
+            ocr_model=model,
+            grading_model=model,
+            config_model=model,
+            config_api_key=tagging_api_key,
+            config_base_url=dedicated_base_url,
+        )
+    return _llm_settings_from_env(env) or _llm_settings_from_profile()
+
+
+def resolved_tagging_model_name() -> str | None:
+    """AITaggingService 默认路径（无注入、env=None）将使用的模型名；无可用模型返回 None。
+
+    与 __init__ 共用 _tagging_llm_settings 的解析规则，但不构造 LLMClient/OpenAI。
+    """
+    try:
+        env = dict(_dotenv_values())
+        env.update(dict(os.environ))
+        api_key = str(
+            env.get("QUESTION_BANK_TAGGING_API_KEY") or env.get("OPENAI_API_KEY") or ""
+        ).strip()
+        model = str(env.get("QUESTION_BANK_TAGGING_MODEL") or DEFAULT_TAGGING_MODEL).strip()
+        settings = _tagging_llm_settings(env, model)
+        if settings is not None:
+            return str(getattr(settings, "config_model", "") or model).strip() or model or None
+        if not api_key:
+            return None
+        return model or None
+    except Exception:
         return None
-    return LLMClient(settings)
 
 
 def _llm_settings_from_env(env: Mapping[str, str]) -> LLMSettings | None:
