@@ -1357,7 +1357,8 @@ def enrich_personal_questions(
     bound_source = str(session.get("source_paper_sha256") or "").strip()
     if bound_source and root is not None:
         try:
-            candidate = _active_source_record(root, data.session_id)
+            candidate = _active_source_record(root, data.session_id,
+                include_media=include_images or include_markup)
             if candidate.sha256 == bound_source:
                 source = candidate
         except (OSError, ValueError, RuntimeError):
@@ -1436,7 +1437,7 @@ def _source_session_dir(root: Path, session_id: int) -> Path:
     )
 
 
-def _active_source_record(root: Path, session_id: int) -> Any:
+def _active_source_record(root: Path, session_id: int, *, include_media: bool = True) -> Any:
     """The active pointer changes whenever a source revision is published."""
     from backend.config_workspace.sources import ConfigSourceService
 
@@ -1448,10 +1449,11 @@ def _active_source_record(root: Path, session_id: int) -> Any:
             "config-source-record",
             str(session_dir.resolve(strict=False)),
             int(session_id),
+            bool(include_media),
         ),
         lambda: file_state(session_dir / "active.json"),
         lambda: ConfigSourceService(upload_config_dir).load_active_record(
-            session_id=int(session_id)
+            session_id=int(session_id), include_media=include_media,
         ),
     )
 

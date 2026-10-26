@@ -524,11 +524,10 @@ def _bank_materials(bank_path, bank_ids):
     import sqlite3
     from contextlib import closing
     if bank_path is None or not bank_path.exists():
-        return {}, {}
+        return {}
     from question_bank.question_types import is_type_key
     with closing(sqlite3.connect(f"{bank_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
-        difficulties = {row["id"]: row["difficulty"] for row in conn.execute("SELECT id, difficulty FROM questions")}
         materials = {}
         ids = sorted(set(bank_ids))
         for start in range(0, len(ids), 500):
@@ -556,7 +555,7 @@ def _bank_materials(bank_path, bank_ids):
         for material in materials.values():
             material['primary'] = sorted(material['primary'])
             material['secondary'] = sorted(material['secondary'])
-        return materials, difficulties
+        return materials
 
 
 def _predicted(item_id, material, evidence_part=None):
@@ -594,7 +593,7 @@ def _evidence_parts(data, bank_map, snapshot):
             result[item_ref] = resolved
     return result
 
-def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data):
+def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, *, target_keys):
     """各题型在本场之前的班级当前掌握度（组卷同款口径，只算本场参考学生）。
     任何一步不可用都返回空表，按考前无数据处理，不阻断页面。"""
     from datetime import timedelta
@@ -605,8 +604,9 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data):
     from question_bank.solution_evidence.part_assessments import reading
     session = repositories.sessions.get_grading_session(int(session_id)) or {}
     volume = str(session.get("curriculum_volume_id") or "").strip()
-    if not volume or bank_path is None or data_root is None or not data.students:
+    if not volume or bank_path is None or data_root is None or not data.students or not target_keys:
         return {}
+    reference = frozenset(str(s.student_id) for s in data.students)
     try:
         exam_scope = {"mode": "semester", "curriculum_volume_id": volume}
         with reading(bank_path) as connection:
@@ -620,17 +620,16 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data):
                 return {}
             cutoff = session_time - timedelta(seconds=1)  # 严格早于本场，不纳入本场作答
             per_student = service.semester_mastery({"exam_scope": exam_scope},
-                                                   as_of=cutoff, evidence_until=cutoff)
-        reference = {str(s.student_id) for s in data.students}
-        own = {key: item for key, item in per_student.items() if key[0] in reference}
+                as_of=cutoff, evidence_until=cutoff,
+                allowed_student_ids=reference, target_keys=target_keys)
         return {key: round(item.value, 3)
-                for key, item in aggregate_current_mastery(own).items()
+                for key, item in aggregate_current_mastery(per_student).items()
                 if item.value is not None}
     except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, ValueError, TypeError):
         return {}
 
 
-def _coverage_materials(items, materials, difficulties, read_service):
+def _coverage_materials(items, materials, read_service):
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
     section_volumes = {}
     for volume in load_curriculum_catalog()["volumes"]:
@@ -654,13 +653,24 @@ def _coverage_materials(items, materials, difficulties, read_service):
                      for skill in sections[section_id]["skills"]
                      if skill.get("key") and int(skill.get("group_count") or 0) >= 2
                      for ref in skill.get("typical") or [] if ref.get("question_id")}
+    difficulty_ids = sorted({qid for section_id in touched if section_id in sections
+                            for skill in sections[section_id]["skills"]
+                            if skill.get("key") and int(skill.get("group_count") or 0) >= 2
+                            for stage in (skill.get("cells") or {}).values()
+                            for tier in stage.values() for qid in tier})
+    difficulties = {}
     reference_stems = {}
-    if reference_ids:
+    if reference_ids or difficulty_ids:
         import sqlite3
         from contextlib import closing
         with closing(sqlite3.connect(f"{read_service.db_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
-            marks = ",".join("?" for _ in reference_ids)
-            reference_stems = dict(conn.execute(f"SELECT id, question_text FROM questions WHERE id IN ({marks})", tuple(reference_ids)))
+            for start in range(0, len(difficulty_ids), 500):
+                batch = difficulty_ids[start:start + 500]
+                marks = ",".join("?" for _ in batch)
+                difficulties.update(conn.execute(f"SELECT id, difficulty FROM questions WHERE id IN ({marks})", batch))
+            if reference_ids:
+                marks = ",".join("?" for _ in reference_ids)
+                reference_stems = dict(conn.execute(f"SELECT id, question_text FROM questions WHERE id IN ({marks})", tuple(reference_ids)))
     coverage, coverage_types = [], {}
     for section_id, item_ids in touched.items():
         section = sections.get(section_id)
@@ -792,7 +802,7 @@ def _build_paper_review(db, session_id, reports_dir):
 
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
-    data = assemble_cause_data(db, session_id)
+    data = assemble_cause_data(db, session_id, include_markup=False)
     questions = [q for q in data.questions if q.attempts and q.max_score > 0]
     result = {"status": "no_data", "session_id": session_id, "title": data.session_name,
         "graded_at": data.graded_at or None, "full_score": sum(q.max_score for q in questions),
@@ -811,7 +821,7 @@ def _build_paper_review(db, session_id, reports_dir):
     apply_cause_results(page, data, sources, state, session_id=session_id,
                         question_bank_path=bank_path, option_only=option_only)
     causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
-    materials, difficulties = _bank_materials(bank_path, bank_map.values())
+    materials = _bank_materials(bank_path, bank_map.values())
     data_root = infer_data_root(db.db_path)
     snapshot = load_snapshot(data_root / "config" / "uploaded", session_id) if data_root else None
     evidence_parts = _evidence_parts(data, bank_map, snapshot)
@@ -849,9 +859,10 @@ def _build_paper_review(db, session_id, reports_dir):
             "pred_flag": predicted_flag(pred, rate), "lost_students": lost, "errors": errors,
             "typical_error": typical, "distractors": None})
     read_service = QuestionBankReadService(bank_path, data_root=infer_data_root(db.db_path)) if bank_path else None
-    cov, coverage_types, unlinked = _coverage_materials(items, materials, difficulties, read_service)
+    cov, coverage_types, unlinked = _coverage_materials(items, materials, read_service)
     priors = _pre_exam_type_priors(as_grading_repositories(db), bank_path,
-                                   infer_data_root(db.db_path), session_id, data)
+        infer_data_root(db.db_path), session_id, data,
+        target_keys=frozenset(t["key"] for section in cov for t in section["types"]))
     blank_ids = {q.question_id: {sid for sid, row in records.items() if q.question_id in row and _personal_cell_status(row[q.question_id]) == "blank"} for q in questions}
     complete = [sid for sid, row in scores.items() if all(q.question_id in row for q in questions)]
     cov_names = {t["key"]: t["name"] for sec in cov for t in sec["types"]}

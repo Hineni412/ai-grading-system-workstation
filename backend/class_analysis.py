@@ -85,7 +85,7 @@ def _cause_text(record: Any) -> str:
     return "\n".join(parts) or "未记录具体错因"
 
 
-def assemble_cause_data(db: Any, session_id: int, *, data_root: Path | None = None) -> Any:
+def assemble_cause_data(db: Any, session_id: int, *, data_root: Path | None = None, include_markup: bool = True) -> Any:
     """复用成绩快照、作答文字和已绑定题目，跳过报告图片与题库回填。"""
     from backend.session_analysis import (
         assemble_session_analysis,
@@ -94,7 +94,7 @@ def assemble_cause_data(db: Any, session_id: int, *, data_root: Path | None = No
     repositories = as_grading_repositories(db)
     data = assemble_session_analysis(repositories, session_id, data_root=data_root,
                                      page_only=True, include_answer_evidence=True)
-    enrich_personal_questions(repositories, data, data_root, include_images=False)
+    enrich_personal_questions(repositories, data, data_root, include_images=False, include_markup=include_markup)
     return data
 
 

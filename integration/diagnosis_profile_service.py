@@ -256,10 +256,12 @@ class DiagnosisProfileService:
             return {"mode": "semester", "curriculum_volume_id": latest["curriculum_volume_id"]}
         return dict(exam_scope)
 
-    def semester_observations(self, exam_scope, *, supplied=None):
+    def semester_observations(self, exam_scope, *, supplied=None, evidence_until=None):
         from question_bank.mastery.model import build_exam_observations
         exam_scope = self.mastery_exam_scope(exam_scope)
         key = (*self.tag_profile_cache_key(scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope), "exam-observations")
+        if evidence_until is not None:
+            key = (*key, "until", evidence_until.isoformat())
         cached = _claim_or_wait_tag_profile(key)
         if cached is not None:
             return pickle.loads(cached[0])
@@ -270,10 +272,16 @@ class DiagnosisProfileService:
             else:
                 resolved = EvidenceScopeResolver(self.db).resolve(scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope)
                 ids = [int(s["id"]) for s in resolved.sessions]
+                session_times = self.mastery_session_times(exam_scope=exam_scope)
+                if evidence_until is not None:
+                    from question_bank.mastery.current import _parse_datetime
+                    ids = [sid for sid in ids
+                           if (occurred := _parse_datetime(session_times.get(str(sid)))) is not None
+                           and occurred <= evidence_until]
                 rows = self._projected_tag_evidence(student_ids=[str(s["id"]) for s in resolved.students],
                     session_ids=ids, projection_by_session=self._tag_projections(ids))
                 resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
-                observations = build_exam_observations(rows, resolver, self.mastery_session_times(exam_scope=exam_scope))
+                observations = build_exam_observations(rows, resolver, session_times)
             entry = (pickle.dumps(observations, pickle.HIGHEST_PROTOCOL), b"")
             with _TAG_PROFILE_CACHE_LOCK:
                 _TAG_PROFILE_CACHE[key] = entry
@@ -314,12 +322,8 @@ class DiagnosisProfileService:
         values = self._calculate_semester_mastery(
             profile, exclude_training_evidence_ids=exclude_training_evidence_ids,
             as_of=as_of, parameters=parameters, evidence_until=evidence_until,
-            include_unobserved=include_unobserved)
-        if allowed_student_ids is not None or target_keys:
-            selected = frozenset(target_keys)
-            return {identity: value for identity, value in values.items()
-                    if (allowed_student_ids is None or identity[0] in allowed_student_ids)
-                    and (not selected or identity[1] in selected)}
+            include_unobserved=include_unobserved,
+            allowed_student_ids=allowed_student_ids, target_keys=target_keys)
         return values
 
     def published_mastery_for(self, profile):
@@ -410,7 +414,7 @@ class DiagnosisProfileService:
                 for class_id, sessions in result["_type_class_question_totals"].items() if needed[class_id]}
         return result if include_source_details else self._summary_tag_profile_snapshot(result)
 
-    def _calculate_semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True):
+    def _calculate_semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None, target_keys=()):
         from datetime import UTC, datetime
         from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
         from question_bank.mastery.model import week_of
@@ -423,15 +427,21 @@ class DiagnosisProfileService:
             evidence_until.isoformat() if evidence_until is not None else "")
         if not include_unobserved:
             key = (*key, "observed-nodes")
+        if allowed_student_ids is not None or target_keys:
+            key = (*key, "selected-results",
+                   None if allowed_student_ids is None else tuple(sorted(allowed_student_ids)),
+                   tuple(sorted(target_keys)))
         cached = _claim_or_wait_tag_profile(key)
         if cached is not None:
             return pickle.loads(cached[0])
         error = None
         try:
-            calculator, calculation_profile = self._semester_mastery_calculation(profile, as_of, parameters)
+            calculator, calculation_profile = self._semester_mastery_calculation(
+                profile, as_of, parameters, evidence_until=evidence_until)
             values = calculator.calculate(calculation_profile,
                         exclude_training_evidence_ids=exclude_training_evidence_ids,
-                        evidence_until=evidence_until, include_unobserved=include_unobserved)
+                        evidence_until=evidence_until, include_unobserved=include_unobserved,
+                        allowed_student_ids=allowed_student_ids, target_keys=frozenset(target_keys))
             entry = (pickle.dumps(values, pickle.HIGHEST_PROTOCOL), pickle.dumps({}, pickle.HIGHEST_PROTOCOL))
             with _TAG_PROFILE_CACHE_LOCK:
                 _TAG_PROFILE_CACHE[key] = entry
@@ -444,14 +454,14 @@ class DiagnosisProfileService:
         finally:
             _release_tag_profile_flight(key, error)
 
-    def _semester_mastery_calculation(self, profile, as_of, parameters):
+    def _semester_mastery_calculation(self, profile, as_of, parameters, *, evidence_until=None):
         """Prepare the unchanged population and calculator for both publication and direct reads."""
         exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
         source_scope = profile.get("exam_scope") or {}
         same_scope = exam_scope == source_scope or (
             source_scope.get("mode") == "semester" and exam_scope == self.mastery_exam_scope(source_scope))
         supplied = profile.get("_mastery_observations") if profile.get("_mastery_population") and same_scope else None
-        observations = self.semester_observations(exam_scope, supplied=supplied)
+        observations = self.semester_observations(exam_scope, supplied=supplied, evidence_until=evidence_until)
         resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
                     if self.question_bank_connection is not None else
                     CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))

@@ -738,13 +738,14 @@ class ConfigSourceService:
         session_id: int,
         source_id: str,
         require_active: bool = True,
+        include_media: bool = True,
     ) -> ConfigSourceRecord:
         metadata = self._load_metadata(
             session_id=session_id,
             source_id=source_id,
             require_active=require_active,
         )
-        return self._record_from_metadata(metadata)
+        return self._record_from_metadata(metadata, include_media=include_media)
 
     def load_for_generation(
         self,
@@ -811,13 +812,14 @@ class ConfigSourceService:
         except SecureFilesystemError:
             return None
 
-    def load_active_record(self, *, session_id: int) -> ConfigSourceRecord:
+    def load_active_record(self, *, session_id: int, include_media: bool = True) -> ConfigSourceRecord:
         clean_session_id = _positive_session_id(session_id)
         source_id, _source_revision = self._read_active(clean_session_id)
         return self.load(
             session_id=clean_session_id,
             source_id=source_id,
             require_active=True,
+            include_media=include_media,
         )
 
     def _load_metadata(
@@ -1790,15 +1792,18 @@ class ConfigSourceService:
     def _record_from_metadata(
         self,
         metadata: _ConfigSourceMetadata,
+        *,
+        include_media: bool = True,
     ) -> ConfigSourceRecord:
-        source_content = self._files.read_bytes(metadata.source_path)
-        self._validate_inventory_content(
-            metadata,
-            metadata.source_path.name,
-            source_content,
-        )
+        source_content = self._files.read_bytes(metadata.source_path) if include_media else b""
+        if include_media:
+            self._validate_inventory_content(
+                metadata,
+                metadata.source_path.name,
+                source_content,
+            )
         private_images: dict[str, dict[str, str | list[str] | None]] = {}
-        for question_id in metadata.asset_files:
+        for question_id in (metadata.asset_files if include_media else ()):
             encoded: dict[str, str | list[str] | None] = {
                 "question": None,
                 "answer": None,
@@ -1826,7 +1831,7 @@ class ConfigSourceService:
                     encoded[kind] = values
             private_images[question_id] = encoded
         whole_pages: list[bytes] = []
-        for filename in metadata.whole_page_files:
+        for filename in (metadata.whole_page_files if include_media else ()):
             content = self._owned_path(
                 metadata.manifest_path.parent,
                 filename,

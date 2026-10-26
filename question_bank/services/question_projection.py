@@ -534,7 +534,6 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
         return
     path = refresh_projection(db_path, data_root, bank)
     bank.execute("ATTACH DATABASE ? AS proj", (str(path),))
-    refresh_exam_references(bank, db_path, data_root)
 
 
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
