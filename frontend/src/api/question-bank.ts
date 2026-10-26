@@ -29,14 +29,14 @@ export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | '
 export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match' | 'type_pool'
 export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills'
 export interface QuestionRepairPreview {
-  curriculum_volume_id: string
   kind: QuestionRepairKind
   fingerprint: string
   scanned_count: number
   question_count: number
   repairable_count: number
   model_calls: number
-  skills_required: boolean
+  key_step_volume_ids: string[]
+  criteria_review: { id: number; question_number: string; paper_title: string }[]
   counts: Record<QuestionRepairPart, number>
   items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string }[]
   model_name?: string | null
@@ -48,7 +48,10 @@ export interface QuestionRepairPreview {
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
   if (!isRecord(value) || typeof value.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(value.fingerprint)
       || !Array.isArray(value.items) || !isRecord(value.counts) || value.model_calls !== 0
-      || !['skills', 'analysis', 'all'].includes(String(value.kind)) || typeof value.curriculum_volume_id !== 'string'
+      || !['skills', 'analysis', 'all'].includes(String(value.kind))
+      || !Array.isArray(value.key_step_volume_ids) || !value.key_step_volume_ids.every(id => typeof id === 'string')
+      || !Array.isArray(value.criteria_review) || !value.criteria_review.every(row => isRecord(row)
+        && Number.isSafeInteger(row.id) && typeof row.question_number === 'string' && typeof row.paper_title === 'string')
       || !['scanned_count', 'question_count', 'repairable_count'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
       || !['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].every(key => Number.isSafeInteger((value.counts as Record<string, unknown>)[key]))
       || !value.items.every(item => isRecord(item) && Number.isSafeInteger(item.id) && Number(item.id) > 0
@@ -67,8 +70,7 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
       || (value.pool_fingerprint !== undefined && typeof value.pool_fingerprint !== 'string')) {
     throw new Error('Invalid repair preview')
   }
-  // 缺失时按 false，兼容旧缓存响应。
-  return { ...value, skills_required: value.skills_required === true } as unknown as QuestionRepairPreview
+  return value as unknown as QuestionRepairPreview
 }
 
 export interface QuestionBankTag {
@@ -2713,20 +2715,21 @@ export const questionBankApi = {
       body: { expected_revision: revision, primary_type_key: primaryTypeKey, secondary_type_keys: secondaryTypeKeys },
       decode: decodeQuestionWriteResult })
   },
-  repairPreview(volumeId: string, kind: QuestionRepairKind, signal?: AbortSignal,
+  repairPreview(kind: QuestionRepairKind, signal?: AbortSignal,
       onRefreshing?: (refreshing: boolean) => void): Promise<QuestionRepairPreview> {
-    return apiClient.request(`/api/question-bank/repair-preview?curriculum_volume_id=${encodeURIComponent(volumeId)}&kind=${kind}`,
+    return apiClient.request(`/api/question-bank/repair-preview?kind=${kind}`,
       { decode: decodeRepairPreview, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
   },
   submitRepair(preview: QuestionRepairPreview, ids: number[], token: string): Promise<JobResponse> {
+    const questionIds = normalizedQuestionIds(ids)
+    const revisions = Object.fromEntries(preview.items
+      .filter(item => questionIds.includes(item.id)).map(item => [String(item.id), item.revision]))
     return apiClient.request('/api/question-bank/repair-jobs', { method: 'POST', decode: decodeJobResponse,
-      body: { curriculum_volume_id: preview.curriculum_volume_id, kind: preview.kind,
-        question_ids: normalizedQuestionIds(ids), fingerprint: preview.fingerprint, client_request_token: token } })
+      body: { kind: preview.kind, question_ids: questionIds, revisions, client_request_token: token } })
   },
-  submitPoolType(volumeId: string, ids: number[], fingerprint: string, token: string): Promise<JobResponse> {
+  submitPoolType(ids: number[], fingerprint: string, token: string): Promise<JobResponse> {
     return apiClient.request('/api/question-bank/pool-type-jobs', { method: 'POST', decode: decodeJobResponse,
-      body: { curriculum_volume_id: volumeId, question_ids: normalizedQuestionIds(ids),
-        input_fingerprint: fingerprint, client_request_token: token } })
+      body: { question_ids: normalizedQuestionIds(ids), input_fingerprint: fingerprint, client_request_token: token } })
   },
   publishPoolType(jobId: number, typeIds: string[]): Promise<JobResponse> {
     return apiClient.request(`/api/question-bank/pool-type-jobs/${jobId}/publish`, { method: 'POST',

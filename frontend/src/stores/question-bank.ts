@@ -324,29 +324,24 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     revision: string
   } | null>(null)
 
-  // 缺失清单的读取缓存放 store 层：待处理卡片和补齐弹窗共用同一份结果，
-  // 弹窗打开时先显示缓存、后台再核对最新数据。
-  const repairPreviews = ref(new Map<string, QuestionRepairPreview>())
-  const repairPreviewRequests = new Map<string, Promise<QuestionRepairPreview>>()
-  const repairPreviewLoading = ref(new Set<string>())
-
-  function repairPreviewKey(volumeId: string, kind: QuestionRepairKind): string {
-    return `${volumeId}:${kind}`
-  }
+  // 缺失清单（全部试卷，按补齐范围区分）的读取缓存放 store 层：待处理卡片和
+  // 补齐弹窗共用同一份结果，弹窗打开时先显示缓存、后台再核对最新数据。
+  const repairPreviews = ref(new Map<QuestionRepairKind, QuestionRepairPreview>())
+  const repairPreviewRequests = new Map<QuestionRepairKind, Promise<QuestionRepairPreview>>()
+  const repairPreviewLoading = ref(new Set<QuestionRepairKind>())
 
   function loadRepairPreview(
-    volumeId: string,
     kind: QuestionRepairKind,
     signal?: AbortSignal,
   ): Promise<QuestionRepairPreview> {
-    const key = repairPreviewKey(volumeId, kind)
+    const key = kind
     const cached = repairPreviews.value.get(key)
     if (cached && freshReads.has(`repair:${key}`)) return waitForRead(Promise.resolve(cached), signal)
     let request = repairPreviewRequests.get(key)
     if (!request) {
       // 发起方的中止信号直接传给请求；加入在途请求的中止只结束自己的等待。
       const created: Promise<QuestionRepairPreview> = requestWithRefresh(
-        onRefreshing => questionBankApi.repairPreview(volumeId, kind, signal, onRefreshing),
+        onRefreshing => questionBankApi.repairPreview(kind, signal, onRefreshing),
         {
           apply: value => repairPreviews.value.set(key, value),
           report: (refreshing, exhausted) => reportRefresh(
@@ -385,10 +380,9 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     return waitForRead(request, signal)
   }
 
-  function invalidateRepairPreviews(volumeId?: string): void {
+  function invalidateRepairPreviews(): void {
     const keys = new Set([...repairPreviews.value.keys(), ...repairPreviewRequests.keys()])
     for (const key of keys) {
-      if (volumeId && !key.startsWith(`${volumeId}:`)) continue
       repairPreviews.value.delete(key)
       repairPreviewRequests.delete(key)
       repairPreviewLoading.value.delete(key)

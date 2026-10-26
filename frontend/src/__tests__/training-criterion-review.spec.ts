@@ -270,10 +270,10 @@ describe('training criterion review', () => {
       revision: `rev${id}`,
     })
     const previewPayload = (items: unknown[]) => ({
-      curriculum_volume_id: 'vol-1',
       kind: 'all',
       fingerprint: 'f'.repeat(64),
-      skills_required: false,
+      key_step_volume_ids: [],
+      criteria_review: [],
       pool_review_job_id: null,
       model_calls: 0,
       scanned_count: 2,

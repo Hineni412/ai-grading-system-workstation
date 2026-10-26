@@ -1179,13 +1179,13 @@ def _verify_skill_snapshot(
 
 
 def _verify_repair_preview(bank_copy: Path, data_root: Path) -> dict[str, Any]:
-    from backend.jobs.question_bank_repair import _compute_repair_preview
+    from backend.jobs.question_bank_repair import repair_preview
     from question_bank.services.question_read_service import QuestionBankReadService
 
     service = QuestionBankReadService(bank_copy, data_root=data_root)
-    preview = _compute_repair_preview(service, "bnu24-math-g8-upper", "skills", None)
+    preview = repair_preview(service, "skills")
     return {
-        "skills_required": preview.get("skills_required"),
+        "skills_required": "bnu24-math-g8-upper" in preview.get("key_step_volume_ids", []),
         "pending_items": len(preview.get("items") or []),
         "scanned": preview.get("scanned_count"),
     }

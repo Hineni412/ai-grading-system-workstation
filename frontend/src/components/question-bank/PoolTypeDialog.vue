@@ -22,7 +22,7 @@ interface PoolJobResult {
   dropped_types?: { type_id: string; name: string; reason: string }[]
 }
 
-const props = defineProps<{ open: boolean; volumeId: string; volumeLabel: string; preview: QuestionRepairPreview | null }>()
+const props = defineProps<{ open: boolean; preview: QuestionRepairPreview | null }>()
 const emit = defineEmits<{ close: []; refreshed: [] }>()
 const jobs = useJobStore()
 const { confirm } = useConfirm()
@@ -39,7 +39,7 @@ const publishResult = computed(() => (publishJob.value?.result ?? {}) as PoolJob
 const ambiguousIds = ref<number[] | null>(null)
 const submitCount = computed(() => ambiguousIds.value?.length ?? poolIds.value.length)
 let token = ''
-const storageKey = computed(() => `qb-pool-pending:${props.volumeId}`)
+const storageKey = computed(() => 'qb-pool-pending:all')
 
 const poolItems = computed(() => (props.preview?.items ?? [])
   .filter(item => item.blocked_kind === 'type_pool')
@@ -75,8 +75,8 @@ watch(() => props.open, (open, previous) => {
   if (typeof reviewId === 'number' && reviewId > 0) {
     activeJobId.value = reviewId; void jobs.refresh(reviewId); state.value = 'review'; return
   }
-  const restored = Object.values(jobs.jobs).filter(j => j.job_type === 'question_type_pool'
-    && j.payload.curriculum_volume_id === props.volumeId).sort((a, b) => b.id - a.id)[0]
+  const restored = Object.values(jobs.jobs).filter(j => j.job_type === 'question_type_pool')
+    .sort((a, b) => b.id - a.id)[0]
   if (restored && !TERMINAL_JOB_STATUSES.has(restored.status)) { activeJobId.value = restored.id; state.value = 'running'; return }
   const pending = localStorage.getItem(storageKey.value)
   if (pending) {
@@ -98,7 +98,7 @@ async function start() {
   localStorage.setItem(storageKey.value, JSON.stringify({ token, ids, fingerprint: props.preview.pool_fingerprint }))
   submitting.value = true; message.value = ''
   try {
-    const result = await questionBankApi.submitPoolType(props.volumeId, ids, props.preview.pool_fingerprint, token)
+    const result = await questionBankApi.submitPoolType(ids, props.preview.pool_fingerprint, token)
     activeJobId.value = result.id; jobs.track(result, { announce: false }); state.value = 'running'
     localStorage.removeItem(storageKey.value)
   } catch (error) {
@@ -172,7 +172,7 @@ watch(() => publishJob.value?.status, status => {
 <template>
   <AppDialog :open="open" :title="`整理新题型 · ${state === 'review' || state === 'done' ? '' : poolItems.length + ' 题'}储备`" width="wide" @close="emit('close')">
     <template v-if="state === 'confirm' || state === 'ambiguous'">
-      <p class="qb-repair-sub">{{ volumeLabel }} · {{ poolItems.length }} 题（最多取 60 题）</p>
+      <p class="qb-repair-sub">全部试卷 · {{ poolItems.length }} 题（最多取 60 题）</p>
       <div class="qb-repair-summary"><strong>{{ poolItems.length }}</strong><span>道题交给 AI 整理新题型</span><span class="qb-repair-summary__meta">整理后先给你看，勾选后再发布。</span></div>
       <p v-if="poolItems.length < 15" class="qb-pool-warn">目前只有 {{ poolItems.length }} 题，AI 归纳出的题型可能不够稳；建议攒到约 15 题再整理，也可以现在尝试。</p>
       <details v-for="group in reasonGroups" :key="group.reason" class="qb-pool-group">

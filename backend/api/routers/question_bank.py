@@ -96,9 +96,7 @@ from backend.file_access import (
 )
 from question_bank.atomic_files import write_json_atomic
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
-from backend.jobs.question_bank_repair import _preview_kind, _repair_model_name, repair_preview
-from integration.data_generation import commit_generation, data_version_token
-from integration.result_cache import ResultCache
+from backend.jobs.question_bank_repair import repair_preview, stored_repair_rows
 from backend.jobs.store import (
     JobRecord,
     SkillCandidateJobBusyError,
@@ -113,7 +111,6 @@ from question_bank.services.question_read_service import (
     QuestionBankSnapshotError,
     QuestionMediaNotFound,
     QuestionReadFilters,
-    _taxonomy_generation_token,
 )
 from question_bank.services.question_write_service import (
     ConfirmedQuestionTag,
@@ -353,9 +350,6 @@ def get_standard_summary(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-
-
-_REPAIR_PREVIEW_CACHE = ResultCache(limit=8)
 
 
 def json_bytes(payload: Any) -> bytes:
@@ -1706,10 +1700,10 @@ def _pool_state_status(data_root: Path, job_id: int) -> str:
         return ''
 
 
-def _pool_review_job_id(manager: JobManager, volume_id: str, data_root: Path) -> int | None:
+def _pool_review_job_id(manager: JobManager, data_root: Path) -> int | None:
+    # 新题型储备全部试卷共用：旧的按学期整理提案同样在此找到。
     job = manager.store.find_latest_job_by_payload(
-        job_type='question_type_pool', payload_equals={'curriculum_volume_id': volume_id},
-        statuses=('succeeded',))
+        job_type='question_type_pool', payload_equals={}, statuses=('succeeded',))
     if job is None or job.result.get('outcome') != 'ready_for_review':
         return None
     # 已发布或被教师放弃的提案不再提示；以状态文件为准。
@@ -1717,26 +1711,15 @@ def _pool_review_job_id(manager: JobManager, volume_id: str, data_root: Path) ->
 
 
 @router.get('/repair-preview', responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
-def question_repair_preview(curriculum_volume_id: str, kind: Literal['skills', 'analysis', 'all'] = 'all',
+def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
         manager: JobManager = Depends(get_job_manager)) -> Response:
-    # kinds 'all' and 'analysis' share one stored computation: the analysis
-    # view is a filter of the all preview, derived per request below.
-    cached_kind = 'all' if kind == 'analysis' else kind
-    key = ('repair-preview', str(service.db_path),
-           data_version_token(service.db_path, 'materials', 'training_records')
-           or commit_generation(service.db_path),
-           _taxonomy_generation_token(), curriculum_volume_id, cached_kind)
+    # 全部试卷共用一份逐题结论；旧页面传来的 curriculum_volume_id 不影响结果。
     try:
-        content = _REPAIR_PREVIEW_CACHE.get_or_compute(
-            key, lambda: json_bytes(repair_preview(service, curriculum_volume_id, cached_kind)))
+        preview_data = repair_preview(service, kind)
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
-    # pool_review_job_id 依赖任务表，不进缓存，每次实时注入。
-    preview_data = _preview_kind(json.loads(content), kind)
-    if kind != cached_kind:
-        preview_data['model_name'] = _repair_model_name()
-    preview_data['pool_review_job_id'] = _pool_review_job_id(manager, curriculum_volume_id, service.data_root)
+    preview_data['pool_review_job_id'] = _pool_review_job_id(manager, service.data_root)
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
     return _display_response(json_bytes(preview_data), False)
@@ -1747,23 +1730,22 @@ def submit_question_repair(body: QuestionRepairJobRequest,
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
         manager: JobManager = Depends(get_job_manager)) -> JobResponse:
     ids = sorted(_unique_positive_ids(body.question_ids))
+    revisions = {str(qid): str(body.revisions.get(str(qid)) or '') for qid in ids}
     existing = manager.store.find_latest_job_by_payload(job_type='question_bank_repair', payload_equals={'client_request_token': body.client_request_token})
     if existing:
         if (sorted(existing.payload.get('question_ids', [])) != ids
-            or existing.payload.get('fingerprint') != body.fingerprint
-            or existing.payload.get('curriculum_volume_id') != body.curriculum_volume_id
+            or existing.payload.get('revisions') != revisions
             or existing.payload.get('kind') != body.kind):
             raise ApiError(409, 'repair_request_conflict', '本次请求编号已用于其他补齐清单')
         return _job_response(existing)
-    try:
-        preview = repair_preview(service, body.curriculum_volume_id, body.kind)
-    except ValueError as exc:
-        raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
-    eligible = {item['id']: item for item in preview['items'] if not item['blocked_reason']}
-    if preview['fingerprint'] != body.fingerprint or not set(ids).issubset(eligible):
+    # 提交时只核对已保存的逐题结论；付费前任务再按题现场核对。
+    rows = stored_repair_rows(service)
+    if any(qid not in rows or rows[qid]['blocked_reason'] or rows[qid]['revision'] != revisions[str(qid)]
+           for qid in ids):
         raise ApiError(409, 'repair_preview_changed', '题目或缺失部分已变化，请重新查看补齐清单')
-    payload = {**body.model_dump(), 'question_ids': ids,
-               'revisions': {str(qid): eligible[qid]['revision'] for qid in ids}}
+    payload = {'kind': body.kind, 'client_request_token': body.client_request_token,
+               'question_ids': ids, 'revisions': revisions,
+               'fingerprint': sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()}
     try:
         job, _ = manager.submit_idempotent_question_repair(payload)
     except TaggingSyncJobRequestConflictError as exc:
@@ -1789,16 +1771,12 @@ def submit_pool_type_job(body: QuestionPoolTypeJobRequest,
         job_type='question_type_pool', payload_equals={'client_request_token': body.client_request_token})
     if existing:
         if (sorted(existing.payload.get('question_ids', [])) != ids
-                or existing.payload.get('input_fingerprint') != body.input_fingerprint
-                or existing.payload.get('curriculum_volume_id') != body.curriculum_volume_id):
+                or existing.payload.get('input_fingerprint') != body.input_fingerprint):
             raise ApiError(409, 'pool_request_conflict', '本次请求编号已用于其他整理清单')
         return _job_response(existing)
-    try:
-        preview = repair_preview(service, body.curriculum_volume_id, 'all')
-    except ValueError as exc:
-        raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
+    preview = {'items': list(stored_repair_rows(service).values())}
     latest = manager.store.find_latest_job_by_payload(
-        job_type='question_type_pool', payload_equals={'curriculum_volume_id': body.curriculum_volume_id},
+        job_type='question_type_pool', payload_equals={},
         statuses=('queued', 'running', 'succeeded'))
     if latest is not None and (
             latest.status in ('queued', 'running')

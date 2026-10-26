@@ -12,7 +12,7 @@ import {
   type RepairItem, type RepairStepKey,
 } from './repair-workflow'
 
-const props = defineProps<{ open: boolean; volumeId: string; volumeLabel: string; kind: QuestionRepairKind }>()
+const props = defineProps<{ open: boolean; kind: QuestionRepairKind }>()
 const emit = defineEmits<{ close: []; refreshed: []; openQuestion: [ref: { questionId: number; paperId: number | null }] }>()
 const jobs = useJobStore()
 const bank = useQuestionBankStore()
@@ -20,12 +20,10 @@ const preview = ref<QuestionRepairPreview | null>(null)
 const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | 'running'>('loading')
 const revalidating = ref(false)
 const refreshFailed = ref(false)
-const criteriaFailed = ref(false)
 const message = ref('')
 const activeJobId = ref<number | null>(null)
 const job = computed(() => activeJobId.value ? jobs.jobs[activeJobId.value] : undefined)
-const criteriaIds = ref<Set<number>>(new Set())
-const criteriaLoading = ref(false)
+const criteriaIds = computed(() => new Set((preview.value?.criteria_review ?? []).map(row => row.id)))
 const ambiguousIds = ref<number[] | null>(null)
 const frozenTotal = ref<number | null>(null)
 const openStep = ref<RepairStepKey | null>(null)
@@ -132,11 +130,11 @@ function toggleStep(key: RepairStepKey) { openStep.value = openStep.value === ke
 let controller: AbortController | undefined
 let returnTarget: HTMLElement | null = null
 let token = ''
-const storageKey = computed(() => `question-bank-repair:${props.volumeId}:${props.kind}`)
+const storageKey = computed(() => `question-bank-repair:all:${props.kind}`)
 function cachedPreview(): QuestionRepairPreview | null {
-  const exact = bank.repairPreviews.get(`${props.volumeId}:${props.kind}`)
+  const exact = bank.repairPreviews.get(props.kind)
   if (exact) return exact
-  const all = bank.repairPreviews.get(`${props.volumeId}:all`)
+  const all = bank.repairPreviews.get('all')
   if (props.kind !== 'analysis' || !all) return null
   const items = all.items.filter(item => item.missing.some(part =>
     part === 'tags' || part === 'evidence' || part === 'criteria'))
@@ -155,19 +153,6 @@ function cachedPreview(): QuestionRepairPreview | null {
   }
 }
 
-async function loadCriteria(signal: AbortSignal) {
-  criteriaFailed.value = false
-  criteriaLoading.value = true
-  try {
-    const result = await questionBankApi.listQuestions({ page: 1, pageSize: 100, curriculumVolumeIds: [props.volumeId], criteriaNeedsReview: true }, signal, 60_000)
-    if (!signal.aborted) criteriaIds.value = new Set(result.items.map(question => question.id))
-  } catch {
-    if (!signal.aborted) criteriaFailed.value = true
-  } finally {
-    if (!signal.aborted) criteriaLoading.value = false
-  }
-}
-
 async function load() {
   controller?.abort()
   const requestController = new AbortController()
@@ -176,7 +161,6 @@ async function load() {
   refreshFailed.value = false
   revalidating.value = false
   openStep.value = null
-  void loadCriteria(requestController.signal)
   const cached = cachedPreview()
   if (cached) {
     // 已有缓存先显示清单，后台核对最新状态，核对完成前不允许确认提交。
@@ -188,7 +172,7 @@ async function load() {
     state.value = 'loading'
   }
   try {
-    const value = await bank.loadRepairPreview(props.volumeId, props.kind, requestController.signal)
+    const value = await bank.loadRepairPreview(props.kind, requestController.signal)
     if (requestController.signal.aborted) return
     preview.value = value; state.value = 'ready'
     revalidating.value = false
@@ -204,7 +188,7 @@ async function load() {
     }
   }
 }
-watch(() => bank.repairPreviews.get(`${props.volumeId}:all`), () => {
+watch(() => bank.repairPreviews.get('all'), () => {
   if (!props.open || state.value !== 'loading') return
   const cached = cachedPreview()
   if (!cached) return
@@ -223,28 +207,26 @@ watch(() => props.open, (open, previous) => {
   openStep.value = null
   afterPreview.value = null
   const restored = Object.values(jobs.jobs).filter(j => j.job_type === 'question_bank_repair'
-    && j.payload.curriculum_volume_id === props.volumeId && j.payload.kind === props.kind).sort((a, b) => b.id - a.id)[0]
+    && j.payload.kind === props.kind).sort((a, b) => b.id - a.id)[0]
   activeJobId.value = restored?.id ?? null
   const pending = localStorage.getItem(storageKey.value)
   if (pending) {
     try {
       const saved = JSON.parse(pending) as { preview: QuestionRepairPreview; token: string; ids?: unknown }
-      if (!/^[0-9a-f]{32}$/.test(saved.token) || saved.preview.curriculum_volume_id !== props.volumeId || saved.preview.kind !== props.kind) throw new Error()
+      if (!/^[0-9a-f]{32}$/.test(saved.token) || saved.preview.kind !== props.kind) throw new Error()
       ambiguousIds.value = Array.isArray(saved.ids)
         && saved.ids.every(id => Number.isSafeInteger(id) && Number(id) > 0)
         ? saved.ids as number[] : null
       preview.value = saved.preview; token = saved.token; state.value = 'ambiguous'
       message.value = '上次提交结果尚未确认；请找回原任务，避免重复请求。'
-      void loadCriteria(new AbortController().signal)
       return
     } catch { localStorage.removeItem(storageKey.value) }
   }
-  if (restored && !TERMINAL_JOB_STATUSES.has(restored.status)) { state.value = 'running'; void loadCriteria(new AbortController().signal); return }
+  if (restored && !TERMINAL_JOB_STATUSES.has(restored.status)) { state.value = 'running'; return }
   void load()
 }, { immediate: true })
 async function start() {
-  const criteriaBlocked = state.value !== 'ambiguous' && (criteriaFailed.value || criteriaLoading.value)
-  if (!preview.value || !targetIds.value.length || revalidating.value || refreshFailed.value || criteriaBlocked
+  if (!preview.value || !targetIds.value.length || revalidating.value || refreshFailed.value
     || (state.value !== 'ready' && state.value !== 'ambiguous')) return
   const original = preview.value
   const ids = state.value === 'ambiguous' && ambiguousIds.value ? ambiguousIds.value : targetIds.value
@@ -266,9 +248,9 @@ async function start() {
 }
 watch(() => job.value?.status, (status, previous) => {
   if (status && TERMINAL_JOB_STATUSES.has(status) && status !== previous) {
-    bank.invalidateRepairPreviews(props.volumeId)
+    bank.invalidateRepairPreviews()
     emit('refreshed')
-    void bank.loadRepairPreview(props.volumeId, 'all')
+    void bank.loadRepairPreview('all')
       .then(value => { afterPreview.value = value })
       .catch(() => {})
   }
@@ -281,14 +263,13 @@ onBeforeUnmount(() => controller?.abort())
   <AppDialog
     :open="open"
     :title="frozenTotal !== null || preview ? `交给 AI 补齐 · ${titleCount} 题` : 'AI 补齐清单'"
-    :description="`${volumeLabel}${kind === 'skills' ? ' · 未挂关键步骤题目' : kind === 'analysis' ? ' · 分析未完成题目' : ''}`"
+    :description="`全部试卷${kind === 'skills' ? ' · 未挂关键步骤题目' : kind === 'analysis' ? ' · 分析未完成题目' : ''}`"
     class="qb-repair-dialog"
     @update:open="(value: boolean) => { if (!value) emit('close') }"
     @close-auto-focus="restoreFocus"
   >
         <p v-if="state === 'loading'" role="status">正在统计题目和缺失部分…</p>
         <p v-if="message" role="alert">{{ message }}</p>
-        <p v-if="criteriaFailed" class="qb-repair-check" role="alert">判定点待核对清单暂时无法读取，请重试。</p>
         <template v-if="state === 'running' && job">
           <template v-if="jobDone && preview">
             <p class="qb-repair-lead">{{ doneSummary }}</p>
@@ -346,7 +327,6 @@ onBeforeUnmount(() => controller?.abort())
         </template>
         <template v-else-if="preview">
           <p v-if="revalidating" class="qb-repair-check" role="status">正在核对最新状态…</p>
-          <p v-if="criteriaLoading" class="qb-repair-check" role="status">正在核对判定点待核对清单…</p>
           <template v-if="targetIds.length">
             <div class="qb-repair-summary"><b>{{ titleCount }}</b><span>道题交给 AI</span><small>分 {{ steps.length }} 步进行，已有内容不改</small></div>
             <div class="qb-repair-steps">
@@ -391,7 +371,7 @@ onBeforeUnmount(() => controller?.abort())
           <AppButton v-if="state === 'running' && job && !TERMINAL_JOB_STATUSES.has(job.status)" variant="primary" @click="emit('close')">转到后台</AppButton>
           <template v-else-if="state === 'submitting' || state === 'ambiguous' || state === 'ready'">
             <AppButton variant="secondary" @click="emit('close')">{{ targetIds.length ? '取消' : '关闭' }}</AppButton>
-            <AppButton v-if="targetIds.length" variant="primary" :disabled="revalidating || refreshFailed || (state !== 'ambiguous' && (criteriaFailed || criteriaLoading)) || state === 'submitting'" @click="start">{{ state === 'ambiguous' ? '找回本次任务' : state === 'submitting' ? '正在提交…' : `确认补齐 ${titleCount} 题` }}</AppButton>
+            <AppButton v-if="targetIds.length" variant="primary" :disabled="revalidating || refreshFailed || state === 'submitting'" @click="start">{{ state === 'ambiguous' ? '找回本次任务' : state === 'submitting' ? '正在提交…' : `确认补齐 ${titleCount} 题` }}</AppButton>
           </template>
           <AppButton v-else-if="job && TERMINAL_JOB_STATUSES.has(job.status)" variant="primary" @click="emit('close')">关闭</AppButton>
         </template>

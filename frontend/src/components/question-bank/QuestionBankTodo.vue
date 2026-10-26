@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown } from '@lucide/vue'
-import { questionBankApi, type QuestionBankListItem, type QuestionRepairKind, type QuestionRepairPreview, type QuestionSkillIndex, type SkillCandidateSummary } from '../../api/question-bank'
+import type { QuestionRepairKind, QuestionRepairPreview, QuestionSkillIndex, SkillCandidateSummary } from '../../api/question-bank'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppButton from '../design-system/AppButton.vue'
@@ -30,11 +30,13 @@ const runDialogOpen = ref(false)
 const reviewOpen = ref(false)
 const gapActive = computed(() => !!candidateSummary.value?.active_run)
 const reviewDisabled = computed(() => !candidateSummary.value || (!candidateSummary.value.pending_suggestion_count && !candidateSummary.value.approved_unpublished_skill_count))
-const storedPreview = computed(() => scope.selectedVolumeId ? bank.repairPreviews.get(`${scope.selectedVolumeId}:all`) ?? null : null)
-const kept = ref<{ volumeId: string; preview: QuestionRepairPreview } | null>(null)
-watch(storedPreview, value => { if (value) kept.value = { volumeId: scope.selectedVolumeId || '', preview: value } })
-const repairPreview = computed(() => storedPreview.value ?? (kept.value?.volumeId === scope.selectedVolumeId ? kept.value.preview : null))
-const skillsRequired = computed(() => repairPreview.value?.skills_required === true)
+// 清单覆盖全部试卷；只有底部「辅助维护」跟随当前学期。
+const storedPreview = computed(() => bank.repairPreviews.get('all') ?? null)
+const kept = ref<QuestionRepairPreview | null>(null)
+watch(storedPreview, value => { if (value) kept.value = value })
+const repairPreview = computed(() => storedPreview.value ?? kept.value)
+const skillsRequired = computed(() => !!scope.selectedVolumeId
+  && (repairPreview.value?.key_step_volume_ids ?? []).includes(scope.selectedVolumeId))
 const previewFailed = ref(false)
 const previewLoading = ref(false)
 const itemLimit = ref(20)
@@ -49,8 +51,7 @@ const manualLaneNotes: Record<string, string> = {
   source: '题面、判定点或资料需要人工核对',
   no_link: 'AI 已核对当前标准，没有合适条目',
 }
-const criteriaItems = ref<QuestionBankListItem[]>([])
-const reviewError = ref(false)
+const criteriaItems = computed(() => repairPreview.value?.criteria_review ?? [])
 const criteriaIds = computed(() => new Set(criteriaItems.value.map(question => question.id)))
 
 function itemProblem(item: RepairItem, kind: TodoKind): string {
@@ -78,7 +79,7 @@ const lanes = computed(() => {
     counts.criteria += 1
     rows.push({
       id: question.id, kind: 'criteria', question_number: question.question_number,
-      paper_title: question.paper_title ?? '', problem: '判定点已退回，待确认',
+      paper_title: question.paper_title, problem: '判定点已退回，待确认',
     })
   }
   return { ai, rows, counts }
@@ -91,11 +92,10 @@ const poolEligibleCount = computed(() => (repairPreview.value?.items ?? [])
 const typePendingCount = computed(() => poolCount.value - poolEligibleCount.value)
 const poolReviewJobId = computed(() => repairPreview.value?.pool_review_job_id ?? null)
 const poolDialogOpen = ref(false)
-watch(() => scope.selectedVolumeId, () => { poolDialogOpen.value = false })
 async function afterPoolRefresh() {
-  bank.invalidateRepairPreviews(scope.selectedVolumeId || undefined)
+  bank.invalidateRepairPreviews()
   bank.invalidateReadSnapshots()
-  await Promise.all([loadPreview(), loadReview()])
+  await loadPreview()
 }
 const aiSteps = computed(() => repairStepOrder
   .map(key => ({ key, meta: repairStepMeta[key], count: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)).length }))
@@ -153,78 +153,47 @@ async function afterSaved() {
   const savedId = selectedRow.value?.id ?? null
   const index = current.findIndex(row => row.id === savedId)
   const followId = (index >= 0 ? current[index + 1] : undefined)?.id ?? current[0]?.id ?? null
-  bank.invalidateRepairPreviews(scope.selectedVolumeId || undefined)
+  bank.invalidateRepairPreviews()
   bank.invalidateReadSnapshots()
-  await Promise.all([loadPreview(), loadReview()])
+  await loadPreview()
   if (!repairPreview.value && !previewFailed.value) await loadPreview()
   const target = rows.value.find(row => row.id === savedId) ?? rows.value.find(row => row.id === followId) ?? rows.value[0] ?? null
   selectedId.value = target?.id ?? null
   await bank.selectQuestion(target?.id ?? null)
 }
 
-let reviewController: AbortController | null = null
 let previewSequence = 0
-watch(() => bank.readRevision, () => { void loadPreview(); void loadReview() })
+watch(() => bank.readRevision, () => { void loadPreview() })
 async function loadPreview() {
-  const volumeId = scope.selectedVolumeId
-  if (!volumeId) return
   const sequence = ++previewSequence
   previewLoading.value = true
   previewFailed.value = false
-  try { await bank.loadRepairPreview(volumeId, 'all') }
+  try { await bank.loadRepairPreview('all') }
   catch { if (sequence === previewSequence) previewFailed.value = true }
   finally { if (sequence === previewSequence) previewLoading.value = false }
 }
-const reviewLoading = ref(false)
-async function loadReview() {
-  reviewController?.abort()
-  const volumeId = scope.selectedVolumeId
-  if (!volumeId) return
-  const request = new AbortController()
-  reviewController = request
-  reviewError.value = false
-  reviewLoading.value = true
-  try {
-    const result = await questionBankApi.listQuestions({ page: 1, pageSize: 100, curriculumVolumeIds: [volumeId], criteriaNeedsReview: true }, request.signal, 60_000)
-    if (!request.signal.aborted) criteriaItems.value = result.items
-  } catch { if (!request.signal.aborted) reviewError.value = true }
-  finally { if (reviewController === request) reviewLoading.value = false }
-}
-function afterCandidateChange() { void summaryRef.value?.refresh(); void loadPreview(); void loadReview() }
+function afterCandidateChange() { void summaryRef.value?.refresh(); void loadPreview() }
 function openMaintenance(event: Event) {
   if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open) maintenanceLoaded.value = true
 }
 const underused = computed(() => [...new Map(props.index?.chapters.flatMap(chapter => [...chapter.cross_section_skills, ...chapter.sections.flatMap(section => section.skills)]).filter(skill => skill.question_count < 5).map(skill => [skill.stable_key, skill])).values()])
 const underusedLimit = ref(20)
+// 切换学期只重置跟随学期的「辅助维护」；全部试卷清单与当前选中的题保持不变。
 watch(() => scope.selectedVolumeId, () => {
-  previewSequence++
-  reviewController?.abort()
-  criteriaItems.value = []
-  previewFailed.value = false
-  reviewError.value = false
-  kept.value = null
-  lastRow.value = null
-  filter.value = 'all'
-  selectedId.value = null
-  itemLimit.value = 20
   maintenanceLoaded.value = false
   candidateSummary.value = null
   runDialogOpen.value = false
   reviewOpen.value = false
-  void loadPreview()
-  void loadReview()
-}, { immediate: true })
-watch(() => repairPreview.value?.fingerprint, (value, previous) => { if (previous && value && value !== previous) void loadReview() })
-onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
+})
+void loadPreview()
+onBeforeUnmount(() => { previewSequence++ })
 </script>
 
 <template>
   <section class="qb-todo qb-workflow">
-    <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
-    <template v-else>
       <header class="qb-todo-heading">
         <div>
-          <h2>题目处理 · 待处理 {{ aiCount + manualCount }} 题</h2>
+          <h2>题目处理 · 全部试卷 · 待处理 {{ aiCount + manualCount }} 题</h2>
           <p class="qb-todo-sub">可交给 AI {{ aiCount }} 题，需要你处理 {{ manualCount }} 题；新题型储备 {{ poolCount }} 题另计。</p>
         </div>
       </header>
@@ -284,12 +253,10 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
               </div>
             </section>
           </div>
-          <PoolTypeDialog :open="poolDialogOpen" :volume-id="scope.selectedVolumeId || ''" :volume-label="scope.selectedVolume?.label || ''" :preview="repairPreview" @close="poolDialogOpen = false" @refreshed="afterPoolRefresh" />
+          <PoolTypeDialog :open="poolDialogOpen" :preview="repairPreview" @close="poolDialogOpen = false" @refreshed="afterPoolRefresh" />
           <nav class="qb-todo-filters" aria-label="按处理状态筛选">
             <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key, 'is-pool': entry.pool }" :aria-pressed="filter === entry.key" @click="setFilter(entry.key)">{{ entry.label }}</button>
           </nav>
-          <p v-if="reviewError" class="qb-workflow-read-error" role="alert">判定点待核对清单读取失败。<AppButton variant="ghost" size="small" @click="loadReview">重试</AppButton></p>
-          <p v-else-if="reviewLoading" class="qb-todo-lane__note" role="status">正在读取「判定点已退回」的题，读取完成后会补进列表。</p>
           <StatePanel v-if="!rows.length" kind="empty" :title="filter === 'pool' ? '新题型储备为空' : '需要你处理的题已全部处理完'" />
           <div v-else class="qb-todo-columns">
             <div class="qb-todo-rows" aria-label="待处理题目">
@@ -306,8 +273,9 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
             </div>
           </div>
         </template>
-        <details :key="scope.selectedVolumeId" class="qb-todo-group qb-todo-fold" @toggle="openMaintenance">
-          <summary><ChevronDown class="qb-caret" aria-hidden="true" /><strong>辅助维护</strong><span>{{ skillsRequired ? '关键步骤缺口、标准与新词' : '标准与新词' }}</span></summary>
+        <p v-if="!scope.selectedVolumeId" class="qb-todo-lane__note">辅助维护按学期进行，请先在左侧栏选择教学学期。</p>
+        <details v-else :key="scope.selectedVolumeId" class="qb-todo-group qb-todo-fold" @toggle="openMaintenance">
+          <summary><ChevronDown class="qb-caret" aria-hidden="true" /><strong>辅助维护</strong><span>当前学期：{{ scope.selectedVolume?.label }} · {{ skillsRequired ? '关键步骤缺口、标准与新词' : '标准与新词' }}</span></summary>
           <template v-if="maintenanceLoaded">
             <template v-if="skillsRequired">
               <p>关键步骤缺口按涉及题数展示。一道题可有多个缺口判定点，此处题数不与待补齐题数相加。</p>
@@ -324,8 +292,9 @@ onBeforeUnmount(() => { previewSequence++; reviewController?.abort() })
         </details>
       </div>
       <p class="qb-todo-note">查看清单和人工审核不产生模型费用。交给 AI 补齐前会先列出题目和缺失部分，确认后才开始。</p>
-      <SkillCandidateRunDialog :open="runDialogOpen" :volume-id="scope.selectedVolumeId" :active-run-id="candidateSummary?.active_run?.run_id ?? null" @close="runDialogOpen = false" @changed="afterCandidateChange" @review="runDialogOpen = false; reviewOpen = true" />
-      <SkillCandidateReview :open="reviewOpen" :volume-id="scope.selectedVolumeId" :index="index" @close="reviewOpen = false" @changed="afterCandidateChange" @open-question="emit('openQuestion', $event)" />
-    </template>
+      <template v-if="scope.selectedVolumeId">
+        <SkillCandidateRunDialog :open="runDialogOpen" :volume-id="scope.selectedVolumeId" :active-run-id="candidateSummary?.active_run?.run_id ?? null" @close="runDialogOpen = false" @changed="afterCandidateChange" @review="runDialogOpen = false; reviewOpen = true" />
+        <SkillCandidateReview :open="reviewOpen" :volume-id="scope.selectedVolumeId" :index="index" @close="reviewOpen = false" @changed="afterCandidateChange" @open-question="emit('openQuestion', $event)" />
+      </template>
   </section>
 </template>

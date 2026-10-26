@@ -206,7 +206,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert not _current_type_review(json.dumps({**saved, 'reason': '  '}), reopened)
     with connect(service.db_path) as conn:
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(legacy), qid))
-    legacy_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [qid])
+    legacy_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [qid])
     assert legacy_preview['repairable_count'] == 1
     assert legacy_preview['items'][0]['type_pending_reason'] == ''
     assert legacy_preview['items'][0]['blocked_reason'] == ''
@@ -245,14 +245,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                      (__import__('gzip').compress(packed) if raw[:2] == b'\x1f\x8b' else packed,
                       release_payload['content_hash'], release_id))
     resolver = CurrentKnowledgeResolver.from_active_database(service.db_path)
-    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all')
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
     # 路由层预览缓存键必须随写入失效：直接调路由应返回与即时计算相同的清单。
     import backend.api.app  # 先加载 app，避免 routers 包初始化顺序问题
     from backend.api.routers.question_bank import question_repair_preview
     preview_route_manager = SimpleNamespace(
         store=SimpleNamespace(find_latest_job_by_payload=lambda **kwargs: None))
-    preview_route = json.loads(question_repair_preview(
-        volume['id'], 'all',
+    preview_route = json.loads(question_repair_preview('all',
         service=QuestionBankReadService(service.db_path, data_root=service.data_root),
         manager=preview_route_manager).body)
     assert preview_route['items'] == preview['items']
@@ -277,9 +276,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'question_type_labels': no_match}}}], 'TEST-junior-no-match', junior_typed)
     assert junior_outcome['items'][0]['tag_status'] == 'succeeded'
     pool_preview = repair_preview(QuestionBankReadService(
-        service.db_path, data_root=service.data_root), volume['id'], 'all')
-    pool_route = json.loads(question_repair_preview(
-        volume['id'], 'all',
+        service.db_path, data_root=service.data_root), 'all')
+    pool_route = json.loads(question_repair_preview('all',
         service=QuestionBankReadService(service.db_path, data_root=service.data_root),
         manager=preview_route_manager).body)
     assert pool_route['items'] == pool_preview['items']
@@ -527,7 +525,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         assert record['review_source'] == 'model_result' and record['point_ids'] == [f'{question_id}p1']
         assert record['evidence_version_id'] == version_id and record['graph_release_id'] == release_id
         assert record['taxonomy_revision'] == governance.snapshot()['revision']
-    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4, 5])
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4, 5])
     item4 = next(item for item in preview['items'] if item['id'] == 4)
     item5 = next(item for item in preview['items'] if item['id'] == 5)
     assert item4['missing'] == ['knowledge_points'] and 'knowledge_points' in item4['no_match']
@@ -568,7 +566,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     with connect(service.db_path) as conn:
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) SELECT ?,question_id,source_content_hash,schema_version,content_hash,evidence_json,'approved',source_kind,'TEST-version-bump',created_by,graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?",
             ('9' * 64, version4))
-    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), volume['id'], 'all', [4])
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4])
     assert preview['items'][0]['blocked_reason'] == '' and preview['repairable_count'] == 1
 
     # 统一接收：parts 嵌套与 knowledge_id/relation 别名被规整后照常进入逐题流程；
@@ -739,8 +737,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from question_bank.services.question_projection import refresh_projection
     with connect(service.db_path) as conn:
         refresh_projection(service.db_path, service.data_root, conn)
-    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root),
-                             volume['id'], 'all')
+    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
     # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
     # 关键语义是 junior 复核结论被识别且题型部分不再提交。
     pool_items = {item['id']: item for item in preview['items'] if item['id'] in qids}
@@ -818,8 +815,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         for qid in (10, 11, 12):
             assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
                                 "AND tag_value=? AND source='taxonomy'", (qid, new_key)).fetchone()
-    after = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root),
-                           volume['id'], 'all')
+    after = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
     by_id = {item['id']: item for item in after['items']}
     for qid in (15, 16, 17):
         assert 'types' in by_id[qid]['no_match'] and by_id[qid]['blocked_reason'], (qid, by_id[qid])
@@ -851,14 +847,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                       / f'job-{pending_rec.id}.json',
                       {'status': 'ready_for_review', 'result': result})
     resp = client.post('/api/question-bank/pool-type-jobs', json={
-        'curriculum_volume_id': volume['id'], 'question_ids': qids,
+        'question_ids': qids,
         'input_fingerprint': 'f' * 64, 'client_request_token': 'b' * 32})
     assert resp.status_code == 409 and resp.json()['error']['code'] == 'pool_review_pending', resp.text
     dismissed = client.post(f'/api/question-bank/pool-type-jobs/{pending_rec.id}/dismiss')
     assert dismissed.status_code == 200
     # 放弃后不再被 paid 重复保护拦截（本库题型测试题落到 type_pending，子集校验另论）。
     resub = client.post('/api/question-bank/pool-type-jobs', json={
-        'curriculum_volume_id': volume['id'], 'question_ids': qids,
+        'question_ids': qids,
         'input_fingerprint': 'f' * 64, 'client_request_token': 'c' * 32})
     assert not (resub.status_code == 409
                 and resub.json().get('error', {}).get('code') == 'pool_review_pending'), resub.text
@@ -964,9 +960,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         refresh_projection(service.db_path, service.data_root, conn)
 
     read = QuestionBankReadService(service.db_path, data_root=service.data_root)
-    preview = repair_preview(read, volume['id'], 'all')
+    preview = repair_preview(read, 'all')
     items = {item['id']: item for item in preview['items']}
-    assert 20 in items and 21 in items and 99 in items
+    # 全部试卷一份清单：学期试卷题与中考题（有无知识点）各出现一次。
+    assert 2 in items and 20 in items and 21 in items and 99 in items
+    assert len(preview['items']) == len(items)
+    from backend.jobs.question_bank_repair import ENTRANCE_ANALYSIS_VOLUME, analysis_volumes
+    with connect(service.db_path) as conn:
+        assert analysis_volumes(conn, [2, 21], {20, 21, 99}) == {2: volume['id'], 21: ENTRANCE_ANALYSIS_VOLUME}
     # 已核对无匹配直入新题型储备；不进入“到全初中题型里找”步骤。
     assert items[20]['missing'] == ['types']
     assert items[20]['blocked_kind'] == 'type_pool'
@@ -975,7 +976,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 中考题不报关键步骤缺口；学期卷上同样未挂接的题在该学期仍正常报。
     assert 'skills' not in items[20]['missing'] and 'skills' not in items[21]['missing']
     assert 'skills' not in items[99]['missing']
-    assert ('skills' in items[2]['missing']) == preview['skills_required']
+    assert ('skills' in items[2]['missing']) == (volume['id'] in preview['key_step_volume_ids'])
     # 兜底：即使 junior 合同与首轮指纹不一致，保存的有效结论仍直入储备，
     # 不回落到“到全初中题型里找”重复送检。
     from backend.jobs import question_bank_repair as repair_module
@@ -1001,19 +1002,38 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
 
     repair_module._with_type_contracts = skewed_contracts
     try:
-        skewed = repair_preview(read, volume['id'], 'all', [20])
+        skewed = repair_preview(read, 'all', [20])
     finally:
         repair_module._with_type_contracts = real_contracts
     assert skewed['items'][0]['blocked_kind'] == 'type_pool'
     assert skewed['items'][0]['type_scope'] != 'junior'
-    other_items = {item['id']: item for item in
-                   repair_preview(read, other_volume['id'], 'all')['items']}
-    # 有八上知识点的中考题只进八上；无知识点的每个学期都列。
-    assert 20 not in other_items and 21 in other_items and 99 in other_items
-    subset = repair_preview(read, other_volume['id'], 'all', [21])
-    assert [item['id'] for item in subset['items']] == [21]
-    with pytest.raises(ValueError, match='补齐题目已不在当前教学学期'):
-        repair_preview(read, other_volume['id'], 'all', [20])
+    # 打开清单读取已保存的逐题结论：数据未变时不再读取题目输入；
+    # 只改一道题时只重算这一道，结论与现场核对一致。
+    real_loader, real_compute = repair_module.load_inputs_by_volume, repair_module._compute_repair_preview
+    recomputed: list[list[int]] = []
+    repair_module.load_inputs_by_volume = lambda *a, **k: pytest.fail('未变化的清单不应重新读取题目')
+    try:
+        assert repair_preview(read, 'all')['items'] == preview['items']
+    finally:
+        repair_module.load_inputs_by_volume = real_loader
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
+                     "VALUES (21, 'method', 'TEST-方法', 1.0, 'teacher')")
+    repair_module._compute_repair_preview = lambda service_, kind, ids: (
+        recomputed.append(sorted(ids)), real_compute(service_, kind, ids))[1]
+    try:
+        stored = {item['id']: item for item in repair_preview(read, 'all')['items']}
+    finally:
+        repair_module._compute_repair_preview = real_compute
+    assert recomputed == [[21]]
+    assert stored[21] == repair_preview(read, 'all', [21])['items'][0]
+    # 提交只核对已保存的逐题修订号：过期修订号被拒，不发起任务。
+    stale = client.post('/api/question-bank/repair-jobs', json={
+        'kind': 'all', 'question_ids': [21], 'revisions': {'21': '0' * 64},
+        'client_request_token': 'd' * 32})
+    assert stale.status_code == 409 and stale.json()['error']['code'] == 'repair_preview_changed', stale.text
+    with pytest.raises(ValueError, match='补齐题目已不存在'):
+        repair_preview(read, 'all', [987654])
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
