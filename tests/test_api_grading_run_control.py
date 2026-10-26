@@ -849,3 +849,40 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
     assert refreshed is not None and refreshed.id == run.id
     assert refreshed.state == "completed"
     assert GradingRunStore(db.db_path).counts(run.id)["graded"] == 2
+
+    # 返回卷键追加分隔符尾巴时按已知键本地接收；学生号不符或前缀歧义仍判未知。
+    from backend.scan_grading.ai_batch_grading_service import (
+        MajorQuestionSpec,
+        validate_ai_major_response,
+    )
+    key = f"paper_001_student_1_{'a' * 64}"
+    spec = MajorQuestionSpec(
+        question_id="Q1", detail_question_ids=["Q1"],
+        rubric={}, answer_key={}, max_score=5.0)
+    manifest = {"items": [{"paper_key": key, "student_id": 1,
+                           "target_detail_question_ids": ["Q1"]}]}
+    detail = {"question_id": "Q1", "score_awarded": 5.0, "confidence_score": 100}
+    accepted, failed = validate_ai_major_response(
+        {"question_id": "Q1", "items": [
+            {"paper_key": f"{key}.pdf_40-39", "student_id": 1,
+             "grading_details": [detail]}]},
+        manifest, spec)
+    assert [item["paper_key"] for item in accepted] == [key]
+    accepted, failed = validate_ai_major_response(
+        {"question_id": "Q1", "items": [
+            {"paper_key": f"{key}.pdf_40-39", "student_id": 2,
+             "grading_details": [detail]}]},
+        manifest, spec)
+    assert accepted == []
+    assert {entry["reason"] for entry in failed} >= {"unknown_paper_key"}
+    ambiguous = {"items": [
+        {"paper_key": "paper_1", "student_id": 1, "target_detail_question_ids": ["Q1"]},
+        {"paper_key": "paper_1_x", "student_id": 1, "target_detail_question_ids": ["Q1"]},
+    ]}
+    accepted, failed = validate_ai_major_response(
+        {"question_id": "Q1", "items": [
+            {"paper_key": "paper_1_x.pdf", "student_id": 1,
+             "grading_details": [detail]}]},
+        ambiguous, spec)
+    assert accepted == []
+    assert any(entry["reason"] == "unknown_paper_key" for entry in failed)

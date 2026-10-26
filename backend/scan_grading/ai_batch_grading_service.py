@@ -1224,7 +1224,26 @@ def validate_ai_major_response(
     for item in response.get("items", []):
         if not isinstance(item, dict):
             continue
-        paper_key = str(item.get("paper_key") or "").strip()
+        raw_key = str(item.get("paper_key") or "")
+        paper_key = raw_key.strip()
+        if paper_key not in expected:
+            if raw_key in expected:
+                paper_key = raw_key
+            else:
+                # 返回键在已知键后追加了分隔符尾巴（如 _40-39）时按原键接收；
+                # student_id 不一致则不映射。
+                matches = [
+                    key for key in expected
+                    if len(paper_key) > len(key)
+                    and paper_key.startswith(key)
+                    and not paper_key[len(key)].isalnum()
+                ]
+                if len(matches) == 1:
+                    item_student_id = item.get("student_id")
+                    if item_student_id is None or str(item_student_id) == str(
+                        expected[matches[0]].get("student_id")
+                    ):
+                        paper_key = matches[0]
         if paper_key not in expected:
             failed.append({"paper_key": paper_key, "student_id": item.get("student_id"), "question_id": spec.question_id, "reason": "unknown_paper_key"})
             continue
