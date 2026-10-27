@@ -1,0 +1,155 @@
+/* 题型 × 分数段原型样式：沿用工作区纸白、深青绿主色、8px 控件圆角。 */
+:root {
+  --bg: #f6f7f4;
+  --card: #fff;
+  --line: #dfe3da;
+  --text: #1f2937;
+  --muted: #6b7280;
+  --primary: #16665e;
+  --primary-soft: #e2efec;
+  --warn: #b45309;
+  --danger: #b91c1c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 14px/1.6 "Segoe UI Variable Text", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+.bar {
+  display: flex; gap: 16px; align-items: center;
+  padding: 8px 20px; background: #16312e; color: #dbe4e2; font-size: 13px;
+}
+.bar strong { color: #fff; }
+main { max-width: 1180px; margin: 0 auto; padding: 16px 20px 96px; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.head h1 { margin: 0; font-size: 20px; }
+.meta { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+.sources { font-size: 13px; }
+.sources summary { cursor: pointer; color: var(--primary); }
+.sources div {
+  margin-top: 6px; padding: 10px 12px; max-width: 420px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px; color: var(--muted);
+}
+.sources p { margin: 0 0 6px; }
+.panel {
+  margin-top: 12px; padding: 14px 16px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+}
+.caption { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+.hint { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+
+/* A：热力表 */
+table.heat { border-collapse: separate; border-spacing: 4px; width: 100%; font-size: 13px; }
+table.heat th {
+  padding: 4px 8px; color: var(--muted); font-weight: 600; text-align: left; white-space: nowrap;
+}
+table.heat th small { display: block; font-weight: 400; }
+table.heat td.name { max-width: 240px; }
+table.heat td.cell {
+  min-width: 76px; padding: 6px 8px; border-radius: 6px;
+  text-align: center; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+table.heat td.cell.is-sel { outline: 2px solid var(--primary); outline-offset: -2px; }
+table.heat td.cell.few {
+  cursor: default; color: var(--muted);
+  background: repeating-linear-gradient(45deg, #f1f2f0, #f1f2f0 6px, #e6e8e2 6px, #e6e8e2 12px) !important;
+}
+table.heat td.cell.few small { display: block; font-size: 11px; }
+.layout-a { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+aside.side {
+  position: sticky; top: 12px; padding: 12px 14px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  max-height: calc(100vh - 140px); overflow: auto; font-size: 13px;
+}
+aside.side h3 { margin: 0 0 4px; font-size: 15px; }
+aside.side .qnums { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+ul.students { list-style: none; margin: 0; padding: 0; }
+ul.students li {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 5px 0; border-bottom: 1px solid var(--line);
+}
+ul.students li:last-child { border-bottom: 0; }
+ul.students .rate { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* B：差距条 */
+.sort-toggle { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
+.sort-toggle button {
+  font: inherit; font-size: 13px; padding: 4px 14px; border: 0; background: #fff; cursor: pointer;
+}
+.sort-toggle button + button { border-left: 1px solid var(--line); }
+.sort-toggle button.on { background: var(--primary); color: #fff; }
+.gap-row {
+  display: grid; grid-template-columns: 220px minmax(0, 1fr) 150px;
+  align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line);
+}
+.gap-row:last-child { border-bottom: 0; }
+.gap-row .tname { font-size: 13px; }
+.gap-row .tname small { display: block; color: var(--muted); }
+.gap-tags { font-size: 12px; }
+.tag {
+  display: inline-block; margin: 1px 6px 1px 0; padding: 0 8px; border-radius: 10px;
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+}
+.tag.weak { background: #fdf3e2; color: var(--warn); }
+.tag.split { background: #fde8e8; color: var(--danger); }
+.tag.dim { background: #f1f2f0; color: var(--muted); }
+.gap-track { position: relative; min-width: 0; }
+svg.gap { display: block; width: 100%; height: 40px; }
+.gap-track .dot {
+  position: absolute; top: 20px; left: 0; width: 12px; height: 12px;
+  transform: translate(-50%, -50%); border-radius: 50%;
+}
+.gap-track .dot.hollow { background: #fff; border: 2px solid; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; font-size: 12px; color: var(--muted); }
+.legend i {
+  display: inline-block; width: 10px; height: 10px; margin-right: 4px;
+  border-radius: 50%; vertical-align: -1px;
+}
+
+/* C：按分数段看先补什么 */
+.band-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.band-tabs button {
+  font: inherit; font-size: 13px; padding: 4px 12px;
+  border: 1px solid var(--line); border-radius: 14px; background: #fff; cursor: pointer;
+}
+.band-tabs button.on { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.advice {
+  margin: 0 0 12px; padding: 8px 12px;
+  background: var(--primary-soft); border-radius: 8px; font-size: 13px;
+}
+.fix-row { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.fix-row:last-child { border-bottom: 0; }
+.fix-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
+.fix-head button {
+  font: inherit; border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--primary); text-align: left;
+}
+.fix-head .rate { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fix-bar { position: relative; height: 14px; margin-top: 3px; background: #eef0ea; border-radius: 4px; }
+.fix-bar i {
+  position: absolute; inset: 0 auto 0 0; border-radius: 4px;
+  background: var(--primary); opacity: .75;
+}
+.fix-bar u {
+  position: absolute; top: -3px; bottom: -3px; width: 2px; background: #374151;
+}
+.fix-students { margin: 6px 0 2px; padding: 8px 10px; background: #f4f6f1; border-radius: 6px; font-size: 13px; }
+.fix-students span { display: inline-block; margin: 0 10px 2px 0; }
+.fix-students .rate { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 底部切换胶囊 */
+.variant-pill {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; z-index: 10;
+  padding: 6px 10px; border-radius: 999px;
+  background: #16312e; color: #fff; box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
+}
+.variant-pill button {
+  font: inherit; width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: #24504b; color: #fff; cursor: pointer;
+}
+.variant-pill button:hover { background: var(--primary); }
+.variant-pill span { font-size: 14px; white-space: nowrap; }
+@media (max-width: 1000px) { .layout-a { grid-template-columns: 1fr; } aside.side { position: static; } }

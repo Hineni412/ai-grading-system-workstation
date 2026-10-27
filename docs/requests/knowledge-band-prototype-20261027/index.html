@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>题型 × 分数段 · 呈现方式原型</title>
+<link rel="stylesheet" href="style.css">
+<script src="data.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="bar"><strong>交互原型</strong><span>全部为合成数据，不连接题库与成绩</span></div>
+<main>
+  <header class="head">
+    <div>
+      <h1>题型 × 分数段</h1>
+      <p class="meta" id="meta"></p>
+    </div>
+    <details class="sources">
+      <summary>统计口径</summary>
+      <div>
+        <p>分数段沿用考情总览的五个档位，按总分得分率划分；单元格得分率＝该分数段学生在本题型的得分 ÷ 他们在本题型的满分。</p>
+        <p>得分率是本次考试表现，不是掌握度；人数单位为“人”；不足 3 人的格子标“人数少”。</p>
+      </div>
+    </details>
+  </header>
+  <div id="view"></div>
+</main>
+<nav class="variant-pill" aria-label="呈现方式">
+  <button type="button" id="prev-variant" aria-label="上一种呈现方式">◀</button>
+  <span id="variant-label"></span>
+  <button type="button" id="next-variant" aria-label="下一种呈现方式">▶</button>
+</nav>
+</body>
+</html>
