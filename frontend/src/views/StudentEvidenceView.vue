@@ -80,6 +80,10 @@ const knowledgeLabel = computed(() => typeof route.query.klabel === 'string'
   : '')
 const groupMode = computed(() => route.query.mode === 'questions' && knowledgeKey.value !== '')
 const knowledgeMode = computed(() => knowledgeKey.value !== '' && !groupMode.value)
+const groupTitle = computed(() => knowledgeLeafLabel(knowledgeLabel.value)
+  .replace(/^(?:题型|技能)[·：:]\s*/, '').trim() || '群体错题')
+const groupLocation = computed(() => knowledgeLabel.value.split(/[|｜/]/)
+  .slice(0, -1).map(part => part.trim()).filter(Boolean).join(' · '))
 const backTarget = computed(() => (
   route.query.from === 'overview'
     ? { name: 'knowledge-overview' }
@@ -510,14 +514,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="student-evidence" aria-labelledby="student-evidence-title">
+  <section class="student-evidence" :class="{ 'student-evidence--group': groupMode }" aria-labelledby="student-evidence-title">
     <PageHeader
-      :title="groupMode ? (knowledgeLabel || '群体错题') : knowledgeMode ? (knowledgeStudentName || '学生作答证据') : (student ? student.name : '学生作答证据')"
+      :title="groupMode ? groupTitle : knowledgeMode ? (knowledgeStudentName || '学生作答证据') : (student ? student.name : '学生作答证据')"
       title-id="student-evidence-title"
     >
       <template #back><BackButton :to="backTarget" :label="backDestination" /></template>
       <template #meta>
-        <p v-if="groupMode" class="student-evidence__meta-line">群体 {{ groupStudentCount }} 人答错 · 按考试与题目归类</p>
+        <template v-if="groupMode">
+          <p v-if="groupLocation" class="student-evidence__meta-line">{{ groupLocation }}</p>
+          <p class="student-evidence__meta-line">群体 {{ groupStudentCount }} 人答错 · 按考试与题目归类</p>
+        </template>
         <p v-else-if="knowledgeMode" class="student-evidence__meta-line">{{ knowledgeLabel || knowledgeKey }} · 只看答错记录</p>
         <p v-else-if="student" class="student-evidence__meta-line">{{ student.student_code }} · {{ student.class_name || '未分班' }}</p>
       </template>
@@ -871,6 +878,24 @@ onBeforeUnmount(() => {
 .student-evidence { padding-block-end: var(--page-inset-bottom); }
 .student-evidence > :not(.page-header):not(.page-header__sentinel) { margin-inline: var(--page-inset-x); }
 .student-evidence__meta-line { margin: 0; }
+.student-evidence--group :deep(.page-header__lead) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  width: 100%;
+}
+.student-evidence--group :deep(.page-header__title) { grid-column: 2; }
+.student-evidence--group :deep(.page-header__meta) {
+  grid-column: 2;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+@media (max-width: 600px) {
+  .student-evidence--group :deep(.page-header__lead) { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .student-evidence--group :deep(.page-header__title),
+  .student-evidence--group :deep(.page-header__meta) { grid-column: 1; }
+}
 .student-evidence__toolbar { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin: var(--space-4) 0; }
 .student-evidence__toolbar > span { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 
