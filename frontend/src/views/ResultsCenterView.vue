@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { Download, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
+import { Download, Layers, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
 
 import type {
   ResultsCenterItem,
@@ -16,6 +16,7 @@ import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import PersonalReportReader from '../components/results-center/PersonalReportReader.vue'
 import ReportPipelineButton from '../components/results-center/ReportPipelineButton.vue'
 import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.vue'
+import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
 import { invalidateClassAnalysis } from '../components/results-center/class-analysis-cache'
@@ -38,7 +39,7 @@ import { useResultsCenterStore, type ResultsViewState } from '../stores/results-
 import { useSessionStore } from '../stores/session'
 import FileCenterView from './FileCenterView.vue'
 
-type ResultsTab = 'overview' | 'details' | 'analysis'
+type ResultsTab = 'overview' | 'details' | 'analysis' | 'causes'
 type DetailFilter = 'all' | 'attention' | 'reports' | ResultsStudentStatus
 type MatrixSortKey = 'student' | 'total' | 'question'
 type SortDirection = 'ascending' | 'descending'
@@ -69,6 +70,7 @@ const tabs = [
   { id: 'overview', label: '考情总览', icon: LayoutDashboard },
   { id: 'details', label: '成绩明细', icon: Table2 },
   { id: 'analysis', label: '试题诊断', icon: ListChecks },
+  { id: 'causes', label: '错因分析', icon: Layers },
 ] satisfies Array<{ id: ResultsTab; label: string; icon: unknown }>
 
 const DETAIL_FILTER_LABELS: Record<DetailFilter, string> = {
@@ -96,7 +98,7 @@ const fileCenterRef = ref<InstanceType<typeof FileCenterView> | null>(null)
 
 const activeTab = computed<ResultsTab>(() => {
   const candidate = stringQuery(route.query.tab)
-  return candidate === 'details' || candidate === 'analysis'
+  return candidate === 'details' || candidate === 'analysis' || candidate === 'causes'
     ? candidate
     : 'overview'
 })
@@ -868,6 +870,11 @@ function closeStudentDrawer(restoreFocus = true): void {
       :focus-question="analysisFocusQuestion"
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
+    />
+
+    <CauseAnalysisPanel
+      v-else-if="activeTab === 'causes'"
+      :session-id="sessionStore.selectedSessionId"
     />
 
     <template v-else>

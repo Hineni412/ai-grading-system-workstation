@@ -131,6 +131,31 @@ class CausePatternEditResponse(BaseModel):
     ok: bool
 
 
+class ReportPipelineThemesStatus(BaseModel):
+    """错法主题归类预估（AI 整理管线的一部分）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pending_patterns: int = Field(ge=0)
+    call_count: int = Field(ge=0)
+    estimated_tokens: int = Field(ge=0)
+
+
+class CauseThemeSetRequest(BaseModel):
+    """教师把一条错法改到指定主题（错因分析页，非必经步骤）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=80)
+    theme: str = Field(min_length=1, max_length=20)
+
+
+class CauseThemeSetResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+
+
 class ClassAnalysisSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -182,6 +207,7 @@ class ReportPipelineStatusResponse(BaseModel):
     review_pending: int = Field(ge=0)
     causes: ReportPipelineCausesStatus
     personal_reports: ReportPipelinePersonalStatus
+    themes: ReportPipelineThemesStatus
     complete: bool
 
 

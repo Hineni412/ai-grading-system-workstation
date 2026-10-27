@@ -35,11 +35,21 @@ const pipelineActive = computed(() => (
 const totalCalls = computed(() => (
   (status.value?.causes.call_count ?? 0)
   + (status.value?.personal_reports.call_count ?? 0)
+  + (status.value?.themes.call_count ?? 0)
 ))
 const totalTokens = computed(() => (
   (status.value?.causes.estimated_tokens ?? 0)
   + (status.value?.personal_reports.estimated_tokens ?? 0)
+  + (status.value?.themes.estimated_tokens ?? 0)
 ))
+// 错法主题归类：有未归类错法时写条数，只在本次新整理后顺带归类时写笼统说明。
+const themeText = computed(() => {
+  const themes = status.value?.themes
+  if (!themes || themes.call_count === 0) return ''
+  return themes.pending_patterns > 0
+    ? `错法主题归类 ${themes.pending_patterns} 条（约 ${themes.call_count} 次调用）。`
+    : `整理后的错法归成主题（约 ${themes.call_count} 次调用）。`
+})
 // 导入的考试只按作答选项整理错因、不生成个人报告，全程不调用模型；
 // 没有模型配置也能整理，不显示「需要配置模型」的阻断提示。
 const noModelNeeded = computed(() => props.importSession && totalCalls.value === 0)
@@ -47,7 +57,7 @@ const noModelNeeded = computed(() => props.importSession && totalCalls.value ===
 const badgeCount = computed(() => {
   const value = status.value
   if (!value || !value.configured || value.complete) return 0
-  return value.causes.call_count + value.personal_reports.call_count
+  return value.causes.call_count + value.personal_reports.call_count + value.themes.call_count
 })
 
 // 预取：挂载、切换考试或整理任务进入终态后，先备好缓存，弹窗打开即显示。
@@ -221,12 +231,12 @@ onBeforeUnmount(() => controller?.abort())
 
         <p v-if="importSession" class="excel-settings-dialog__explanation" data-testid="pipeline-breakdown">
           错因整理 {{ status.causes.pending_questions }} 题（按作答选项整理，无需调用模型）；
-          导入的考试不生成个人报告。
+          导入的考试不生成个人报告。{{ themeText }}
         </p>
         <p v-else class="excel-settings-dialog__explanation" data-testid="pipeline-breakdown">
           错因整理 {{ status.causes.pending_questions }} 题（约 {{ status.causes.call_count }} 次调用）；
           个人报告 {{ status.personal_reports.pending }} 人（其中 {{ status.personal_reports.cache_hits }}
-          份复用已生成内容）。
+          份复用已生成内容）。{{ themeText }}
         </p>
         <p
           v-if="status.review_pending > 0"

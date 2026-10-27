@@ -267,6 +267,7 @@ def build_report_pipeline_status(
         "review_pending": int(review_pending),
         "causes": planned["causes"],
         "personal_reports": planned["personal_reports"],
+        "themes": planned["themes"],
         "complete": planned["complete"],
     }
 
@@ -436,9 +437,18 @@ def _report_pipeline_plan(
         "cache_hits": 0,
         "estimated_total_tokens": 0,
     }
+    from backend.cause_themes import theme_plan
+
+    themes = theme_plan(
+        state,
+        cause_calls_planned=int(cause_plan["call_count"]) > 0,
+        manual=bool(retry_failed),
+    )
+    # 手动口径：未归类错法也视为未完成；自动口径不因旧场次主题额外触发。
     complete = (
         int(cause_plan["pending_questions"]) == 0
         and not personal_pending_ids
+        and (not retry_failed or int(themes["pending_patterns"]) == 0)
     )
     return {
         "auto_generate": bool(state.get("auto_generate", True)),
@@ -451,6 +461,7 @@ def _report_pipeline_plan(
             "call_count": int(cause_plan["call_count"]),
             "estimated_tokens": int(cause_plan["estimated_tokens"]),
         },
+        "themes": themes,
         "personal_reports": {
             "pending": len(personal_pending_ids),
             "total": personal_total,

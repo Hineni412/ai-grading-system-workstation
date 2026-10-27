@@ -124,15 +124,6 @@ export interface ClassAnswerDistribution {
   groups: ClassAnswerDistributionGroup[]
 }
 
-export interface ClassPatternSummaryEntry {
-  reason: string
-  category: string
-  kind: string
-  /** 涉及的去重学生数；同名错法跨题合并，同一学生只计 1 人。 */
-  count: number
-  questions: { question_id: string; count: number }[]
-}
-
 export interface ClassAnalysisQuestion {
   question_id: string
   /** 题型标识（choice/fill_blank/…）；合并给分行为 combined。 */
@@ -206,7 +197,6 @@ export interface ClassAnalysisData {
   score_distribution: ClassScoreDistribution
   questions: ClassAnalysisQuestion[]
   /** 本场已整理错因中同名错法的跨题汇总（仅数学与单位错误、过程与表达缺项）。 */
-  pattern_summary?: ClassPatternSummaryEntry[]
   step_diagnosis?: StepDiagnosisSummary
   students: ClassAnalysisStudent[]
   skipped: ClassAnalysisSkipped[]
@@ -338,22 +328,6 @@ function decodeAnswerDistribution(value: unknown): ClassAnswerDistribution {
     throw new Error('Invalid answer distribution')
   }
   return value as unknown as ClassAnswerDistribution
-}
-
-function decodePatternSummary(value: unknown): ClassPatternSummaryEntry[] {
-  if (!Array.isArray(value) || !value.every((item) => (
-    isRecord(item)
-    && typeof item.reason === 'string'
-    && typeof item.category === 'string'
-    && typeof item.kind === 'string'
-    && isNonnegativeInteger(item.count)
-    && Array.isArray(item.questions) && item.questions.every((question) => (
-      isRecord(question) && typeof question.question_id === 'string' && isNonnegativeInteger(question.count)
-    ))
-  ))) {
-    throw new Error('Invalid pattern summary')
-  }
-  return value as ClassPatternSummaryEntry[]
 }
 
 function decodeCauseState(value: unknown): CauseResultState {
@@ -543,7 +517,6 @@ function decodeData(value: unknown): ClassAnalysisData {
     roster_absent: [...value.roster_absent] as string[],
     score_distribution: decodeScoreDistribution(value.score_distribution),
     questions: value.questions.map(decodeQuestion),
-    ...(value.pattern_summary === undefined ? {} : { pattern_summary: decodePatternSummary(value.pattern_summary) }),
     ...(value.step_diagnosis === undefined ? {} : { step_diagnosis: decodeStepDiagnosisSummary(value.step_diagnosis) }),
     students: value.students.map(decodeStudent),
     skipped: Array.isArray(value.skipped)

@@ -27,6 +27,8 @@ from backend.api.schemas.reports import (
     AnalysisReviewNotesResponse,
     CausePatternEditRequest,
     CausePatternEditResponse,
+    CauseThemeSetRequest,
+    CauseThemeSetResponse,
     ClassAnalysisResponse,
     PaperReviewResponse,
     ClassAnalysisSettingsRequest,
@@ -541,6 +543,50 @@ def edit_cause_pattern(
     except CausePatternEditError as exc:
         raise ApiError(exc.status, exc.code, str(exc)) from exc
     return CausePatternEditResponse(ok=True)
+
+
+@router.get("/sessions/{session_id}/class-analysis/cause-overview")
+def get_cause_overview(
+    session_id: int,
+    class_name: str | None = Query(default=None),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    reports_dir: Path = Depends(get_reports_dir),
+) -> dict[str, object]:
+    """错因分析页数据：主题分层与反复统计；只读、不调用模型。"""
+    from backend.cause_themes import build_cause_overview
+    from backend.session_analysis import infer_data_root
+
+    _require_session(db.sessions, session_id)
+    return build_cause_overview(
+        db, int(session_id), Path(reports_dir),
+        class_name if class_name else None,
+        data_root=infer_data_root(Path(db.db_path)),
+    )
+
+
+@router.put(
+    "/sessions/{session_id}/class-analysis/themes",
+    response_model=CauseThemeSetResponse,
+)
+def put_cause_theme(
+    session_id: int,
+    request: CauseThemeSetRequest,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    reports_dir: Path = Depends(get_reports_dir),
+) -> CauseThemeSetResponse:
+    """教师把一条错法改到指定主题；只改本场归类，不动题库。"""
+    from backend.cause_themes import set_cause_theme
+    from backend.class_analysis import CausePatternEditError
+
+    _require_session(db.sessions, session_id)
+    try:
+        set_cause_theme(
+            ClassAnalysisStateStore(reports_dir), int(session_id),
+            str(request.reason), str(request.theme),
+        )
+    except CausePatternEditError as exc:
+        raise ApiError(exc.status, exc.code, str(exc)) from exc
+    return CauseThemeSetResponse(ok=True)
 
 
 @router.get("/sessions/{session_id}/class-analysis/questions/{question_id}/preview")

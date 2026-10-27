@@ -680,7 +680,6 @@ def apply_cause_results(
     times, origins = [], set()
     question_pages = {item["question_id"]: item for item in (page or {}).get("questions", [])}
     prepared_records = _index_saved_error_records(state, data, all_inputs)
-    pattern_members: dict[str, dict[str, Any]] = {}
     for question_id, source in sources.items():
         saved = stored.get(question_id) or {}
         has_result = isinstance(saved.get("result"), dict)
@@ -752,19 +751,6 @@ def apply_cause_results(
                     cause["pattern_status"] = group["pattern_status"]
                 cause["teacher_edited"] = bool(group.get("teacher_edited"))
                 causes.append(cause)
-                if group.get("kind") in ("error", "process"):
-                    entry = pattern_members.setdefault(str(group["reason"]), {
-                        "reason": str(group["reason"]),
-                        "kind": group["kind"],
-                        "categories": {},
-                        "members": set(),
-                        "questions": {},
-                    })
-                    entry["members"].update(members)
-                    entry["questions"].setdefault(question_id, set()).update(members)
-                    category = str(group.get("category") or "")
-                    if category:
-                        entry["categories"][category] = entry["categories"].get(category, 0) + 1
         question["causes"] = sorted(causes, key=lambda item: -item["count"])
         category_members: dict[str, set[int]] = {}
         for student_id, rows in saved_rows.items():
@@ -791,37 +777,6 @@ def apply_cause_results(
         question["state"] = question_state
         question["causes_legacy"] = any(not group.get("kind") for group in saved["result"].get("groups") or [])
         question["causes_by_step"] = by_step
-    if isinstance(page, dict) and pattern_members:
-        from backend.session_analysis import natural_question_order
-
-        natural = {
-            qid: index
-            for index, qid in enumerate(natural_question_order(
-                [qid for entry in pattern_members.values() for qid in entry["questions"]]
-            ))
-        }
-        pattern_summary = []
-        for entry in pattern_members.values():
-            category = (
-                max(entry["categories"].items(), key=lambda kv: kv[1])[0]
-                if entry["categories"] else ""
-            )
-            pattern_summary.append({
-                "reason": entry["reason"],
-                "category": category,
-                "kind": entry["kind"],
-                "count": len(entry["members"]),
-                "questions": [
-                    {"question_id": qid, "count": len(students)}
-                    for qid, students in sorted(
-                        entry["questions"].items(),
-                        key=lambda kv: (-len(kv[1]), natural.get(kv[0], 10**9)),
-                    )
-                ],
-            })
-        pattern_summary.sort(
-            key=lambda item: (-item["count"], -len(item["questions"]), item["reason"]))
-        page["pattern_summary"] = pattern_summary
     total = len(sources)
     displayable = counts["current"] + counts["stale"]
     return {"status": ("ready" if displayable == total else
@@ -1280,6 +1235,7 @@ def run_cause_analysis(
 
     failed = 0
     lo, hi = progress_band
+    run_started = _now_iso()
     specs: list[dict[str, Any]] = []
     # 第一阶段（主线程，无模型调用）：复用/跳过判定与零调用路径原样执行；
     # 需要模型的题只收集调用规格，整理完成后统一发并行请求。
@@ -1477,8 +1433,32 @@ def run_cause_analysis(
     except Exception:
         LOGGER.warning("sync session %s patterns to bank failed", session_id, exc_info=True)
         written = 0
+    # P6：错法主题归类；手动跑全量，自动跑只在本次有新整理结果后顺带归类；
+    # 失败只记日志，不影响错因与报告结果。
+    themes: dict[str, Any] = {"status": "skipped"}
+    try:
+        from backend.cause_themes import classify_cause_themes
+
+        state_now = store.load(session_id) or {}
+        saved_new = any(
+            str(((entry or {}).get("generated_at") or "")) >= run_started
+            for entry in (((state_now.get("cause_analysis") or {})
+                          .get("questions") or {}).values()))
+        manual_mode = bool(retry_failed)
+        resolved = get_client()
+        if resolved is not None and (manual_mode or saved_new):
+            themes = classify_cause_themes(
+                store=store, repositories=db, session_id=session_id,
+                client=resolved)
+        elif resolved is None:
+            themes = {"status": "not_configured"}
+    except Exception:
+        LOGGER.warning("session %s cause theme stage failed", session_id,
+                       exc_info=True)
+        themes = {"status": "failed"}
     return {"session_id": session_id, "kind": "causes", "failed_questions": failed,
             "bank_patterns_written": written, "name_merges": name_merges,
+            "themes": themes,
             "status": "failed" if failed else "ready"}
 
 
@@ -2025,6 +2005,14 @@ def edit_cause_pattern(
         store_fields["answer_patterns"] = library
 
     store.save(session_id, **store_fields)
+    try:
+        from backend.cause_themes import carry_theme_on_rename
+
+        carry_theme_on_rename(store, session_id, old_reason=reason,
+                              new_reason=new_reason, category=category)
+    except Exception:
+        LOGGER.warning("carry cause theme on rename failed for session %s",
+                       session_id, exc_info=True)
     return {"ok": True, "question_id": question_id, "reason": new_reason,
             "category": category, "bank_linked": bool(ctx.get("bank_ids"))}
 

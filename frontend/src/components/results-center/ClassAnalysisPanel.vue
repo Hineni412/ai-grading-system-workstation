@@ -60,7 +60,6 @@ let loadGeneration = 0
 let loadController: AbortController | null = null
 const expandedBands = ref(new Set<string>())
 const expandedCauses = ref(new Set<string>())
-const patternsExpanded = ref(false)
 // 打开的 <details> 键；证据内容只在打开时渲染，减少长卷面的常驻 DOM。
 const openDetails = ref(new Set<string>())
 const patternEdit = ref<{
@@ -221,11 +220,6 @@ const listGroups = computed(() => {
   }
   return [{ key: 'all', header: null, questions: sortedQuestions.value }]
 })
-
-const patternSummary = computed(() => data.value?.pattern_summary ?? [])
-const visiblePatterns = computed(() => (
-  patternsExpanded.value ? patternSummary.value : patternSummary.value.slice(0, 5)
-))
 
 function avgLossText(value: number | null): string {
   return value === null ? '—' : formatScore(Number(value.toFixed(1)))
@@ -690,36 +684,6 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           data-testid="class-analysis-generating"
         />
         <template v-else-if="analysis && data">
-          <details
-            v-if="patternSummary.length"
-            class="class-analysis__patterns"
-            open
-            data-testid="pattern-summary"
-          >
-            <summary>本场高频错法 · {{ patternSummary.length }} 条</summary>
-            <ol class="class-analysis__pattern-list">
-              <li v-for="entry in visiblePatterns" :key="`${entry.kind}:${entry.reason}`">
-                <span v-if="entry.category" class="class-analysis__cause-tag">{{ entry.category }}</span>
-                <QuestionHtmlBlock :text="entry.reason" inline typeset-text />
-                <b>{{ entry.count }} 人</b>
-                <button
-                  v-for="item in entry.questions"
-                  :key="item.question_id"
-                  type="button"
-                  class="class-analysis__pattern-chip"
-                  @click="selectQuestion(item.question_id)"
-                >{{ item.question_id }} · {{ item.count }} 人</button>
-              </li>
-            </ol>
-            <AppButton
-              v-if="patternSummary.length > 5"
-              type="button"
-              variant="ghost"
-              size="small"
-              @click="patternsExpanded = !patternsExpanded"
-            >{{ patternsExpanded ? '收起' : `展开其余 ${patternSummary.length - 5} 条` }}</AppButton>
-            <p class="class-analysis__note">同名错法跨题合并，同一学生只计 1 人；只含数学与单位错误、过程与表达缺项。</p>
-          </details>
           <div class="class-analysis__body">
             <aside
               ref="listRoot"

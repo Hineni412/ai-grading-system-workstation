@@ -21,6 +21,12 @@ export interface ReportPipelinePersonalStatus {
   estimated_tokens: number
 }
 
+export interface ReportPipelineThemesStatus {
+  pending_patterns: number
+  call_count: number
+  estimated_tokens: number
+}
+
 export interface ReportPipelineStatus {
   auto_generate: boolean
   configured: boolean
@@ -30,6 +36,7 @@ export interface ReportPipelineStatus {
   review_pending: number
   causes: ReportPipelineCausesStatus
   personal_reports: ReportPipelinePersonalStatus
+  themes: ReportPipelineThemesStatus
   complete: boolean
 }
 
@@ -61,6 +68,10 @@ function decodeStatus(value: unknown): ReportPipelineStatus {
     || !isNonnegativeInteger(value.personal_reports.call_count)
     || !isNonnegativeInteger(value.personal_reports.cache_hits)
     || !isNonnegativeInteger(value.personal_reports.estimated_tokens)
+    || !isRecord(value.themes)
+    || !isNonnegativeInteger(value.themes.pending_patterns)
+    || !isNonnegativeInteger(value.themes.call_count)
+    || !isNonnegativeInteger(value.themes.estimated_tokens)
     || typeof value.complete !== 'boolean'
   ) {
     throw new Error('Invalid report pipeline status')
@@ -74,6 +85,7 @@ function decodeStatus(value: unknown): ReportPipelineStatus {
     review_pending: value.review_pending,
     causes: value.causes as unknown as ReportPipelineCausesStatus,
     personal_reports: value.personal_reports as unknown as ReportPipelinePersonalStatus,
+    themes: value.themes as unknown as ReportPipelineThemesStatus,
     complete: value.complete,
   }
 }
