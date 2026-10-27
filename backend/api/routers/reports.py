@@ -410,6 +410,7 @@ def get_class_analysis(
 ) -> ClassAnalysisResponse:
     from backend.reporting.analysis_report_exporter import build_class_page_data
     from backend.class_analysis import (
+        apply_answer_distribution,
         apply_cause_results,
         assemble_cause_data,
         build_cause_inputs,
@@ -461,6 +462,7 @@ def get_class_analysis(
         option_only=is_import_session_data_root(
             infer_data_root(Path(db.db_path)), int(session_id)),
     )
+    apply_answer_distribution(page_data, data, state)
     bank_path = question_bank_db_path(Path(db.db_path))
     if page_data is not None:
         from backend.error_patterns import session_primary_types

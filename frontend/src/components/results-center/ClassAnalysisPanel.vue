@@ -52,7 +52,7 @@ const resultsStore = useResultsCenterStore()
 const analysis = ref<ClassAnalysisResponse | null>(null)
 const selectedClass = ref(props.initialClass ?? '')
 const listRoot = ref<HTMLElement | null>(null)
-const sortMode = ref<'rate' | 'number' | 'step'>('rate')
+const sortMode = ref<'loss' | 'type' | 'step'>('loss')
 const selectedStepKey = ref<string | null>(null)
 const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
@@ -60,6 +60,7 @@ let loadGeneration = 0
 let loadController: AbortController | null = null
 const expandedBands = ref(new Set<string>())
 const expandedCauses = ref(new Set<string>())
+const patternsExpanded = ref(false)
 // 打开的 <details> 键；证据内容只在打开时渲染，减少长卷面的常驻 DOM。
 const openDetails = ref(new Set<string>())
 const patternEdit = ref<{
@@ -150,6 +151,10 @@ const diagnosticQuestions = computed(() => {
       }).filter((section) => section.causes.length)
       return {
         ...question,
+        // 人均丢分＝本题满分减人均得分；人均得分缺失为 null，排序靠后。
+        avgLoss: typeof question.class_avg === 'number'
+          ? question.max_score - question.class_avg
+          : null,
         subIndex: sub?.index ?? null,
         subParentStem: sub?.parentStem ?? null,
         causeSections,
@@ -162,13 +167,69 @@ const diagnosticQuestions = computed(() => {
     })
 })
 
+const naturalQuestionCompare = (
+  a: { question_id: string }, b: { question_id: string },
+) => a.question_id.localeCompare(b.question_id, 'zh-CN', { numeric: true })
+
+const lossCompare = (
+  a: { avgLoss: number | null; class_rate: number; question_id: string },
+  b: { avgLoss: number | null; class_rate: number; question_id: string },
+) => (b.avgLoss ?? -1) - (a.avgLoss ?? -1)
+  || a.class_rate - b.class_rate
+  || naturalQuestionCompare(a, b)
+
+// 按题型分组：组按组内人均丢分之和降序，组内按卷面题序，未关联题型在最后。
+const typeGroups = computed(() => {
+  const questions = diagnosticQuestions.value
+  if (!questions.some((question) => question.primary_type)) return null
+  const groups = new Map<string, { name: string; questions: typeof questions; lossSum: number }>()
+  for (const question of questions) {
+    const name = question.primary_type || '未关联题型'
+    const group = groups.get(name) ?? { name, questions: [] as typeof questions, lossSum: 0 }
+    group.questions.push(question)
+    group.lossSum += question.avgLoss ?? 0
+    groups.set(name, group)
+  }
+  const list = [...groups.values()].sort(
+    (a, b) => b.lossSum - a.lossSum || a.name.localeCompare(b.name, 'zh-CN'),
+  )
+  const untyped = list.findIndex((group) => group.name === '未关联题型')
+  if (untyped >= 0) list.push(list.splice(untyped, 1)[0]!)
+  for (const group of list) group.questions.sort(naturalQuestionCompare)
+  return list
+})
+
 const sortedQuestions = computed(() => {
   const questions = diagnosticQuestions.value
-  if (sortMode.value === 'rate') return questions
-  return [...questions].sort(
-    (a, b) => a.question_id.localeCompare(b.question_id, 'zh-CN', { numeric: true }),
-  )
+  if (sortMode.value === 'type') {
+    if (typeGroups.value !== null) {
+      return typeGroups.value.flatMap((group) => group.questions)
+    }
+    return [...questions].sort(naturalQuestionCompare)
+  }
+  return [...questions].sort(lossCompare)
 })
+
+// 列表按分组渲染；未关联题型或普通排序时只有一组、无组头。
+const listGroups = computed(() => {
+  if (sortMode.value === 'type' && typeGroups.value !== null) {
+    return typeGroups.value.map((group) => ({
+      key: `type:${group.name}`,
+      header: `${group.name} · ${group.questions.length} 题 · 人均丢 ${formatScore(group.lossSum)} 分`,
+      questions: group.questions,
+    }))
+  }
+  return [{ key: 'all', header: null, questions: sortedQuestions.value }]
+})
+
+const patternSummary = computed(() => data.value?.pattern_summary ?? [])
+const visiblePatterns = computed(() => (
+  patternsExpanded.value ? patternSummary.value : patternSummary.value.slice(0, 5)
+))
+
+function avgLossText(value: number | null): string {
+  return value === null ? '—' : formatScore(Number(value.toFixed(1)))
+}
 
 const hotspots = computed(() => data.value?.step_diagnosis?.hotspots ?? [])
 const expandedRepeatedStep = ref<string | null>(null)
@@ -220,7 +281,7 @@ const selectedQuestion = computed(() => (
 ))
 
 function selectQuestion(questionId: string): void {
-  if (sortMode.value === 'step') sortMode.value = 'rate'
+  if (sortMode.value === 'step') sortMode.value = 'loss'
   if (questionId === selectedQuestionId.value && route.query.question === questionId) return
   void router.replace({ query: { ...route.query, question: questionId } })
 }
@@ -492,6 +553,39 @@ async function savePatternEdit(): Promise<void> {
   }
 }
 
+const FILL_QUESTION_TYPES = new Set(['fill_blank', 'fill_in_blank'])
+
+// 作答分布：组内人数占本题失分人数的比例；失分＝有成绩记录人数减答对人数。
+function answerGroupShare(
+  question: ClassAnalysisQuestion, group: { student_ids: number[] },
+): number {
+  const dist = question.answer_distribution
+  const lost = dist ? dist.total - dist.correct : 0
+  return lost > 0 ? Number((group.student_ids.length / lost * 100).toFixed(1)) : 0
+}
+
+function answerGroupRecords(
+  question: ClassAnalysisQuestion, group: { student_ids: number[] },
+): QuestionRecord[] {
+  const byId = new Map(
+    question.records
+      .filter((record) => record.student_id !== undefined)
+      .map((record) => [record.student_id!, record]),
+  )
+  return group.student_ids
+    .map((id) => byId.get(id))
+    .filter((record): record is QuestionRecord => record !== undefined)
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1))
+}
+
+function answerDistributionNote(question: ClassAnalysisQuestion): string {
+  const fill = FILL_QUESTION_TYPES.has(String(question.question_type ?? ''))
+  const merged = question.answer_distribution?.groups.some((group) => group.merged_by_ai) ?? false
+  return fill && !merged
+    ? '按识别出的作答文字归组，写法相同才合并；运行 AI 整理后可合并同义写法。'
+    : '按识别出的作答文字归组。'
+}
+
 function toggleBand(key: string): void {
   const next = new Set(expandedBands.value)
   if (next.has(key)) next.delete(key)
@@ -596,6 +690,36 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           data-testid="class-analysis-generating"
         />
         <template v-else-if="analysis && data">
+          <details
+            v-if="patternSummary.length"
+            class="class-analysis__patterns"
+            open
+            data-testid="pattern-summary"
+          >
+            <summary>本场高频错法 · {{ patternSummary.length }} 条</summary>
+            <ol class="class-analysis__pattern-list">
+              <li v-for="entry in visiblePatterns" :key="`${entry.kind}:${entry.reason}`">
+                <span v-if="entry.category" class="class-analysis__cause-tag">{{ entry.category }}</span>
+                <QuestionHtmlBlock :text="entry.reason" inline typeset-text />
+                <b>{{ entry.count }} 人</b>
+                <button
+                  v-for="item in entry.questions"
+                  :key="item.question_id"
+                  type="button"
+                  class="class-analysis__pattern-chip"
+                  @click="selectQuestion(item.question_id)"
+                >{{ item.question_id }} · {{ item.count }} 人</button>
+              </li>
+            </ol>
+            <AppButton
+              v-if="patternSummary.length > 5"
+              type="button"
+              variant="ghost"
+              size="small"
+              @click="patternsExpanded = !patternsExpanded"
+            >{{ patternsExpanded ? '收起' : `展开其余 ${patternSummary.length - 5} 条` }}</AppButton>
+            <p class="class-analysis__note">同名错法跨题合并，同一学生只计 1 人；只含数学与单位错误、过程与表达缺项。</p>
+          </details>
           <div class="class-analysis__body">
             <aside
               ref="listRoot"
@@ -606,16 +730,16 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               <div class="class-analysis__sort" role="group" aria-label="题目排序">
                 <button
                   type="button"
-                  :aria-pressed="sortMode === 'rate'"
-                  data-testid="sort-rate"
-                  @click="sortMode = 'rate'"
-                >按得分率</button>
+                  :aria-pressed="sortMode === 'loss'"
+                  data-testid="sort-loss"
+                  @click="sortMode = 'loss'"
+                >按丢分</button>
                 <button
                   type="button"
-                  :aria-pressed="sortMode === 'number'"
-                  data-testid="sort-number"
-                  @click="sortMode = 'number'"
-                >按题号</button>
+                  :aria-pressed="sortMode === 'type'"
+                  data-testid="sort-type"
+                  @click="sortMode = 'type'"
+                >{{ typeGroups ? '按题型' : '按题号' }}</button>
                 <button
                   v-if="data.step_diagnosis"
                   type="button"
@@ -657,44 +781,52 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 </div>
               </div>
               <div v-else class="class-analysis__list-items" role="listbox" aria-label="题目">
-                <button
-                  v-for="question in sortedQuestions"
-                  :key="question.question_id"
-                  type="button"
-                  role="option"
-                  class="class-analysis__list-row"
-                  :class="{ 'is-selected': question.question_id === selectedQuestionId }"
-                  :aria-selected="question.question_id === selectedQuestionId"
-                  :data-question-id="question.question_id"
-                  @click="selectQuestion(question.question_id)"
-                >
-                  <span class="class-analysis__list-head">
-                    <strong>
-                      {{ question.question_id }}
-                      <i
-                        v-if="panelCombinedGroups.has(question.question_id)"
-                        class="overview__combined"
-                        title="这几题合起来给一个总分"
-                      >合并</i>
-                    </strong>
-                    <span class="class-analysis__list-rate">{{ formatPercent(question.class_rate) }}</span>
-                  </span>
-                  <span
-                    class="class-analysis__ratebar"
-                    :class="`class-analysis__ratebar--${rateTone(question.class_rate)}`"
+                <template v-for="group in listGroups" :key="group.key">
+                  <div
+                    v-if="group.header"
+                    class="class-analysis__group-head"
                     aria-hidden="true"
-                  ><i :style="{ width: formatPercent(question.class_rate) }"></i></span>
-                  <span class="class-analysis__list-stem">
-                    <template v-if="question.subIndex !== null">第 {{ question.subIndex }} 小问</template>
-                    <QuestionHtmlBlock
-                      v-else-if="question.stem_summary"
-                      :text="question.stem_summary"
-                      inline
-                      typeset-text
-                    />
-                    <template v-else>—</template>
-                  </span>
-                </button>
+                  >{{ group.header }}</div>
+                  <button
+                    v-for="question in group.questions"
+                    :key="question.question_id"
+                    type="button"
+                    role="option"
+                    class="class-analysis__list-row"
+                    :class="{ 'is-selected': question.question_id === selectedQuestionId }"
+                    :aria-selected="question.question_id === selectedQuestionId"
+                    :data-question-id="question.question_id"
+                    @click="selectQuestion(question.question_id)"
+                  >
+                    <span class="class-analysis__list-head">
+                      <strong>
+                        {{ question.question_id }}
+                        <i
+                          v-if="panelCombinedGroups.has(question.question_id)"
+                          class="overview__combined"
+                          title="这几题合起来给一个总分"
+                        >合并</i>
+                      </strong>
+                      <span class="class-analysis__list-rate">{{ formatPercent(question.class_rate) }}</span>
+                    </span>
+                    <span
+                      class="class-analysis__ratebar"
+                      :class="`class-analysis__ratebar--${rateTone(question.class_rate)}`"
+                      aria-hidden="true"
+                    ><i :style="{ width: formatPercent(question.class_rate) }"></i></span>
+                    <span class="class-analysis__list-stem">
+                      <span class="class-analysis__list-loss">人均丢 {{ avgLossText(question.avgLoss) }} 分 · </span>
+                      <template v-if="question.subIndex !== null">第 {{ question.subIndex }} 小问</template>
+                      <QuestionHtmlBlock
+                        v-else-if="question.stem_summary"
+                        :text="question.stem_summary"
+                        inline
+                        typeset-text
+                      />
+                      <template v-else>—</template>
+                    </span>
+                  </button>
+                </template>
               </div>
             </aside>
 
@@ -783,7 +915,62 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 <div class="class-analysis__outcome">
                   <section class="class-analysis__outcome-section" aria-label="失分情况">
                     <h3>失分情况</h3>
-                    <div v-if="selectedQuestion.records.length" class="class-analysis__score-bands">
+                    <div
+                      v-if="selectedQuestion.answer_distribution?.groups.length"
+                      class="class-analysis__score-bands"
+                      data-testid="answer-distribution"
+                    >
+                      <p class="class-analysis__dist-head">
+                        正确答案：<QuestionHtmlBlock :text="selectedQuestion.canonical_answer || '—'" inline typeset-text />
+                        · 答对 {{ selectedQuestion.answer_distribution.correct }}/{{ selectedQuestion.answer_distribution.total }} 人
+                        · 失分 {{ selectedQuestion.answer_distribution.total - selectedQuestion.answer_distribution.correct }} 人
+                      </p>
+                      <div
+                        v-for="(group, groupIndex) in selectedQuestion.answer_distribution.groups"
+                        :key="groupIndex"
+                        class="class-analysis__score-band"
+                      >
+                        <button
+                          type="button"
+                          class="class-analysis__score-band-toggle"
+                          :aria-expanded="expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`)"
+                          @click="toggleBand(`ad:${selectedQuestion.question_id}:${groupIndex}`)"
+                        >
+                          <span class="class-analysis__score-band-arrow" :class="{ 'is-expanded': expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`) }" aria-hidden="true">▶</span>
+                          <strong v-if="group.blank">未作答或无法辨认</strong>
+                          <strong v-else><QuestionHtmlBlock :text="group.answer" inline typeset-text /></strong>
+                          <span class="class-analysis__score-band-count">{{ group.student_ids.length }} 人 · {{ answerGroupShare(selectedQuestion, group) }}%</span>
+                          <span class="class-analysis__score-band-track" aria-hidden="true"><i :style="{ width: `${answerGroupShare(selectedQuestion, group)}%` }"></i></span>
+                          <span
+                            v-if="group.matches_answer || group.merged_by_ai || group.variants?.length"
+                            class="class-analysis__dist-tags"
+                          >
+                            <span v-if="group.matches_answer" class="class-analysis__dist-tag">与参考答案写法相同</span>
+                            <span v-if="group.merged_by_ai" class="class-analysis__dist-tag" data-testid="dist-merged">AI 合并同义写法</span>
+                            <span v-if="group.variants?.length" class="class-analysis__dist-variants">含 {{ group.variants.map(variant => `${variant.answer}（${variant.count}）`).join('、') }}</span>
+                          </span>
+                        </button>
+                        <div v-if="expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`)" class="class-analysis__score-list">
+                          <component
+                            :is="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : 'span'"
+                            v-for="(record, index) in answerGroupRecords(selectedQuestion, group)"
+                            :key="record.student_id ?? index"
+                            :type="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : undefined"
+                            class="class-analysis__score-chip"
+                            :class="{ 'class-analysis__score-chip--link': reviewTargetFor(selectedQuestion.question_id, record) !== null }"
+                            :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
+                              ? '查看该生本题作答'
+                              : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
+                            @click="openStudentReview(selectedQuestion.question_id, record)"
+                          >
+                            <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
+                            <b v-if="record.score !== null && record.score > 0">{{ formatScore(record.score) }} 分</b>
+                          </component>
+                        </div>
+                      </div>
+                      <span class="class-analysis__note">{{ answerDistributionNote(selectedQuestion) }}</span>
+                    </div>
+                    <div v-else-if="selectedQuestion.records.length" class="class-analysis__score-bands">
                       <div v-for="band in selectedQuestion.scoreBands" :key="band.key" class="class-analysis__score-band">
                         <button type="button" class="class-analysis__score-band-toggle" :aria-expanded="expandedBands.has(band.key)" :disabled="!band.records.length" :title="`${band.description}；占本题失分人数 ${band.share}%`" @click="toggleBand(band.key)">
                           <span class="class-analysis__score-band-arrow" :class="{ 'is-expanded': expandedBands.has(band.key) }" aria-hidden="true">▶</span>

@@ -100,12 +100,47 @@ export interface ClassCauseAnalysis {
   origin: string | null
 }
 
+export interface ClassAnswerDistributionVariant {
+  answer: string
+  count: number
+}
+
+export interface ClassAnswerDistributionGroup {
+  /** 组内出现最多的作答原文；blank 组为空串。 */
+  answer: string
+  blank: boolean
+  student_ids: number[]
+  /** 组内不同作答原文多于 1 种时的明细（按人数降序）。 */
+  variants?: ClassAnswerDistributionVariant[]
+  /** true=该组由 AI 整理的同义写法归并而来（≥2 个归组键）。 */
+  merged_by_ai: boolean
+  /** true=归组键与参考答案的规范化写法相同。 */
+  matches_answer: boolean
+}
+
+export interface ClassAnswerDistribution {
+  correct: number
+  total: number
+  groups: ClassAnswerDistributionGroup[]
+}
+
+export interface ClassPatternSummaryEntry {
+  reason: string
+  category: string
+  kind: string
+  /** 涉及的去重学生数；同名错法跨题合并，同一学生只计 1 人。 */
+  count: number
+  questions: { question_id: string; count: number }[]
+}
+
 export interface ClassAnalysisQuestion {
   question_id: string
   /** 题型标识（choice/fill_blank/…）；合并给分行为 combined。 */
   question_type?: string
   max_score: number
   class_rate: number
+  /** 当前范围人均得分；无作答记录为 null。 */
+  class_avg?: number | null
   stem_summary: string | null
   canonical_answer: string | null
   /** 题库确认关联的主题型名；未关联为 null/缺省。 */
@@ -124,6 +159,8 @@ export interface ClassAnalysisQuestion {
   /** 该题各错误大类涉及的去重学生数，按人数降序。 */
   cause_category_counts?: { category: CauseCategory; count: number }[]
   cause_review?: { positive: ClassCauseEvidence[]; uncertain: ClassCauseEvidence[] }
+  /** 选择/填空题失分学生按识别出的作答文字归组；未识别到作答文字时缺省。 */
+  answer_distribution?: ClassAnswerDistribution
 }
 
 export interface ClassQuestionPreview {
@@ -168,6 +205,8 @@ export interface ClassAnalysisData {
   roster_absent: string[]
   score_distribution: ClassScoreDistribution
   questions: ClassAnalysisQuestion[]
+  /** 本场已整理错因中同名错法的跨题汇总（仅数学与单位错误、过程与表达缺项）。 */
+  pattern_summary?: ClassPatternSummaryEntry[]
   step_diagnosis?: StepDiagnosisSummary
   students: ClassAnalysisStudent[]
   skipped: ClassAnalysisSkipped[]
@@ -282,6 +321,41 @@ function decodeCause(value: unknown): ClassCause {
     ...(value.evidence === undefined ? {} : { evidence: decodeCauseEvidence(value.evidence) }) }
 }
 
+function decodeAnswerDistribution(value: unknown): ClassAnswerDistribution {
+  if (!isRecord(value)
+    || !isNonnegativeInteger(value.correct) || !isNonnegativeInteger(value.total)
+    || !Array.isArray(value.groups) || !value.groups.every((item) => (
+      isRecord(item)
+      && typeof item.answer === 'string'
+      && typeof item.blank === 'boolean'
+      && Array.isArray(item.student_ids) && item.student_ids.every(isNonnegativeInteger)
+      && (item.variants === undefined || (Array.isArray(item.variants) && item.variants.every((variant) => (
+        isRecord(variant) && typeof variant.answer === 'string' && isNonnegativeInteger(variant.count)
+      ))))
+      && typeof item.merged_by_ai === 'boolean'
+      && typeof item.matches_answer === 'boolean'
+    ))) {
+    throw new Error('Invalid answer distribution')
+  }
+  return value as unknown as ClassAnswerDistribution
+}
+
+function decodePatternSummary(value: unknown): ClassPatternSummaryEntry[] {
+  if (!Array.isArray(value) || !value.every((item) => (
+    isRecord(item)
+    && typeof item.reason === 'string'
+    && typeof item.category === 'string'
+    && typeof item.kind === 'string'
+    && isNonnegativeInteger(item.count)
+    && Array.isArray(item.questions) && item.questions.every((question) => (
+      isRecord(question) && typeof question.question_id === 'string' && isNonnegativeInteger(question.count)
+    ))
+  ))) {
+    throw new Error('Invalid pattern summary')
+  }
+  return value as ClassPatternSummaryEntry[]
+}
+
 function decodeCauseState(value: unknown): CauseResultState {
   if (value === 'old_prompt') return 'current'
   const state = CAUSE_RESULT_STATES.find(candidate => candidate === value)
@@ -328,10 +402,12 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     || !value.question_id.trim()
     || !isFiniteNumber(value.max_score)
     || !isFiniteNumber(value.class_rate)
+    || !(value.class_avg === undefined || value.class_avg === null || isFiniteNumber(value.class_avg))
     || !isNullableString(value.stem_summary)
     || !isNullableString(value.canonical_answer)
     || !(value.primary_type === undefined || isNullableString(value.primary_type))
     || !(value.question_type === undefined || typeof value.question_type === 'string')
+    || !(value.answer_distribution === undefined || isRecord(value.answer_distribution))
     || !Array.isArray(value.records)
     || !(value.causes_grouped === undefined || typeof value.causes_grouped === 'boolean')
     || !(value.causes_legacy === undefined || typeof value.causes_legacy === 'boolean')
@@ -354,6 +430,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     ...(typeof value.question_type === 'string' ? { question_type: value.question_type } : {}),
     max_score: value.max_score,
     class_rate: value.class_rate,
+    ...(value.class_avg === undefined ? {} : { class_avg: value.class_avg as number | null }),
     stem_summary: value.stem_summary,
     canonical_answer: value.canonical_answer,
     ...(value.primary_type === undefined ? {} : { primary_type: value.primary_type }),
@@ -368,6 +445,8 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     cause_category_counts: Array.isArray(value.cause_category_counts)
       ? (value.cause_category_counts as ClassAnalysisQuestion['cause_category_counts'])
       : [],
+    ...(value.answer_distribution === undefined
+      ? {} : { answer_distribution: decodeAnswerDistribution(value.answer_distribution) }),
     ...(isRecord(value.cause_review) ? { cause_review: {
       positive: decodeCauseEvidence(value.cause_review.positive),
       uncertain: decodeCauseEvidence(value.cause_review.uncertain),
@@ -464,6 +543,7 @@ function decodeData(value: unknown): ClassAnalysisData {
     roster_absent: [...value.roster_absent] as string[],
     score_distribution: decodeScoreDistribution(value.score_distribution),
     questions: value.questions.map(decodeQuestion),
+    ...(value.pattern_summary === undefined ? {} : { pattern_summary: decodePatternSummary(value.pattern_summary) }),
     ...(value.step_diagnosis === undefined ? {} : { step_diagnosis: decodeStepDiagnosisSummary(value.step_diagnosis) }),
     students: value.students.map(decodeStudent),
     skipped: Array.isArray(value.skipped)

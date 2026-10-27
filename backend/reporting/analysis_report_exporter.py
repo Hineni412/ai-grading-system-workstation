@@ -3369,10 +3369,10 @@ def plan_cause_calls(
     只要有一题需要发模型就按 +1 计入 call_count。
     """
     from backend.class_analysis import (
-        CAUSE_ANALYSIS_PROMPT,
         ClassAnalysisStateStore,
         assemble_cause_data,
         build_cause_inputs,
+        cause_analysis_prompt,
         known_cause_patterns,
         plan_cause_question,
     )
@@ -3455,7 +3455,7 @@ def plan_cause_calls(
         else:
             estimated_tokens += (
                 estimate_prompt_tokens(
-                    CAUSE_ANALYSIS_PROMPT + "\n" + json.dumps(source, ensure_ascii=False)
+                    cause_analysis_prompt(source, qtypes.get(source["question_id"], ""))
                 ) + 12000
             )
     return {

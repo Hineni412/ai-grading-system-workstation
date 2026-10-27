@@ -1733,6 +1733,7 @@
 
 .class-analysis__list-row {
   display: grid;
+  flex: none;
   width: 100%;
   padding: var(--space-2);
   gap: var(--space-1);
@@ -1783,6 +1784,7 @@
 }
 
 .class-analysis__hotspot-row {
+  flex: none;
   display: flex;
   flex-direction: column;
 }
@@ -2399,4 +2401,98 @@ button.class-analysis__score-chip:focus-visible {
 .results-matrix__combined-note {
   font-size: var(--font-size-caption);
   color: var(--color-text-secondary);
+}
+
+/* 试题诊断：题型分组头、人均丢分与高频错法汇总 */
+.class-analysis__group-head {
+  flex: none;
+  padding: var(--space-1) var(--space-2) 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+}
+
+.class-analysis__list-loss {
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.class-analysis__patterns {
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--card);
+}
+
+.class-analysis__patterns > summary {
+  cursor: pointer;
+  font-weight: var(--font-weight-semibold);
+}
+
+.class-analysis__pattern-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.class-analysis__pattern-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  font-size: var(--font-size-caption);
+}
+
+.class-analysis__pattern-chip {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-tag);
+  background: var(--muted);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.class-analysis__pattern-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* 作答分布：正确答案行、合并标签与写法明细 */
+.class-analysis__dist-head {
+  margin: 0;
+  font-size: var(--font-size-caption);
+}
+
+.class-analysis__dist-tags {
+  display: flex;
+  grid-column: 2 / -1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+.class-analysis__dist-tag {
+  padding: 0 0.45rem;
+  border: 1px solid var(--color-border-default);
+  border-radius: 999px;
+  background: var(--color-bg-subtle);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.class-analysis__dist-variants {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
 }

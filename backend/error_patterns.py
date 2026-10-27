@@ -112,6 +112,17 @@ def normalize_wrong_answer(value: Any) -> str:
     return str(normalized or "").strip()[:80]
 
 
+_BLANK_ANSWER_TEXTS = frozenset({
+    "", "blank", "empty", "unanswered", "空白", "未作答",
+    "unclear", "illegible", "unreadable", "unknown", "无法辨认", "看不清", "不清楚",
+})
+
+
+def is_blank_answer(text: Any) -> bool:
+    """空白、作废或无法辨认的标记；其余非空写法一律算有作答。"""
+    return str(text or "").strip().casefold() in _BLANK_ANSWER_TEXTS
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -936,6 +947,7 @@ __all__ = [
     "extract_canonical_option",
     "find_answer_patterns",
     "find_option_analysis",
+    "is_blank_answer",
     "kind_for_category",
     "merge_bank_triggers_into_patterns",
     "normalize_option_analysis",

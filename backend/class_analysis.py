@@ -70,6 +70,18 @@ fresh 是本场各题新起的规范错因名（reason），library 是题库和
 仅返回 JSON：{"merges":[{"from":"被合并的 fresh 名称","to":"保留的名称"}]}。没有可合并的返回 {"merges":[]}。
 """
 
+FILL_ANSWER_ALIAS_PROMPT = """本题是填空题。除上面的字段外，在同一个 JSON 里再返回 same_answer_ids：把 student_answer 只是写法不同、写的是同一个答案的证据 id 放进同一组，例如“不同”与“不相同”、“平行”与“互相平行”，或只差标点、空格、全角半角、记号写法（如 ½ 与 1/2、x² 与 x^2）。数值、符号、单位、范围不同，多写或少写内容，或者等值但形式不同的式子（如 2/4 与 1/2、0.5 与 1/2）都不能放进同一组；拿不准就不合并。每组至少 2 个 id，只用 evidence 的整条 id（E 开头、不带 .S），一个 id 最多出现在一组；没有可合并的写法时返回 "same_answer_ids":[]。这个字段只用于合并作答分布的显示，不影响 groups、positive_ids、uncertain_ids 的整理。"""
+
+
+def cause_analysis_prompt(source: dict[str, Any], qtype: str = "") -> str:
+    """整题整理请求文本；填空题在同一次请求里顺带归并同义作答写法。"""
+    from backend.error_patterns import FILL_TYPES
+
+    prompt = CAUSE_ANALYSIS_PROMPT
+    if qtype in FILL_TYPES:
+        prompt += "\n" + FILL_ANSWER_ALIAS_PROMPT
+    return prompt + "\n" + json.dumps(source, ensure_ascii=False)
+
 
 def _cause_text(record: Any) -> str:
     from backend.error_causes import clean_cause_text
@@ -432,7 +444,7 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
         if key in units
         or not any(unit_id in covered for unit_id in units_by_evidence.get(key, ()))
     }
-    return {
+    result = {
         "groups": [{"kind": kind, "reason": reason,
                     "category": meta[(kind, reason)]["category"],
                     "step_ids": sorted({
@@ -448,6 +460,66 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
                    for (kind, reason), variants in groups.items()],
         "positive_ids": sorted(positive), "uncertain_ids": sorted(uncertain),
     }
+    aliases = _answer_aliases(payload, source)
+    if aliases:
+        result["answer_aliases"] = aliases
+    return result
+
+
+def _merge_overlapping(sets: list[set[str]]) -> list[set[str]]:
+    """有交集的键集并成一组；输入集合不被修改。"""
+    merged: list[set[str]] = []
+    for keyset in sets:
+        overlap = [group for group in merged if group & keyset]
+        for group in overlap:
+            keyset |= group
+            merged.remove(group)
+        merged.append(set(keyset))
+    return merged
+
+
+def _answer_aliases(payload: Any, source: dict[str, Any]) -> list[list[str]]:
+    """同义作答写法分组（只用于作答分布显示）；任何异常都不影响结果本体。
+
+    来源两个：(a) 模型返回的 same_answer_ids（整条证据 id 列表），映射到
+    规范化作答键，空白作答与步骤单元 id 不计；(b) 内部回传的 answer_aliases
+    （键列表，名称合并重写时沿用），只保留仍在本题证据里出现的键。
+    有重叠的组并成一组；每组至少 2 个不同键。
+    """
+    from backend.error_patterns import is_blank_answer, normalize_wrong_answer
+
+    try:
+        key_by_id = {}
+        for item in source.get("evidence") or []:
+            if not isinstance(item, dict) or is_blank_answer(item.get("student_answer")):
+                continue
+            key = normalize_wrong_answer(item.get("student_answer"))
+            if key:
+                key_by_id[str(item.get("id") or "")] = key
+        sets: list[set[str]] = []
+        same = payload.get("same_answer_ids") if isinstance(payload, dict) else None
+        if isinstance(same, list):
+            for entry in same:
+                if not isinstance(entry, list):
+                    continue
+                keys = {key_by_id[eid] for eid in entry
+                        if isinstance(eid, str) and eid in key_by_id}
+                if len(keys) >= 2:
+                    sets.append(keys)
+        saved_aliases = payload.get("answer_aliases") if isinstance(payload, dict) else None
+        if isinstance(saved_aliases, list):
+            present = set(key_by_id.values())
+            for entry in saved_aliases:
+                if not isinstance(entry, list):
+                    continue
+                keys = {str(key) for key in entry
+                        if isinstance(key, str) and key in present}
+                if len(keys) >= 2:
+                    sets.append(keys)
+        return sorted(sorted(group) for group in _merge_overlapping(sets))
+    except Exception:
+        LOGGER.warning("answer alias normalization failed", exc_info=True)
+        return []
 
 
 def student_error_records(
@@ -608,6 +680,7 @@ def apply_cause_results(
     times, origins = [], set()
     question_pages = {item["question_id"]: item for item in (page or {}).get("questions", [])}
     prepared_records = _index_saved_error_records(state, data, all_inputs)
+    pattern_members: dict[str, dict[str, Any]] = {}
     for question_id, source in sources.items():
         saved = stored.get(question_id) or {}
         has_result = isinstance(saved.get("result"), dict)
@@ -679,6 +752,19 @@ def apply_cause_results(
                     cause["pattern_status"] = group["pattern_status"]
                 cause["teacher_edited"] = bool(group.get("teacher_edited"))
                 causes.append(cause)
+                if group.get("kind") in ("error", "process"):
+                    entry = pattern_members.setdefault(str(group["reason"]), {
+                        "reason": str(group["reason"]),
+                        "kind": group["kind"],
+                        "categories": {},
+                        "members": set(),
+                        "questions": {},
+                    })
+                    entry["members"].update(members)
+                    entry["questions"].setdefault(question_id, set()).update(members)
+                    category = str(group.get("category") or "")
+                    if category:
+                        entry["categories"][category] = entry["categories"].get(category, 0) + 1
         question["causes"] = sorted(causes, key=lambda item: -item["count"])
         category_members: dict[str, set[int]] = {}
         for student_id, rows in saved_rows.items():
@@ -705,6 +791,37 @@ def apply_cause_results(
         question["state"] = question_state
         question["causes_legacy"] = any(not group.get("kind") for group in saved["result"].get("groups") or [])
         question["causes_by_step"] = by_step
+    if isinstance(page, dict) and pattern_members:
+        from backend.session_analysis import natural_question_order
+
+        natural = {
+            qid: index
+            for index, qid in enumerate(natural_question_order(
+                [qid for entry in pattern_members.values() for qid in entry["questions"]]
+            ))
+        }
+        pattern_summary = []
+        for entry in pattern_members.values():
+            category = (
+                max(entry["categories"].items(), key=lambda kv: kv[1])[0]
+                if entry["categories"] else ""
+            )
+            pattern_summary.append({
+                "reason": entry["reason"],
+                "category": category,
+                "kind": entry["kind"],
+                "count": len(entry["members"]),
+                "questions": [
+                    {"question_id": qid, "count": len(students)}
+                    for qid, students in sorted(
+                        entry["questions"].items(),
+                        key=lambda kv: (-len(kv[1]), natural.get(kv[0], 10**9)),
+                    )
+                ],
+            })
+        pattern_summary.sort(
+            key=lambda item: (-item["count"], -len(item["questions"]), item["reason"]))
+        page["pattern_summary"] = pattern_summary
     total = len(sources)
     displayable = counts["current"] + counts["stale"]
     return {"status": ("ready" if displayable == total else
@@ -720,6 +837,124 @@ def apply_cause_results(
             "stale": counts["stale"] > 0,
             "generated_at": max(times, default="") or None,
             "origin": "assistant" if origins == {"assistant"} else "model" if origins else None}
+
+
+def apply_answer_distribution(
+    page: dict[str, Any] | None, data: Any, state: Any,
+) -> None:
+    """选择/填空题失分学生按识别出的作答文字归组；本地统计，不调用模型。
+
+    写法相同才合并；填空题可沿用已存整理结果里的同义写法（answer_aliases）
+    再合并一层。失分记录没有识别到作答文字时不写出该字段，页面沿用分数段。
+    """
+    from backend.error_patterns import (
+        CHOICE_TYPES,
+        FILL_TYPES,
+        extract_canonical_option,
+        is_blank_answer,
+        normalize_option_answer,
+        normalize_wrong_answer,
+    )
+
+    if not isinstance(page, dict):
+        return
+    question_pages = {
+        str(item.get("question_id") or ""): item
+        for item in page.get("questions") or []
+        if isinstance(item, dict)
+    }
+    stored = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
+    records: dict[str, list[tuple[int, Any]]] = {}
+    for student in data.students:
+        for record in student.records:
+            if isinstance(record.score, (int, float)):
+                records.setdefault(record.question_id, []).append(
+                    (int(student.student_id), record))
+    for info in data.questions:
+        qtype = str(info.question_type or "")
+        if qtype not in CHOICE_TYPES | FILL_TYPES:
+            continue
+        question = question_pages.get(info.question_id)
+        if question is None:
+            continue
+        entries = records.get(info.question_id) or []
+        if not entries:
+            continue
+        canonical = (
+            (normalize_option_answer(info.canonical_answer)
+             or extract_canonical_option(info.canonical_answer))
+            if qtype in CHOICE_TYPES
+            else normalize_wrong_answer(info.canonical_answer)
+        )
+        keyed: list[tuple[int, str, str]] = []
+        for student_id, record in entries:
+            if not record.lost:
+                continue
+            raw = str(record.student_answer or "").strip()
+            if is_blank_answer(raw):
+                keyed.append((student_id, "", ""))
+                continue
+            key = (
+                normalize_option_answer(raw) or normalize_wrong_answer(raw)
+            ) if qtype in CHOICE_TYPES else normalize_wrong_answer(raw)
+            keyed.append((student_id, key, raw))
+        if not any(key for _sid, key, _raw in keyed):
+            continue
+        # 填空题沿用已存整理结果的同义写法归并；有重叠的组并成一组。
+        merged_of: dict[str, str] = {}
+        if qtype in FILL_TYPES:
+            saved = stored.get(info.question_id) or {}
+            result = saved.get("result") if isinstance(saved, dict) else None
+            present = {key for _sid, key, _raw in keyed if key}
+            sets: list[set[str]] = []
+            for entry in (result or {}).get("answer_aliases") or []:
+                if not isinstance(entry, list):
+                    continue
+                keys = {str(key) for key in entry if str(key) in present}
+                if len(keys) >= 2:
+                    sets.append(keys)
+            for group in _merge_overlapping(sets):
+                representative = sorted(group)[0]
+                for key in group:
+                    merged_of[key] = representative
+        grouped: dict[str, dict[str, Any]] = {}
+        for student_id, key, raw in keyed:
+            group_key = merged_of.get(key, key) if key else ""
+            bucket = grouped.setdefault(group_key, {"students": [], "raws": [], "keys": set()})
+            bucket["students"].append(student_id)
+            bucket["raws"].append(raw)
+            bucket["keys"].add(key)
+        groups = []
+        for group_key, bucket in grouped.items():
+            counts: dict[str, int] = {}
+            for raw in bucket["raws"]:
+                counts[raw] = counts.get(raw, 0) + 1
+            answer = (
+                min(counts, key=lambda text: (-counts[text], len(text), text))
+                if counts else ""
+            )
+            group = {
+                "answer": "" if group_key == "" else answer,
+                "blank": group_key == "",
+                "student_ids": sorted(set(bucket["students"])),
+                "merged_by_ai": len(bucket["keys"]) >= 2,
+                "matches_answer": bool(
+                    group_key and canonical and canonical in bucket["keys"]),
+            }
+            if len(counts) > 1:
+                group["variants"] = sorted(
+                    ({"answer": text, "count": count}
+                     for text, count in counts.items()),
+                    key=lambda item: (-item["count"], item["answer"]),
+                )
+            groups.append(group)
+        groups.sort(key=lambda item: (
+            item["blank"], -len(item["student_ids"]), item["answer"]))
+        question["answer_distribution"] = {
+            "correct": sum(1 for _sid, record in entries if not record.lost),
+            "total": len(entries),
+            "groups": groups,
+        }
 
 
 def _ensure_error_records(store: Any, session_id: int, state: Any,
@@ -1093,10 +1328,7 @@ def run_cause_analysis(
             specs.append({
                 "kind": "v3",
                 "source": source,
-                "prompt": CAUSE_ANALYSIS_PROMPT + "\n" + json.dumps(
-                    {**source, "known_patterns": source.get("known_patterns")},
-                    ensure_ascii=False,
-                ),
+                "prompt": cause_analysis_prompt(source, qtype),
                 "qtype": qtype,
                 "ctx": ctx,
                 "saved": saved,
@@ -1322,6 +1554,7 @@ def _apply_cause_name_merges(
             ],
             "positive_ids": list(result.get("positive_ids") or []),
             "uncertain_ids": list(result.get("uncertain_ids") or []),
+            "answer_aliases": result.get("answer_aliases") or [],
         }
         entry = ((((store.load(session_id) or {}).get("cause_analysis") or {})
                   .get("questions") or {}).get(question_id)) or {}
