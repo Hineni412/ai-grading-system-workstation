@@ -55,5 +55,6 @@
 | 重复检验与重算删减 | [排查与删减计划](system-read-redundancy-removal-plan-20261010.md) | 2026-10-10 全系统源码审计的当前行为与删减计划；写作时计划尚未实施，后续实施情况未回填本文，当前行为以架构文档为准 |
 | 页面改版原型 | [组卷工作台](assembly-workbench-prototype-20261012/README.md)、本机原型 `exam-design-prototype-20261012/`（命题训练）、`question-card-redesign-prototype-20261012/`（题目卡片）、`settings-redesign-prototype-20261012/`（设置页）、`workbench-home-prototype-20261013/`（工作台首页） | 静态原型，只用虚构或合成数据，不接后端；保留取舍依据，是否已实现以对应产品文档为准 |
 | 知识点 × 分数段 | [原型说明](knowledge-band-prototype-20261027/README.md)、[打开原型](knowledge-band-prototype-20261027/index.html) | 三种呈现方式对照，只用合成数据；已决定不做正式版，出训练页按考试得分率筛选学生已覆盖“某段学生先补什么” |
+| 错因分析重设计 | [原型说明](cause-analysis-redesign-prototype-20261027/README.md)、[打开原型](cause-analysis-redesign-prototype-20261027/index.html) | 三种版式对照，只用合成数据；主题归类、反复犯错统计、存储与接口均未实现 |
 
 已被正式页面与权威文档取代的实施方案、验收流水和原型不继续占用当前目录。需要回看时，在 Git 历史中定位原文件；实际操作入口从 [项目 README](../../README.md) 查找。

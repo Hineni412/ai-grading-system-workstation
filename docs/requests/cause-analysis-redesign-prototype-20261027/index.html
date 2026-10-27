@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>错因分析重设计原型（合成数据）</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="app-head">
+  <div class="brand">成绩中心</div>
+  <nav class="tabs">
+    <span class="tab">考情总览</span>
+    <span class="tab">成绩明细</span>
+    <span class="tab">试题诊断</span>
+    <span class="tab is-active">错因分析</span>
+  </nav>
+  <div class="scope">
+    <label for="scope">班级</label>
+    <select id="scope">
+      <option value="">全部班级</option>
+    </select>
+  </div>
+</header>
+<main id="root" class="root"></main>
+<nav class="variant-bar" id="variantBar" aria-label="版式切换"></nav>
+<script src="data.js"></script>
+<script src="variants.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
