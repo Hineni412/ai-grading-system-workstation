@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import copy
+from dataclasses import replace
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -600,8 +601,19 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     # Supported stored hashes keep their original numeric-only structure facts.
     assert source_content_hash_matches(headed_input,
         'dde9f5d565eaac394c3085b65e0db2d0c98144a82f80ef8444ec4c13325567e8', kind='training_criteria')
-    assert source_content_hash_matches(headed_input,
-        'cef645764ab64522a08fd2db0c5f9ff425def6e7332b6fd6d5b10571515e63df', kind='tag')
+    legacy_tag_hash = 'cef645764ab64522a08fd2db0c5f9ff425def6e7332b6fd6d5b10571515e63df'
+    assert source_content_hash_matches(headed_input, legacy_tag_hash, kind='tag')
+    # Candidate scope is model-routing metadata, not a change to historical content.
+    scoped_input = replace(headed_input, tagging_context=replace(
+        headed_input.tagging_context, type_candidate_scope='junior'))
+    assert source_content_hash_matches(scoped_input, legacy_tag_hash, kind='tag')
+    changed_stem = replace(headed_input, tagging_context=replace(
+        headed_input.tagging_context,
+        question_text=headed_input.tagging_context.question_text.replace('求AB', '求AC')))
+    assert not source_content_hash_matches(changed_stem, legacy_tag_hash, kind='tag')
+    changed_answer = replace(headed_input, tagging_context=replace(
+        headed_input.tagging_context, answer_text='AB=2'))
+    assert not source_content_hash_matches(changed_answer, legacy_tag_hash, kind='tag')
 
     saved_source = client.get(f'/api/sessions/{session_id}/config/sources/active')
     assert saved_source.status_code == 200

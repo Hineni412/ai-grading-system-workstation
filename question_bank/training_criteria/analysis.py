@@ -3011,14 +3011,19 @@ def legacy_tag_source_content_hash(question: QuestionAnalysisInput) -> str:
 def _legacy_tag_source_content_hash(
     question: QuestionAnalysisInput, *, include_tags: bool,
 ) -> str:
-
+    # Keep the historical field set fixed when current model inputs gain metadata.
+    serialized_context = question.tagging_context.to_dict()
     context = {
-        key: value
-        for key, value in question.tagging_context.to_dict().items()
-        if key not in ({"evidence_parts"} if include_tags else {
-            "evidence_parts", "existing_tags", "existing_tags_by_dimension",
-        })
+        key: serialized_context[key]
+        for key in (
+            "question_text", "answer_text", "question_number", "question_type",
+            "grade", "semester", "textbook_version", "curriculum_volume_id",
+            "exam_type", "district", "has_images", "corpus_stats",
+        )
     }
+    if include_tags:
+        context["existing_tags"] = serialized_context["existing_tags"]
+        context["existing_tags_by_dimension"] = serialized_context["existing_tags_by_dimension"]
     return _hash_payload(
         {
             "question_id": question.question_id,
