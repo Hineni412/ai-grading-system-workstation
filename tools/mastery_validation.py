@@ -130,7 +130,8 @@ def main():
     print(json.dumps({"observations": len(observations), "exams": len(sessions), "read_seconds": round(time.perf_counter()-start, 3)}), flush=True)
     parameters = MasteryParameters()
     if args.initial:
-        parameters = replace(parameters, sigma_kc=1., sigma_section=.5, sigma_chapter=.5, sigma_item=.5)
+        parameters = replace(parameters, sigma_kc=1., sigma_section=.5, sigma_chapter=.5, sigma_item=.5,
+                             confirmed_success_discount=parameters.conflict_discount)
     def split(stop):
         test = [o for o in observations if o.get("session") == sessions[stop]]
         if not test:

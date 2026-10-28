@@ -30,6 +30,7 @@ class MasteryParameters:
     weak_threshold: float = 0.60
     confidence: float = 0.80
     conflict_discount: float = 0.4
+    confirmed_success_discount: float = 0.05
 
     def __post_init__(self):
         if any(v <= 0 for v in (self.sigma_theta, self.sigma_kc, self.sigma_section, self.sigma_chapter, self.sigma_item)):
@@ -38,6 +39,8 @@ class MasteryParameters:
             raise ValueError("invalid mastery time/slip parameters")
         if not 0 < self.conflict_discount <= 1:
             raise ValueError("conflict_discount must be in (0, 1]")
+        if not 0 < self.confirmed_success_discount <= 1:
+            raise ValueError("confirmed_success_discount must be in (0, 1]")
 
     @cached_property
     def version(self):
@@ -56,7 +59,7 @@ def lineage(node, parent):
     return result
 
 
-def _conflict_weights(observations, discount):
+def _conflict_weights(observations, discount, *, confirmed_success_discount):
     if all(isinstance(o.get("occurred_at"), datetime) for o in observations):
         def order_key(o):
             return (o["occurred_at"], str(o["activity"]))
@@ -72,20 +75,33 @@ def _conflict_weights(observations, discount):
     later_counts = {}
     for key, by_activity in activities.items():
         successful = failed = 0
+        confirmed = newer_successful = False
         counts = {}
         for activity in sorted(by_activity, reverse=True):
-            counts[activity] = (successful, failed)
-            if by_activity[activity]:
+            counts[activity] = (successful, failed, confirmed)
+            full = by_activity[activity]
+            if full:
                 successful += 1
+                # Later errors do not resurrect previously discounted failures.
+                confirmed = confirmed or newer_successful
             else:
                 failed += 1
+            newer_successful = full
         later_counts[key] = counts
     weights = []
     for o in observations:
         current, own = order_key(o), o["y"] == 1
-        weights.append(sum(
-            share * discount ** later_counts[o["student"], key][current][1 if own else 0]
-            for key, share in o["links"].items()))
+        weight = 0.0
+        for key, share in o["links"].items():
+            successful, failed, confirmed = later_counts[o["student"], key][current]
+            if own:
+                factor = discount ** failed
+            elif confirmed:
+                factor = discount * confirmed_success_discount ** (successful - 1)
+            else:
+                factor = discount ** successful
+            weight += share * factor
+        weights.append(weight)
     return weights
 
 
@@ -295,7 +311,9 @@ class MasteryModel:
 
     def fit(self, observations, *, iterations=600, laplace=True):
         self.observations = sorted(observations, key=lambda o: (o["week"], str(o["activity"]), o["student"], str(o["item"])))
-        self.weights = np.asarray(_conflict_weights(self.observations, self.parameters.conflict_discount))
+        self.weights = np.asarray(_conflict_weights(
+            self.observations, self.parameters.conflict_discount,
+            confirmed_success_discount=self.parameters.confirmed_success_discount))
         nodes = dict.fromkeys(node for o in self.observations for node in o["links"])
         lineages = {node: lineage(node, self.parent) for node in nodes}
         self.state_weeks = defaultdict(set)
