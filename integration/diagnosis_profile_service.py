@@ -270,16 +270,23 @@ class DiagnosisProfileService:
             if supplied is not None:
                 observations = supplied
             else:
-                resolved = EvidenceScopeResolver(self.db).resolve(scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope)
-                ids = [int(s["id"]) for s in resolved.sessions]
+                # Fitting always uses all students. Resolve only the exams;
+                # score profiles and ranks do not select this population.
+                sessions = [s for s in self.db.sessions.list_grading_sessions() if not s.get("is_deleted")]
+                if exam_scope.get("mode") == "semester":
+                    volume = str(exam_scope.get("curriculum_volume_id") or "").strip()
+                    sessions = [s for s in sessions if volume and s.get("curriculum_volume_id") == volume]
+                selected = EvidenceScopeResolver(self.db)._resolve_sessions(sessions, exam_scope, [])
+                ids = [int(s["id"]) for s in selected]
                 session_times = self.mastery_session_times(exam_scope=exam_scope)
                 if evidence_until is not None:
                     from question_bank.mastery.current import _parse_datetime
                     ids = [sid for sid in ids
                            if (occurred := _parse_datetime(session_times.get(str(sid)))) is not None
                            and occurred <= evidence_until]
-                rows = self._projected_tag_evidence(student_ids=[str(s["id"]) for s in resolved.students],
-                    session_ids=ids, projection_by_session=self._tag_projections(ids))
+                rows = self._projected_tag_evidence(student_ids=(),
+                    session_ids=ids, projection_by_session=self._tag_projections(ids),
+                    include_diagnostics=False)
                 resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
                 observations = build_exam_observations(rows, resolver, session_times)
             entry = (pickle.dumps(observations, pickle.HIGHEST_PROTOCOL), b"")
@@ -325,6 +332,13 @@ class DiagnosisProfileService:
             include_unobserved=include_unobserved,
             allowed_student_ids=allowed_student_ids, target_keys=target_keys)
         return values
+
+    def semester_mastery_means(self, profile, *, as_of, evidence_until, allowed_student_ids, target_keys):
+        """Exact historical probabilities for aggregate-only paper evaluation."""
+        calculator, calculation_profile = self._semester_mastery_calculation(
+            profile, as_of, CURRENT_MASTERY_PARAMETERS, evidence_until=evidence_until)
+        return calculator.mean_values(calculation_profile, evidence_until=evidence_until,
+            allowed_student_ids=allowed_student_ids, target_keys=target_keys)
 
     def published_mastery_for(self, profile):
         """Values read for this exact profile earlier in the request, else None."""

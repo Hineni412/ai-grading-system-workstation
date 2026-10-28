@@ -659,20 +659,26 @@ class ResultRepository:
         result = []
         metadata_by_result = {}
         teacher_reviews_by_result = {}
-        # A result's raw JSON contains the complete answer sheet. Fetch it
-        # once per result instead of duplicating it for every question row.
+        # Extract only assessment metadata once per sheet, without transferring
+        # or decoding the answer text and unrelated model output. Invalid JSON
+        # retains the existing Python compatibility parsing below.
         result_ids = list(dict.fromkeys(row['result_id'] for row in rows))
         for offset in range(0, len(result_ids), 500):
             batch = result_ids[offset:offset + 500]
             placeholders = ','.join('?' for _ in batch)
             for raw_row in self.session.connection.execute(
-                f'SELECT id, raw_json FROM session_results WHERE id IN ({placeholders})', batch
+                'SELECT id, json_valid(raw_json) AS valid_json, '
+                "CASE WHEN json_valid(raw_json) THEN json_extract(raw_json, '$.detail_metadata', '$.teacher_reviews') "
+                f'ELSE raw_json END AS assessment_json FROM session_results WHERE id IN ({placeholders})', batch
             ):
                 result_id = raw_row['id']
                 try:
-                    payload = json.loads(raw_row['raw_json'] or '{}')
-                    metadata = payload.get('detail_metadata', {})
-                    reviews = payload.get('teacher_reviews')
+                    payload = json.loads(raw_row['assessment_json'] or '{}')
+                    if raw_row['valid_json']:
+                        metadata, reviews = payload
+                    else:
+                        metadata = payload.get('detail_metadata', {})
+                        reviews = payload.get('teacher_reviews')
                     metadata_by_result[result_id] = metadata if isinstance(metadata, dict) else {}
                     teacher_reviews_by_result[result_id] = reviews if isinstance(reviews, dict) else {}
                 except (TypeError, ValueError, AttributeError):

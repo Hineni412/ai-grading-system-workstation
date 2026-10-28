@@ -161,6 +161,21 @@ class StudentQuestionRecord:
         return max(0.0, self.max_score - self.score) if self.lost else 0.0
 
 
+def student_cell_status(record: StudentQuestionRecord) -> str:
+    """页面与报告共用作答状态；零分须有明确空白证据才算未作答。"""
+    if record.score == 0 and (
+        record.error_category == "未作答"
+        or "未作答" in (record.deduction_reason or "")
+        or (record.error_summary or "") in {"blank", "blank_or_no_valid_work"}
+    ):
+        return "blank"
+    if record.max_score > 0 and record.score >= record.max_score:
+        return "full"
+    if record.score == 0:
+        return "zero"
+    return "part"
+
+
 @dataclass
 class StudentReportData:
     result_id: int
@@ -389,8 +404,14 @@ def _assemble_session_analysis_uncached(
             )
             continue
         result_id = int(result.get("result_id") or 0)
+        raw_payload = result.get("raw_json")
+        if isinstance(raw_payload, str):
+            try:
+                raw_payload = json.loads(raw_payload)
+            except json.JSONDecodeError:
+                raw_payload = {}
         completeness = resolve_grading_completeness(
-            result.get("raw_json"),
+            raw_payload,
             rubric=rubric if isinstance(rubric, dict) else None,
             details=details_by_result.get(result_id, []),
         )
@@ -421,12 +442,6 @@ def _assemble_session_analysis_uncached(
                 }
             )
             continue
-        raw_payload = result.get("raw_json")
-        if isinstance(raw_payload, str):
-            try:
-                raw_payload = json.loads(raw_payload)
-            except json.JSONDecodeError:
-                raw_payload = {}
         result_combined = raw_combined_scores(raw_payload)
         if result_combined:
             combined_by_student[int(result.get("student_id") or 0)] = (
@@ -447,8 +462,8 @@ def _assemble_session_analysis_uncached(
                     result_id,
                     details_by_result.get(result_id, []),
                     score_map,
-                    student_answers=_student_answer_map(result.get("raw_json")) if not page_only or include_answer_evidence else None,
-                    grading_evidence=_grading_detail_map(result.get("raw_json")) if not page_only or include_answer_evidence else None,
+                    student_answers=_student_answer_map(raw_payload) if not page_only or include_answer_evidence else None,
+                    grading_evidence=_grading_detail_map(raw_payload) if not page_only or include_answer_evidence else None,
                     include_secondary_errors=not page_only,
                     teacher_reviews=(
                         raw_payload.get("teacher_reviews")

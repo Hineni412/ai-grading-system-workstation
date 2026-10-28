@@ -600,7 +600,8 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, 
     import sqlite3
     from integration.diagnosis_profile_service import DiagnosisProfileService
     from question_bank.current_knowledge import CurrentKnowledgeUnavailable
-    from question_bank.mastery.current import _parse_datetime, aggregate_current_mastery
+    from collections import defaultdict
+    from question_bank.mastery.current import _parse_datetime
     from question_bank.solution_evidence.part_assessments import reading
     session = repositories.sessions.get_grading_session(int(session_id)) or {}
     volume = str(session.get("curriculum_volume_id") or "").strip()
@@ -619,12 +620,13 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, 
             if session_time is None:
                 return {}
             cutoff = session_time - timedelta(seconds=1)  # 严格早于本场，不纳入本场作答
-            per_student = service.semester_mastery({"exam_scope": exam_scope},
+            per_student = service.semester_mastery_means({"exam_scope": exam_scope},
                 as_of=cutoff, evidence_until=cutoff,
                 allowed_student_ids=reference, target_keys=target_keys)
-        return {key: round(item.value, 3)
-                for key, item in aggregate_current_mastery(per_student).items()
-                if item.value is not None}
+        grouped = defaultdict(list)
+        for (_student, key), value in per_student.items():
+            grouped[key].append(value)
+        return {key: round(sum(values) / len(values), 3) for key, values in grouped.items()}
     except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, ValueError, TypeError):
         return {}
 
@@ -747,13 +749,12 @@ def _code_stamps():
     """定义本计算的代码文件签名；实现更新后旧结果自动失效。"""
     import sys
     import backend.class_analysis
-    import backend.reporting.analysis_report_exporter
     import backend.session_analysis
     import integration.diagnosis_profile_service
     import question_bank.mastery.current
     import question_bank.mastery.model
     modules = (sys.modules[__name__], backend.class_analysis,
-               backend.session_analysis, backend.reporting.analysis_report_exporter,
+               backend.session_analysis,
                question_bank.mastery.current, question_bank.mastery.model,
                integration.diagnosis_profile_service)
     return tuple((str(getattr(m, "__file__", None)),
@@ -794,9 +795,8 @@ def _build_paper_review(db, session_id, reports_dir):
         apply_cause_results,
     )
     from backend.error_patterns import session_bank_map
-    from backend.reporting.analysis_report_exporter import _personal_cell_status
     from backend.repositories.access import as_grading_repositories
-    from backend.session_analysis import parent_question_id, question_bank_db_path, infer_data_root
+    from backend.session_analysis import parent_question_id, question_bank_db_path, infer_data_root, student_cell_status
     from question_bank.services.question_read_service import QuestionBankReadService
     from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 
@@ -863,7 +863,7 @@ def _build_paper_review(db, session_id, reports_dir):
     priors = _pre_exam_type_priors(as_grading_repositories(db), bank_path,
         infer_data_root(db.db_path), session_id, data,
         target_keys=frozenset(t["key"] for section in cov for t in section["types"]))
-    blank_ids = {q.question_id: {sid for sid, row in records.items() if q.question_id in row and _personal_cell_status(row[q.question_id]) == "blank"} for q in questions}
+    blank_ids = {q.question_id: {sid for sid, row in records.items() if q.question_id in row and student_cell_status(row[q.question_id]) == "blank"} for q in questions}
     complete = [sid for sid, row in scores.items() if all(q.question_id in row for q in questions)]
     cov_names = {t["key"]: t["name"] for sec in cov for t in sec["types"]}
     ind_score, ind_detail = independence(

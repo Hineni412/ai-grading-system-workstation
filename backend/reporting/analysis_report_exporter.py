@@ -60,6 +60,7 @@ from backend.session_analysis import (
     question_bank_db_path,
     report_math_span,
     split_session_analysis_by_class,
+    student_cell_status as _personal_cell_status,
 )
 from backend.reporting.export_names import safe_filename_fragment, session_export_path_name
 from path_manager import resolve_stored_file_path
@@ -1555,20 +1556,6 @@ def _question_cell_label(question_id: str) -> str:
 def _report_class_label(class_name: str) -> str:
     name = str(class_name or "").strip() or "未分班"
     return name if "班" in name else f"{name}班"
-
-
-def _personal_cell_status(record: StudentQuestionRecord) -> str:
-    if record.score == 0 and (
-        record.error_category == "未作答"
-        or "未作答" in (record.deduction_reason or "")
-        or (record.error_summary or "") in {"blank", "blank_or_no_valid_work"}
-    ):
-        return "blank"
-    if record.max_score > 0 and record.score >= record.max_score:
-        return "full"
-    if record.score == 0:
-        return "zero"
-    return "part"
 
 
 def _narrative_analysis_index(

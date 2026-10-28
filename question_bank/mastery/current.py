@@ -162,17 +162,13 @@ class CurrentMasteryCalculator:
                                               allowed_student_ids=selected, **extra)
             return {identity: item for identity, item in all_values.items()
                     if identity[0] in selected and (not target_keys or identity[1] in target_keys)}
-        observations = (prepared_observations if prepared_observations is not None else
-                        self.model_observations(profile, exclude_training_evidence_ids=exclude_training_evidence_ids))
-        if evidence_until is not None:
-            observations = [o for o in observations
-                            if not isinstance(o.get("occurred_at"), datetime)
-                            or o["occurred_at"] <= evidence_until]
+        observations = self._calculation_observations(profile, exclude_training_evidence_ids,
+            evidence_until, prepared_observations)
         if not observations:
             return {}
         # Never fit a page's selected students: the supplied snapshot determines
         # the population; allowed_student_ids only filters the result.
-        parent = {r.source_key: r.target_key for r in self.resolver.relations if r.relation_type == "parent"}
+        parent, model = self._fit_model(observations)
         paths = {}
 
         def path_for(key):
@@ -180,9 +176,6 @@ class CurrentMasteryCalculator:
                 paths[key] = lineage(key, parent)
             return paths[key]
 
-        from question_bank.recommendation.target_matching import target_index
-        kinds = target_index(self.resolver)
-        model = MasteryModel(parent, self.parameters, dynamic_nodes={key for key, item in kinds.items() if item.get("kind") in {"topic", "skill"}}).fit(observations)
         counts = defaultdict(list)
         direct = defaultdict(list)
         for observation in observations:
@@ -246,6 +239,45 @@ class CurrentMasteryCalculator:
                 observation_count=len(records), full_correct_count=sum(o["y"] == 1 for o in records),
                 recent_trend=trend, **calculated)
         return result
+
+    def mean_values(self, profile, *, evidence_until, allowed_student_ids, target_keys):
+        """Observed probabilities only; retain the full population and exact fit.
+
+        Group means exclude unobserved identities. Covariance, intervals and
+        trends do not affect the fitted probabilities and are not needed here.
+        """
+        observations = self._calculation_observations(profile, frozenset(), evidence_until, None)
+        if not observations:
+            return {}
+        parent, model = self._fit_model(observations, laplace=False)
+        paths = {}
+        identities = set()
+        for observation in observations:
+            student = observation["student"]
+            if student not in allowed_student_ids:
+                continue
+            for key in observation["links"]:
+                if key not in paths:
+                    paths[key] = set(lineage(key, parent)) & target_keys
+                identities.update((student, target) for target in paths[key])
+        week = week_of(self.clock())
+        return {identity: model.result(*identity, week)["value"] for identity in sorted(identities)}
+
+    def _calculation_observations(self, profile, excluded, until, prepared):
+        observations = (prepared if prepared is not None else
+                        self.model_observations(profile, exclude_training_evidence_ids=excluded))
+        if until is not None:
+            observations = [o for o in observations
+                            if not isinstance(o.get("occurred_at"), datetime) or o["occurred_at"] <= until]
+        return observations
+
+    def _fit_model(self, observations, *, laplace=True):
+        from question_bank.recommendation.target_matching import target_index
+        parent = {r.source_key: r.target_key for r in self.resolver.relations if r.relation_type == "parent"}
+        kinds = target_index(self.resolver)
+        model = MasteryModel(parent, self.parameters,
+            dynamic_nodes={key for key, item in kinds.items() if item.get("kind") in {"topic", "skill"}})
+        return parent, model.fit(observations, laplace=laplace)
 
     def model_observations(self, profile, *, exclude_training_evidence_ids=frozenset()):
         """Build the same exam/training observations for fitting and validation."""

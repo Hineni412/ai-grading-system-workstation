@@ -744,6 +744,7 @@ class ConfigSourceService:
             session_id=session_id,
             source_id=source_id,
             require_active=require_active,
+            include_media=include_media,
         )
         return self._record_from_metadata(metadata, include_media=include_media)
 
@@ -828,6 +829,7 @@ class ConfigSourceService:
         session_id: int,
         source_id: str,
         require_active: bool,
+        include_media: bool = True,
     ) -> _ConfigSourceMetadata:
         clean_session_id = _positive_session_id(session_id)
         clean_source_id = str(source_id or "").strip()
@@ -845,7 +847,7 @@ class ConfigSourceService:
                 cached = self._metadata_cache.get(manifest_path)
                 metadata = cached[1] if cached is not None and cached[0] == manifest else None
             if metadata is None:
-                metadata = self._metadata_from_manifest(manifest_path, manifest)
+                metadata = self._metadata_from_manifest(manifest_path, manifest, check_media_files=include_media)
                 with self._metadata_cache_lock:
                     self._metadata_cache[manifest_path] = (copy.deepcopy(manifest), metadata)
                     self._metadata_cache.move_to_end(manifest_path)
@@ -854,7 +856,7 @@ class ConfigSourceService:
             else:
                 # Cached parsing never bypasses the existing controlled-path
                 # and missing-file checks; actual file bodies are checked when read.
-                for name in metadata.owned_names:
+                for name in (metadata.owned_names if include_media else (metadata.source_path.name,)):
                     if not self._owned_path(source_dir, name).is_file():
                         raise ConfigSourceInvalidError()
         except ConfigSourceError:
@@ -1582,6 +1584,7 @@ class ConfigSourceService:
         self,
         manifest_path: Path,
         manifest: dict[str, Any],
+        *, check_media_files: bool = True,
     ) -> _ConfigSourceMetadata:
         self._assert_controlled_path(manifest_path)
         expected_manifest_keys = {
@@ -1642,9 +1645,10 @@ class ConfigSourceService:
             or owned_names != sorted(owned_names)
         ):
             raise ConfigSourceInvalidError()
-        owned = frozenset(
-            self._owned_path(manifest_path.parent, name).name for name in owned_names
-        )
+        if any(not isinstance(name, str) or not name or Path(name).name != name
+               or name in {".", ".."} for name in owned_names):
+            raise ConfigSourceInvalidError()
+        owned = frozenset(owned_names)
         source_file = str(manifest.get("source_file") or "")
         if source_file not in owned or source_file == "manifest.json":
             raise ConfigSourceInvalidError()
@@ -1683,8 +1687,7 @@ class ConfigSourceService:
                     continue
                 if not isinstance(filename, str) or filename not in owned:
                     raise ConfigSourceInvalidError()
-                asset_path = self._owned_path(manifest_path.parent, filename)
-                if not asset_path.is_file():
+                if check_media_files and not self._owned_path(manifest_path.parent, filename).is_file():
                     raise ConfigSourceInvalidError()
                 normalized[kind] = filename
             if normalized["question"] or normalized["answer"]:
@@ -1701,8 +1704,7 @@ class ConfigSourceService:
         for filename in whole_page_files:
             if not isinstance(filename, str) or filename not in owned:
                 raise ConfigSourceInvalidError()
-            page_path = self._owned_path(manifest_path.parent, filename)
-            if not page_path.is_file():
+            if check_media_files and not self._owned_path(manifest_path.parent, filename).is_file():
                 raise ConfigSourceInvalidError()
             normalized_whole_pages.append(filename)
         block_question_ids = {
