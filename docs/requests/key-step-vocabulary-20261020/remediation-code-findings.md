@@ -17,9 +17,11 @@
 
 本次中考导入中，以下路径可以直接核实：
 
-1. [authorlib.py](../../../.audit/middle-exam-import-20261020/authorlib.py#L12)由脚本调用者逐题提供步骤数组；`P` 默认 `mode='process_required'`，`save` 把内容写进 `paper-xx/llm/q-xx.json`。[paper01_essays.py](../../../.audit/middle-exam-import-20261020/paper01_essays.py#L8)同样把预写数组保存为 JSON，`part` 固定标为 `process_required`。
-2. [agent27_writer.py](../../../.audit/middle-exam-import-20261020/agent27_writer.py#L20)把调用者预写的 `steps` 字符串按英文分号切开；每段直接成为一个点，`target=evidence=该段`，同一小问各点沿用同一知识列表。该函数不生成依赖，模式默认也是过程作答。已读的 `agent27_p25.py`、`agent27_p39.py` 等使用这个辅助函数。
-3. [apply_llm.py:77](../../../.audit/middle-exam-import-20261020/apply_llm.py#L77)逐项展开这些步骤，不再语义拆分，模式照抄输入，依赖缺失时用空数组；`full_answer` 缺失时由这些步骤的理由与证据拼接。[保存处](../../../.audit/middle-exam-import-20261020/apply_llm.py#L185)写入 `source_kind='combined_model'`、`created_by='model:Codex-current-chat'`。这些字段是脚本指定值。
+以下脚本名与行号是当日调查记录，文件位于本机临时工作目录，不随源码分发，也不是正式业务入口。
+
+1. `authorlib.py:12` 由脚本调用者逐题提供步骤数组；`P` 默认 `mode='process_required'`，`save` 把内容写进 `paper-xx/llm/q-xx.json`。`paper01_essays.py:8` 同样把预写数组保存为 JSON，`part` 固定标为 `process_required`。
+2. `agent27_writer.py:20` 把调用者预写的 `steps` 字符串按英文分号切开；每段直接成为一个点，`target=evidence=该段`，同一小问各点沿用同一知识列表。该函数不生成依赖，模式默认也是过程作答。已读的 `agent27_p25.py`、`agent27_p39.py` 等使用这个辅助函数。
+3. `apply_llm.py:77` 逐项展开这些步骤，不再语义拆分，模式照抄输入，依赖缺失时用空数组；`full_answer` 缺失时由这些步骤的理由与证据拼接。保存处（`apply_llm.py:185`）写入 `source_kind='combined_model'`、`created_by='model:Codex-current-chat'`。这些字段是脚本指定值。
 4. 上述脚本描述的是当前聊天代理逐题整理的结构化内容，脚本自身没有调用正式外部模型网关。[正式联合分析](../../../question_bank/training_criteria/adapters.py#L437)则明确调用 `protocol_adapter.responses`。不能因文件夹叫 `llm` 或来源字段叫 `combined_model`，就声称前一种路径发出过付费请求。
 
 没有在已核对路径中找到“每问最多3–5点”的数量上限。`agent27_writer.save` 只有每题文件不超过15000字节的限制。可核实的问题是：点边界取决于预写数组或分号，模式取决于默认值，展开阶段不检查每段是否含多个独立操作。这使作者已合并的操作和模式错配原样进入后续保存；不能据此断言每一个复合点都由同一脚本或同一作者造成。
