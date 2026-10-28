@@ -1511,6 +1511,8 @@ class DiagnosisProfileService:
                 self.db.results.get_session_combined_scores(sid).items()
             ):
                 student_key = str(student_id)
+                if student_key not in students:
+                    continue
                 participants.add(student_key)
                 for entry in entries.values():
                     totals[student_key] = (

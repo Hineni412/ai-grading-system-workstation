@@ -202,6 +202,15 @@ class AssemblyAssistantCandidate(_AssemblyModel):
     direct_target_keys: list[str] = Field(default_factory=list)
 
 
+class AssemblySelectionSummary(_AssemblyModel):
+    scope_candidate_count: int = Field(ge=0)
+    reference_reserved_count: int = Field(ge=0)
+    student_fit_count: int = Field(ge=0)
+    form_and_level_count: int = Field(ge=0)
+    similar_folded_count: int = Field(ge=0)
+    preferred_count: int = Field(ge=0)
+
+
 class AssemblyAssistantResponse(_AssemblyModel):
     student_count: int
     evidence_student_count: int
@@ -213,3 +222,4 @@ class AssemblyAssistantResponse(_AssemblyModel):
     candidate_total: int
     candidates: list[AssemblyAssistantCandidate]
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
+    selection_summary: AssemblySelectionSummary
