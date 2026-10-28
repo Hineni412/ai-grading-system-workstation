@@ -151,6 +151,11 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from update_tools import apply_update
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        test_port = probe.getsockname()[1]
+    monkeypatch.setenv("API_PORT", str(test_port))
 
     update = tmp_path / "TEST-update-package"
     target = tmp_path / "TEST-deployment"
@@ -160,6 +165,18 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     (update / "app" / "probe.py").write_text("new code", encoding="utf-8")
     (target / "probe.py").write_text("old code", encoding="utf-8")
     (target / "VERSION").write_text("TEST-old", encoding="utf-8")
+    (target / "user_data").mkdir()
+    preserved_data = target / "user_data" / "TEST-old-and-new.txt"
+    preserved_data.write_text("original + created on deployment", encoding="utf-8")
+    (target / "runtime" / "python").mkdir(parents=True)
+    (target / "runtime" / "python" / "old-only.py").write_text("old dependency", encoding="utf-8")
+    (update / "app" / "runtime" / "python").mkdir(parents=True)
+    (update / "app" / "runtime" / "python" / "python.exe").write_bytes(b"TEST-runtime")
+    (update / "app" / "runtime" / "python" / "new-only.py").write_text("new dependency", encoding="utf-8")
+    (target / "config").mkdir()
+    (target / "config" / "app_config.yaml").write_text("DATA_DIR: user_data\nLOGS_DIR: my-logs\n", encoding="utf-8")
+    (update / "app" / "config").mkdir()
+    (update / "app" / "config" / "app_config.yaml").write_text("DATA_DIR: user_data\n", encoding="utf-8")
     migration_tooling__write_migration(target / "migrations" / "grading", "000_old.sql", "old migration")
     migration_tooling__write_migration(update / "migrations" / "grading", "000_new.sql", "new migration")
     (target / "update_tools").mkdir()
@@ -172,17 +189,58 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     })
     result = apply_update.apply_update(update, target)
     assert result["success"] is False
-    assert result["migration_status"] == "rolled_back"
+    assert result.get("migration_status") == "rolled_back", result
     assert "已回退" in result["error"]
     assert (target / "probe.py").read_text(encoding="utf-8") == "new code"
+    assert not (target / "runtime" / "python" / "old-only.py").exists()
+    assert (target / "runtime" / "python" / "new-only.py").is_file()
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+    assert "my-logs" in (target / "config" / "app_config.yaml").read_text(encoding="utf-8")
     backup = Path(result["code_backup_dir"])
     assert (backup / "migrations" / "grading" / "000_old.sql").is_file()
     assert (backup / "update_tools" / "probe.py").read_text(encoding="utf-8") == "old updater"
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "executable", str(target / "runtime/python/python.exe"))
+        assert apply_update.rollback(target, backup.name)["success"] is False
+    assert (target / "runtime/python/new-only.py").is_file()
     assert apply_update.rollback(target, backup.name)["success"] is True
     assert (target / "probe.py").read_text(encoding="utf-8") == "old code"
     assert (target / "migrations" / "grading" / "000_old.sql").is_file()
     assert not (target / "migrations" / "grading" / "000_new.sql").exists()
     assert (target / "update_tools" / "probe.py").read_text(encoding="utf-8") == "old updater"
+    assert (target / "runtime" / "python" / "old-only.py").is_file()
+    assert not (target / "runtime" / "python" / "new-only.py").exists()
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+    copy_file = apply_update.shutil.copy2
+    def interrupted_copy(source, destination, *args, **kwargs):
+        if Path(source) == update / "app" / "probe.py":
+            raise OSError("TEST interrupted code copy")
+        return copy_file(source, destination, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.shutil, "copy2", interrupted_copy)
+        interrupted = apply_update.apply_update(update, target)
+    assert interrupted["success"] is False
+    assert "已恢复原程序" in interrupted["error"]
+    assert (target / "probe.py").read_text(encoding="utf-8") == "old code"
+    assert (target / "runtime" / "python" / "old-only.py").is_file()
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+    (update / "app" / "user_data").mkdir()
+    (update / "app" / "user_data" / "TEST-old-and-new.txt").write_text("wrong data", encoding="utf-8")
+    rejected = apply_update.apply_update(update, target)
+    assert rejected["success"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", str(update), str(target)])
+        assert apply_update.main() == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", "--rollback", "--target-dir", str(target), "--backup-name", backup.name])
+        assert apply_update.main() == 0
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+    receipt_path = backup / "update_receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt["migration_status"] = "applied"
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    assert apply_update.rollback(target, backup.name)["success"] is False
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

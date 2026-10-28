@@ -219,7 +219,7 @@ try {
             exit 0
         }
         Write-Host "Windows 拒绝关闭 AI 阅卷系统，本次没有影响其他程序。" -ForegroundColor Red
-        Write-Host "请使用启动该系统的同一 Windows 账户重试；仍失败时，把此窗口内容发给 Codex。"
+        Write-Host "请使用启动该系统的同一 Windows 账户重试；仍失败时，保留此窗口内容供维护人员核对。"
         exit 4
     }
 

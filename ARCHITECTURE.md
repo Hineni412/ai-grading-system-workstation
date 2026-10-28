@@ -116,6 +116,8 @@ JobManager 在应用进程内用线程池执行任务，阅卷与扫描流程使
 
 ## 模型通道
 
+外部对话式助手通过 `backend/llm/external_assistant.py` 的本机通道接收模型请求，`tools/assistant_tasks.py` 提供接题、回填和模型通道选择。请求仍使用现有模型协议，模型结果继续经过原题库分析或阅卷服务的校验与保存；本机通道不启动模型、不登录账号、不向真实 API 转发。请求和执行回执位于 `user_data/assistant_tasks`，同一逻辑请求复用返回，断开或过期不自动重发。工具通过健康检查的 data_root 核对当前文件夹，再经现有模型设置 API 切换，原服务配置保留。交付目录的 API 配置、标签审核状态和维护状态由相对路径明确指定；发布与升级规则见 [打包与更新](docs/maintenance/packaging.md)，助手操作见 [操作说明](docs/maintenance/assistant-operations.md)。
+
 样卷题框自动预框、姓名预检、原卷得分标注与文档准备中的本地文字识别共用 `backend/document_parsing/local_ocr.py` 的 MinerU PP-OCRv6 ONNX 实例与识别锁，首次使用时加载模型，使用 CPU，不调用远程模型。`backend/answer_regions/answer_region_auto_proposal.py` 通过只读 `GET /api/sessions/{session_id}/regions/auto-proposal` 生成建议，与原卷得分标注共用印刷题号候选提取；前端把建议交给现有草稿保存流程，正式题框与确认快照的归属不变。已确认样卷正反面的预检由本机识别卷面姓名与班级，按名单做一对一分配（`backend/scan_grading/scan_identity.py`），不调用远程模型；仅当本地文字模型缺失或没有固定正反面时才走原有识别与远程兜底。整页 OCR 提供文字与位置，不等于完整 PDF 题目、公式和答案解析。
 
 本地文字模型放在 `runtime/models/mineru/MinerU-4_models_onnx/OCR/paddleocr/`，包含 `ch_PP-OCRv6_tiny_det_infer.onnx` 与 `ch_PP-OCRv6_small_rec_infer.onnx`；与运行环境一起预置，识别过程中不下载。现有完整打包入口会复制 `runtime/models`。缺少依赖或模型时，姓名走原有远程兜底、得分标注沿用题框位置，文档管线保留空文字页和待复核状态。完整解析另需 `Layout/PP-DocLayoutV2` 与 `MFR/PP-FormulaNet_plus-M` 模型；导入扫描卷时优先走 `mineru.parse(tier='basic')` 输出带 LaTeX 公式的文本，缺文件时回退行级 OCR。

@@ -37,7 +37,7 @@ goto done
 
 :missing_runtime
 echo Portable Python runtime was not found.
-echo Keep this worktree inside the main project and try again.
+echo Keep the runtime folder beside this launcher and try again.
 goto failed
 
 :missing_runner
@@ -64,12 +64,12 @@ goto failed
 
 :offline_error
 echo A protected startup operation could not finish safely.
-echo No service was started. Send this window's output to Codex.
+echo No service was started. Keep this output for maintenance.
 goto failed
 
 :server_error
 echo The service stopped unexpectedly.
-echo Confirm that port %API_PORT% is free and send this output to Codex.
+echo Confirm that port %API_PORT% is free and keep this output for maintenance.
 goto failed
 
 :port_in_use

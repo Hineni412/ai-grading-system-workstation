@@ -24,6 +24,7 @@ def data_transfer_service__arc_names(paths) -> set[str]:
 
 def test_lean_export_skips_regenerable_and_historical_heavy_data(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     project_root = tmp_path / "project"
     data_root = project_root / "user_data"
@@ -75,6 +76,29 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     kept = by_name["user_data/exams/session_1/page_archive_receipt.json"]
     assert json.loads(kept.source_path.read_text(encoding="utf-8"))["files"] == [{"path": "exams/session_1/page.jpg"}]
     assert "user_data/exams/session_2/page_archive_receipt.json" not in by_name
+
+    # Private portable snapshots require an explicit credentials choice. A
+    # custom source filename must still land at the portable configuration path.
+    from tools.package_release import copy_private_data
+    profile = data_transfer_service__write(tmp_path / "TEST-config" / "custom.json", "TEST-private-config")
+    taxonomy = data_transfer_service__write(tmp_path / "TEST-config" / "taxonomy_state_v2.json", "TEST-taxonomy")
+    monkeypatch.setenv("AI_GRADING_API_PROFILES_PATH", str(profile))
+    monkeypatch.setenv("AI_GRADING_TAXONOMY_STATE_PATH", str(taxonomy))
+    without_key, private = tmp_path / "TEST-no-key", tmp_path / "TEST-private"
+    without_key.mkdir()
+    private.mkdir()
+    copy_private_data(project_root, without_key, include_api=False, data_dir=data_root)
+    copy_private_data(project_root, private, include_api=True, data_dir=data_root)
+    assert not (without_key / "user_data/config/api_profiles.json").exists()
+    assert (private / "user_data/config/api_profiles.json").read_text(encoding="utf-8") == "TEST-private-config"
+    assert (private / "user_data/config/taxonomy_state_v2.json").read_text(encoding="utf-8") == "TEST-taxonomy"
+    assert (private / "user_data/databases/grading_system.db").read_text(encoding="utf-8") == "x"
+    assert profile.read_text(encoding="utf-8") == "TEST-private-config"
+    from path_manager import resolve_stored_file_path
+    relocated = resolve_stored_file_path(
+        data_root / "question_bank/raw_papers/paper.docx",
+        data_root=private / "user_data", project_root=private)
+    assert relocated == private / "user_data/question_bank/raw_papers/paper.docx"
 
 
 OPERATION_ID = "11111111-1111-4111-8111-111111111111"

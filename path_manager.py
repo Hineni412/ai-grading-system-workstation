@@ -63,8 +63,8 @@ def _load_yaml_simple(path: Path) -> dict[str, Any]:
 class PathManager:
     """Centralised path resolution for the AI Grading System."""
 
-    def __init__(self) -> None:
-        self._project_root = _PROJECT_ROOT
+    def __init__(self, *, project_root: Path | None = None) -> None:
+        self._project_root = Path(project_root).resolve() if project_root is not None else _PROJECT_ROOT
         self._cfg = _load_yaml_simple(self._project_root / "config" / "app_config.yaml")
 
         # --- resolve data root ---
@@ -133,6 +133,17 @@ class PathManager:
             else:
                 ops_state_root = Path.home() / ".ai_grading_system" / "ops"
             self._ops_state_dir = ops_state_root.resolve()
+
+        # Portable deliveries declare paths relative to this folder. Explicit
+        # environment overrides keep their existing priority for isolated runs.
+        for key, env_key, attribute in (
+            ("API_PROFILES_PATH", "AI_GRADING_API_PROFILES_PATH", "_api_profiles_path"),
+            ("TAXONOMY_STATE_PATH", "AI_GRADING_TAXONOMY_STATE_PATH", "_taxonomy_state_path"),
+            ("OPS_STATE_DIR", "AI_GRADING_OPS_STATE_DIR", "_ops_state_dir"),
+        ):
+            if self._cfg.get(key) and not os.getenv(env_key):
+                value = Path(self._cfg[key])
+                setattr(self, attribute, value if value.is_absolute() else (self._project_root / value).resolve())
 
         # --- propagate to env so legacy code keeps working ---
         os.environ["AI_GRADING_DATA_DIR"] = str(self._data_root)
@@ -290,7 +301,7 @@ class PathManager:
                 return version_file.read_text(encoding="utf-8").strip()
             except (OSError, UnicodeError):
                 pass
-        return str(self._cfg.get("VERSION", "0.0.0"))
+        return "0.0.0"
 
     def ensure_directories(self) -> None:
         """Create every data directory that should exist."""
@@ -411,8 +422,14 @@ def resolve_stored_file_path(
         raise UncontrolledStoredFilePathError(
             "stored file path cannot traverse outside its controlled root"
         )
+    existing_outside = False
     if path.exists():
-        return _require_controlled_file(path, controlled_roots)
+        try:
+            return _require_controlled_file(path, controlled_roots)
+        except UncontrolledStoredFilePathError:
+            # Another installation may still exist on this computer. Only an
+            # exact data-relative counterpart in this installation can replace it.
+            existing_outside = True
 
     candidates: list[Path] = []
 
@@ -432,6 +449,10 @@ def resolve_stored_file_path(
         return exact[0]
     if len(exact) > 1:
         raise AmbiguousStoredFilePathError(text)
+    if existing_outside:
+        raise UncontrolledStoredFilePathError(
+            "existing stored file has no exact counterpart in the current data root"
+        )
 
     filename = path.name
     fallback: list[Path] = []

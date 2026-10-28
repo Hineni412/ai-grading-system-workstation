@@ -15,6 +15,7 @@ SUPERPOWERS_SKILL_RE = re.compile(
 
 AUTHORITY_DOCUMENT_PATHS = (
     "README.md",
+    "CHANGELOG.md",
     "AGENTS.md",
     "ARCHITECTURE.md",
     "CLAUDE.md",
@@ -24,6 +25,8 @@ AUTHORITY_DOCUMENT_PATHS = (
     "docs/security/SECURITY.md",
     "docs/maintenance/storage-policy.md",
     "docs/maintenance/packaging.md",
+    "docs/maintenance/portable-guide.md",
+    "docs/maintenance/assistant-operations.md",
     "docs/maintenance/source-setup.md",
     "docs/maintenance/training-experiments.md",
     ".github/CONTRIBUTING.md",

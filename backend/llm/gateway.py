@@ -218,7 +218,10 @@ class LLMGateway:
             logical_request_id if operation_id is None else operation_id
         )
         policy = policy_from_profile(kind, self.profile)
-        retry_limit = policy.max_retries if allow_retry else 0
+        external_assistant = str(getattr(client, "base_url", "")).rstrip("/").startswith(
+            ("http://127.0.0.1:", "http://localhost:")
+        ) and str(getattr(client, "base_url", "")).rstrip("/").endswith("/assistant/v1")
+        retry_limit = policy.max_retries if allow_retry and not external_assistant else 0
         fallback_candidate = str(compatibility_fallback or "")
         fallback = (
             fallback_candidate
@@ -257,6 +260,11 @@ class LLMGateway:
             payload = dict(kwargs)
             payload["model"] = model
             payload["timeout"] = request_timeout_seconds
+            if external_assistant:
+                payload["extra_headers"] = {
+                    **dict(payload.get("extra_headers") or {}),
+                    "X-AI-Grading-Request-ID": logical_request_id,
+                }
             self._record_trace_started(
                 request_id=logical_request_id,
                 attempt=attempt,

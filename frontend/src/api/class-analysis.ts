@@ -54,7 +54,7 @@ export interface ClassCauseEvidence {
 export const CLASS_CAUSE_KINDS = ['error', 'process', 'response_state', 'carry_forward', 'review'] as const
 export type ClassCauseKind = (typeof CLASS_CAUSE_KINDS)[number]
 
-/** 7 个固定家长可读错因大类（错因体系改造方案 P1）。 */
+/** 7 个固定家长可读错因大类。 */
 export const CAUSE_CATEGORIES = [
   '概念理解', '计算与化简', '审题与条件', '方法与思路', '过程与依据', '书写与规范', '未作答',
 ] as const
@@ -71,7 +71,7 @@ export interface ClassCause {
   step_ids?: string[]
   /** existing=复用已有错法名；candidate=本场新命名。 */
   pattern_status?: 'existing' | 'candidate'
-  /** true=该错法被老师修改过名称或大类（P5 可选操作）。 */
+  /** true=该错法被老师修改过名称或大类。 */
   teacher_edited?: boolean
   evidence?: ClassCauseEvidence[]
   manifestations?: { description: string; source_question_id: string | null; evidence: ClassCauseEvidence[] }[]

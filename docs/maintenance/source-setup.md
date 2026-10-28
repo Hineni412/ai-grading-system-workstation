@@ -22,7 +22,7 @@ cd ai-grading-system-workstation
 
 启动脚本寻找的是项目内的 `runtime/python/python.exe`。只安装系统 Python 还不能满足这个路径要求。
 
-在新的源码目录执行以下命令。命令复用现有打包脚本中的运行时构建与复制函数，只准备运行时，不调用完整私有打包流程，也不复制业务数据。`PIP_CONSTRAINT` 让子进程安装依赖时使用仓库的版本约束。
+在新的源码目录执行以下命令。命令使用独立的源码运行时准备工具，只准备运行时，不调用完整私有打包流程，也不复制业务数据。日常打包只复制已准备的运行环境，不下载依赖。`PIP_CONSTRAINT` 让子进程安装依赖时使用仓库的版本约束。
 
 ```powershell
 $previousConstraint = $env:PIP_CONSTRAINT
@@ -30,15 +30,13 @@ $env:PIP_CONSTRAINT = (Resolve-Path .\constraints.txt).Path
 try {
 @'
 from pathlib import Path
-import importlib.util
+from tools.prepare_runtime import build_runtime
+from tools.package_release import copy_runtime
 root = Path.cwd()
 if (root / 'runtime' / 'python').exists():
     raise SystemExit('runtime/python already exists; use a new source checkout')
-spec = importlib.util.spec_from_file_location('portable_package', root / 'package_v1.5.0.py')
-packaging = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(packaging)
-runtime = packaging.build_runtime(root, root / '.portable_runtime_cache')
-packaging.copy_runtime(runtime, root)
+runtime = build_runtime(root, root / '.portable_runtime_cache')
+copy_runtime(runtime, root)
 '@ | py -3.12 -
     if ($LASTEXITCODE -ne 0) { throw 'Python runtime preparation failed.' }
 } finally {

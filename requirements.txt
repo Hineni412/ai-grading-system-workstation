@@ -1,6 +1,6 @@
 # 运行依赖（下限声明）。可复现安装请配合锁定文件：
 #   pip install -r requirements.txt -c constraints.txt
-# 构建/打包依赖另见 requirements-build.txt。
+# 便携打包复用已准备的运行环境，不额外安装构建依赖。
 openai>=1.47.0
 python-docx>=1.1.2
 olefile>=0.47

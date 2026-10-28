@@ -14,5 +14,4 @@ DATA_DIR: user_data
 #   - 默认值: logs
 LOGS_DIR: logs
 
-# 系统版本号（显示在系统自检页面）
-VERSION: "v1.4.0-RC"
+# 程序版本由根目录 VERSION 文件提供。

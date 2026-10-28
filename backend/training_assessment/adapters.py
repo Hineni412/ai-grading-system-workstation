@@ -74,7 +74,7 @@ class OpenAITrainingAssessmentGateway:
 
 
 class FakeTrainingAssessmentGateway:
-    """Configurable in-memory Adapter used by P4 automated acceptance."""
+    """Configurable in-memory gateway used by training acceptance."""
 
     model_name = "fake-training-assessment-v1"
 

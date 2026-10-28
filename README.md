@@ -92,11 +92,12 @@ cd ..
 .\运行.bat
 ```
 
-源码启动时会检查前端：输入与产物未变化时复用上次成功构建，否则重新构建；构建失败会停止启动。前端开发方式见 [系统架构](ARCHITECTURE.md)。当前完整打包脚本用于保存本机私有快照；仓库尚未提供可公开下载的干净安装包。
+源码启动时会检查前端：输入与产物未变化时复用上次成功构建，否则重新构建；构建失败会停止启动。前端开发方式见 [系统架构](ARCHITECTURE.md)。双击根目录 `打包.bat` 生成本人的完整便携包，输出位于 `output/releases/`；包可以包含现有数据和 API 密钥，不能直接公开分发。操作和范围见 [打包说明](docs/maintenance/packaging.md)。
 
 ### AI、数据与使用范围
 
 - **AI 服务**：模型配置在设置页维护。实际调用费用取决于所选服务；人工批改不调用模型。
+- **外部助手**：在 Codex 等软件中打开便携文件夹，可通过本机任务通道接收请求并交回模型结果，再由原业务流程校验和保存。操作见 [助手说明](docs/maintenance/assistant-operations.md)。Codex 登录状态不随包搬移。
 - **数据保存**：日常启动把业务数据保存在本目录的 `user_data/`。备份、更新和打包前，分别查看 [存储与备份](docs/maintenance/storage-policy.md) 和 [打包与更新](docs/maintenance/packaging.md)。
 - **模型发送**：AI 功能会发送必要的题干、答案、答卷文字或图片。服务商的数据处理规则由所选服务决定，详见 [安全与诊断](docs/security/SECURITY.md)。
 - **运行范围**：应用按本机单用户设计，只监听 `127.0.0.1`，没有应用内登录或角色控制，不应直接作为公网服务部署。
@@ -129,7 +130,7 @@ cd ..
 └── docs/           产品规则、安全、维护、测试与样式文档
 ```
 
-根目录的 Python 文件只有 `path_manager.py`（本机路径）与 `package_v1.5.0.py`（私有打包入口）。阅卷、题框和报告代码分别位于 `backend/scan_grading/`、`backend/answer_regions/` 和 `backend/reporting/`；其他后端职责与数据位置见 [系统架构](ARCHITECTURE.md)。
+根目录的 Python 文件为 `path_manager.py`（本机路径）；发布工具为 `tools/package_release.py`。阅卷、题框和报告代码分别位于 `backend/scan_grading/`、`backend/answer_regions/` 和 `backend/reporting/`；其他后端职责与数据位置见 [系统架构](ARCHITECTURE.md)。
 
 详细模块连接和代码入口见 [ARCHITECTURE.md](ARCHITECTURE.md)，业务术语见 [CONTEXT.md](CONTEXT.md)。
 
@@ -145,6 +146,8 @@ cd ..
 | [安全与诊断](docs/security/SECURITY.md) | 涉及模型发送、本机数据、日志或部署边界时 |
 | [存储与备份](docs/maintenance/storage-policy.md) | 查文件保留、备份范围、归档与去重时 |
 | [打包与更新](docs/maintenance/packaging.md) | 制作便携包、升级、回退或数据库迁移时 |
+| [便携包使用](docs/maintenance/portable-guide.md)、[外部助手操作](docs/maintenance/assistant-operations.md) | 搬到新电脑后启动、升级，或让对话式助手处理模型任务时 |
+| [更新日志](CHANGELOG.md) | 查版本的功能变化、修复与升级条件 |
 | [源码环境准备](docs/maintenance/source-setup.md) | 首次从 GitHub 获取源码，准备 Python、前端和本地资源时 |
 | [参与维护](.github/CONTRIBUTING.md) | 报告问题、提出改进建议或准备 PR 时 |
 | [测试](docs/testing/README.md) | 选择针对性测试或合成环境验收入口，或判断是否需要新增测试时 |

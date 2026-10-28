@@ -1426,14 +1426,14 @@ def run_cause_analysis(
             if rename:
                 name_merges = _apply_cause_name_merges(
                     store, session_id, saved_v3, rename, data)
-    # P5：整理产出自动回挂题库；回挂失败只记日志，不影响本场整理结果。
+    # 整理产出自动回挂题库；回挂失败只记日志，不影响本场整理结果。
     try:
         written = sync_session_patterns_to_bank(
             store, session_id, question_bank_path, bank_context, current_sources=sources)
     except Exception:
         LOGGER.warning("sync session %s patterns to bank failed", session_id, exc_info=True)
         written = 0
-    # P6：错法主题归类；手动跑全量，自动跑只在本次有新整理结果后顺带归类；
+    # 错法主题归类；手动跑全量，自动跑只在本次有新整理结果后顺带归类；
     # 失败只记日志，不影响错因与报告结果。
     themes: dict[str, Any] = {"status": "skipped"}
     try:

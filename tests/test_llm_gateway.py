@@ -157,7 +157,7 @@ def test_retry_budget_exhaustion_reraises_last_error():
     assert sleeper_calls == [0.5, 1.5]
 
 
-def test_allow_retry_false_makes_exactly_one_physical_request():
+def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     error = StatusError(429)
     operation = FakeCreate([error])
     sleeper_calls: list[float] = []
@@ -175,6 +175,52 @@ def test_allow_retry_false_makes_exactly_one_physical_request():
     assert raised.value is error
     assert len(operation.calls) == 1
     assert sleeper_calls == []
+
+    # The external channel answers this same single-request workflow. Replaying
+    # its transport or reply must not ask the paid model to solve it twice.
+    import json
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from fastapi.testclient import TestClient
+    from openai import OpenAI
+    from backend.llm.external_assistant import AssistantTasks, create_assistant_app
+
+    broker = create_assistant_app(tmp_path / "TEST-assistant", wait_seconds=10)
+    with TestClient(broker) as local, ThreadPoolExecutor(max_workers=1) as pool:
+        sent = []
+        def forward(request):
+            sent.append(request)
+            response = local.request(request.method, request.url.path,
+                                     content=request.content, headers=dict(request.headers))
+            return httpx.Response(response.status_code, content=response.content, headers=response.headers)
+        with httpx.Client(transport=httpx.MockTransport(forward)) as http:
+            client = OpenAI(api_key="local-no-key", base_url="http://127.0.0.1:8036/assistant/v1", http_client=http, max_retries=0)
+            request_args = dict(request_kind=LLMRequestKind.TAGGING, client=client,
+                                model="external-assistant", kwargs={"input": "TEST-question", "text": {"format": {"type": "json_object"}}}, request_id="TEST-one-logical-request")
+            future = pool.submit(_gateway().responses, **request_args)
+            deadline = time.monotonic() + 5
+            pending = []
+            while not pending and time.monotonic() < deadline:
+                pending = local.get("/tasks").json()["tasks"]
+                time.sleep(0.01)
+            assert len(pending) == 1
+            task_id = pending[0]["id"]
+            body = {"result": {"tags": ["TEST-知识点"]}, "model": "TEST-model"}
+            assert local.post(f"/tasks/{task_id}/reply", json=body).status_code == 200
+            assert json.loads(future.result(timeout=5).output_text) == body["result"]
+            assert sent[0].headers["x-ai-grading-request-id"] == "TEST-one-logical-request"
+            assert local.post(f"/tasks/{task_id}/reply", json=body).json()["already_received"] is True
+            assert local.post(f"/tasks/{task_id}/reply", json={**body, "result": {"tags": []}}).status_code == 409
+            assert json.loads(_gateway().responses(**request_args).output_text) == body["result"]
+            reopened = AssistantTasks(tmp_path / "TEST-assistant")
+            assert reopened.read(task_id)["executor_model"] == "TEST-model"
+            assert len(list((tmp_path / "TEST-assistant").glob("*/state.json"))) == 1
+            assert local.post("/assistant/v1/responses", headers={"x-ai-grading-request-id": "TEST-one-logical-request"},
+                              json={"input": "changed"}).status_code == 409
+            stopped = reopened.prepare("chat", {"model": "local", "messages": []}, "TEST-stopped")
+            reopened.abandon(stopped, "expired")
+            assert local.post(f"/tasks/{stopped}/reply", json=body).status_code == 409
 
 
 def llm_transport__transport():

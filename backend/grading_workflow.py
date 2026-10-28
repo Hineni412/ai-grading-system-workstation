@@ -1,4 +1,4 @@
-"""Planning rules shared by the three P3.5 grading workflows.
+"""Planning rules shared by the grading workflows.
 
 The module is intentionally pure: it does not open files, touch SQLite, or call
 an AI service.  API and job adapters provide the current frozen scan batch,

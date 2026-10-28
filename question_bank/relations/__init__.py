@@ -1,4 +1,4 @@
-"""Knowledge identity and relation contracts for the Phase 4 graph."""
+"""Knowledge identity and relation contracts for the knowledge graph."""
 
 from question_bank.relations.contracts import (
     KnowledgeIdentity,

@@ -11,7 +11,7 @@ CheckpointWriter = Callable[[dict[str, Any]], None]
 
 @dataclass(frozen=True)
 class ConfigGenerationPolicy:
-    """P3-10 business rules consumed explicitly by the score-allocation path."""
+    """Business rules consumed explicitly by the score-allocation path."""
 
     validate_image_inputs: Callable[
         [list[dict[str, Any]], dict[str, Any] | None], None

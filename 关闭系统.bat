@@ -14,7 +14,8 @@ if not exist "%STOP_SCRIPT%" (
     goto hold_window
 )
 
-set "PWSH_EXE=C:\Program Files\PowerShell\7\pwsh.exe"
+set "PWSH_EXE=%~dp0runtime\powershell\pwsh.exe"
+if not exist "%PWSH_EXE%" set "PWSH_EXE=C:\Program Files\PowerShell\7\pwsh.exe"
 if not exist "%PWSH_EXE%" set "PWSH_EXE="
 if not defined PWSH_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined PWSH_EXE set "PWSH_EXE=%%P"
 if not defined PWSH_EXE (

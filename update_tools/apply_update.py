@@ -25,7 +25,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 from datetime import datetime
@@ -76,15 +79,28 @@ def _should_skip(rel_path: Path) -> bool:
 
 def _run_protected_migrations(target_dir: Path) -> dict:
     interpreter = target_dir / "runtime" / "python" / "python.exe"
+    from path_manager import _load_yaml_simple
+    config = _load_yaml_simple(target_dir / "config" / "app_config.yaml")
+    def configured(key: str, default: str) -> str:
+        value = Path(config.get(key, default))
+        return str(value if value.is_absolute() else (target_dir / value).resolve())
+    environment = os.environ.copy()
+    for key in ("AI_GRADING_WORKTREE_DATA_DIR", "AI_GRADING_DATA_DIR", "AI_GRADING_OPS_STATE_DIR", "AI_GRADING_API_PROFILES_PATH", "AI_GRADING_TAXONOMY_STATE_PATH"):
+        environment.pop(key, None)
+    environment.update({"AI_GRADING_WORKTREE_DATA_DIR": configured("DATA_DIR", "user_data"),
+                        "AI_GRADING_DATA_DIR": configured("DATA_DIR", "user_data"),
+                        "AI_GRADING_OPS_STATE_DIR": configured("OPS_STATE_DIR", "user_data/runtime_state/ops"), "PYTHONUTF8": "1"})
     completed = subprocess.run(
         [
             str(interpreter if interpreter.is_file() else Path(sys.executable)),
-            "-m", "backend.ops.offline", "--apply-confirmed-migrations",
+            str(target_dir / "tools" / "run_project_module.py"),
+            "backend.ops.offline", "--apply-confirmed-migrations",
         ],
         cwd=target_dir,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=environment,
     )
     try:
         result = json.loads(completed.stdout.strip())
@@ -101,7 +117,7 @@ def _run_protected_migrations(target_dir: Path) -> dict:
 
 # ── 核心逻辑 ──────────────────────────────────────────
 
-def apply_update(
+def _apply_update(
     update_dir: Path,
     target_dir: Path,
     *,
@@ -160,6 +176,32 @@ def apply_update(
         logger.error(result["error"])
         return result
 
+    if manifest.get("format_version") == 2:
+        payload_version = app_dir / "VERSION"
+        if not payload_version.is_file() or payload_version.read_text(encoding="utf-8").strip() != new_version:
+            raise ValueError("程序 VERSION 与更新清单不一致，未开始替换")
+        stable = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+        old_match, new_match = stable.fullmatch(result["old_version"]), stable.fullmatch(new_version)
+        if old_match and new_match and tuple(map(int, new_match.groups())) <= tuple(map(int, old_match.groups())):
+            raise ValueError("更新版本必须高于当前版本；回退请使用受保护的恢复流程")
+
+    protected = {"user_data", "backups", "logs", "output", ".git", ".env"}
+    for item in app_dir.rglob("*"):
+        if item.is_file():
+            rel = item.relative_to(app_dir)
+            if rel.parts[0].lower() in protected or rel.name.startswith("api_profiles.json"):
+                raise ValueError(f"更新包意外包含持久数据或密钥路径，未覆盖目标：{rel}")
+    if not dry_run:
+        try:
+            with socket.create_connection(("127.0.0.1", int(os.environ.get("API_PORT", "8035"))), timeout=0.4):
+                raise ValueError("系统仍在运行，请确认业务任务结束并关闭后更新")
+        except (OSError, TimeoutError):
+            pass
+    runtime_update = (app_dir / "runtime" / "python" / "python.exe").is_file()
+    if runtime_update and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
+        raise ValueError("请使用更新包内的 更新.bat，不能替换正在执行更新的 Python")
+    runtime_directories = [f"runtime/{name}" for name in ("python", "models", "tectonic", "powershell") if (app_dir / "runtime" / name).is_dir()]
+
     logger.info(
         "开始更新: %s -> %s (目标: %s)",
         result["old_version"], new_version, target_dir,
@@ -171,18 +213,18 @@ def apply_update(
     # ── 3. 备份当前代码 ──
     if not dry_run:
         logger.info("备份当前代码、迁移和更新工具...")
-        backup_name = f"app_backup_v{result['old_version']}"
+        backup_name = "app_backup_" + re.sub(r"[^A-Za-z0-9._-]", "_", result["old_version"])
         code_backup = target_dir / backup_name
         # 如果已有同名备份，加时间戳
         if code_backup.exists():
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_name = f"app_backup_v{result['old_version']}_{ts}"
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            backup_name += "_" + ts
             code_backup = target_dir / backup_name
 
         code_backup.mkdir(parents=True, exist_ok=True)
         result["code_backup_dir"] = str(code_backup)
 
-        for directory in ("migrations", "update_tools"):
+        for directory in ("migrations", "update_tools", *runtime_directories):
             source = target_dir / directory
             if source.is_dir():
                 shutil.copytree(source, code_backup / directory)
@@ -192,6 +234,10 @@ def apply_update(
             rel = item.relative_to(app_dir)
             if _should_skip(rel):
                 continue
+            if any(rel.is_relative_to(Path(directory)) for directory in runtime_directories):
+                continue
+            if rel.as_posix() == "config/app_config.yaml" and (target_dir / rel).exists():
+                continue
             current_file = target_dir / rel
             if current_file.exists():
                 dest = code_backup / rel
@@ -199,6 +245,15 @@ def apply_update(
                 shutil.copy2(current_file, dest)
 
         logger.info("代码备份到: %s", code_backup)
+        receipt = {"migration_status": "not_started", "runtime_directories": runtime_directories,
+                   "added_files": [item.relative_to(app_dir).as_posix() for item in app_dir.rglob("*") if item.is_file() and not (target_dir / item.relative_to(app_dir)).exists()]}
+        (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        for directory in runtime_directories:
+            destination = target_dir / directory
+            if not destination.resolve().is_relative_to(target_dir.resolve()):
+                raise ValueError("运行环境目录指向目标之外，未替换")
+            if destination.exists():
+                shutil.rmtree(destination)
 
     # ── 4. 复制新代码 ──
     if not dry_run:
@@ -210,6 +265,8 @@ def apply_update(
             continue
         rel = item.relative_to(app_dir)
         if _should_skip(rel):
+            continue
+        if rel.as_posix() == "config/app_config.yaml" and (target_dir / rel).exists():
             continue
         dest = target_dir / rel
         if dry_run:
@@ -230,6 +287,8 @@ def apply_update(
             logger.info("[DRY-RUN] 将复制 migrations/ 目录")
         else:
             migrations_dst = target_dir / "migrations"
+            if not migrations_dst.resolve().is_relative_to(target_dir.resolve()):
+                raise ValueError("迁移目录指向目标之外")
             if migrations_dst.exists():
                 shutil.rmtree(migrations_dst)
             shutil.copytree(
@@ -245,6 +304,8 @@ def apply_update(
             logger.info("[DRY-RUN] 将更新 update_tools/ 目录")
         else:
             ut_dst = target_dir / "update_tools"
+            if not ut_dst.resolve().is_relative_to(target_dir.resolve()):
+                raise ValueError("更新工具目录指向目标之外")
             if ut_dst.exists():
                 shutil.rmtree(ut_dst)
             shutil.copytree(
@@ -256,9 +317,13 @@ def apply_update(
     # ── 5. 执行数据库迁移 ──
     if not dry_run:
         logger.info("通过受控维护执行数据库迁移...")
+        receipt["migration_status"] = "unknown"
+        (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
         try:
             migration = _run_protected_migrations(target_dir)
             result["migration_status"] = migration["status"]
+            receipt["migration_status"] = migration["status"]
+            (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
             result["migrations_applied"] = int(migration.get("migrations_applied", 0))
             result["data_backup_zip"] = migration.get("backup_path")
             if migration["status"] == "rolled_back":
@@ -296,6 +361,30 @@ def apply_update(
     return result
 
 
+def apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool = False) -> dict:
+    update_dir, target_dir = update_dir.resolve(), target_dir.resolve()
+    if update_dir == target_dir or update_dir.is_relative_to(target_dir):
+        return {"success": False, "error": "更新包必须放在原安装文件夹之外，未执行更新"}
+    before_backups = set(target_dir.glob("app_backup_*"))
+    try:
+        return _apply_update(update_dir, target_dir, dry_run=dry_run)
+    except (OSError, ValueError, RuntimeError) as exc:
+        for backup in set(target_dir.glob("app_backup_*")) - before_backups:
+            receipt_path = backup / "update_receipt.json"
+            if receipt_path.is_file():
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                if receipt.get("migration_status") == "not_started":
+                    try:
+                        recovery = rollback(target_dir, backup.name)
+                    except (OSError, ValueError, RuntimeError) as recovery_error:
+                        return {"success": False, "code_backup_dir": str(backup), "migration_status": "not_started",
+                                "error": f"程序复制未完成：{exc}；自动回退未完成：{recovery_error}。请保持关闭并保留备份。"}
+                    if recovery["success"]:
+                        return {"success": False, "code_backup_dir": str(backup), "migration_status": "not_started",
+                                "error": f"程序复制未完成：{exc}。已恢复原程序，业务数据未改动。"}
+        return {"success": False, "error": f"更新未完成：{exc}。保留已有代码备份；不要用初始数据覆盖当前数据。"}
+
+
 # ── 回滚 ──────────────────────────────────────────────
 
 def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
@@ -309,12 +398,12 @@ def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
     else:
         backups = sorted(
             [d for d in target_dir.iterdir()
-             if d.is_dir() and d.name.startswith("app_backup_v")],
+             if d.is_dir() and d.name.startswith("app_backup_")],
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
         if not backups:
-            result["error"] = "未找到任何代码备份（app_backup_v* 目录）"
+            result["error"] = "未找到任何代码备份（app_backup_* 目录）"
             logger.error(result["error"])
             return result
         backup_dir = backups[0]
@@ -323,17 +412,37 @@ def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
         result["error"] = f"备份目录不存在: {backup_dir}"
         logger.error(result["error"])
         return result
+    if not backup_dir.resolve().is_relative_to(target_dir.resolve()):
+        result["error"] = "代码备份必须位于目标文件夹内"
+        return result
+    receipt_path = backup_dir / "update_receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
+    if receipt.get("runtime_directories") and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
+        result["error"] = "请从原更新包的 回退.bat 执行，不能替换正在运行回退工具的 Python"
+        return result
+    if receipt.get("migration_status") in {"applied", "failed", "unknown"}:
+        result["error"] = "数据库已经迁移或状态待核对，未恢复旧数据或旧程序。请保留最新数据，通过受保护维护核对恢复。"
+        return result
 
     logger.info("开始回滚，从备份: %s", backup_dir.name)
     result["restored_from"] = str(backup_dir)
 
-    for directory in ("migrations", "update_tools"):
+    for directory in ("migrations", "update_tools", *receipt.get("runtime_directories", [])):
         source = backup_dir / directory
+        destination = target_dir / directory
+        if not destination.resolve().is_relative_to(target_dir.resolve()):
+            raise ValueError("恢复目标指向安装目录之外")
+        if destination.exists() and (source.is_dir() or directory in receipt.get("runtime_directories", [])):
+            shutil.rmtree(destination)
         if source.is_dir():
-            destination = target_dir / directory
-            if destination.exists():
-                shutil.rmtree(destination)
             shutil.copytree(source, destination)
+
+    for name in receipt.get("added_files", []):
+        destination = target_dir / name
+        if not destination.resolve().is_relative_to(target_dir.resolve()) or Path(name).parts[0] in {"user_data", "backups", ".git"}:
+            raise ValueError("恢复清单包含非程序路径")
+        if destination.is_file():
+            destination.unlink()
 
     # 复制备份文件回项目根
     count = 0
@@ -341,7 +450,7 @@ def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
         if not item.is_file():
             continue
         rel = item.relative_to(backup_dir)
-        if rel.parts[0] in {"migrations", "update_tools"}:
+        if rel.parts[0] in {"migrations", "update_tools"} or rel.name == "update_receipt.json" or any(rel.is_relative_to(Path(directory)) for directory in receipt.get("runtime_directories", [])):
             continue
         dest = target_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -361,10 +470,10 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例:\n"
-            "  python update_tools/apply_update.py AI阅卷系统_update_v1.1.0/ ./\n"
-            "  python update_tools/apply_update.py AI阅卷系统_update_v1.1.0/ ./ --dry-run\n"
-            "  python update_tools/apply_update.py --rollback\n"
-            "  python update_tools/apply_update.py --rollback --backup-name app_backup_v1.0.0\n"
+            "  python update_tools/apply_update.py <更新包目录> <原安装目录>\n"
+            "  python update_tools/apply_update.py <更新包目录> <原安装目录> --dry-run\n"
+            "  python update_tools/apply_update.py --rollback --target-dir <原安装目录>\n"
+            "  python update_tools/apply_update.py --rollback --target-dir <原安装目录> --backup-name <备份目录名>\n"
         ),
     )
     parser.add_argument(
@@ -382,9 +491,11 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="只检查，不实际操作")
     parser.add_argument("--rollback", action="store_true", help="回滚到上一个代码备份")
     parser.add_argument("--backup-name", default=None, help="指定回滚的备份目录名")
+    parser.add_argument("--target-dir", default=None, dest="target_override", help="明确指定更新或回退的目标文件夹")
     args = parser.parse_args()
 
-    target = Path(args.target_dir).resolve() if args.target_dir else _PROJECT_ROOT
+    target_argument = args.target_override or args.target_dir or (args.update_dir if args.rollback else None)
+    target = Path(target_argument).resolve() if target_argument else _PROJECT_ROOT
 
     print("=" * 60)
 
@@ -395,7 +506,7 @@ def main() -> int:
         # 列出可用备份
         backups = sorted(
             [d for d in target.iterdir()
-             if d.is_dir() and d.name.startswith("app_backup_v")],
+             if d.is_dir() and d.name.startswith("app_backup_")],
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
@@ -439,9 +550,9 @@ def main() -> int:
     r = apply_update(update_dir, target, dry_run=args.dry_run)
 
     print(f"\n  {'─' * 56}")
-    print(f"  版本变更:   {r['old_version']} -> {r['new_version']}")
-    print(f"  更新文件:   {r['files_updated']} 个")
-    print(f"  数据库迁移: {r['migrations_applied']} 个")
+    print(f"  版本变更:   {r.get('old_version', 'unknown')} -> {r.get('new_version', 'unknown')}")
+    print(f"  更新文件:   {r.get('files_updated', 0)} 个")
+    print(f"  数据库迁移: {r.get('migrations_applied', 0)} 个")
 
     if r.get("code_backup_dir"):
         print(f"  代码备份:   {Path(r['code_backup_dir']).name}")

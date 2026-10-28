@@ -30,6 +30,7 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "ai-grading-api"
     version: str
+    data_root: str | None = None
     preview_instance_id: str | None = None
     preview_head: str | None = None
 
@@ -403,6 +404,7 @@ def create_app(
     def healthz() -> HealthResponse:
         return HealthResponse(
             version=app_version,
+            data_root=str(paths.data_root),
             preview_instance_id=preview_instance_id,
             preview_head=preview_head,
         )

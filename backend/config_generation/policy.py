@@ -15,7 +15,7 @@ from .quality import refresh_generated_config_quality_warnings
 
 
 def build_config_generation_policy() -> ConfigGenerationPolicy:
-    """Bind P3-10 policy seams into the local score-allocation workflow."""
+    """Bind business rules into the local score-allocation workflow."""
     return ConfigGenerationPolicy(
         validate_image_inputs=validate_image_semantic_inputs,
         normalize_payload=normalize_new_generated_config_payload,

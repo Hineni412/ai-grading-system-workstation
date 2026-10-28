@@ -113,7 +113,7 @@ class ClassAnalysisResponse(BaseModel):
 
 
 class CausePatternEditRequest(BaseModel):
-    """教师可选地修改一条错法的名称/大类（错因体系 P5，非必经步骤）。"""
+    """教师可选地修改一条错法的名称或大类。"""
 
     model_config = ConfigDict(extra="forbid")
 

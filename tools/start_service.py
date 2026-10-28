@@ -1,6 +1,6 @@
 """Start the AI grading API without keeping the caller's command pipe open.
 
-This helper is intended for Codex-driven background restarts. Teachers should
+This helper is intended for maintenance background restarts. Teachers should
 continue to use ``运行.bat`` for normal interactive startup.
 """
 

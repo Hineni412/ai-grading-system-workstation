@@ -1,34 +1,21 @@
 @echo off
 setlocal
+set "PYTHONUTF8=1"
+chcp 65001 >nul 2>&1
 cd /d "%~dp0"
-title AI Grading System - Update Package Builder
-
-echo ============================================
-echo  Incremental update package builder
-echo ============================================
-echo.
-echo This package contains code only (no user data).
-echo The running system does NOT need to be closed.
-echo.
+title AI阅卷系统 - 程序更新包
+set "PYTHON_EXE=%~dp0runtime\python\python.exe"
+if not exist "%PYTHON_EXE%" goto missing_runtime
+echo 此操作生成程序更新包，不包含业务数据或 API 密钥。
+echo 更新包包含匹配的 Python 和本地运行资源。
+echo 输出位于本目录 output\releases\。
+echo 目标电脑通过包内 更新.bat 选择原安装文件夹并升级。
 pause
-
-where py >nul 2>nul
-if errorlevel 1 goto missing_python
-
-py update_tools\make_update.py
-if errorlevel 1 goto failed
-
-echo.
-echo Update package finished. Open the dist\ folder to find it.
+"%PYTHON_EXE%" "%~dp0tools\run_project_module.py" update_tools.make_update
+set "BUILD_RESULT=%ERRORLEVEL%"
 pause
-exit /b 0
-
-:missing_python
-echo The Python launcher (py) was not found on this machine.
-pause
-exit /b 1
-
-:failed
-echo Update packaging failed. Read the output above.
+endlocal & exit /b %BUILD_RESULT%
+:missing_runtime
+echo 缺少 runtime\python\python.exe，请先补齐便携运行环境。
 pause
 exit /b 1

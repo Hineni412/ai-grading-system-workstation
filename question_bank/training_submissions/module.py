@@ -553,7 +553,7 @@ class TrainingSubmissionModule:
         return self.get_batch(clean_batch_id)
 
     def finalize_submission(self, submission_id: str) -> dict[str, Any]:
-        """Return a P4-14-safe snapshot only when every page is unambiguous."""
+        """Return a training snapshot only when every page is unambiguous."""
         clean_id = _identifier(submission_id)
         with connect(self.db_path) as connection:
             row = connection.execute(
