@@ -68,6 +68,7 @@ analysis_outputs/
 # Local agent/tool session state
 .superpowers/
 /.audit/
+/.ryugi/
 
 # OS/editor noise
 .DS_Store

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { importCards, type ImportDiagnosis, type ImportDiagnosisList, type ImportDiagnosisValue, type ImportCheck } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'
@@ -88,14 +89,14 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
   <section class="import-diagnosis" aria-label="已有考试作答诊断复核">
     <div class="diagnosis-toolbar">
       <h2>作答诊断复核</h2>
-      <label><input v-model="onlyPending" type="checkbox"> 只看待处理</label>
+      <TCheckbox v-model="onlyPending"> 只看待处理</TCheckbox>
       <AppButton variant="secondary" :disabled="busy" @click="run(load)">刷新结果</AppButton>
-      <a :href="`/sessions/${sessionId}/import`">补传或校正答题卡</a>
+      <a :href="`/sessions/${sessionId}/import`">查看或校正答题卡</a>
     </div>
     <p>填空按题或题组合计核对；解答题只核对判定点。确认诊断不会修改原成绩，也不会发送模型请求。</p>
     <p v-if="error" role="alert">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
     <StatePanel v-if="busy && !data.total" kind="loading" title="正在读取作答诊断" />
-    <StatePanel v-else-if="!data.total" kind="empty" title="还没有作答诊断" description="在导入成绩页补传答题卡、确认学生和题区后，开始诊断。" />
+    <StatePanel v-else-if="!data.total" kind="empty" title="还没有作答诊断" description="上传答题卡不会自动生成作答诊断。已上传的答题卡可从上方“查看或校正答题卡”进入导入成绩页查看。" />
     <template v-else>
       <div class="diagnosis-layout">
         <nav class="diagnosis-nav" aria-label="选择学生与题目">
@@ -120,7 +121,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
                 <label>缩放 <input v-model="zoom" type="range" min="50" max="250" aria-label="原图缩放"></label></div>
               <div class="diagnosis-image-scroll"><div v-if="selected.source[imagePage]" class="diagnosis-image-canvas" :style="{ width: `${zoom}%` }">
                 <img :src="`/api/sessions/${sessionId}/score-import/cards/${selected.source[imagePage]!.id}/image`" alt="本题学生原卷，可用缩放检查笔迹">
-                <svg v-if="activeBox" :viewBox="`0 0 ${selected.source[imagePage]!.width} ${selected.source[imagePage]!.height}`" aria-hidden="true"><rect :x="activeBox[0]" :y="activeBox[1]" :width="activeBox[2]! - activeBox[0]!" :height="activeBox[3]! - activeBox[1]!" fill="none" stroke="#b45309" stroke-width="3" /></svg>
+                <svg v-if="activeBox" :viewBox="`0 0 ${selected.source[imagePage]!.width} ${selected.source[imagePage]!.height}`" aria-hidden="true"><rect :x="activeBox[0]" :y="activeBox[1]" :width="activeBox[2]! - activeBox[0]!" :height="activeBox[3]! - activeBox[1]!" fill="none" stroke="var(--color-warning)" stroke-width="3" /></svg>
               </div></div>
             </div>
             <div class="diagnosis-editor">

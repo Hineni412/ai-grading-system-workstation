@@ -22,9 +22,10 @@
 .trend-structure__year span { font-size: 13px; color: var(--color-text-secondary); }
 .trend-structure__year small { font-size: inherit; }
 .trend-structure__bar { display: flex; height: 7px; overflow: hidden; border-radius: 3px; background: var(--color-bg-subtle); margin-top: 12px; }
-.trend-structure__bar .form-0 { background: #86a9a0; }
-.trend-structure__bar .form-1 { background: #497c71; }
-.trend-structure__bar .form-2 { background: #164f48; }
+.trend-table-scroll tr > :is(th, td) + :is(th, td) { border-inline-start:1px solid var(--color-border-default); }
+.trend-structure__bar .form-0 { background: var(--color-chart-soft); }
+.trend-structure__bar .form-1 { background: var(--color-chart-medium); }
+.trend-structure__bar .form-2 { background: var(--color-chart-strong); }
 .trend-structure__year p { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 8px 0 0; }
 .trend-structure__year p span { font-size: 12px; }
 .trend-findings { padding-top: 8px; }

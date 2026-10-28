@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
@@ -353,9 +354,9 @@ function policyNumberEdit(row: ConfigEditorRow, event: Event): void {
   emit('edit', { row_id: row.row_id, answer_only_max_score: value })
 }
 
-function policyRequiredEdit(row: ConfigEditorRow, event: Event): void {
+function policyRequiredEdit(row: ConfigEditorRow, checked: boolean): void {
   emit('edit', { row_id: row.row_id,
-    require_final_answer: (event.currentTarget as HTMLInputElement).checked })
+    require_final_answer: checked })
 }
 
 function policyRuleEdit(row: ConfigEditorRow, event: Event): void {
@@ -671,17 +672,10 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 <span>{{ isObjective(group.reference) ? '客观判定 · 答案正确得满分' : requiresProcess(group.reference) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
                 <span v-if="group.reference.match_rule">{{ group.reference.match_rule }}</span>
               </div>
-              <label class="rubric-ledger__policy-check">
-                <input
-                  type="checkbox"
-                  data-edit-field="require_final_answer"
-                  :aria-label="`${group.reference.question_id} ${group.reference.part_id} 要求最终答案`"
-                  :checked="group.reference.require_final_answer === true"
-                  :disabled="disabled"
-                  @change="policyRequiredEdit(group.reference, $event)"
-                >
+              <TCheckbox class="rubric-ledger__policy-check" data-edit-field="require_final_answer" :aria-label="`${group.reference.question_id} ${group.reference.part_id} 要求最终答案`" :checked="group.reference.require_final_answer === true" :disabled="disabled" @change="checked => policyRequiredEdit(group.reference, checked)">
+
                 要求最终答案
-              </label>
+              </TCheckbox>
               <label v-if="requiresProcess(group.reference)">
                 <span>仅答案最高分</span>
                 <input class="app-input"
@@ -918,17 +912,10 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               <span>{{ isObjective(row) ? '客观判定 · 答案正确得满分' : requiresProcess(row) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
               <span v-if="row.match_rule">{{ row.match_rule }}</span>
             </div>
-            <label class="rubric-ledger__policy-check">
-              <input
-                type="checkbox"
-                data-edit-field="require_final_answer"
-                :aria-label="`${row.question_id} ${row.part_id} 要求最终答案`"
-                :checked="row.require_final_answer === true"
-                :disabled="disabled || scoreLocked(row)"
-                @change="policyRequiredEdit(row, $event)"
-              >
+            <TCheckbox class="rubric-ledger__policy-check" data-edit-field="require_final_answer" :aria-label="`${row.question_id} ${row.part_id} 要求最终答案`" :checked="row.require_final_answer === true" :disabled="disabled || scoreLocked(row)" @change="checked => policyRequiredEdit(row, checked)">
+
               要求最终答案
-            </label>
+            </TCheckbox>
             <label v-if="requiresProcess(row)">
               <span>仅答案最高分</span>
               <input class="app-input"

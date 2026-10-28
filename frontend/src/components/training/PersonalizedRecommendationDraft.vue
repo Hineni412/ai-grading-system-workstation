@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { jobApi, type JobResponse } from '../../api/jobs'
 import { exportsApi } from '../../api/exports'
@@ -818,7 +820,7 @@ async function editItem(
     <header v-if="!externalSetup"><h3 id="personalized-draft-title">{{ effectivePaperMode === 'shared' ? '多人同题草稿' : '一人一卷草稿' }}</h3></header>
     <details v-if="!externalSetup" class="personalized-settings" :open="!draft"><summary>训练设置</summary><section>
       <label class="personalized-edit-reason">难度上限<input v-model.number="difficultyMax" class="app-input" type="number" min="1" max="10"></label>
-      <fieldset v-if="targetOptions.length && targetKeys === undefined" class="personalized-targets"><legend>本次训练目标</legend><label v-for="target in targetOptions" :key="target.key"><input v-model="selectedTargets" type="checkbox" :value="target.key">{{ trainingTargetLabelForKey(diagnosis, target.key) }} · {{ target.label }}</label><p v-if="!selectedTargets.length">请勾选至少一个{{ typeMode ? '题型' : '知识点' }}。</p></fieldset>
+      <fieldset v-if="targetOptions.length && targetKeys === undefined" class="personalized-targets"><legend>本次训练目标</legend><TCheckbox v-for="target in targetOptions" :key="target.key" :checked="selectedTargets.includes(target.key)" @change="checked => selectedTargets = checked ? [...selectedTargets, target.key] : selectedTargets.filter(value => value !== target.key)" :value="target.key">{{ trainingTargetLabelForKey(diagnosis, target.key) }} · {{ target.label }}</TCheckbox><p v-if="!selectedTargets.length">请勾选至少一个{{ typeMode ? '题型' : '知识点' }}。</p></fieldset>
       <fieldset v-else-if="targetOptions.length" class="personalized-targets"><legend>已选目标</legend><span v-for="(target, index) in selectedTargetLabels" :key="target">{{ trainingTargetLabelForKey(diagnosis, selectedTargets[index] ?? '') }} · {{ knowledgeLeafLabel(target) }}</span><p v-if="!selectedTargets.length">请在知识结构中选择目标。</p></fieldset>
       <p v-else class="training-empty is-compact">当前范围暂无可用掌握证据。</p>
       <AppButton variant="primary" data-testid="generate-personalized-draft" :disabled="!canGenerate" @click="generate">{{ state === 'loading' ? '正在生成并核对…' : '生成个性化草稿' }}</AppButton>
@@ -846,9 +848,10 @@ async function editItem(
             <ol class="personalized-match-list">
               <template v-for="(item, index) in student.items" :key="item.item_id">
               <li v-if="isHandout && item.knowledge_section && (index === 0 || student.items[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)" class="personalized-section-heading">{{ item.knowledge_section.title }}</li>
-              <li class="personalized-match">
+              <li class="personalized-match" :class="{ 'is-exam-preferred': item.exam_reference?.status === 'matched' }">
                 <p v-if="isHandout && item.primary_skill_name" class="personalized-skill-note">{{ targetLabel }}：{{ item.primary_skill_name }}</p>
                 <div class="personalized-match__head"><strong>第 {{ item.item_order }} 题</strong><span class="personalized-stage-badge" :class="`is-${item.stage}`">{{ itemLabel(item) }}</span><span>{{ knowledgeLeafLabel(item.matched_name) }}</span><span v-if="keyStepTagFor(student.student_id, item.question_id)" class="key-step-match-tag" title="只作说明，不改变选题和排序">对应卡点：{{ keyStepTagFor(student.student_id, item.question_id) }}</span><span class="personalized-match__difficulty">难度 {{ item.difficulty }} · {{ item.criterion_point_count }} 个判定点</span></div>
+                <ExamReferenceBadge :assessment="item.exam_reference" />
                 <p class="personalized-match__stem">{{ item.question_text || '旧草稿未包含题干，请预览原题。' }}</p>
                 <div class="personalized-item-actions">
                   <AppButton variant="ghost" @click="openPreview(item.question_id, '推荐题预览')">预览</AppButton>
@@ -888,6 +891,7 @@ async function editItem(
 </template>
 
 <style scoped>
+.personalized-match.is-exam-preferred{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent-subtle) 45%,var(--card))}
 .personalized-draft{min-width:0;background:var(--color-bg-surface);border:1px solid var(--color-border-default);border-radius:var(--radius-panel);padding:var(--space-5)}
 .personalized-draft.is-external-setup{border:0;padding:0;background:transparent}
 .personalized-draft h3,.personalized-draft p{margin:0}

@@ -35,7 +35,7 @@
   transition: border-color var(--duration-fast), box-shadow var(--duration-fast), background-color var(--duration-fast);
 }
 .review-question-strip button:hover:not(:disabled):not([aria-current="true"]) { border-color: var(--color-border-strong); background: var(--color-bg-subtle); }
-.review-question-strip button[aria-current="true"] { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg-surface)); color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent), 0 2px 6px rgba(23, 107, 117, .18); }
+.review-question-strip button[aria-current="true"] { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg-surface)); color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
 .review-question-strip strong { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .review-question-strip span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .review-question-strip button[aria-current="true"] span { color: inherit; }
@@ -47,6 +47,7 @@
 .review-question-next:disabled { color: var(--color-text-muted); cursor: default; }
 .review-student-strip { border-top: 1px solid var(--color-border-default); }
 .review-student-strip .review-student-strip__chip { padding: 5px 10px 7px; }
+.review-student-strip__chip:not([aria-current="true"]) { background: var(--review-score-background, var(--color-bg-surface)); color: var(--review-score-color, var(--color-text-primary)); }
 .review-student-strip strong { font-size: var(--font-size-dense); }
 .review-student-strip span { font-size: var(--font-size-caption); }
 .review-student-strip__nav { flex: none; min-width: 34px; border: 0; background: transparent; }

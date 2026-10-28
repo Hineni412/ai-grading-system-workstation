@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -74,20 +75,20 @@ onBeforeUnmount(() => {
   >
     <form class="personal-export-dialog" @submit.prevent="submit">
       <fieldset><legend>学生范围</legend>
-        <label><input v-model="mode" type="radio" value="all"> 全部学生（{{ students.length }} 人）</label>
-        <label><input v-model="mode" type="radio" value="class"> 按班级</label>
-        <label><input v-model="mode" type="radio" value="pick"> 指定学生</label>
-        <div v-if="mode === 'class'" class="pe-classes"><label v-for="name in classNames" :key="name"><input v-model="classes" type="checkbox" :value="name"> {{ name }}</label></div>
+        <TRadio :checked="mode === 'all'" @change="mode = 'all'" value="all"> 全部学生（{{ students.length }} 人）</TRadio>
+        <TRadio :checked="mode === 'class'" @change="mode = 'class'" value="class"> 按班级</TRadio>
+        <TRadio :checked="mode === 'pick'" @change="mode = 'pick'" value="pick"> 指定学生</TRadio>
+        <div v-if="mode === 'class'" class="pe-classes"><TCheckbox v-for="name in classNames" :key="name" :checked="classes.includes(name)" @change="checked => classes = checked ? [...classes, name] : classes.filter(value => value !== name)" :value="name"> {{ name }}</TCheckbox></div>
         <div v-if="mode === 'pick'" class="pe-pick">
           <input v-model="query" class="app-input" aria-label="搜索学生" placeholder="姓名、学号、班级或拼音首字母">
           <div class="pe-chips"><button v-for="s in students.filter(s => picked.includes(s.student_id))" :key="s.student_id" type="button" @click="picked = picked.filter(id => id !== s.student_id)">{{ s.student_name }} ×</button></div>
           <div class="pe-list"><div v-for="group in groups" :key="group.name"><div class="pe-group"><b>{{ group.name }}（{{ group.students.length }} 人）</b><AppButton type="button" variant="ghost" size="small" @click="toggleClass(group)">全选 / 取消本班</AppButton></div>
-            <label v-for="s in group.students" :key="s.student_id"><input v-model="picked" type="checkbox" :value="s.student_id"> {{ s.student_name }} <span>{{ s.student_code }}</span></label>
+            <TCheckbox v-for="s in group.students" :key="s.student_id" :checked="picked.includes(s.student_id)" @change="checked => picked = checked ? [...picked, s.student_id] : picked.filter(value => value !== s.student_id)" :value="s.student_id"> {{ s.student_name }} <span>{{ s.student_code }}</span></TCheckbox>
           </div></div>
         </div>
       </fieldset>
       <fieldset><legend>考试（可多选）</legend><div class="pe-exams">
-        <label v-for="session in sessions" :key="session.id"><input v-model="exams" type="checkbox" :value="session.id"> {{ session.name }}{{ session.id === sessionId ? '（本场）' : '' }}<span>{{ states[session.id] ? `可导出 ${available(session.id)} 人` : '读取中…' }}</span></label>
+        <TCheckbox v-for="session in sessions" :key="session.id" :checked="exams.includes(session.id)" @change="checked => exams = checked ? [...exams, session.id] : exams.filter(value => value !== session.id)" :value="session.id"> {{ session.name }}{{ session.id === sessionId ? '（本场）' : '' }}<span>{{ states[session.id] ? `可导出 ${available(session.id)} 人` : '读取中…' }}</span></TCheckbox>
       </div></fieldset>
       <fieldset><legend>格式</legend><p>每人一份 HTML，多人打包为 ZIP。</p></fieldset>
       <div class="pe-summary" aria-live="polite">将导出 <b>{{ selected.length }} 人 × {{ exams.length }} 场</b>，其中 {{ loading ? '…' : missingCount }} 份未生成或不可生成，不导出，会列入清单。</div>
@@ -100,5 +101,5 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .personal-export-dialog{font-size:var(--font-size-body)}
-fieldset{border:0;border-top:1px solid #e2e8ed;padding:16px 0;margin:0}legend{float:left;width:100%;font-weight:var(--font-weight-semibold);margin-bottom:12px}label{display:inline-flex;gap:5px;align-items:center;margin:0 20px 10px 0}input{accent-color:#316982}.pe-classes{clear:both;padding-top:8px}.pe-pick{clear:both}.pe-pick>.app-input{width:100%;margin-bottom:8px}.pe-list{max-height:200px;overflow:auto;border:1px solid #e0e7ed;border-radius:6px}.pe-list label{margin:6px 10px;width:calc(50% - 20px);font-size:var(--font-size-dense)}.pe-list label span{color:#84919c}.pe-group{display:flex;justify-content:space-between;padding:6px 10px;background:#f5f8fa;font-size:var(--font-size-caption)}.pe-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px}.pe-exams{clear:both;display:flex;flex-direction:column}.pe-exams label{display:flex;margin-right:0}.pe-exams span{margin-left:auto;font-size:var(--font-size-caption);color:#768b99}.pe-summary{background:#edf5f8;border-radius:6px;padding:12px;font-size:var(--font-size-dense)}.pe-filename{font-size:var(--font-size-caption);color:#71828e;overflow-wrap:anywhere}.pe-error{color:#a6462a}footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px}
+fieldset{border:0;border-top:1px solid var(--color-border-default);padding:16px 0;margin:0}legend{float:left;width:100%;font-weight:var(--font-weight-semibold);margin-bottom:12px}label{display:inline-flex;gap:5px;align-items:center;margin:0 20px 10px 0}input{accent-color:var(--color-accent)}.pe-classes{clear:both;padding-top:8px}.pe-pick{clear:both}.pe-pick>.app-input{width:100%;margin-bottom:8px}.pe-list{max-height:200px;overflow:auto;border:1px solid var(--color-border-default);border-radius:6px}.pe-list label{margin:6px 10px;width:calc(50% - 20px);font-size:var(--font-size-dense)}.pe-list label span{color:var(--color-text-muted)}.pe-group{display:flex;justify-content:space-between;padding:6px 10px;background:var(--color-bg-subtle);font-size:var(--font-size-caption)}.pe-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px}.pe-exams{clear:both;display:flex;flex-direction:column}.pe-exams label{display:flex;margin-right:0}.pe-exams span{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-secondary)}.pe-summary{background:var(--color-bg-subtle);border-radius:6px;padding:12px;font-size:var(--font-size-dense)}.pe-filename{font-size:var(--font-size-caption);color:var(--color-text-muted);overflow-wrap:anywhere}.pe-error{color:var(--color-danger)}footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px}
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPointState, TrainingScanBatch } from '../../api/training'
 import { issueLabel, needsReview, pointKey, resultTotals, stateLabel, type ReturnRow } from '../../features/training/training-return'
@@ -44,7 +45,7 @@ defineExpose({ focusPending })
       <strong v-else-if="row.stage === 'unjudged'">整卷 {{ paper?.question_count ?? 0 }} 题 · {{ paper?.criterion_point_count ?? 0 }} 个判定点</strong>
       <strong v-else-if="assessment && ['review', 'update', 'done'].includes(row.stage)">{{ row.stage === 'done' ? `${row.submission?.student_name || ''} · ` : '' }}达成 {{ totals.met }}/{{ totals.total }} 点 · {{ row.stage === 'done' ? '已完成' : totals.pending ? `待复核 ${totals.pending} 点` : '已全部确定' }}</strong>
       <strong v-else>{{ row.label }}</strong>
-      <label v-if="['review', 'update'].includes(row.stage)" class="only-pending"><input type="checkbox" :checked="row.record?.onlyPending" @change="emit('onlyPending', ($event.target as HTMLInputElement).checked)">只看待复核</label>
+      <TCheckbox v-if="['review', 'update'].includes(row.stage)" class="only-pending" :checked="row.record?.onlyPending" @change="checked => emit('onlyPending', checked)">只看待复核</TCheckbox>
       <details v-if="assessment" class="request-record"><summary>请求记录 · {{ assessment.expected_question_count }} 题 · 已请求 {{ assessment.request_count }} 次 · {{ (assessment.usage.total_tokens ?? 0).toLocaleString() }} tokens</summary><p>{{ assessment.model_name || '模型判定' }} · {{ assessment.action_message }}</p></details>
       <nav v-if="feedback && ['review', 'update', 'done'].includes(row.stage)" class="ledger-view-tabs" aria-label="台账内容"><button type="button" :aria-pressed="row.record?.view === 'feedback'" @click="emit('view', 'feedback')">掌握度变化</button><button type="button" :aria-pressed="row.record?.view === 'points'" @click="emit('view', 'points')">逐点结果</button></nav>
     </header>

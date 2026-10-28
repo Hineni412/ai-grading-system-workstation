@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import {
   computed,
   nextTick,
@@ -22,7 +23,7 @@ import type {
 } from '../../api/question-bank'
 import { questionBankApi, chapterTypeCostNote, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
-import { Star } from '@lucide/vue'
+import { Star, Upload } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { useJobStore } from '../../stores/jobs'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -351,16 +352,14 @@ function isPaperSelected(paperId: number): boolean {
   return selectedPaperIds.value.has(paperId)
 }
 
-function onPaperSelectChange(paperId: number, event: Event): void {
-  const checked = (event.target as HTMLInputElement).checked
+function onPaperSelectChange(paperId: number, checked: boolean): void {
   const next = new Set(selectedPaperIds.value)
   if (checked) next.add(paperId)
   else next.delete(paperId)
   selectedPaperIds.value = next
 }
 
-function onSelectAllChange(event: Event): void {
-  const checked = (event.target as HTMLInputElement).checked
+function onSelectAllChange(checked: boolean): void {
   const next = new Set(selectedPaperIds.value)
   for (const id of filteredPaperIds.value) {
     if (checked) next.add(id)
@@ -373,8 +372,7 @@ function folderSelectedCount(folder: PaperFolder): number {
   return folder.papers.filter((paper) => selectedPaperIds.value.has(paper.id)).length
 }
 
-function onFolderSelectChange(folder: PaperFolder, event: Event): void {
-  const checked = (event.target as HTMLInputElement).checked
+function onFolderSelectChange(folder: PaperFolder, checked: boolean): void {
   const next = new Set(selectedPaperIds.value)
   for (const paper of folder.papers) {
     if (checked) next.add(paper.id)
@@ -1097,7 +1095,7 @@ async function confirmPermanentDelete(): Promise<void> {
     <header class="paper-library__header" :class="{ 'is-relocated': headerTarget }">
       <div v-if="!headerTarget">
         <h2 id="paper-library-title">试卷库</h2>
-        
+
       </div>
       <div class="paper-library__stats" aria-label="试卷库概况">
         <span><strong>{{ store.papers.length }}</strong> 份试卷</span>
@@ -1115,6 +1113,7 @@ async function confirmPermanentDelete(): Promise<void> {
         </AppButton>
         <Teleport :to="headerTarget || 'body'" :disabled="!headerTarget" defer>
         <AppButton variant="primary" @click="emit('import')">
+          <template #leading><Upload :size="15" :stroke-width="2" aria-hidden="true" /></template>
           上传试卷
         </AppButton>
         </Teleport>
@@ -1127,7 +1126,7 @@ async function confirmPermanentDelete(): Promise<void> {
     <div class="paper-library__tools">
       <label class="paper-search"><span class="sr-only">搜索试卷</span><input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材"></label>
       <div class="paper-category-chips"><button v-for="item in kindChips" :key="item.key" class="qb-filter-chip" :class="{ 'is-active': category === item.key }" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button></div>
-      <div class="paper-library__tool-line"><label><input v-model="onlyIssues" type="checkbox">只看有问题</label><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues">只看有问题</TCheckbox><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
         <select class="app-input" v-model="year">
@@ -1157,16 +1156,10 @@ async function confirmPermanentDelete(): Promise<void> {
     </div></details></div></div>
 
     <div class="paper-batch-bar" :class="{ 'is-active': selectedCount > 0 }">
-      <label class="paper-batch-bar__select-all">
-        <input
-          type="checkbox"
-          :checked="allFilteredSelected"
-          :indeterminate="someFilteredSelected && !allFilteredSelected"
-          :disabled="filteredPaperIds.length === 0"
-          @change="onSelectAllChange"
-        >
+      <TCheckbox class="paper-batch-bar__select-all" :checked="allFilteredSelected" :indeterminate="someFilteredSelected && !allFilteredSelected" :disabled="filteredPaperIds.length === 0" @change="checked => onSelectAllChange(checked)">
+
         <span title="包含其他页中符合当前筛选条件的试卷">全选筛选结果</span>
-      </label>
+      </TCheckbox>
       <span class="paper-batch-bar__info">
         {{ selectedCount > 0 ? `已选 ${selectedCount} 份试卷` : '未选中试卷' }}
       </span>
@@ -1203,7 +1196,7 @@ async function confirmPermanentDelete(): Promise<void> {
       v-else-if="store.papersState === 'error'"
       kind="error"
       title="试卷库暂时无法读取。"
-     
+
       retry-label="重新加载"
       @retry="store.loadPapers()"
     />
@@ -1229,15 +1222,10 @@ async function confirmPermanentDelete(): Promise<void> {
     <div v-else class="paper-folders">
       <section v-for="folder in pageFolders" :key="folder.key" class="paper-folder">
         <div class="paper-folder__head">
-          <label class="paper-folder__check" @click.stop>
-            <input
-              type="checkbox"
-              :checked="folder.papers.length > 0 && folderSelectedCount(folder) === folder.papers.length"
-              :indeterminate="folderSelectedCount(folder) > 0 && folderSelectedCount(folder) < folder.papers.length"
-              @change="onFolderSelectChange(folder, $event)"
-            >
+          <TCheckbox class="paper-folder__check" @click.stop :checked="folder.papers.length > 0 && folderSelectedCount(folder) === folder.papers.length" :indeterminate="folderSelectedCount(folder) > 0 && folderSelectedCount(folder) < folder.papers.length" @change="checked => onFolderSelectChange(folder, checked)">
+
             <span class="sr-only">全选「{{ folder.label }}」的试卷</span>
-          </label>
+          </TCheckbox>
           <button
             type="button"
             class="paper-folder__header"
@@ -1264,7 +1252,7 @@ async function confirmPermanentDelete(): Promise<void> {
           >
         <div class="paper-card__body">
           <div class="paper-card__row">
-            <label class="paper-card__check" @click.stop><input type="checkbox" :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="onPaperSelectChange(paper.id, $event)"></label>
+            <TCheckbox class="paper-card__check" @click.stop :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="checked => onPaperSelectChange(paper.id, checked)"></TCheckbox>
             <div class="paper-card__text"><h2 class="paper-card__name"><button v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :aria-label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></button><button type="button" class="paper-card__title" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
               <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
             </div>
@@ -1354,7 +1342,7 @@ async function confirmPermanentDelete(): Promise<void> {
                 autocomplete="off"
                 :aria-invalid="Boolean(formError)"
               >
-              
+
             </label>
 
             <label>

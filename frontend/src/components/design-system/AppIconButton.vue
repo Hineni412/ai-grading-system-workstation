@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { Button, type ButtonVariants } from '@/components/ui/button'
+import { Button } from 'tdesign-vue-next'
 import { cn } from '@/lib/utils'
 import type { AppIconName } from '../../navigation'
 import AppIcon from '../shell/AppIcon.vue'
@@ -20,10 +20,10 @@ const props = withDefaults(defineProps<{
   disabled: false,
 })
 
-const variantMap: Record<NonNullable<typeof props.variant>, ButtonVariants['variant']> = {
-  ghost: 'ghost',
+const variantMap = {
+  ghost: 'text',
   secondary: 'outline',
-}
+} as const
 
 const buttonClass = computed(() =>
   cn('app-icon-button flex-none', props.variant === 'secondary' && 'bg-card'),
@@ -40,7 +40,8 @@ defineExpose({
     ref="root"
     v-bind="$attrs"
     :variant="variantMap[variant]"
-    size="icon"
+    theme="default"
+    shape="square"
     :class="buttonClass"
     :data-variant="variant"
     :type="type"

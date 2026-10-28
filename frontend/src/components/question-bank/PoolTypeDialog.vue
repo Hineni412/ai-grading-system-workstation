@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -196,8 +197,8 @@ watch(() => publishJob.value?.status, status => {
     <template v-else-if="state === 'review'">
       <p class="qb-repair-sub">AI 提出 {{ proposalTypes.length }} 个新题型；勾选要发布的，其余留在储备。{{ unassignedCount ? `${unassignedCount} 题 AI 未归入，留在储备。` : '' }}</p>
       <div class="qb-pool-types">
-        <label v-for="t in proposalTypes" :key="t.type_id" class="qb-pool-type" :class="{ 'is-checked': checked.has(t.type_id) }">
-          <input type="checkbox" :checked="checked.has(t.type_id)" @change="checked.has(t.type_id) ? checked.delete(t.type_id) : checked.add(t.type_id); checked = new Set(checked)" />
+        <TCheckbox v-for="t in proposalTypes" :key="t.type_id" class="qb-pool-type" :class="{ 'is-checked': checked.has(t.type_id) }" :checked="checked.has(t.type_id)" @change="checked.has(t.type_id) ? checked.delete(t.type_id) : checked.add(t.type_id); checked = new Set(checked)">
+
           <span class="qb-pool-type__body">
             <strong>{{ t.name }} · {{ t.question_count }} 题</strong>
             <span class="qb-pool-type__section">{{ t.section_label }}</span>
@@ -205,7 +206,7 @@ watch(() => publishJob.value?.status, status => {
             <span class="qb-pool-type__scope">包含：{{ t.include_scope }}；不包含：{{ t.exclude_scope }}</span>
             <span class="qb-pool-type__anchors">代表题：{{ t.anchors.map(stemOf).join('；') }}</span>
           </span>
-        </label>
+        </TCheckbox>
       </div>
     </template>
 

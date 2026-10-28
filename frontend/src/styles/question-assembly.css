@@ -376,9 +376,9 @@
 .aps-wrap { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; align-items: start; }
 .aps-rail { position: sticky; top: 10px; display: flex; flex-direction: column; gap: 4px; padding: 5px; border: 1px solid var(--color-border-subtle); border-radius: 10px; background: var(--card); max-height: calc(100dvh - 130px); overflow-y: auto; }
 .aps-chip { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border: 1px solid var(--color-border-subtle); border-radius: 7px; font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); cursor: grab; user-select: none; background: var(--card); color: var(--color-text-secondary); padding: 0; }
-.aps-chip--c { color: #3e6a8e; background: #e3edf5; }
-.aps-chip--f { color: #2f7d5c; background: #e2f0e9; }
-.aps-chip--s { color: #7c5a24; background: #f2e9d8; }
+.aps-chip--c { color: var(--color-info); background: var(--color-info-subtle); }
+.aps-chip--f { color: var(--color-success); background: var(--color-success-subtle); }
+.aps-chip--s { color: var(--color-warning); background: var(--color-warning-subtle); }
 .aps-chip.is-current { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .aps-chip.is-drop-before { box-shadow: 0 -2px 0 var(--color-accent); }
 .aps-chip.is-drop-after { box-shadow: 0 2px 0 var(--color-accent); }

@@ -1,5 +1,6 @@
 import { apiClient, refreshHeaderHandler } from './client'
 import { decodeJobResponse, type JobResponse } from './jobs'
+import { isExamAssessment, type ExamAssessment } from './question-bank'
 import {
   isFiniteNumber,
   isInteger,
@@ -137,6 +138,7 @@ export interface PersonalizedRecommendationRelation {
 }
 
 export interface PersonalizedRecommendationItem {
+  exam_reference?: ExamAssessment | null
   knowledge_section?: { id: string | null; title: string }
   primary_skill_name?: string
   primary_target_label?: string
@@ -1395,6 +1397,7 @@ function isRecommendationItem(
     && isInteger(value.question_id, 1)
     && typeof value.question_number === 'string'
     && (value.question_text === undefined || typeof value.question_text === 'string')
+    && (value.exam_reference == null || isExamAssessment(value.exam_reference))
     && isStage(value.stage)
     && (value.selection_kind === undefined || value.selection_kind === 'direct' || value.selection_kind === 'task_matched' || value.selection_kind === 'supplement')
     && isRecord(value.target)

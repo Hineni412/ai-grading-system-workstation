@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Sparkles } from '@lucide/vue'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
@@ -119,11 +120,9 @@ function close() {
   error.value = ''
 }
 
-async function updateScope(event: Event) {
-  const input = event.target
-  if (!(input instanceof HTMLInputElement)) return
+async function updateScope(checked: boolean) {
   const sessionId = props.sessionId
-  regenerateExisting.value = input.checked
+  regenerateExisting.value = checked
   error.value = ''
   revalidating.value = true
   controller?.abort()
@@ -203,10 +202,10 @@ onBeforeUnmount(() => controller?.abort())
           本场只按作答选项整理选择题错因，不调用模型；导入的考试不生成个人报告。
         </p>
 
-        <label class="excel-settings-dialog__explanation" data-testid="pipeline-update-existing">
-          <input type="checkbox" :checked="regenerateExisting" :disabled="revalidating || submitting || pipelineActive" @change="updateScope">
+        <TCheckbox class="excel-settings-dialog__explanation" data-testid="pipeline-update-existing" :checked="regenerateExisting" :disabled="revalidating || submitting || pipelineActive" @change="checked => updateScope(checked)">
+
           更新本场已保存结果
-        </label>
+        </TCheckbox>
         <p class="excel-settings-dialog__explanation">
           {{ regenerateExisting ? '本次重新整理本场错因和个人报告。成功后替换原内容；失败保留上次成功内容。' : '本次只补尚未保存的内容，已有内容继续使用。' }}
         </p>

@@ -71,7 +71,7 @@ small {
 }
 
 :where(button:active:not(:disabled)) {
-  transform: scale(0.98);
+  transform: none;
 }
 
 :where(button:hover:not(:disabled)) {
@@ -98,6 +98,26 @@ small {
   line-height: var(--line-height-body);
   box-shadow: none;
 }
+
+.app-button.app-button.app-button {
+  flex-shrink: 0;
+  width: max-content;
+  max-width: 100%;
+  min-height: var(--app-control-height, var(--control-height-default));
+  height: auto;
+  padding-block: var(--space-1);
+  white-space: normal;
+}
+
+.app-button .t-button__text,
+.app-button .app-button__label {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app-button.app-button.app-button.is-block { width: 100%; }
 
 .app-button.app-button.app-button[data-variant='primary'] {
   background: var(--color-accent);
@@ -337,7 +357,12 @@ select.app-input.app-input.app-input[multiple] {
   accent-color: var(--color-accent);
 }
 
-/* 原生 <progress> 统一为细圆角条形：品牌青填充 + 浅灰轨道。
+/* 保留数字输入的转换和校验，只去掉浏览器上下调节箭头。 */
+input[type='number'] { appearance: textfield; -moz-appearance: textfield; }
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; }
+
+/* 原生 <progress> 统一为细圆角条形：主题色填充 + 浅灰轨道。
    不定态（无 value 属性）保留浏览器原生动画，仅统一填充色；
    :where 零优先级，页面可用类选择器覆盖高度等（如扫描预检 8px）。 */
 :where(progress) {
@@ -418,18 +443,20 @@ h3 {
 :is(.results-rail, .page-tabs) {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: thin;
 }
 
-:is(.results-rail, .page-tabs) button {
+:is(.results-rail, .page-tabs) :is(button, a),
+.qb-view-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
   min-height: var(--control-height-small);
+  height: var(--control-height-small);
   padding: 0 var(--space-2);
   border: 0;
   border-radius: 0;
@@ -438,35 +465,40 @@ h3 {
   font-size: var(--font-size-dense);
   font-weight: var(--font-weight-medium);
   cursor: pointer;
+  text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-:is(.results-rail, .page-tabs) button:hover:not(:disabled) {
+:is(.results-rail, .page-tabs) :is(button, a):hover:not(:disabled),
+.qb-view-tab:hover {
   color: var(--foreground);
 }
 
-:is(.results-rail, .page-tabs) button:focus-visible {
+:is(.results-rail, .page-tabs) :is(button, a):focus-visible,
+.qb-view-tab:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
   border-radius: var(--radius-control);
 }
 
-:is(.results-rail, .page-tabs) button.is-active {
+:is(.results-rail, .page-tabs) .is-active {
   color: var(--primary);
   font-weight: var(--font-weight-semibold);
   box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 
-:is(.question-bank, .assembly, .paper-review) .page-tabs { align-items: stretch; gap: 2px; }
-:is(.question-bank, .assembly, .paper-review) .page-tabs button { padding: 0 12px; font-size: var(--font-size-dense); position: relative; white-space: nowrap; }
-:is(.question-bank, .assembly, .paper-review) .page-tabs .is-active { box-shadow: none; font-weight: var(--font-weight-medium); }
-:is(.question-bank, .assembly, .paper-review) .page-tabs .is-active::after { content: ''; position: absolute; bottom: 0; left: 10px; right: 10px; height: 2px; background: var(--color-accent); }
+:is(.results-rail, .page-tabs, .qb-view-tab) svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
 
 
 .app-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-dense); color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
 .app-table th, .app-table td { padding: var(--space-3); border-bottom: 1px solid var(--color-border-subtle); text-align: start; vertical-align: middle; }
-.app-table thead th { background: transparent; color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); white-space: nowrap; border-bottom: 2px solid var(--color-border-strong); }
+.app-table thead th { background: var(--color-bg-subtle); color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); white-space: nowrap; border-bottom: 2px solid var(--color-border-strong); }
+.app-table tr > :is(th, td) + :is(th, td) { border-inline-start: 1px solid var(--color-border-default); }
 .app-table tbody th { font-weight: var(--font-weight-semibold); }
 .app-table tbody tr:last-child > * { border-bottom: 0; }
 .app-table .is-num { text-align: end; font-variant-numeric: tabular-nums; }

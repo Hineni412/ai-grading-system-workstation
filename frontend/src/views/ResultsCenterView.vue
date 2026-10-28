@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Select as TSelect } from 'tdesign-vue-next'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Download, Layers, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
@@ -673,7 +674,7 @@ function heatStyle(rate: number | null): Record<string, string> | undefined {
   const hue = Math.round(7 + bounded * 126)
   return {
     backgroundColor: `hsl(${hue} 52% 88%)`,
-    color: '#172333',
+    color: 'var(--color-text-primary)',
   }
 }
 
@@ -814,7 +815,7 @@ function closeStudentDrawer(restoreFocus = true): void {
           已更新 {{ formatUpdatedAt(resultsStore.updatedAt) }}
         </span>
       </template>
-      <template #actions>
+      <template #navigation>
         <nav class="results-rail" aria-label="成绩中心页面">
           <button
             v-for="tab in tabs"
@@ -828,6 +829,8 @@ function closeStudentDrawer(restoreFocus = true): void {
             <span class="results-rail__label">{{ tab.label }}</span>
           </button>
         </nav>
+      </template>
+      <template #actions>
         <ReportPipelineButton
           v-if="sessionStore.selectedSessionId !== null"
           :session-id="sessionStore.selectedSessionId"
@@ -882,7 +885,7 @@ function closeStudentDrawer(restoreFocus = true): void {
 
       <StatePanel
         v-else-if="resultsStore.state === 'loading' && !results"
-       
+
         kind="loading"
         title="正在整理当前考试成绩"
         description="学生较多时可能需要片刻。"
@@ -890,7 +893,7 @@ function closeStudentDrawer(restoreFocus = true): void {
 
       <StatePanel
         v-else-if="resultsStore.state === 'error'"
-       
+
         kind="error"
         title="成绩暂时无法读取"
         :description="resultsStore.errorMessage"
@@ -903,7 +906,7 @@ function closeStudentDrawer(restoreFocus = true): void {
           v-if="resultsStore.state === 'stale-error'"
           tone="warning"
           title="当前显示上次成功读取的成绩，最新数据暂时无法取得。"
-         
+
           action-label="重新加载"
           @action="refresh"
         />
@@ -982,14 +985,13 @@ function closeStudentDrawer(restoreFocus = true): void {
             </div>
 
             <div class="results-filter-bar" aria-label="学生成绩筛选">
-              <select
-                v-model="selectedClass"
-                class="results-filter-bar__select app-input"
+              <TSelect
+                :value="selectedClass ?? false"
+                class="results-filter-bar__select"
                 aria-label="成绩明细班级"
-              >
-                <option :value="null">全部班级</option>
-                <option v-for="className in classOptions" :key="className" :value="className">{{ className || '未填写班级' }}</option>
-              </select>
+                :options="[{ value: false, label: '全部班级' }, ...classOptions.map(className => ({ value: className, label: className || '未填写班级' }))]"
+                @change="value => selectedClass = typeof value === 'string' ? value : null"
+              />
               <Input
                 v-model="searchQuery"
                 type="search"
@@ -1201,6 +1203,6 @@ function closeStudentDrawer(restoreFocus = true): void {
 <style scoped>
 .personal-report-status{display:inline-flex!important;width:26px!important;min-width:26px;height:26px;align-items:center;justify-content:center;vertical-align:top;margin-left:6px;border-radius:5px!important;font-size:var(--font-size-body)!important;padding:0!important}
 .results-matrix tbody .results-matrix__identity > button:not(.personal-report-status){display:inline-grid;width:calc(100% - 32px);vertical-align:top}
-.personal-report-status--current,.personal-report-status--old_prompt{color:#368260!important;background:#edf7ef!important}.personal-report-status--stale{color:#aa7b22!important;background:#fff3d8!important}.personal-report-status--missing{color:#87929c!important;background:#f2f4f6!important}
-.personal-report-unavailable{font-size:var(--font-size-caption);color:#84919e;margin-left:4px}.personal-report-help{color:#7b8b98;font-size:var(--font-size-caption);margin:5px 20px 12px}.personal-report-highlight{outline:2px solid #6c9bb3;outline-offset:-2px}.personal-report-drawer{display:flex;align-items:center;gap:6px;flex:none;min-width:0;margin-inline-start:auto;padding:0}.personal-report-drawer b{font-size:var(--font-size-dense);white-space:nowrap}.personal-report-drawer p{color:#778490;font-size:var(--font-size-caption);margin:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.personal-report-status--current,.personal-report-status--old_prompt{color:var(--color-success)!important;background:var(--color-success-subtle)!important}.personal-report-status--stale{color:var(--color-warning)!important;background:var(--color-warning-subtle)!important}.personal-report-status--missing{color:var(--color-text-muted)!important;background:var(--color-bg-subtle)!important}
+.personal-report-unavailable{font-size:var(--font-size-caption);color:var(--color-text-muted);margin-left:4px}.personal-report-help{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:5px 20px 12px}.personal-report-highlight{outline:2px solid var(--color-accent);outline-offset:-2px}.personal-report-drawer{display:flex;align-items:center;gap:6px;flex:none;min-width:0;margin-inline-start:auto;padding:0}.personal-report-drawer b{font-size:var(--font-size-dense);white-space:nowrap}.personal-report-drawer p{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

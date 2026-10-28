@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -258,8 +259,7 @@ watch(() => route.query.student, (id) => {
             <template v-else>
               <tr class="standing-row" :class="{ 'is-open': expanded.has(item.student.student_id), 'is-checked': checked.has(item.student.student_id) }"
                 @click="toggle(expanded, item.student.student_id)">
-                <td @click.stop><input type="checkbox" :checked="checked.has(item.student.student_id)"
-                  :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
+                <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
                 <td class="standing-name"><strong>{{ item.student.student_name }}</strong><br /><small>{{ item.student.student_code }}</small></td>
                 <td>{{ item.student.class_id ? (/^\d+$/.test(item.student.class_id) ? item.student.class_id + ' 班' : item.student.class_id) : '—' }}</td>
                 <td><span v-if="tierOfStudent(item.student)" class="standing-tier" :class="`is-${tierOfStudent(item.student)}`">{{ TIER_META[tierOfStudent(item.student)!].label }}</span>
@@ -299,7 +299,7 @@ watch(() => route.query.student, (id) => {
                         <div class="chap-label">{{ group.name }}</div>
                         <button v-for="w in group.items" :key="w.node.knowledge_key" type="button" class="mchip"
                           :title="`掌握度 ${Math.round(w.mastery * 100)}% · 点击查看题型详情`"
-                          :style="{ background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : '#9c3b22' }"
+                          :style="{ background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : 'var(--color-danger)' }"
                           @click.stop="openType(w.node.knowledge_key)">{{ shortNodeName(w.node) }}</button>
                       </div>
                     </template>
@@ -310,7 +310,7 @@ watch(() => route.query.student, (id) => {
               </td></tr>
             </template>
           </template>
- 
+
         </tbody>
       </table>
     </div>

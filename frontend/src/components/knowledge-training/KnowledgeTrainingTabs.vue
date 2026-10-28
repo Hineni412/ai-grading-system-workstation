@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import { ChartNoAxesCombined, ClipboardList, FileOutput } from '@lucide/vue'
 
 const route = useRoute()
 
@@ -14,16 +15,19 @@ const tabs = [
   {
     id: 'overview',
     label: '学情',
+    icon: ChartNoAxesCombined,
     to: { name: 'knowledge-overview' },
   },
   {
     id: 'setup',
     label: '出训练',
+    icon: ClipboardList,
     to: { name: 'training', query: { mode: 'setup' } },
   },
   {
     id: 'paper',
     label: '生成试卷',
+    icon: FileOutput,
     to: { name: 'training', query: { mode: 'paper' } },
   },
 ] as const
@@ -38,60 +42,11 @@ const tabs = [
       :class="{ 'is-active': current === tab.id }"
       :aria-current="current === tab.id ? 'page' : undefined"
     >
-      {{ tab.label }}
+      <component :is="tab.icon" :size="15" :stroke-width="2" aria-hidden="true" />
+      <span>{{ tab.label }}</span>
     </RouterLink>
   </nav>
 </template>
-
-<style scoped>
-.knowledge-training-tabs {
-  display: flex;
-  align-items: stretch;
-  align-self: stretch;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.knowledge-training-tabs a {
-  position: relative;
-  display: inline-flex;
-  flex-shrink: 0;
-  min-height: 44px;
-  align-items: center;
-  padding-inline: var(--space-3);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-medium);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.knowledge-training-tabs a:hover {
-  color: var(--color-text-primary);
-}
-
-.knowledge-training-tabs a[aria-current='page'] {
-  color: var(--color-accent);
-}
-
-.knowledge-training-tabs a[aria-current='page']::after {
-  content: '';
-  position: absolute;
-  inset-inline: 10px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--color-accent);
-}
-
-.knowledge-training-tabs a:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -3px;
-  border-radius: var(--radius-control);
-  box-shadow: var(--focus-ring);
-}
-</style>
 
 <style>
 .knowledge-training-page {
@@ -102,7 +57,6 @@ const tabs = [
   flex: none;
   min-width: 0;
   min-height: 72px;
-  gap: var(--space-4);
   border-bottom-color: var(--color-border-subtle);
 }
 
@@ -118,15 +72,4 @@ const tabs = [
   min-width: 0;
 }
 
-@media (max-width: 1100px) {
-  .knowledge-training-page > .knowledge-training-header {
-    flex-wrap: wrap;
-    gap: 0;
-  }
-
-  .knowledge-training-header .page-header__navigation {
-    width: 100%;
-    margin-inline-start: 0;
-  }
-}
 </style>

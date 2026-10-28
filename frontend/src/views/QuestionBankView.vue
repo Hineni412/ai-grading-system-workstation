@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { Tabs, TabPanel, Tag } from 'tdesign-vue-next'
+import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags } from '@lucide/vue'
 import AppDialog from '../components/design-system/AppDialog.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import AppButton from '../components/design-system/AppButton.vue'
+import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -48,11 +51,11 @@ const indexError = ref('')
 let indexController: AbortController | null = null
 type BankTab = 'entrance' | 'exam' | 'tag' | 'paper' | 'todo'
 const VIEW_TABS = [
-  { key: 'exam', label: '章节考情' },
-  { key: 'entrance', label: '中考考情' },
-  { key: 'tag', label: '按标签' },
-  { key: 'paper', label: '按试卷' },
-  { key: 'todo', label: '待处理' },
+  { key: 'exam', label: '章节考情', icon: ChartColumnIncreasing },
+  { key: 'entrance', label: '中考考情', icon: GraduationCap },
+  { key: 'tag', label: '按标签', icon: Tags },
+  { key: 'paper', label: '按试卷', icon: Files },
+  { key: 'todo', label: '待处理', icon: ListTodo },
 ] as const
 const tab = computed<BankTab>(() => {
   const explicit = String(route.query.tab ?? '')
@@ -248,22 +251,21 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
 <template>
   <section class="question-bank">
     <PageHeader title="题库管理">
-      <template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 · 题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题 · 知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template>
+      <template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 <AppHelpTooltip label="题库标签覆盖"><p>题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题</p><p>知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</p></AppHelpTooltip></template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template>
       <template #navigation>
-        <nav class="page-tabs" aria-label="题库视图">
-          <button v-for="item in VIEW_TABS" :key="item.key" type="button"
-            :class="{ 'is-active': tab === item.key }"
-            :aria-current="tab === item.key ? 'page' : undefined"
-            :aria-label="item.key === 'todo' ? `待处理，${todoHint}` : undefined"
-            :title="item.key === 'todo' ? todoHint : undefined"
-            @click="setTab(item.key)">
-            {{ item.label }}
-            <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 }" aria-hidden="true">{{ todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
-          </button>
-        </nav>
+        <Tabs :value="tab" class="qb-view-tabs" aria-label="题库视图" @change="setTab($event as BankTab)">
+          <TabPanel v-for="item in VIEW_TABS" :key="item.key" :value="item.key">
+            <template #label>
+              <button type="button" class="qb-view-tab" :aria-current="tab === item.key ? 'page' : undefined" :title="item.key === 'todo' ? todoHint : undefined" @click.stop="setTab(item.key)">
+                <component :is="item.icon" :size="15" :stroke-width="2" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+                <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 }" :aria-label="todoHint">{{ todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
+              </button>
+            </template>
+          </TabPanel>
+        </Tabs>
       </template>
       <template #actions>
-        <AppButton variant="secondary" :aria-pressed="basketOpen" @click="basketOpen = !basketOpen">试卷篮 · {{ assembly.selectedQuestionCount }}</AppButton>
         <div id="qb-library-actions" />
       </template>
     </PageHeader>
@@ -283,6 +285,15 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     </div>
     <QuestionBasketDrawer v-model:open="basketOpen" context="bank" />
     </div>
+    <footer class="qb-basket-tray" aria-label="试卷篮摘要">
+      <strong>试卷篮 <span aria-live="polite">{{ assembly.selectedQuestionCount }}</span> 题</strong>
+      <div class="qb-basket-tray__items">
+        <Tag v-for="question in assembly.orderedQuestions.slice(0, 4)" :key="question.id" size="small" theme="primary" variant="light" :title="`${question.paper_title || '未命名试卷'} · 第 ${question.question_number || question.id} 题`">第 {{ question.question_number || question.id }} 题 · {{ question.question_type || '题目' }}</Tag>
+        <small v-if="assembly.selectedQuestionCount > 4">另有 {{ assembly.selectedQuestionCount - 4 }} 题</small>
+        <small v-else-if="!assembly.selectedQuestionCount">从题卡加入题目，在这里集中查看。</small>
+      </div>
+      <AppButton :variant="basketOpen ? 'secondary' : 'primary'" size="small" :aria-expanded="basketOpen" @click="basketOpen = !basketOpen">{{ basketOpen ? '收起试卷篮' : '查看试卷篮' }}</AppButton>
+    </footer>
     <QuestionRepairDialog :open="repairOpen" :kind="repairKind" @close="repairOpen = false" @refreshed="afterRepairRefresh" @open-question="repairOpen = false; openCandidateQuestion($event)" />
     <AppDialog :open="showImport" title="上传试卷与任务" class="qb-import-dialog" @update:open="(value: boolean) => { showImport = value }">
       <QuestionImportJobs

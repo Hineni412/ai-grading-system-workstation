@@ -29,5 +29,5 @@ py -3 -m http.server 8098 --bind 127.0.0.1
 
 ## 说明
 
-正式实施以 `../task-center-redesign-plan-20261012.md` 为准；
+正式实施以 [历史文档](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/task-center-redesign-plan-20261012.md) 为准；
 原型与文档冲突时以文档为准。

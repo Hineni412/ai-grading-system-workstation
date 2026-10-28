@@ -5,7 +5,7 @@
  * 静态的待处理/失败状态不再循环闪烁。
  */
 
-/* ===== 按钮：统一过渡 + 按下轻微缩放 + 主按钮投影 ===== */
+/* ===== 按钮：使用颜色和边框反馈，不做按压缩放 ===== */
 
 /* AppButton 组件样式是 scoped 的，且 Tailwind utilities 未分层、引入顺序靠后，
    这里用重复类提升优先级，仅覆盖交互态，其余视觉仍由组件自身决定。 */
@@ -30,9 +30,9 @@
   border-color: var(--color-border-strong);
 }
 
-/* 保留 !important：按下缩放须压过 fx-lift 等悬停位移与页面 scoped 样式 */
+/* 保留 !important，避免存量悬停或页面样式引入按压位移。 */
 .app-button:active:not(:disabled) {
-  transform: scale(0.98) !important;
+  transform: none !important;
 }
 
 .app-button[data-variant='primary']:hover:not(:disabled) {
@@ -51,7 +51,7 @@
 .results-button:active:not(:disabled),
 .results-link-button:active:not(:disabled),
 .quick-archive-button:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: none;
 }
 
 /* ===== 进度条：填充条叠加白色斜纹流光（3s linear infinite） ===== */

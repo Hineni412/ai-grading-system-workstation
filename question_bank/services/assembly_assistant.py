@@ -133,7 +133,10 @@ def shortlist_candidates(
         "exam_score_rate": round(sum(scores)/len(scores), 4) if scores else None,
         "exam_count": len(diagnosis.get("exam_scope", {}).get("session_ids", [])),
         "weaknesses": weaknesses, "selected_target_keys": selected, "candidate_total": 0, "candidates": [],
-        "target_kind": chapter_target_kind(resolver, volume_id, chapter_id)}
+        "target_kind": chapter_target_kind(resolver, volume_id, chapter_id),
+        "selection_summary": {"scope_candidate_count": 0, "reference_reserved_count": 0,
+                              "student_fit_count": 0, "form_and_level_count": 0,
+                              "similar_folded_count": 0, "preferred_count": 0}}
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
@@ -143,9 +146,11 @@ def shortlist_candidates(
                                            graded_activities=graded_activities, core_only=True, mastery=mastery,
                                            _borrow_inputs=True)
     groups = defaultdict(list)
+    student_fit_ids = set()
     for entries in evaluated["pools"].values():
         for entry in entries:
             c = entry["candidate"]
+            student_fit_ids.add(c["question_id"])
             if c["difficulty"] >= difficulty_min and c["difficulty"] <= difficulty_max and (not question_type or c["question_type"] == question_type):
                 groups[c["question_id"]].append(entry)
     for key in selected:
@@ -185,5 +190,10 @@ def shortlist_candidates(
         else:
             folded.append(item)
     output["candidate_total"] = len(folded)
+    output["selection_summary"] = {**output["selection_summary"], **evaluated.get("selection_summary", {}),
+        "student_fit_count": len(student_fit_ids), "form_and_level_count": len(groups),
+        "similar_folded_count": len(candidates) - len(folded),
+        "preferred_count": sum((descriptors[item["question_id"]].get("exam_reference") or {}).get("status") == "matched"
+                               for item in folded)}
     output["candidates"] = folded if limit is None else folded[:limit]
     return output

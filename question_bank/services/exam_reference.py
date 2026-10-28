@@ -414,7 +414,7 @@ class ExamReferences:
                                                    if p["id"] in matched), 6)}
             name = "同考点" if tier_info["tier"] == "B" else "同小节"
             return {**base, "status": "unmatched", "matches": tier_matches,
-                    "reason": f"{name}：与深圳 {first['year']} 年{first['position']}{first['reason']}（仅供浏览）"}
+                    "reason": f"{name}：与深圳 {first['year']} 年{first['position']}{first['reason']}（学期选题仍按内容和难度判断）"}
         if not usable:
             return {**base, "status": "pending", "reason": "题目判定资料或难度待核对"}
         pending = not reasons or all("资料" in reason for reason in reasons)
@@ -534,9 +534,12 @@ def build_tier_data(rows: dict, needed, knowledge_by_question) -> dict[int, dict
 
 
 def automatic_candidate(result: Mapping) -> bool:
-    return result.get("status") in {"ordinary", "matched", "unconfigured"}
+    # Reference alignment ranks daily practice; curriculum, usable material
+    # and student difficulty remain the shared selection engine's gates.
+    return result.get("status") in {"ordinary", "matched", "unconfigured", "unmatched", "pending"}
 
 
 def reference_priority(candidate: Mapping) -> tuple:
     ref = candidate.get("exam_reference") or {}
-    return (-int(ref.get("matched_paper_count") or 0), -float(ref.get("recent_weight") or 0.))
+    return (ref.get("status") != "matched", -int(ref.get("matched_paper_count") or 0),
+            -float(ref.get("recent_weight") or 0.))

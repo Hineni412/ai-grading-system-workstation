@@ -10,36 +10,40 @@ export type StatusTone =
 </script>
 
 <script setup lang="ts">
-import { Badge } from '@/components/ui/badge'
-import { cn } from '@/lib/utils'
+import { Tag } from 'tdesign-vue-next'
+import { computed } from 'vue'
 
 const props = defineProps<{
   tone: StatusTone
   label: string
 }>()
 
-/* 颜色走 tokens.css 令牌（经 Tailwind 任意值引用），保持原有语义色体系 */
-const toneClasses: Record<StatusTone, string> = {
-  neutral: 'border-border bg-secondary text-(--color-text-secondary)',
-  info: 'border-(--color-info)/20 bg-(--color-info-subtle) text-(--color-info)',
-  success: 'border-(--color-success)/20 bg-(--color-success-subtle) text-(--color-success)',
-  warning: 'border-(--color-warning)/20 bg-(--color-warning-subtle) text-(--color-warning)',
-  danger: 'border-destructive/20 bg-(--color-danger-subtle) text-destructive',
-  ai: 'border-(--color-ai)/20 bg-(--color-ai-subtle) text-(--color-ai)',
-  teacher: 'border-(--color-teacher)/20 bg-(--color-teacher-subtle) text-(--color-teacher)',
+const toneTokens: Record<StatusTone, { color: string; background: string }> = {
+  neutral: { color: '--color-text-secondary', background: '--color-bg-subtle' },
+  info: { color: '--color-info', background: '--color-info-subtle' },
+  success: { color: '--color-success', background: '--color-success-subtle' },
+  warning: { color: '--color-warning', background: '--color-warning-subtle' },
+  danger: { color: '--color-danger', background: '--color-danger-subtle' },
+  ai: { color: '--color-ai', background: '--color-ai-subtle' },
+  teacher: { color: '--color-teacher', background: '--color-teacher-subtle' },
 }
+// 行内引用语义令牌，避免组件库主题优先级改变原有状态含义。
+const badgeStyle = computed(() => ({
+  color: `var(${toneTokens[props.tone].color})`,
+  background: `var(${toneTokens[props.tone].background})`,
+  borderColor: `color-mix(in srgb, var(${toneTokens[props.tone].color}) 20%, transparent)`,
+}))
 </script>
 
 <template>
-  <Badge
-    as="span"
-    variant="outline"
+  <Tag
+    variant="light-outline"
     class="status-badge max-w-full whitespace-normal wrap-anywhere"
-    :class="cn(toneClasses[props.tone])"
+    :style="badgeStyle"
     data-testid="status-badge"
     :data-tone="tone"
     :aria-label="`状态：${label}`"
   >
     {{ label }}
-  </Badge>
+  </Tag>
 </template>

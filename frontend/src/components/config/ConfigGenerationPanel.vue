@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import {
@@ -877,14 +878,14 @@ watch(
         </p>
         <fieldset v-if="retryable">
           <legend>选择要重试的失败批次</legend>
-          <label v-for="batch in failedBatches" :key="batch.batch_id">
-            <input v-model="selectedFailed" type="checkbox" :value="batch.batch_id" :aria-label="`选择失败批次 ${batch.batch_id}`">
+          <TCheckbox v-for="batch in failedBatches" :key="batch.batch_id" :checked="selectedFailed.includes(batch.batch_id)" @change="checked => selectedFailed = checked ? [...selectedFailed, batch.batch_id] : selectedFailed.filter(value => value !== batch.batch_id)" :value="batch.batch_id" :aria-label="`选择失败批次 ${batch.batch_id}`">
+
             <span>
               {{ batch.batch_id }}（{{ batch.question_ids.join('、') }}）：
               {{ failureCategoryCopy(batch.category) }}
               <small v-if="batch.error">{{ batch.error }}</small>
             </span>
-          </label>
+          </TCheckbox>
         </fieldset>
         <div class="config-generation__failure-actions">
           <AppButton v-if="retryable" name="重试所选批次" variant="primary" :disabled="submitting || workspacePending || selectedFailed.length === 0" @click="retrySelected()">

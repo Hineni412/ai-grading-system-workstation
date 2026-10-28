@@ -1605,17 +1605,21 @@ def _saved_evidence_members(
     return out
 
 
-def _index_saved_error_records(state: Any, data: Any, sources: list[dict[str, Any]]) -> dict:
+def _index_saved_error_records(state: Any, data: Any, sources: list[dict[str, Any]] | None = None) -> dict:
     envelopes = (state or {}).get("error_records") or {}
     questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
-    sources_by_id = {source["question_id"]: source for source in sources}
+    sources_by_id = {source["question_id"]: source for source in sources} if sources is not None else None
     out: dict = {}
     for question_id in set(envelopes) | set(questions):
         envelope = envelopes.get(question_id) or {}
         rows = envelope.get("records")
         if not isinstance(rows, list):
             saved = questions.get(question_id) or {}
-            source = saved.get("input") if isinstance(saved.get("input"), dict) else sources_by_id.get(question_id)
+            source = saved.get("input")
+            if not isinstance(source, dict):
+                if sources_by_id is None:
+                    sources_by_id = {source["question_id"]: source for source in build_cause_inputs(data)}
+                source = sources_by_id.get(question_id)
             if not isinstance(saved.get("result"), dict) or not isinstance(source, dict):
                 continue
             rows = student_error_records(data, source, saved["result"], by_step=_saved_uses_step_evidence(saved))
@@ -1632,7 +1636,7 @@ def _index_saved_error_records(state: Any, data: Any, sources: list[dict[str, An
 
 
 def student_error_map(
-    state: Any, student: Any, sources: list[dict[str, Any]], data: Any,
+    state: Any, student: Any, sources: list[dict[str, Any]] | None, data: Any,
     *, _prepared: dict | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """按学生与题目编号读取已存错因；改动提醒不排除旧归类。"""
@@ -1689,11 +1693,10 @@ def session_error_records(
         if not state:
             return {}
         data = assemble_cause_data(db, int(session_id), data_root=data_root)
-        sources = build_cause_inputs(data)
-        prepared = _index_saved_error_records(state, data, sources)
+        prepared = _index_saved_error_records(state, data)
         out: dict[int, dict[str, list[dict[str, Any]]]] = {}
         for student in data.students:
-            mapped = student_error_map(state, student, sources, data, _prepared=prepared)
+            mapped = student_error_map(state, student, None, data, _prepared=prepared)
             if mapped:
                 out[int(student.student_id)] = mapped
         _enrich_error_record_skills(data, out, db)

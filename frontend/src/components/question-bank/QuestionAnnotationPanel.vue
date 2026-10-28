@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
@@ -578,7 +579,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
             </div>
             <div v-if="typeEditing" class="qb-type-editor">
               <label>主题型<select v-model="primaryType" class="app-input" aria-label="主题型"><option value="">请选择题型</option><optgroup v-for="group in typeGroups" :key="group.id" :label="group.label"><option v-for="type in group.options" :key="type.value" :value="type.value">{{ type.label }}</option></optgroup></select></label>
-              <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><label v-for="type in secondaryTypeOptions" :key="type.value"><input v-model="secondaryTypes" type="checkbox" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</label></fieldset>
+              <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><TCheckbox v-for="type in secondaryTypeOptions" :key="type.value" :checked="secondaryTypes.includes(type.value)" @change="checked => secondaryTypes = checked ? [...secondaryTypes, type.value] : secondaryTypes.filter(value => value !== type.value)" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</TCheckbox></fieldset>
               <p class="qb-help">保存时同时更新整题标签与当前判定点的题型副本。</p>
               <AppButton variant="primary" :disabled="!primaryType || typeSaving" @click="saveTypes">{{ typeSaving ? '正在保存…' : '保存题型' }}</AppButton><AppButton variant="ghost" :disabled="typeSaving" @click="typeEditing = false">取消</AppButton>
             </div><FeedbackBanner v-if="typeError" role="alert" tone="error" :description="typeError" />
@@ -673,7 +674,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
                 {{ status.label }}
               </button>
             </div>
-            
+
 
             <label v-if="curriculum" class="qb-section-picker">
               <span>精确标定教材小节</span>
@@ -696,7 +697,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
                   </option>
                 </optgroup>
               </select>
-              
+
               <small v-if="hasLegacySection" class="qb-help">
                 当前教材小节来自旧版目录，目录中已找不到，请重新选择。
               </small>
@@ -730,9 +731,9 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
                       :aria-label="`${group.label}标签值`"
                       placeholder="标签值"
                     ><AppIconButton :label="`移除${tag.tag_value || group.label}标签`"
-                     
-                     
-                     
+
+
+
                       @click="removeTag(index)"
                      icon="close" />
                   </div>

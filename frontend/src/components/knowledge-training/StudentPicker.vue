@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
 import AppButton from '../design-system/AppButton.vue'
@@ -89,7 +90,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
       <div class="student-picker-range"><span>考试得分率</span><input v-model="minimum" class="app-input" type="number" min="0" max="100" aria-label="得分率下限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>% 至</span><input v-model="maximum" class="app-input" type="number" min="0" max="100" aria-label="得分率上限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>%</span></div>
       <div class="student-picker-presets"><button type="button" @click="preset('', '60')">0–60%</button><button type="button" @click="preset('60', '80')">60–80%</button><button type="button" @click="preset('80', '')">80% 以上</button><button type="button" @click="preset('', '')">不限</button></div>
       <p v-if="rangeError" role="alert">{{ rangeError }}</p>
-      <template v-if="showRoster"><label><input v-model="onlyWeak" type="checkbox">只看有明显薄弱</label>
+      <template v-if="showRoster"><TCheckbox v-model="onlyWeak">只看有明显薄弱</TCheckbox>
         <label>排序<select v-model="sort" class="app-input" aria-label="学生排序"><option value="class">班级与学号</option><option value="scoreAsc">得分率升序</option><option value="scoreDesc">得分率降序</option><option value="weak">明显薄弱项数</option></select></label>
       </template>
     </div>
@@ -98,7 +99,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
       <p class="student-picker-hint">点击一行勾选；按住 Shift 点击可连续勾选或取消。</p>
       <div class="student-picker-roster">
         <div v-for="student in filtered" :key="student.student_id" class="student-picker-row" :class="{ 'is-selected': selected.includes(student.student_id) }" role="group" :aria-label="'学生' + student.student_name" tabindex="0" @click="toggle(student.student_id, $event)" @keydown.space.prevent="toggle(student.student_id, $event)" @keydown.enter.prevent="toggle(student.student_id, $event)">
-          <input type="checkbox" :aria-label="'选择' + student.student_name" :checked="selected.includes(student.student_id)" @click.stop="toggle(student.student_id, $event)">
+          <TCheckbox :aria-label="'选择' + student.student_name" :checked="selected.includes(student.student_id)" @click.stop @keydown.stop @change="(_, { e }) => toggle(student.student_id, e as MouseEvent | KeyboardEvent)" />
           <div class="student-picker-identity"><strong>{{ student.student_name }}</strong><small class="student-picker-meta"><span>{{ student.class_id || '未分班' }} · {{ student.student_code }}</span><button type="button" :aria-label="'查看' + student.student_name + '概况'" @click.stop="emit('show-student', student)" @keydown.stop>概况</button></small></div>
           <span class="student-picker-score" :class="scoreClass(student)">{{ score(student) }}</span><span class="student-picker-weak">薄弱 {{ counts.get(student.student_id) ?? 0 }}</span>
         </div>

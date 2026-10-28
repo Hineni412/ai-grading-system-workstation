@@ -220,7 +220,7 @@ async function downloadPersonalReport(id: number): Promise<void> {
 function updatePlacement(): void {
   placementFrame = undefined
   let bottom = 20
-  for (const element of document.querySelectorAll<HTMLElement>('.review-batch-actions, .review-scoring-inspector__footer, .review-feedback-toast, .config-editor__save-bar')) {
+  for (const element of document.querySelectorAll<HTMLElement>('.review-batch-actions, .review-scoring-inspector__footer, .review-feedback-toast, .config-editor__save-bar, .qb-basket-tray')) {
     const rect = element.getBoundingClientRect()
     if (rect.height && rect.right > window.innerWidth - 380 && rect.top < window.innerHeight && rect.bottom > window.innerHeight - 240) {
       bottom = Math.max(bottom, window.innerHeight - rect.top + 12)

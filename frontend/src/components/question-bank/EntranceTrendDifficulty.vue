@@ -6,7 +6,7 @@ const props = defineProps<{ statistics: Pick<TrendStatistics, 'papers' | 'occurr
 const emit = defineEmits<{ evidence: [citation: TrendCitation] }>()
 const hidden = ref(new Set<number>())
 const hovered = ref<{ year: number | null; row: TrendOccurrence } | null>(null)
-const colors = ['#7d69a5', '#be7631', '#16665e']
+const colors = ['var(--color-accent)', 'var(--color-warning)', 'var(--color-info)']
 const papers = computed(() => [...props.statistics.papers].sort((a, b) => (a.year ?? 0) - (b.year ?? 0)))
 const positions = computed(() => [...new Set(props.statistics.occurrences.map(r => `${r.form}:${r.position}`))])
 const x = (index: number) => 44 + index * (876 / Math.max(positions.value.length - 1, 1))

@@ -10,7 +10,7 @@
 
 2026-10-04 的首章样本使用本学期 91 名学生，无已有快照、无预热，首次整页可见为 26.37 秒，同轮完整响应缓存命中为 1.13 秒。两章合卷在候选已准备、但跳过完整分组响应缓存时，后端分组样本为 21.53 秒。各值是不同条件的单次样本，不是当前版本的固定指标。
 
-后续已经调整了预热、所选小组复核和推荐内部复用。最新实现、输入范围及比较方法见 [训练推荐交接](training-recommendation-backend-handoff-20261004.md)。原始详细记录仍可从 Git 历史读取。
+后续已经调整了预热、所选小组复核和推荐内部复用。最新实现、输入范围及比较方法见 [训练推荐交接](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/training-recommendation-backend-handoff-20261004.md)。原始详细记录仍可从 Git 历史读取。
 
 ## 已确认的调查方向
 

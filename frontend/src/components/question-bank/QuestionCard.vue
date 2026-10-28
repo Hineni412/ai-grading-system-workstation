@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { ChevronDown } from '@lucide/vue'
+import { Card } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { knowledgeLeafLabel, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
@@ -58,12 +60,12 @@ watch(expanded, async (value, wasExpanded) => {
 </script>
 
 <template>
-  <article :id="`qb-question-${question.id}`" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-reference-unrecommended': paperMode && ['unmatched', 'pending', 'reference'].includes(question.exam_reference?.status ?? '') }">
+  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-exam-preferred': question.exam_reference?.status === 'matched', 'is-reference-unrecommended': paperMode && question.exam_reference?.status === 'reference' }">
     <header class="qb-inline-card__heading" @click="clickHeading">
       <button ref="heading" class="qb-inline-card__title" type="button" :aria-expanded="expanded" :aria-controls="`qb-annotation-${question.id}`" @click="toggle">第 {{ question.question_number || question.id }} 题</button>
       <span v-if="!paperMode" class="qb-inline-card__source">{{ question.paper_title || '未命名试卷' }}</span>
       <span v-if="badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
-      <label v-if="!expanded" class="qb-inline-card__select"><input type="checkbox" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="bank.toggleQuestionSelection(question.id, ($event.target as HTMLInputElement).checked)">选入</label>
+      <TCheckbox v-if="!expanded" class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
       <button v-if="!expanded" type="button" class="qb-inline-card__chevron" aria-label="展开题目详情" @click="toggle"><ChevronDown class="qb-caret" aria-hidden="true" /></button>
       <div v-if="expanded" class="qb-inline-card__heading-actions">
       <template v-if="expanded">
@@ -93,9 +95,10 @@ watch(expanded, async (value, wasExpanded) => {
       <footer><small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small><div class="qb-inline-card__footer-actions"><AppButton type="button" variant="ghost" size="small" @click="toggle">展开标注</AppButton><AppButton type="button" variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton><AppButton variant="secondary" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton></div></footer>
     </div>
     <QuestionAnnotationPanel v-else :id="`qb-annotation-${question.id}`" :question="question" @saved="bank.loadQuestions(bank.appliedFilters)"><template #similar><AppButton type="button" variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton></template></QuestionAnnotationPanel>
-  </article>
+  </Card>
 </template>
 
 <style scoped>
 .is-reference-unrecommended { background: var(--color-bg-subtle); border-color: var(--color-border-default); border-left: 3px solid var(--color-text-muted); }
+.qb-question-card.is-exam-preferred { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent-subtle) 45%, var(--card)); }
 </style>

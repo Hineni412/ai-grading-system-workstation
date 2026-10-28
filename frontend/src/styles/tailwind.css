@@ -54,11 +54,11 @@
   --chart-4: var(--color-info);
   --chart-5: var(--color-success);
 
-  /* 侧栏已改为深色墨青（tokens.css 深色侧栏令牌） */
+  /* 兼容存量组合控件，侧栏颜色共用鸢尾蓝令牌。 */
   --sidebar: var(--sidebar-bg);
   --sidebar-foreground: var(--sidebar-ink-1);
   --sidebar-primary: var(--sidebar-active-bar);
-  --sidebar-primary-foreground: #0e1c20;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: var(--sidebar-hover);
   --sidebar-accent-foreground: var(--sidebar-ink-1);
   --sidebar-border: var(--sidebar-shell-border);

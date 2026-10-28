@@ -425,6 +425,7 @@ export interface QuestionBankRichContent {
 export interface QuestionBankFacet {
   value: string
   count: number
+  label?: string
 }
 
 export interface QuestionBankFacets {
@@ -1135,7 +1136,8 @@ function normalizePaperMetadata(
 function isFacet(value: unknown): value is QuestionBankFacet {
   return (
     isRecord(value) &&
-    hasExactKeys(value, ['value', 'count']) &&
+    hasExactKeys(value, value.label === undefined ? ['value', 'count'] : ['value', 'count', 'label']) &&
+    (value.label === undefined || typeof value.label === 'string') &&
     typeof value.value === 'string' &&
     value.value.trim().length > 0 &&
     isNonnegativeInteger(value.count)

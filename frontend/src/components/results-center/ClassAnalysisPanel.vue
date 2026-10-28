@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Select as TSelect } from 'tdesign-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import AppDialog from '../design-system/AppDialog.vue'
 
@@ -632,10 +633,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
         <div v-if="analysis" class="class-analysis__toolbar">
           <label class="class-analysis__toggle">
             <span>查看范围</span>
-            <select class="app-input" v-model="selectedClass" aria-label="查看班级" @change="load">
-              <option value="">全部班级（合并）</option>
-              <option v-for="name in analysis.class_names" :key="name" :value="name">{{ name }}</option>
-            </select>
+            <TSelect v-model="selectedClass" aria-label="查看班级" :options="[{ value: '', label: '全部班级（合并）' }, ...(analysis.class_names ?? []).map(name => ({ value: name, label: name }))]" @change="load" />
           </label>
           <p v-if="data" class="class-analysis__exam-meta">
             满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
@@ -1067,9 +1065,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           </label>
           <label class="class-analysis__field">
             <span>错误大类</span>
-            <select v-model="patternEdit.category" class="class-analysis__input app-input" data-testid="cause-edit-category">
-              <option v-for="category in KIND_CATEGORIES[patternEdit.kind] ?? []" :key="category" :value="category">{{ category }}</option>
-            </select>
+            <TSelect v-model="patternEdit.category" aria-label="错误大类" data-testid="cause-edit-category" :options="(KIND_CATEGORIES[patternEdit.kind] ?? []).map(category => ({ value: category, label: category }))" />
           </label>
           <p v-if="patternEditError" class="class-analysis__error" role="alert">{{ patternEditError }}</p>
           <div class="class-analysis__dialog-actions">

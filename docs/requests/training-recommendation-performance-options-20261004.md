@@ -1,10 +1,10 @@
 # 训练推荐后端：成熟优化方法调查
 
-用途：回答“目前仍要几十秒，是否有更成熟的优化方案，开源项目有哪些可借鉴做法”。本文用于方案讨论，不是实施记录或性能承诺。业务规则以 [题库、组卷与个性化训练](../product/KNOWLEDGE_AND_TRAINING.md) 为准；本地测量口径见 [后端性能交接](training-recommendation-backend-handoff-20261004.md)。调查日期：2026-10-04。
+用途：回答“目前仍要几十秒，是否有更成熟的优化方案，开源项目有哪些可借鉴做法”。本文用于方案讨论，不是实施记录或性能承诺。业务规则以 [题库、组卷与个性化训练](../product/KNOWLEDGE_AND_TRAINING.md) 为准；本地测量口径见 [后端性能交接](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/training-recommendation-backend-handoff-20261004.md)。调查日期：2026-10-04。
 
 快速浏览：[方案图](training-recommendation-performance-options-20261004.html)。本 Markdown 是详细调查，方案图只用于说明。
 
-状态：E 的计算优化已实施，实际机制与测量统一记录在[后端性能交接](training-recommendation-backend-handoff-20261004.md)。当前使用现有投影、紧凑评分输入、内部只读共享、请求内统计与进程内内容缓存。Numba、位集合库、新的持久派生存储与精确变更记录仍是未实施的备选。本轮没有安装新依赖、写真实数据库或调用模型。没有找到可以保持本项目逐项结果、直接替换现有推荐引擎的通用开源项目。
+状态：E 的计算优化已实施，实际机制与测量统一记录在[后端性能交接](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/training-recommendation-backend-handoff-20261004.md)。当前使用现有投影、紧凑评分输入、内部只读共享、请求内统计与进程内内容缓存。Numba、位集合库、新的持久派生存储与精确变更记录仍是未实施的备选。本轮没有安装新依赖、写真实数据库或调用模型。没有找到可以保持本项目逐项结果、直接替换现有推荐引擎的通用开源项目。
 
 ## 1. 推荐结论
 

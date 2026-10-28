@@ -25,7 +25,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 7
+PROJECTION_RULES = 8
 _BATCH = 500
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS projection_state (
     release_id TEXT NOT NULL,
     release_hash TEXT NOT NULL,
     catalog TEXT NOT NULL,
-    materials INTEGER NOT NULL
+    materials INTEGER NOT NULL,
+    type_global INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS question_projection (
     question_id INTEGER PRIMARY KEY,
@@ -53,8 +54,15 @@ CREATE TABLE IF NOT EXISTS question_projection (
     order_created_at TEXT NOT NULL,
     order_rowid INTEGER NOT NULL,
     teacher_versions TEXT NOT NULL,
-    payload TEXT NOT NULL
+    payload TEXT NOT NULL,
+    knowledge_covered INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS question_projection_type (
+    type_key TEXT NOT NULL,
+    question_id INTEGER NOT NULL,
+    PRIMARY KEY (type_key, question_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS projection_type_question ON question_projection_type(question_id);
 CREATE TABLE IF NOT EXISTS question_projection_skill (
     question_id INTEGER NOT NULL,
     skill_key TEXT NOT NULL,
@@ -194,6 +202,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
             *order.get(qid, (0, "", 0)),
             json.dumps(sorted(teacher.get(qid, ()))),
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            int(bool(part and part["coverage"])),
         ))
     return rows, texts
 
@@ -258,6 +267,15 @@ def _original_identity_rows(bank: sqlite3.Connection, data_root: Path, question_
     return result
 
 
+def _type_rows(bank: sqlite3.Connection, question_ids: list[int], release_id: str) -> list[tuple[str, int]]:
+    from question_bank.services.question_skill_index import _tag_aggregates
+    nodes = {str(row[0]): {} for row in bank.execute(
+        "SELECT stable_key FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'",
+        (release_id,))}
+    types = _tag_aggregates(bank, set(question_ids), nodes)["by_type"]
+    return [(key, qid) for key, ids in types.items() for qid in ids]
+
+
 def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Connection) -> Path:
     """Bring the projection file up to date with ``question_versions``; return its path."""
     path = projection_path(db_path, data_root)
@@ -268,6 +286,7 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
         # bank was restored from a backup and per-question versions restarted.
         materials = int(bank.execute(
             "SELECT version FROM data_versions WHERE domain='materials'").fetchone()[0])
+        type_global = _data_version(bank, "materials_global")
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as store:
             store.execute("PRAGMA journal_mode=WAL")
@@ -281,8 +300,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 store.execute(f"PRAGMA user_version = {PROJECTION_RULES}")
             store.executescript(_SCHEMA)
             state = store.execute(
-                "SELECT rules, release_id, release_hash, catalog, materials FROM projection_state").fetchone()
-            if state is not None and state[:4] == identity and state[4] == materials:
+                "SELECT rules, release_id, release_hash, catalog, materials, type_global FROM projection_state").fetchone()
+            if state is not None and state[:4] == identity and state[4] == materials and state[5] == type_global:
                 return path
             versions = {int(qid): int(version) for qid, version in bank.execute(
                 "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
@@ -290,14 +309,14 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
             if state is None or state[:4] != identity or state[4] > materials:
                 stored: dict[int, int] = {}
                 with store:
-                    for table in ("question_projection", "question_projection_skill",
+                    for table in ("question_projection", "question_projection_skill", "question_projection_type",
                                   "question_projection_knowledge", "volume_exam_profile",
                                   "question_exam_frequency", "question_text_fts",
                                   "question_candidate_filter", "question_candidate_target", "question_original_identity",
                                   "question_exam_reference", "exam_reference_state", "volume_skill_index"):
                         store.execute(f"DELETE FROM {table}")
-                    store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?)",
-                                  (*identity, -1))
+                    store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?, ?)",
+                                  (*identity, -1, -1))
             else:
                 stored = dict(store.execute("SELECT question_id, version FROM question_projection"))
             removed = [qid for qid in stored if qid not in versions]
@@ -306,19 +325,22 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
             for start in range(0, len(changed), _BATCH):
                 batch = changed[start:start + _BATCH]
                 rows, texts = _compute_rows(bank, db_path, data_root, batch, versions, release_id)
+                types = _type_rows(bank, batch, release_id)
                 candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, batch, release_id)
                 originals = _original_identity_rows(bank, data_root or db_path.parent.parent, batch, original_keys)
                 with store:
                     marks = ",".join("?" for _ in batch)
                     store.execute(f"DELETE FROM question_projection_skill WHERE question_id IN ({marks})", batch)
                     store.execute(f"DELETE FROM question_projection_knowledge WHERE question_id IN ({marks})", batch)
+                    store.execute(f"DELETE FROM question_projection_type WHERE question_id IN ({marks})", batch)
                     store.execute(f"DELETE FROM question_text_fts WHERE rowid IN ({marks})", batch)
                     for table in ("question_candidate_filter", "question_candidate_target"):
                         store.execute(f"DELETE FROM {table} WHERE question_id IN ({marks})", batch)
                     store.executemany("INSERT INTO question_candidate_filter VALUES (?,?,?,?,?,?,?,?)", candidate_rows)
                     store.executemany("INSERT INTO question_candidate_target VALUES (?,?)", candidate_targets)
                     store.executemany("INSERT OR REPLACE INTO question_original_identity VALUES (?,?,?,?)", originals)
-                    store.executemany("INSERT OR REPLACE INTO question_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                    store.executemany("INSERT OR REPLACE INTO question_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                    store.executemany("INSERT INTO question_projection_type VALUES (?, ?)", types)
                     store.executemany("INSERT INTO question_text_fts (rowid, question_text, answer_text) VALUES (?, ?, ?)",
                                       [(qid, *texts.get(qid, ("", ""))) for qid in batch])
                     for row in rows:
@@ -332,14 +354,24 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     for start in range(0, len(removed), _BATCH):
                         batch = removed[start:start + _BATCH]
                         marks = ",".join("?" for _ in batch)
-                        for table in ("question_projection", "question_projection_skill", "question_projection_knowledge",
+                        for table in ("question_projection", "question_projection_skill", "question_projection_knowledge", "question_projection_type",
                                       "question_candidate_filter", "question_candidate_target"):
                             store.execute(f"DELETE FROM {table} WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_original_identity WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_text_fts WHERE rowid IN ({marks})", batch)
+            # Shared node changes affect canonical type labels, not evidence rows.
+            type_ids = (sorted(set(versions) - set(changed))
+                        if state is None or state[:4] != identity or state[5] != type_global or state[4] > materials else [])
+            for start in range(0, len(type_ids), _BATCH):
+                batch = type_ids[start:start + _BATCH]
+                types = _type_rows(bank, batch, release_id)
+                with store:
+                    marks = ",".join("?" for _ in batch)
+                    store.execute(f"DELETE FROM question_projection_type WHERE question_id IN ({marks})", batch)
+                    store.executemany("INSERT INTO question_projection_type VALUES (?, ?)", types)
             # Publish the marker only after every batch completed successfully.
             with store:
-                store.execute("UPDATE projection_state SET materials = ? WHERE id = 1", (materials,))
+                store.execute("UPDATE projection_state SET materials = ?, type_global = ? WHERE id = 1", (materials, type_global))
     return path
 
 
@@ -510,12 +542,12 @@ def exam_reference_assessments(bank: sqlite3.Connection, db_path: Path, data_roo
 
 def blocked_exam_reference_ids(bank: sqlite3.Connection, db_path: Path,
                                data_root: Path | None) -> list[int]:
-    """Questions whose stored assessment is not an automatic candidate."""
+    """Reference originals stay reserved; regional alignment only ranks practice."""
     refresh_exam_references(bank, db_path, data_root)
     with closing(sqlite3.connect(projection_path(db_path, data_root))) as store:
         return [int(qid) for (qid,) in store.execute(
             "SELECT question_id FROM question_exam_reference "
-            "WHERE json_extract(assessment,'$.status') NOT IN ('ordinary','matched','unconfigured')")]
+            "WHERE json_extract(assessment,'$.status') = 'reference'")]
 
 
 def same_type_question_ids(bank: sqlite3.Connection, db_path: Path,
@@ -550,6 +582,18 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
     if excluded:
         conditions.append("c.question_id NOT IN (SELECT value FROM json_each(?))")
         parameters.append(json.dumps(sorted(excluded)))
+    if matching_keys is not None:
+        # Narrow whole duplicate groups through the target index before the
+        # expensive JSON scope checks. Keep every member until ROW_NUMBER:
+        # a matching copy must never replace the original representative.
+        conditions.append(
+            "c.duplicate_identity IN (SELECT f.duplicate_identity "
+            "FROM proj.question_candidate_filter f WHERE f.question_id IN "
+            "(SELECT question_id FROM proj.question_candidate_target WHERE target_key IN "
+            "(SELECT value FROM json_each(?))) OR f.question_id IN "
+            "(SELECT question_id FROM question_tags WHERE tag_type='secondary_type' "
+            "AND TRIM(tag_value) IN (SELECT value FROM json_each(?))))")
+        parameters.extend((json.dumps(sorted(matching_keys)), json.dumps(sorted(secondary_targets))))
     if knowledge_keys:
         keys = json.dumps(sorted(set(knowledge_keys)))
         conditions.extend((
@@ -627,15 +671,35 @@ def load_snapshot(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
                   question_ids=None, *, inventory: dict[str, Any] | None = None) -> dict[str, Any]:
     """Skill snapshot for the selected questions, assembled from stored rows."""
     from question_bank.services.question_skill_index import (
-        _assemble_skill_snapshot, _tag_aggregates, load_skill_inventory)
+        _assemble_skill_snapshot, _tag_aggregates, _skill_nodes, load_skill_inventory)
     attach_projection(bank, db_path, data_root)
-    inventory = inventory if inventory is not None else load_skill_inventory(bank)
+    page_only = inventory is None and question_ids is not None
+    inventory = inventory if inventory is not None else load_skill_inventory(
+        bank, question_ids, include_nodes=not page_only)
     questions = inventory["questions"] if question_ids is None else {
         qid: inventory["questions"][qid] for qid in question_ids if qid in inventory["questions"]}
     selected = set(questions)
     members = {key: ids & selected for key, ids in inventory["members"].items()}
     volumes = {key: ids & selected for key, ids in inventory["volumes"].items()}
     parts, profiles = load_parts(bank, selected)
+    if page_only:
+        from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+        from question_bank.question_types import is_type_key
+        keys = {key for part in parts.values() for field in ("skills", "types", "knowledge") for key in part[field]}
+        try:
+            resolver = CurrentKnowledgeResolver.from_connection(bank)
+        except CurrentKnowledgeUnavailable:
+            resolver = None
+        for value, kind in bank.execute(
+                "SELECT tag_value, tag_type FROM question_tags WHERE tag_type IN ('knowledge_point','secondary_type') "
+                "AND question_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(selected)),)):
+            if kind == "secondary_type" or is_type_key(value):
+                keys.add(str(value))
+            elif resolver is not None:
+                target = next((item for item in resolver.resolve(value) if item.stable_key.startswith('kp_')), None)
+                if target is not None:
+                    keys.add(target.stable_key)
+        inventory["nodes"] = _skill_nodes(bank, inventory["release"], keys)
     usable = {qid: profiles[qid] for qid in parts}
     return _assemble_skill_snapshot(inventory, questions, members, volumes, profiles, usable,
                                     parts, _tag_aggregates(bank, selected, inventory["nodes"]))
@@ -721,7 +785,7 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
     keeps its earlier view of the attached projection file.
     """
     from question_bank.services.chapter_exam_profile import build_volume_exam_profile
-    from question_bank.services.question_skill_index import load_skill_inventory
+    from question_bank.services.question_skill_index import load_skill_inventory, _skill_nodes
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     attach_projection(bank, db_path, data_root)
     inventory = inventory if inventory is not None else load_skill_inventory(bank)
@@ -730,6 +794,8 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
                        (volume_id,)).fetchone()
     if row is not None and row[0] == source:
         return str(row[1]), None
+    if not inventory["nodes"]:
+        inventory["nodes"] = _skill_nodes(bank, inventory["release"])
     volume = curriculum_volume(volume_id=volume_id)
     snapshot = load_snapshot(bank, db_path, data_root,
                              sorted(inventory["volumes"].get(volume_id, ())), inventory=inventory)
@@ -747,6 +813,19 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
 def volume_exam_profile(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
                         volume_id: str, inventory: dict[str, Any] | None = None) -> dict[str, Any]:
     return json.loads(_volume_profile_row(bank, db_path, data_root, volume_id, inventory)[0])
+
+
+def prepare_exam_frequency(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
+                           inventory: dict[str, Any]) -> dict[int, tuple[float | None, float | None]] | None:
+    """Use stored rows when current; preserve the original merge when rebuilding."""
+    from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
+    attach_projection(bank, db_path, data_root)
+    sources = dict(bank.execute("SELECT volume_id, source FROM proj.volume_exam_profile"))
+    if all(sources.get(str(volume["id"])) == _volume_source(bank, inventory, str(volume["id"]))
+           for volume in load_curriculum_catalog()["volumes"]):
+        return None
+    # A just-rebuilt profile is not in this request's older attached snapshot.
+    return exam_frequencies(bank, db_path, data_root, inventory)
 
 
 def exam_frequencies(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,

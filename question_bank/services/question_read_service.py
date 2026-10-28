@@ -1212,12 +1212,16 @@ class QuestionBankReadService:
                         question_ids: tuple[int, ...] | None = None) -> dict[str, Any]:
         """Skill snapshot of one volume, some questions or the whole bank from stored rows."""
         from question_bank.services.question_projection import load_snapshot
-        from question_bank.services.question_skill_index import load_skill_inventory
+        from question_bank.services.question_skill_index import load_skill_inventory, _skill_nodes
         with _read_connection(self.db_path) as conn:
+            if question_ids is not None:
+                return load_snapshot(conn, self.db_path, self.data_root, question_ids)
             scope = _ACTIVE_READ_SCOPE.get()
             if scope is not None and scope.skill_inventory is None:
                 scope.skill_inventory = load_skill_inventory(conn)
             inventory = scope.skill_inventory if scope is not None else load_skill_inventory(conn)
+            if not inventory["nodes"]:
+                inventory["nodes"] = _skill_nodes(conn, inventory["release"])
             selected = (sorted(inventory["volumes"].get(volume_id, ())) if volume_id is not None
                         else sorted(question_ids) if question_ids is not None else None)
             return load_snapshot(conn, self.db_path, self.data_root, selected, inventory=inventory)
@@ -1227,7 +1231,7 @@ class QuestionBankReadService:
         scope = _ACTIVE_READ_SCOPE.get()
         if scope is not None and scope.skill_inventory is not None:
             return scope.skill_inventory
-        inventory = load_skill_inventory(conn)
+        inventory = load_skill_inventory(conn, include_nodes=False)
         if scope is not None:
             scope.skill_inventory = inventory
         return inventory
@@ -1744,32 +1748,32 @@ class QuestionBankReadService:
                 selected.append(qid)
             where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             params.append(json.dumps(selected))
-        if filters.type_keys or filters.missing_type or filters.missing_knowledge:
-            snapshot = self._skill_snapshot()
-            ids = set(snapshot['questions'])
-            if filters.type_keys:
-                matched = set().union(*(snapshot.get('by_type', {}).get(key, set()) for key in filters.type_keys))
-                with _read_connection(self.db_path) as conn:
-                    marks = ','.join('?' for _ in filters.type_keys)
-                    matched.update(int(row[0]) for row in conn.execute(
-                        f"SELECT question_id FROM question_tags WHERE tag_type='secondary_type' AND tag_value IN ({marks})",
-                        filters.type_keys))
-                ids.intersection_update(matched)
-            if filters.missing_type:
-                ids.difference_update(snapshot.get('primary_types', {}))
-            if filters.missing_knowledge:
-                ids = {qid for qid in ids if not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid)}
-            where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
-            params.append(json.dumps(sorted(ids)))
-        if filters.skill_keys or filters.skill_unlinked:
-            snapshot = self._skill_snapshot()
-            ids = set(snapshot["questions"])
-            if filters.skill_keys:
-                ids &= set().union(*(snapshot["by_skill"].get(key, set()) for key in filters.skill_keys))
-            if filters.skill_unlinked:
-                ids &= snapshot["unlinked"]
-            where.append("q.id IN (" + ",".join("?" for _ in ids) + ")" if ids else "1=0")
-            params.extend(sorted(ids))
+        if (filters.type_keys or filters.missing_type or filters.missing_knowledge
+                or filters.skill_keys or filters.skill_unlinked):
+            from question_bank.services.question_projection import attach_projection
+            with _read_connection(self.db_path) as conn:
+                attach_projection(conn, self.db_path, self.data_root)
+            where.append("p.id IS NOT NULL")
+        if filters.type_keys:
+            marks = ','.join('?' for _ in filters.type_keys)
+            where.append("q.id IN (SELECT question_id FROM proj.question_projection_type "
+                         f"WHERE type_key IN ({marks}) UNION SELECT question_id FROM question_tags "
+                         f"WHERE tag_type='secondary_type' AND tag_value IN ({marks}))")
+            params.extend((*filters.type_keys, *filters.type_keys))
+        if filters.missing_type:
+            where.append("NOT EXISTS (SELECT 1 FROM proj.question_projection_type pt WHERE pt.question_id=q.id)")
+        if filters.missing_knowledge:
+            where.append("NOT EXISTS (SELECT 1 FROM proj.question_projection pk "
+                         "WHERE pk.question_id=q.id AND pk.knowledge_covered=1)")
+        if filters.skill_keys:
+            marks = ','.join('?' for _ in filters.skill_keys)
+            where.append("q.id IN (SELECT question_id FROM proj.question_projection_skill "
+                         f"WHERE skill_key IN ({marks}))")
+            params.extend(filters.skill_keys)
+        if filters.skill_unlinked:
+            where.append("EXISTS (SELECT 1 FROM proj.question_projection pu "
+                         "WHERE pu.question_id=q.id AND pu.nonobjective_points>0) "
+                         "AND NOT EXISTS (SELECT 1 FROM proj.question_projection_skill ps WHERE ps.question_id=q.id)")
         if filters.exam_same_type:
             from question_bank.services.question_projection import same_type_question_ids
             with _read_connection(self.db_path) as conn:
@@ -1779,7 +1783,8 @@ class QuestionBankReadService:
                 params.append(json.dumps(sorted(ids)))
         if filters.type_keys and not filters.question_ids:
             from question_bank.services.question_projection import blocked_exam_reference_ids
-            blocked = blocked_exam_reference_ids(conn, self.db_path, self.data_root)
+            with _read_connection(self.db_path) as conn:
+                blocked = blocked_exam_reference_ids(conn, self.db_path, self.data_root)
             if blocked:
                 where.append("q.id NOT IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
                 params.append(json.dumps(blocked))
@@ -1845,28 +1850,32 @@ class QuestionBankReadService:
 
         list_joins = list(joins)
         list_params = list(params)
+        frequency = None
+        frequency_volumes = [str(volume["id"]) for volume in load_curriculum_catalog()["volumes"]]
         if filters.sort in _FREQUENCY_SORTS:
-            frequency = self.exam_frequency()
+            from question_bank.services.question_projection import prepare_exam_frequency
+            with _read_connection(self.db_path) as conn:
+                frequency = prepare_exam_frequency(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
+            if frequency is None:
+                frequency_source = ("SELECT question_id, COALESCE(midterm,0.0) AS score_midterm, "
+                                    "COALESCE(final,0.0) AS score_final, 0.0 AS score_zhongkao "
+                                    "FROM proj.question_exam_frequency WHERE volume_id IN (SELECT value FROM json_each(?))")
+                frequency_values = frequency_volumes
+            else:
+                frequency_source = ("SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS question_id, "
+                                    "json_extract(value, '$[1]') AS score_midterm, "
+                                    "json_extract(value, '$[2]') AS score_final, 0.0 AS score_zhongkao FROM json_each(?)")
+                frequency_values = [[qid, mid if mid is not None else 0.0, final if final is not None else 0.0]
+                                    for qid, (mid, final) in sorted(frequency.items())]
             list_joins.append(
-                "LEFT JOIN ("
-                "SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS question_id, "
-                "json_extract(value, '$[1]') AS score_midterm, "
-                "json_extract(value, '$[2]') AS score_final, "
-                "0.0 AS score_zhongkao "
-                "FROM json_each(?)"
-                ") qfc ON qfc.question_id = q.id"
+                "LEFT JOIN (" + frequency_source + ") qfc ON qfc.question_id = q.id"
             )
             # The join marker sits after earlier JOIN ?s and before the WHERE ?s;
             # insert the JSON payload at that textual position.
             join_markers = sum(sql.count("?") for sql in joins)
             list_params.insert(
                 join_markers,
-                json.dumps(
-                    [
-                        [qid, mid if mid is not None else 0.0, final if final is not None else 0.0]
-                        for qid, (mid, final) in sorted(frequency.items())
-                    ]
-                ),
+                json.dumps(frequency_values),
             )
         # A reused question displays the importing paper's own number.
         number_select = (
@@ -1875,6 +1884,12 @@ class QuestionBankReadService:
             else "q.question_number"
         )
         order_clause = _QUESTION_SORT_CLAUSES[filters.sort]
+        prefer_reference = bool(filters.curriculum_volume_ids and not filters.paper_ids and filters.sort == "newest")
+        if prefer_reference:
+            list_joins.append("LEFT JOIN proj.question_exam_reference qref ON qref.question_id=q.id")
+            order_clause = ("CASE WHEN json_extract(qref.assessment,'$.status')='matched' THEN 0 ELSE 1 END, "
+                            "COALESCE(json_extract(qref.assessment,'$.matched_paper_count'),0) DESC, "
+                            "COALESCE(json_extract(qref.assessment,'$.recent_weight'),0) DESC, " + order_clause)
         if filters.paper_ids and filters.sort == "paper_order":
             order_clause = order_clause.replace(
                 "q.question_number",
@@ -1917,6 +1932,10 @@ class QuestionBankReadService:
         offset = (filters.page - 1) * filters.page_size
 
         with _read_connection(self.db_path) as conn:
+            if prefer_reference:
+                from question_bank.services.question_projection import attach_projection, refresh_exam_references
+                attach_projection(conn, self.db_path, self.data_root)
+                refresh_exam_references(conn, self.db_path, self.data_root)
             count_row = conn.execute(count_sql, params).fetchone()
             total = int(count_row[0] or 0)
             if total == 0:
@@ -1972,7 +1991,16 @@ class QuestionBankReadService:
         if filters.include_skills:
             from question_bank.services.question_skill_index import short_node_name
             snapshot = self._skill_snapshot(question_ids=tuple(int(item["id"]) for item in items))
-            frequency = self.exam_frequency()
+            from question_bank.services.question_projection import prepare_exam_frequency
+            with _read_connection(self.db_path) as conn:
+                if filters.sort not in _FREQUENCY_SORTS:
+                    frequency = prepare_exam_frequency(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
+                if frequency is None:
+                    frequency = {int(qid): (mid, final) for qid, mid, final in conn.execute(
+                        "SELECT question_id, midterm, final FROM proj.question_exam_frequency "
+                        "WHERE question_id IN (SELECT value FROM json_each(?)) "
+                        "AND volume_id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(page_ids), json.dumps(frequency_volumes)))}
             for item in items:
                 skills = snapshot["by_question"].get(int(item["id"]), {})
                 item["labels"] = _question_labels(snapshot, int(item["id"]), self.current_knowledge)
@@ -2298,6 +2326,10 @@ class QuestionBankReadService:
                                 if name == "error_types" else None
                             ),
                         )
+                        if name == "task_types" and current_knowledge is not None:
+                            for item in result[name]:
+                                node = current_knowledge.node(item["value"])
+                                item["label"] = node.display_name if node else item["value"]
                     elif name == "primary_sections":
                         result[name] = [
                             {"value": str(row["value"]), "count": int(row["count"])}
@@ -3294,39 +3326,9 @@ class QuestionBankReadService:
             asset_paths,
             question_number=str(row["question_number"] or ""),
         )
-        if not include_duplicate_info:
-            return item
-        item["duplicate_of_question_id"] = None
-        item["duplicate_labels_reused"] = False
-        with _read_connection(self.db_path) as conn:
-            source = conn.execute("""SELECT q.* FROM question_duplicate_links link
-                JOIN questions q ON q.id=link.duplicate_of_question_id
-                LEFT JOIN papers p ON p.id=q.paper_id
-                WHERE link.question_id=? AND q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'""",
-                (question_id,)).fetchone()
-            if source is not None:
-                from question_bank.services.duplicate_analysis_copy_service import (
-                    exact_question_key,
-                )
-                target_key = exact_question_key(dict(row), data_root=self.data_root or self.db_path.parent.parent, rich_content=rich_payload)
-                if target_key and target_key == exact_question_key(dict(source), data_root=self.data_root or self.db_path.parent.parent):
-                    item["duplicate_of_question_id"] = int(source["id"])
-                    source_tags = {(str(tag["tag_type"]), str(tag["tag_value"])) for tag in conn.execute(
-                        "SELECT tag_type,tag_value FROM question_tags WHERE question_id=?", (int(source["id"]),)).fetchall()}
-                    target_tags = {(str(tag["tag_type"]), str(tag["tag_value"])) for tag in tags}
-                    # 难度可能是小数（如 8.8）；按数值比较，"8" 与 "8.0" 视为相同。
-                    def _difficulty_number(value: Any) -> float | None:
-                        try:
-                            number = float(str(value or "").strip())
-                        except (TypeError, ValueError):
-                            return None
-                        return number
-                    item["duplicate_labels_reused"] = (
-                        bool(source_tags)
-                        and source_tags <= target_tags
-                        and _difficulty_number(row["difficulty"])
-                        == _difficulty_number(source["difficulty"])
-                    )
+        if include_duplicate_info:
+            item["duplicate_of_question_id"] = None
+            item["duplicate_labels_reused"] = False
         return item
 
     def resolve_asset(self, question_id: int, asset_index: int) -> ResolvedFile:

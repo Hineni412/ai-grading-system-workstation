@@ -1,12 +1,12 @@
-/* 章节考情报告页：期中＝主题青、期末＝暖琥珀；难度档用同色系的浅→深连续色（与琥珀明显区分）。
+/* 章节考情报告页：期中＝主题色、期末＝暖琥珀；难度档用同色系的浅→深连续色（与琥珀明显区分）。
    掌握度薄弱仍沿用危险色含义。单栏报告页：头部 → 小节索引条 → 滚动区。 */
 
 .chapter-exam {
   --cep-midterm: var(--color-accent);
-  --cep-final: #d9822b;
-  --cep-tier-basic: #bcd6da;
-  --cep-tier-mid: #5f9aa5;
-  --cep-tier-hard: #12616d;
+  --cep-final: var(--color-warning);
+  --cep-tier-basic: var(--color-chart-soft);
+  --cep-tier-mid: var(--color-chart-medium);
+  --cep-tier-hard: var(--color-chart-strong);
 }
 
 .chapter-exam.qb-browse-pane {
@@ -678,7 +678,7 @@
 }
 
 .chapter-exam .cep-dumb-delta.is-down {
-  color: #b3561f;
+  color: var(--color-warning);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1254,9 +1254,9 @@
 
 /* 典型题放大浏览（对话框 portal 到 body，不用 .chapter-exam 前缀）。 */
 .app-dialog.cep-tv-dialog {
-  --cep-tier-basic: #bcd6da;
-  --cep-tier-mid: #5f9aa5;
-  --cep-tier-hard: #12616d;
+  --cep-tier-basic: var(--color-chart-soft);
+  --cep-tier-mid: var(--color-chart-medium);
+  --cep-tier-hard: var(--color-chart-strong);
   width: min(960px, calc(100vw - 2 * var(--space-5)));
 }
 

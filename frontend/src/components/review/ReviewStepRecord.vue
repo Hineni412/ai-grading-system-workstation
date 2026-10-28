@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
@@ -25,9 +26,9 @@ const record = computed(() => {
   if (aiFailed.value) return `错因沿用 AI：${saved.value?.missing_or_error || saved.value?.reason || ai.value?.missing_or_error || ai.value?.reason || '未提供具体说明'}`
   return ''
 })
-function toggleCarry(event: Event): void {
+function toggleCarry(checked: boolean): void {
   store.updateStep(props.draft.key, props.index, { carryExplicit: true,
-    carriedFrom: (event.target as HTMLInputElement).checked ? previous.value[previous.value.length - 1]?.stepId ?? null : null })
+    carriedFrom: checked ? previous.value[previous.value.length - 1]?.stepId ?? null : null })
 }
 </script>
 
@@ -41,8 +42,8 @@ function toggleCarry(event: Event): void {
         :disabled="disabled" @input="store.updateStep(draft.key, index, { note: ($event.target as HTMLInputElement).value })">
     </label>
     <div v-if="step.scoreText === '0' && previous.length" class="review-step-record__carry">
-      <label><input type="checkbox" tabindex="-1" :checked="Boolean(step.carriedFrom)" :disabled="disabled" @change="toggleCarry">
-        沿用前步错误（方法对，不单独记错）</label>
+      <TCheckbox tabindex="-1" :checked="Boolean(step.carriedFrom)" :disabled="disabled" @change="checked => toggleCarry(checked)">
+        沿用前步错误（方法对，不单独记错）</TCheckbox>
       <select v-if="step.carriedFrom" tabindex="-1" :value="step.carriedFrom" :disabled="disabled" aria-label="沿用的前序步骤"
         @change="store.updateStep(draft.key, index, { carryExplicit: true, carriedFrom: ($event.target as HTMLSelectElement).value })">
         <option v-for="entry in previous" :key="entry.stepId" :value="entry.stepId">

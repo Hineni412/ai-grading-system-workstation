@@ -43,7 +43,7 @@
 | 📊 成绩与报告 | 查看成绩、题目分析和错因；阅读班级与个人报告，导出成绩表 | 成绩中心 |
 | 📚 题库管理 | 积累题目、查重、按章节与多维标签组合找题、维护标签和判定点 | 题库管理 |
 | 🧩 班级组卷 | 手动选题或根据班级失分配题，共用试卷篮，整理后导出 Word / PDF | 组卷工作台 |
-| 🎯 知识与训练 | 查看学情与知识结构，按学生或章节选题，生成个人、小组或班级训练卷 | 知识与训练 |
+| 🎯 知识与训练 | 查看学情与知识结构，按学生和章节选题，生成个人、人工多人同卷或班级训练卷 | 知识与训练 |
 | 📄 教学材料 | 导出刷题讲义、学生错题本和报告；在任务中心查看生成进度与结果 | 对应业务页面与文件中心 |
 
 判定点是判断一项作答是否达成的具体依据。考试为判定点赋分；训练只记录达成情况。
@@ -68,13 +68,13 @@
 
 1. 打开便携包文件夹，双击 [`运行.bat`](运行.bat)。
 2. 浏览器自动打开后使用系统；也可以手动访问 [http://127.0.0.1:8035](http://127.0.0.1:8035)。
-3. 在“设置 → 学生名单”中维护名单。需要使用 AI 时，在“设置 → AI 服务”中配置账号和模型。
+3. 在“设置 → 学生名单”中维护名单。需要使用 AI 时，在“设置 → AI 与数据”中配置账号和模型。
 4. 从“考试配置”准备考试，或从“题库管理”导入题目。
 5. 结束使用时运行 [`关闭系统.bat`](关闭系统.bat)。
 
 ### 使用 GitHub 源码
 
-**GitHub 源码与完整便携包的运行条件不同。** 仓库不随源码分发 `runtime/`、`frontend/dist/`、前端依赖或本机 `user_data/`。
+**源码需要先准备运行环境。** 仓库不随源码分发 `runtime/`、`frontend/dist/`、前端依赖或本机 `user_data/`。
 
 | 运行条件 | 当前要求 |
 |---|---|
@@ -92,7 +92,7 @@ cd ..
 .\运行.bat
 ```
 
-源码启动时会检查前端：输入与产物未变化时复用上次成功构建，否则重新构建；构建失败会停止启动。前端开发方式见 [系统架构](ARCHITECTURE.md)。双击根目录 `打包.bat` 生成本人的完整便携包，输出位于 `output/releases/`；包可以包含现有数据和 API 密钥，不能直接公开分发。操作和范围见 [打包说明](docs/maintenance/packaging.md)。
+源码启动时会检查前端：输入与产物未变化时复用上次成功构建，否则重新构建；构建失败会停止启动。前端开发方式见 [系统架构](ARCHITECTURE.md)。双击根目录 `打包.bat` 生成本人的完整便携包，输出位于 `output/releases/`；包可以包含现有数据和 API 密钥，不能直接公开分发。打包范围与维护工具见 [打包说明](docs/maintenance/packaging.md)。
 
 ### AI、数据与使用范围
 
@@ -107,32 +107,7 @@ cd ..
 
 ## 技术与结构
 
-| 层次 | 主要技术 | 用途 |
-|---|---|---|
-| 页面与交互 | Vue 3、TypeScript、Pinia、Vite | 业务页面、状态管理和前端构建 |
-| 本地服务 | Python、FastAPI | 业务 API、后台任务和静态页面服务 |
-| 数据存储 | SQLite、本机文件 | 考试、题库、训练记录与业务产物 |
-| 文档与识别 | python-docx、PyMuPDF、本地 OCR | Word / PDF 解析、页面处理与文字识别 |
-| 显示与排版 | ECharts、KaTeX、Tectonic / LaTeX | 图表、公式显示和 PDF 排版 |
-
-页面和 API 由本机 FastAPI 服务统一提供。考试阅卷与题库训练分别维护业务数据，通过只读能力、稳定标识和快照协作。
-
-```text
-.
-├── frontend/       Vue 页面、组件、状态与前端测试
-├── backend/        API、阅卷、题框、报告、模型通道与维护能力
-├── question_bank/  题库、知识标准、掌握度、推荐与训练卷
-├── integration/    考试结果与题库训练之间的协作
-├── components/     题框编辑器等独立组件
-├── tests/          后端与业务流程测试
-├── tools/          测试、检查和专项维护工具
-├── update_tools/   备份、更新与回退工具
-└── docs/           产品规则、安全、维护、测试与样式文档
-```
-
-根目录的 Python 文件为 `path_manager.py`（本机路径）；发布工具为 `tools/package_release.py`。阅卷、题框和报告代码分别位于 `backend/scan_grading/`、`backend/answer_regions/` 和 `backend/reporting/`；其他后端职责与数据位置见 [系统架构](ARCHITECTURE.md)。
-
-详细模块连接和代码入口见 [ARCHITECTURE.md](ARCHITECTURE.md)，业务术语见 [CONTEXT.md](CONTEXT.md)。
+系统使用 FastAPI + Vue + SQLite。考试阅卷与题库训练分别维护数据，通过集成层的只读能力、稳定标识和快照协作。运行方式、目录职责和代码入口统一见[系统架构](ARCHITECTURE.md)；术语见[业务词汇](CONTEXT.md)。
 
 ## 文档导航
 
@@ -170,27 +145,3 @@ cd ..
 仓库目前未设置项目许可证。第三方代码和资源保留各自的使用条件。公开安装包发布前，需要先核对授权，并在不含真实数据和模型配置的环境中制作和验收；当前私有打包脚本的产物不能直接作为公开安装包。
 
 业务与页面测试按本次改动选择，入口见 [测试与人工验收](docs/testing/README.md)。
-
-<details>
-<summary><strong>维护人员：独立工具与使用边界</strong></summary>
-
-以下工具由维护人员按需运行，不由日常页面自动调用。没有代码引用不代表可以删除；运行前按工具参数和项目授权规则区分只读检查、生成文件与正式数据写入。
-
-| 用途 | 保留入口 | 使用边界 |
-|---|---|---|
-| 题库维护与标准修订预演 | `tools/maintain_question_bank.py` | 参数与正式执行条件见存储与备份文档 |
-| 知识标准初始发布文件重建 | `tools/build_knowledge_graph_release.py` | `--check` 只核对现有文件；不带参数会重写初始发布文件 |
-| 教学技能标准发布文件重建 | `tools/build_release_v5.py` | 必须提供 `--teaching-standard` JSON；默认预演，`--write` 生成发布文件；数据库应用是另行授权的操作 |
-| 词表修订发布文件重建 | `tools/build_release_v7.py` | 默认读取已有输入并验证，`--write` 生成对应发布包和词表；不会自动切换数据库中的活动标准 |
-| 难度校准与推荐有效性回看 | `tools/difficulty_calibration_report.py`、`tools/recommendation_validity_report.py` | 按显式数据库路径读取统计结果，不改写评分、难度或推荐规则 |
-| 掌握度前向检验与参数选择 | `tools/mastery_validation.py` | `--volume` 指定教学学期；`--initial` 复现原型参数，`--grid` 选择参数；只读数据库，只向终端输出汇总数字，不调用模型、不落盘学生结果 |
-| 第一、二章训练卷适配实验 | `tools/experiment_training_fit.py` | 只读原位置数据，核对只补弱个人对照与内存试配、小组共用卷；`--evidence-loss` 检查历史证据粒度敏感性，`--match-audit` 追查匹配、目标关联库存与入卷限制，保存匿名汇总；不是教师盲评或学习效果证明，当前实现、效果与性能交接见 [说明](docs/requests/training-recommendation-backend-handoff-20261004.md) |
-| 相似题向量检索实验 | `tools/experiment_vector_similarity.py` | `--baseline-only` 只读核对现有排序；本地真实模型实验须单独授权，方案与限制见 [实验说明](docs/requests/vector-similarity-experiment-20261001.md) |
-| 题库规模压力测试 | `tools/scale_experiment/` | `build.py` 只读真实数据，在 `.test-runs/` 生成路径已隔离的放大副本；`run.py` 在独立端口启动不带模型配置的测试服务，按冷启动、再次打开、重启三轮重放只读请求并记录内存；重放清单含真实标识，只放在 `.test-runs/`，不进入 Git |
-| 历史数据导出 | `tools/export_legacy_cli_data.py`、`tools/export_legacy_skill_data.py` | 保留退役数据的读取与导出能力，源数据库不改写 |
-| 本机空间盘点、维护预览 | `tools/storage_audit.py`、`tools/storage_maintenance.py` | 产物位置、保留范围及执行授权见存储与备份文档 |
-| 代理后台启动 | `tools/start_service.py` | 按项目运行约束使用；教师日常入口仍为 `运行.bat` |
-
-知识标准构建脚本依赖的辅助脚本也应保留；生成候选发布文件与启用数据库中的活动标准是两个操作。前端专项浏览器测试的业务命令与构建要求见测试文档。
-
-</details>

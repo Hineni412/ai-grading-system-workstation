@@ -36,7 +36,7 @@ function stripChipStyle(item: ResultsCenterItem | null): Record<string, string> 
   const color = reviewStatus[item.score_status].color
   if (!scored) return { '--review-status-color': color }
   const rate = Math.max(0, Math.min(1, item.score_awarded! / item.max_score))
-  return { '--review-status-color': color, backgroundColor: `hsl(${Math.round(7 + rate * 126)} 45% 93%)`, color: '#172333' }
+  return { '--review-status-color': color, '--review-score-background': `hsl(${Math.round(7 + rate * 126)} 45% 93%)`, '--review-score-color': 'var(--color-text-primary)' }
 }
 
 function questionNavEnabled(direction: -1 | 1): boolean {

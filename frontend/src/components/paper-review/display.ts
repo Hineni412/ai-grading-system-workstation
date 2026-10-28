@@ -4,7 +4,7 @@ export const quadrantNames: Record<Quadrant, string> = {
   good: '基础能区分', free: '送分', high: '有难度·能区分', suspect: '可疑',
 }
 export const quadrantColors: Record<Quadrant, string> = {
-  good: '#2f7d5c', free: '#98a4aa', high: '#496579', suspect: '#b3402a',
+  good: 'var(--color-success)', free: 'var(--color-text-muted)', high: 'var(--color-info)', suspect: 'var(--color-danger)',
 }
 export function pct(value: number | null | undefined, digits = 1): string {
   return value == null ? '数据不足' : `${(value * 100).toFixed(digits)}%`

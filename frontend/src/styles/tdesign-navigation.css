@@ -1,0 +1,47 @@
+.app-sidebar--tdesign {
+  gap: 8px;
+  padding: 14px 10px 12px;
+  border-inline-end-color: var(--sidebar-shell-border);
+}
+.app-sidebar--tdesign .app-sidebar__brand { flex: none; min-height: 60px; margin-bottom: 6px; }
+.app-sidebar--tdesign .app-sidebar__navigation { display: block; flex: 1; min-height: 0; gap: 0; overflow-y: auto; }
+.app-sidebar--tdesign .t-default-menu { width: 100%; height: auto; min-height: 0; background: transparent; border: 0; }
+.app-sidebar--tdesign .t-default-menu__inner { padding: 0; }
+.app-sidebar--tdesign .t-default-menu .t-menu { flex: none; margin: 0; padding: 0; overflow: visible; }
+.app-sidebar--tdesign .t-menu-group { margin: 0; padding: 0; }
+.app-sidebar--tdesign .t-menu-group__title { height: auto; margin: 8px 10px 5px; padding: 0; color: var(--sidebar-ink-2); font-size: var(--font-size-caption); line-height: 1.6; }
+.app-sidebar--tdesign .t-menu__item { position: relative; height: 36px; min-height: 36px; margin: 2px 0; padding: 0; border-radius: var(--radius-control); color: var(--sidebar-ink-1); transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease; }
+.app-sidebar--tdesign .t-menu__content { margin-inline-start: 40px; color: inherit; font-size: var(--font-size-dense); }
+.app-sidebar--tdesign .t-default-menu .t-menu__item:not(.t-is-active):hover { color: var(--sidebar-active-bar); background: var(--sidebar-hover); box-shadow: inset 0 0 0 var(--border-width) var(--sidebar-card-border-strong); }
+.app-sidebar--tdesign .t-default-menu .t-menu__item.t-is-active { color: var(--sidebar-active-ink); background: var(--sidebar-active-bg); font-weight: var(--font-weight-semibold); }
+.app-sidebar--tdesign .t-default-menu .t-menu__item.t-is-active:hover { background: var(--color-accent-hover); }
+/* 链接高于 Menu 的文字层，确保文字、图标及行内留白都能正常导航。 */
+.app-sidebar--tdesign .app-sidebar__route-link { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; width: 100%; padding-inline: 12px; border-radius: inherit; color: inherit; text-decoration: none; }
+.app-sidebar--tdesign .app-sidebar__route-link:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.app-sidebar--tdesign .app-sidebar__route-link[aria-current='page']:focus-visible { outline-color: var(--sidebar-active-ink); outline-offset: -3px; }
+.app-sidebar--tdesign .app-sidebar__route-link svg { flex: none; width: 18px; height: 18px; }
+.app-sidebar--tdesign .app-sidebar__link.t-button { display: flex; justify-content: flex-start; min-height: 36px; padding-inline: 12px; border: 0; background: transparent; color: var(--sidebar-ink-1); box-shadow: none; }
+.app-sidebar--tdesign .app-sidebar__link.t-button:hover { background: var(--sidebar-hover); }
+.app-sidebar--tdesign .app-sidebar__link .t-button__text { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; margin-inline: 0; }
+.app-sidebar--tdesign .app-sidebar__command .t-button__text > span { flex: none; }
+.app-sidebar--tdesign .app-sidebar__command.t-button { padding-inline: 10px; gap: 8px; }
+.app-sidebar--tdesign .app-sidebar__command kbd { margin-inline-start: auto; border-color: var(--sidebar-card-border-strong); color: var(--sidebar-ink-2); background: transparent; }
+.app-sidebar--tdesign .app-sidebar__settings { flex: none; gap: 4px; border-top-color: var(--sidebar-card-border); }
+.app-sidebar--tdesign .app-sidebar__settings-links { display: block; }
+.app-shell--rail .app-sidebar.app-sidebar--tdesign { width: var(--shell-navigation-collapsed-width); padding-inline: 10px; box-shadow: none; }
+.app-shell--rail .app-sidebar--tdesign .app-sidebar__brand { justify-content: center; padding-inline: 0; }
+.app-shell--rail .app-sidebar--tdesign .app-sidebar__brand-copy,
+.app-shell--rail .app-sidebar--tdesign .app-sidebar__command .t-button__text,
+.app-shell--rail .app-sidebar--tdesign .app-sidebar__collapse-toggle .t-button__text { display: none; }
+.app-shell--rail .app-sidebar--tdesign .app-sidebar__link.t-button { justify-content: center; width: 44px; padding-inline: 0; }
+.app-shell--rail .app-sidebar--tdesign .t-menu-group__title { display: none; }
+.app-shell--rail .app-sidebar--tdesign .t-menu__content { margin: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar--tdesign .t-menu__item { transition: none; }
+}
+
+@media (max-width: 900px) {
+  .app-sidebar.app-sidebar--tdesign { width: 100%; padding: 16px; }
+  .app-sidebar--tdesign .t-menu-group__title { margin-top: 12px; }
+}

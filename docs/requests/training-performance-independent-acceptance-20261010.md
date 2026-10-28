@@ -1,6 +1,6 @@
 # 训练性能优化独立验收
 
-2026-10-10。七项优化在已测后端范围保持结果一致，首次 5 秒目标未达成。当前单版本五次完整重算中位数为 73.27 秒，正式 HTTP 和页面首屏尚未验收。实施范围见[实施交接](training-performance-implementation-handoff-20261009.md)，匿名数据见[独立验收明细](assets/training-performance-independent-acceptance-20261010.json)。本窗口没有修改生产代码。
+2026-10-10。七项优化在已测后端范围保持结果一致，首次 5 秒目标未达成。当前单版本五次完整重算中位数为 73.27 秒，正式 HTTP 和页面首屏尚未验收。实施范围见[实施交接](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/training-performance-implementation-handoff-20261009.md)，匿名数据见[独立验收明细](assets/training-performance-independent-acceptance-20261010.json)。本窗口没有修改生产代码。
 
 ## 已完成的独立对照
 

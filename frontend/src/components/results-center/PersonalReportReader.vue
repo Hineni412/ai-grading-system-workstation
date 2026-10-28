@@ -173,11 +173,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.personal-reader{flex:1;min-height:0;background:#f1f4f6;display:flex;flex-direction:column;color:var(--ink,#24364a)}
-.personal-reader__header{display:flex;gap:12px;align-items:center;padding:12px 20px;background:white;border-bottom:1px solid #dce3e8;flex-wrap:wrap}
-.personal-reader__identity{display:flex;gap:8px;align-items:baseline}.personal-reader__identity b{font-size:var(--font-size-h2)}.personal-reader__identity span,.personal-reader__position{font-size:var(--font-size-caption);color:#687988}
+.personal-reader{flex:1;min-height:0;background:var(--color-bg-app);display:flex;flex-direction:column;color:var(--color-text-primary)}
+.personal-reader__header{display:flex;gap:12px;align-items:center;padding:12px 20px;background:white;border-bottom:1px solid var(--color-border-default);flex-wrap:wrap}
+.personal-reader__identity{display:flex;gap:8px;align-items:baseline}.personal-reader__identity b{font-size:var(--font-size-h2)}.personal-reader__identity span,.personal-reader__position{font-size:var(--font-size-caption);color:var(--color-text-secondary)}
 .personal-reader__position span{display:block}.personal-reader__actions{margin-left:auto;display:flex;gap:8px}
-.personal-reader__exams{display:flex;gap:8px;overflow-x:auto;padding:12px 24px;background:#fff}.personal-reader__exam{flex-shrink:0;border:1px solid #dce3e8;border-radius:7px;background:white;padding:8px 14px;text-align:left;font-size:var(--font-size-dense);cursor:pointer}.personal-reader__exam span{display:block;font-size:var(--font-size-caption);color:#73808c;margin-top:4px}.personal-reader__exam.active{border-color:#3d788f;background:#eaf3f5;color:#23596c}
+.personal-reader__exams{display:flex;gap:8px;overflow-x:auto;padding:12px 24px;background:#fff}.personal-reader__exam{flex-shrink:0;border:1px solid var(--color-border-default);border-radius:7px;background:white;padding:8px 14px;text-align:left;font-size:var(--font-size-dense);cursor:pointer}.personal-reader__exam span{display:block;font-size:var(--font-size-caption);color:var(--color-text-muted);margin-top:4px}.personal-reader__exam.active{border-color:var(--color-accent);background:var(--color-accent-subtle);color:var(--color-accent)}
 
 .personal-reader__body{flex:1;min-height:0;border:0;width:100%}.personal-reader .state-panel{flex:1;justify-content:center;margin:24px}
 </style>

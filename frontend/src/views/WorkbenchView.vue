@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { FileInput, Plus } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
@@ -162,7 +163,10 @@ async function selectExam(id: number, results: boolean) {
   <section class="workbench-view fx-enter" aria-labelledby="workbench-title">
     <PageHeader title="工作台" title-id="workbench-title">
       <template #meta>{{ greeting }} · {{ todayLabel }} · {{ currentTermLabel }}</template>
-      <template #actions><AppButton variant="secondary" @click="startExistingExam">导入已有考试</AppButton><AppButton @click="openPath('/sessions')">新建考试</AppButton></template>
+      <template #actions>
+        <AppButton variant="secondary" @click="startExistingExam"><template #leading><FileInput :size="15" :stroke-width="2" aria-hidden="true" /></template>导入已有考试</AppButton>
+        <AppButton @click="openPath('/sessions')"><template #leading><Plus :size="15" :stroke-width="2" aria-hidden="true" /></template>新建考试</AppButton>
+      </template>
     </PageHeader>
     <div class="workbench-content">
       <FeedbackBanner v-if="workbenchStore.overviewState === 'stale-error'" tone="warning" title="考试数据可能不是最新" :description="`上次更新 ${workbenchStore.overviewUpdatedAt?.replace('T', ' ').replace('Z', '') ?? '时间暂不可用'}`" action-label="重新加载" @action="loadExam" />

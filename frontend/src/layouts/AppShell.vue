@@ -44,17 +44,14 @@ async function hydrateConfigWorkspace(): Promise<void> {
 }
 const navigationOpen = ref(false)
 const narrowNavigation = ref(false)
-const wideViewport = ref(false)
 const paletteOpen = ref(false)
-/* '1' = ≥1440px 时收起为图标轨；901–1439px 与 ≤900px 不受该偏好影响 */
+/* 桌面窗口记住手动收起状态，窄窗口仍使用抽屉导航。 */
 const sidebarCollapsed = ref(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
 let navigationMediaQuery: MediaQueryList | null = null
-let wideMediaQuery: MediaQueryList | null = null
 const sidebarOpen = computed(() => !narrowNavigation.value || navigationOpen.value)
 const sidebarMode = computed<'expanded' | 'rail' | 'drawer'>(() => {
   if (narrowNavigation.value) return 'drawer'
-  if ((wideViewport.value || questionWorkspace.value) && !sidebarCollapsed.value) return 'expanded'
-  return 'rail'
+  return sidebarCollapsed.value ? 'rail' : 'expanded'
 })
 
 function syncNavigationMode(
@@ -62,12 +59,6 @@ function syncNavigationMode(
 ): void {
   narrowNavigation.value = mediaQuery.matches
   if (!mediaQuery.matches) navigationOpen.value = false
-}
-
-function syncWideViewport(
-  mediaQuery: MediaQueryList | MediaQueryListEvent,
-): void {
-  wideViewport.value = mediaQuery.matches
 }
 
 function toggleSidebarCollapse(): void {
@@ -99,9 +90,6 @@ onMounted(() => {
   navigationMediaQuery = window.matchMedia('(max-width: 900px)')
   syncNavigationMode(navigationMediaQuery)
   navigationMediaQuery.addEventListener('change', syncNavigationMode)
-  wideMediaQuery = window.matchMedia('(min-width: 1440px)')
-  syncWideViewport(wideMediaQuery)
-  wideMediaQuery.addEventListener('change', syncWideViewport)
   window.addEventListener('beforeunload', onBeforeUnload)
   void jobs.initialize()
   void sessionStore.initialize().then(async () => {
@@ -185,7 +173,6 @@ watch(
 
 onBeforeUnmount(() => {
   navigationMediaQuery?.removeEventListener('change', syncNavigationMode)
-  wideMediaQuery?.removeEventListener('change', syncWideViewport)
   window.removeEventListener('beforeunload', onBeforeUnload)
   cancelScanPrefetch()
 })
@@ -200,7 +187,7 @@ onBeforeUnmount(() => {
     <AppSidebar
       :open="sidebarOpen"
       :mode="sidebarMode"
-      :collapsible="wideViewport"
+      :collapsible="!narrowNavigation"
       @navigate="navigationOpen = false"
       @toggle-collapse="toggleSidebarCollapse"
       @open-palette="paletteOpen = true"

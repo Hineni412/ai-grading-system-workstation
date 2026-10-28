@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import type { AssemblyQuestion } from '../../api/assembly'
@@ -264,7 +265,7 @@ onBeforeUnmount(() => observer?.disconnect())
         <button type="button" :aria-pressed="answerMode === 'collapsed'" @click="setAnswerMode('collapsed')">答案收起</button>
         <button type="button" :aria-pressed="answerMode === 'expanded'" @click="setAnswerMode('expanded')">全部展开</button>
       </div>
-      <label class="aps-meta-toggle"><input v-model="metaOn" type="checkbox">显示题目信息</label>
+      <TCheckbox class="aps-meta-toggle" v-model="metaOn">显示题目信息</TCheckbox>
     </div>
     <div class="aps-wrap">
       <nav class="aps-rail" aria-label="题号导航">

@@ -258,7 +258,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
       <PopoverTrigger as-child>
         <!-- 单个持久按钮：模式切换只改内容与样式，元素不被替换，
              否则 reka 缓存的 trigger 节点脱离 DOM，popover 锚点会漂移到 0,0。
-             图标轨收起态由 CSS 把同一按钮缩成图标钮，悬停展开侧栏时恢复整张卡片 -->
+             图标轨由 CSS 把同一按钮缩成图标钮，手动展开侧栏后恢复整张卡片 -->
         <button
           class="exam-switcher__card"
           :class="{ 'exam-switcher__card--rail': isRail }"

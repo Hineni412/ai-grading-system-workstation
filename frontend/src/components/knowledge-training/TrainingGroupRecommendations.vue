@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { knowledgeLeafLabel } from '../../api/question-bank'
@@ -379,14 +380,14 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
         <div><dt>组内掌握度差距</dt><dd>{{ selectionStats.span ?? '—' }}<small v-if="selectionStats.span !== null">个百分点</small></dd></div>
         <div><dt>考试平均得分率</dt><dd>{{ percent(selectionStats.scoreRate) }}</dd><span>{{ selectionStats.scored }} 人有成绩<span v-if="selectionStats.historical">，{{ selectionStats.historical }} 人参考历史</span></span></div>
       </dl>
-      <fieldset><legend>训练目标</legend><label v-for="target in targetOptions" :key="target.key"><input type="checkbox" :checked="targetKeys.includes(target.key)" @change="toggleTarget(target.key)">{{ target.label }}</label></fieldset>
+      <fieldset><legend>训练目标</legend><TCheckbox v-for="target in targetOptions" :key="target.key" :checked="targetKeys.includes(target.key)" @change="toggleTarget(target.key)">{{ target.label }}</TCheckbox></fieldset>
       <details class="training-groups__targets" v-if="checked"><summary>查看目标难度与可用题</summary>
         <p v-for="target in checked.targets" :key="target.knowledge_key">{{ trainingTargetLabelForKey(diagnosis, target.knowledge_key) }} · {{ knowledgeLeafLabel(target.knowledge_point) }}：掌握度 {{ percent(target.min_mastery) }}–{{ percent(target.max_mastery) }} · 目标难度 {{ target.target_difficulty ?? '证据不足' }} · 涉及 {{ target.affected_student_count ?? checked?.members.length }} 人 · {{ target.available_question_count }} 道适用题</p>
       </details>
       <div class="training-groups__members-heading"><h4>小组成员 <span>{{ memberIds.length }} 人</span></h4></div>
       <div class="training-groups__members">
         <details v-for="student in selectedMembers" :key="student.student_id">
-          <summary><div class="training-groups__member-name"><label @click.stop><input type="checkbox" checked :aria-label="`移除 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }}</label><span>{{ classLabel(student.class_id) }} · {{ student.student_code }}</span></div><div class="training-groups__member-scores"><span>掌握度 <b>{{ percent(studentMastery(student.student_id)) }}</b></span><span>考试得分率 <b>{{ percent(studentProfiles.get(student.student_id)?.score_rate ?? null) }}</b><small v-if="studentProfiles.get(student.student_id)?.score_rate_source === 'historical_fallback'">（历史）</small></span></div></summary>
+          <summary><div class="training-groups__member-name"><TCheckbox @click.stop :checked="true" :aria-label="`移除 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }}</TCheckbox><span>{{ classLabel(student.class_id) }} · {{ student.student_code }}</span></div><div class="training-groups__member-scores"><span>掌握度 <b>{{ percent(studentMastery(student.student_id)) }}</b></span><span>考试得分率 <b>{{ percent(studentProfiles.get(student.student_id)?.score_rate ?? null) }}</b><small v-if="studentProfiles.get(student.student_id)?.score_rate_source === 'historical_fallback'">（历史）</small></span></div></summary>
           <div v-for="target in checkedMembers.get(student.student_id)?.targets ?? []" :key="target.knowledge_key">
             <p>{{ trainingTargetLabelForKey(diagnosis, target.knowledge_key) }} · {{ knowledgeLeafLabel(target.knowledge_point) }} · {{ percent(target.mastery) }} · {{ target.evidence_count }} 条直接依据</p>
             <p v-for="ref in target.source_question_refs" :key="`${ref.session_id}:${ref.question_id}`">{{ ref.session_name }} · {{ ref.question_id }} · {{ ref.score_awarded }}/{{ ref.full_score }} 分</p>
@@ -394,12 +395,12 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
         </details>
       </div>
       <div class="training-groups__editor-tools"><AppButton @click="showAdd = !showAdd">{{ showAdd ? '收起添加成员' : '从当前范围添加成员' }}</AppButton><AppButton @click="restore">恢复原名单与目标</AppButton></div>
-      <div v-if="showAdd" class="training-groups__add"><input class="app-input" v-model="search" type="search" placeholder="搜索姓名、班级或学号" aria-label="搜索可添加成员"><label v-for="student in otherMembers" :key="student.student_id"><input type="checkbox" :aria-label="`添加 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }} · {{ classLabel(student.class_id) }} · {{ student.student_code }}</label></div>
+      <div v-if="showAdd" class="training-groups__add"><input class="app-input" v-model="search" type="search" placeholder="搜索姓名、班级或学号" aria-label="搜索可添加成员"><TCheckbox v-for="student in otherMembers" :key="student.student_id" :aria-label="`添加 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }} · {{ classLabel(student.class_id) }} · {{ student.student_code }}</TCheckbox></div>
       <FeedbackBanner v-if="memberIds.length < 2" tone="warning" description="请至少保留两名成员。" />
       <FeedbackBanner v-if="!targetKeys.length" tone="warning" description="请至少保留一个训练目标。" />
       <FeedbackBanner v-for="issue in checked?.issues ?? []" :key="issue" tone="warning" :description="issue" />
       <p v-for="warning in checked?.warnings ?? []" :key="warning" class="training-groups__note">{{ warning }}</p>
-      <FeedbackBanner v-if="overlaps.length" tone="warning" description="与本页此前生成草稿的小组有成员及目标重合。请调整名单或目标；确需重复训练时，请先核对安排。"><label><input v-model="overlapConfirmed" type="checkbox">已核对重合，仍采用本组</label></FeedbackBanner>
+      <FeedbackBanner v-if="overlaps.length" tone="warning" description="与本页此前生成草稿的小组有成员及目标重合。请调整名单或目标；确需重复训练时，请先核对安排。"><TCheckbox v-model="overlapConfirmed">已核对重合，仍采用本组</TCheckbox></FeedbackBanner>
       <footer><span>{{ memberIds.length }} 人 · {{ targetKeys.length }} 个训练目标</span><AppButton variant="primary" :disabled="!ready" :title="refreshing ? '正在更新数据，请稍候' : undefined" @click="adopt">采用小组并核对出卷设置</AppButton></footer>
     </section>
     <details v-if="result?.unassigned.length" class="training-groups__unassigned"><summary>暂未推荐 {{ result.unassigned.length }} 人<span v-if="unassignedBreakdown">（{{ unassignedBreakdown }}）</span> · 查看原因</summary><p v-for="student in result.unassigned" :key="student.student_id"><strong>{{ student.student_name }} · {{ classLabel(student.class_id) }}</strong>：{{ student.reason }}</p></details>

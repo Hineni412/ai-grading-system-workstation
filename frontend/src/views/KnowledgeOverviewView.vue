@@ -67,7 +67,7 @@ function weakStudents(node: TrainingOverviewNode) {
 }
 function tierDotColor(studentId: string): string {
   const tier = studentsById.value.get(studentId)?.standing?.semester?.tier
-  return tier ? STANDING_TIER_META[tier].color : '#b9c8c0'
+  return tier ? STANDING_TIER_META[tier].color : 'var(--color-border-strong)'
 }
 function jumpToStudent(studentId: string) {
   void router.push({ name: 'knowledge-overview', query: { view: 'students', student: studentId } })

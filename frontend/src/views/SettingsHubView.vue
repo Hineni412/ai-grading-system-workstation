@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch, type ComponentPublicInstance } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { ScrollText, Settings2, UsersRound } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import { useConfirm } from '../composables/useConfirm'
 import '../styles/settings.css'
@@ -10,8 +11,8 @@ const AiDiagnosticsPanel = defineAsyncComponent(() => import('../components/sett
 const SettingsDataPanel = defineAsyncComponent(() => import('../components/settings/SettingsDataPanel.vue'))
 type Section = 'log' | 'ai' | 'students'
 const sections = [
-  { key: 'log', label: '调用记录' }, { key: 'ai', label: 'AI 与数据' },
-  { key: 'students', label: '学生名单' },
+  { key: 'log', label: '调用记录', icon: ScrollText }, { key: 'ai', label: 'AI 与数据', icon: Settings2 },
+  { key: 'students', label: '学生名单', icon: UsersRound },
 ] as const
 const aliases: Record<string, Section> = { 'ai-trace': 'log', backup: 'ai', data: 'ai', maintenance: 'students', system: 'students', models: 'ai' }
 const storageKey = 'ai-grading:settings-section:v3'
@@ -58,7 +59,10 @@ watch(() => [route.query.section, route.hash], ([value]) => {
     <PageHeader title="设置">
       <template #navigation>
         <nav role="tablist" class="page-tabs" aria-label="设置分类">
-          <button v-for="tab in sections" :key="tab.key" type="button" role="tab" :class="{ 'is-active': section === tab.key }" :aria-selected="section === tab.key" :aria-current="section === tab.key ? 'page' : undefined" @click="router.replace({ query: { ...route.query, section: tab.key }, hash: '' })">{{ tab.label }}</button>
+          <button v-for="tab in sections" :key="tab.key" type="button" role="tab" :class="{ 'is-active': section === tab.key }" :aria-selected="section === tab.key" :aria-current="section === tab.key ? 'page' : undefined" @click="router.replace({ query: { ...route.query, section: tab.key }, hash: '' })">
+            <component :is="tab.icon" :size="15" :stroke-width="2" aria-hidden="true" />
+            <span>{{ tab.label }}</span>
+          </button>
         </nav>
       </template>
     </PageHeader>

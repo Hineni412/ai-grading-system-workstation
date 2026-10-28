@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -107,11 +108,8 @@ async function ensurePipelineJobTracked(id: number | null): Promise<void> {
   }
 }
 
-async function onAutoGenerateChange(event: Event): Promise<void> {
-  const input = event.target
-  if (!(input instanceof HTMLInputElement)) return
+async function onAutoGenerateChange(enabled: boolean): Promise<void> {
   const sessionId = props.sessionId
-  const enabled = input.checked
   pipelineSaving.value = true
   pipelineError.value = ''
   try {
@@ -121,7 +119,6 @@ async function onAutoGenerateChange(event: Event): Promise<void> {
     }
     invalidatePipelineStatus(sessionId)
   } catch {
-    input.checked = !enabled
     pipelineError.value = '自动整理开关未能保存，请重试。'
   } finally {
     pipelineSaving.value = false
@@ -422,16 +419,10 @@ watch(
           <AppButton variant="secondary" data-action="open-results-pipeline" @click="openResults">去成绩中心查看</AppButton>
         </div>
         <template v-else>
-          <label class="pipeline-auto__toggle">
-            <input
-              type="checkbox"
-              data-pipeline-auto-toggle
-              :checked="pipelineStatus?.auto_generate ?? false"
-              :disabled="pipelineToggleDisabled"
-              @change="onAutoGenerateChange"
-            >
+          <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
+
             复核完成后自动整理错因和个人报告
-          </label>
+          </TCheckbox>
           <p>{{ pipelineFollowupLine }}</p>
           <p v-if="pipelineStatus && !pipelineStatus.configured">未配置内容生成模型，自动整理不会发起。</p>
           <p v-if="pipelineError" class="pipeline-auto__error" role="alert">{{ pipelineError }}</p>
@@ -452,10 +443,10 @@ watch(
     </StatePanel>
     <div v-else class="scan-grade-start" :class="{ 'scan-grade-start--split': Boolean(store.selectedMode) }">
     <div class="scan-grade-start__intro">
-    <label v-if="pendingCount" class="scan-confirm">
-      <input v-model="confirmPending" data-confirm-pending type="checkbox">
+    <TCheckbox v-if="pendingCount" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
+
       我已知晓：{{ pendingCount }} 份异常答卷本轮会跳过，之后可继续匹配和补批。
-    </label>
+    </TCheckbox>
     <p v-if="store.preflight" class="scan-start-summary">
       本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份；待处理异常 {{ pendingCount }} 份；
       已标无效 {{ invalidCount }} 份；缺反面/孤页 {{ missingBackCount }} 份；缺考候选 {{ store.preflight.summary.absent_candidates ?? 0 }} 人。
@@ -534,16 +525,10 @@ watch(
         </p>
 
         <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>
-          <label class="pipeline-auto__toggle">
-            <input
-              type="checkbox"
-              data-pipeline-auto-toggle
-              :checked="pipelineStatus?.auto_generate ?? false"
-              :disabled="pipelineToggleDisabled"
-              @change="onAutoGenerateChange"
-            >
+          <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
+
             复核完成后自动整理错因和个人报告
-          </label>
+          </TCheckbox>
           <p class="pipeline-auto__note">
             全部复核完成后，用内容生成模型整理错因、生成个人报告：约每名学生 1 次请求<template v-if="pipelineEligibleCount !== null">（本场约 {{ pipelineEligibleCount }} 次）</template>，另加需整理的失分题每题约 1 次；不计入上方批改请求。未配置内容生成模型时不会发起。
           </p>

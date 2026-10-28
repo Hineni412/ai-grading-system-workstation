@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ChevronDown, ChevronRight } from '@lucide/vue'
+import { Select as TSelect } from 'tdesign-vue-next'
 import {
   getCauseOverview,
   setCauseTheme,
@@ -9,18 +10,23 @@ import {
   type CauseThemeStudent,
 } from '../../api/cause-overview'
 import AppButton from '../design-system/AppButton.vue'
+import AppDialog from '../design-system/AppDialog.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 
 const props = defineProps<{ sessionId: number | null }>()
-const route = useRoute()
-const router = useRouter()
 
 const overview = ref<CauseOverview | null>(null)
 const loading = ref(false)
 const errorText = ref('')
 const scope = ref('')
 const openTheme = ref<string | null>(null)
-const profileStudent = ref<number | null>(null)
+const detailTarget = ref<CauseDetailTarget | null>(null)
+const expandedCategories = ref(new Set<string>())
+const expandedStudents = ref(new Set<string>())
+const showAllRepeatStudents = ref(false)
+let detailOrigin: HTMLElement | null = null
 const themeEdit = ref<{ reason: string; category: string; theme: string } | null>(null)
 const themeEditError = ref('')
 const themeEditLoading = ref(false)
@@ -48,18 +54,14 @@ const cards = computed(() => {
   return list
 })
 
-const profile = computed(() => {
-  const sid = profileStudent.value
-  if (sid === null) return null
-  const items: { theme: CauseTheme; entry: CauseThemeStudent }[] = []
-  for (const theme of themes.value) {
-    const entry = theme.students.find((s) => s.student_id === sid)
-    if (entry) items.push({ theme, entry })
-  }
-  items.sort((a, b) => Number(isRepeated(b.entry)) - Number(isRepeated(a.entry)) || b.entry.question_ids.length - a.entry.question_ids.length)
-  const first = items[0]?.entry
-  return { sid, name: first?.student_name ?? `学生 ${sid}`, className: first?.class_name ?? '', items }
-})
+function toggleIn(values: Set<string>, key: string): void {
+  if (values.has(key)) values.delete(key)
+  else values.add(key)
+}
+function visibleStudents(theme: CauseTheme): CauseThemeStudent[] {
+  const students = [...theme.students].sort((a, b) => Number(isRepeated(b)) - Number(isRepeated(a)))
+  return expandedStudents.value.has(theme.key) ? students : students.slice(0, 8)
+}
 
 const themeOptions = computed(() => {
   const edit = themeEdit.value
@@ -75,7 +77,8 @@ async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    overview.value = await getCauseOverview(props.sessionId, scope.value || null, current.signal)
+    const loaded = await getCauseOverview(props.sessionId, scope.value || null, current.signal)
+    if (!current.signal.aborted) overview.value = loaded
   } catch (err) {
     if (!current.signal.aborted) errorText.value = err instanceof Error ? err.message : '读取错因分析失败'
   } finally {
@@ -83,19 +86,25 @@ async function load(): Promise<void> {
   }
 }
 watch([() => props.sessionId, scope], load, { immediate: true })
+watch([() => props.sessionId, scope], () => {
+  openTheme.value = null
+  detailTarget.value = null
+  themeEdit.value = null
+  expandedCategories.value.clear()
+  expandedStudents.value.clear()
+  showAllRepeatStudents.value = false
+})
 onBeforeUnmount(() => controller?.abort())
 
-function questionLink(questionId: string): void {
-  void router.push({ query: { ...route.query, tab: 'analysis', question: questionId, ...(scope.value ? { class: scope.value } : {}) } })
+function showDetail(target: CauseDetailTarget, event: Event): void {
+  detailOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  detailTarget.value = target
 }
-function openEvidence(studentId: number): void {
-  void router.push({ name: 'student-evidence', params: { studentId: String(studentId) } })
+function restoreDetailFocus(): void {
+  detailOrigin?.focus({ preventScroll: true })
 }
 function classLabel(name: string): string {
   return /^\d+$/.test(name) ? `${name} 班` : name
-}
-function earlierText(entry: { earlier: { session_name: string; question_ids: string[] }[] }): string {
-  return entry.earlier.map((e) => `${e.session_name} ${e.question_ids.join('、')}`).join('；')
 }
 function openThemeEdit(reason: string, category: string): void {
   themeEdit.value = { reason, category, theme: '' }
@@ -123,16 +132,18 @@ async function saveThemeEdit(): Promise<void> {
 <template>
   <div class="cause-overview">
     <div class="cause-overview__toolbar">
-      <label class="cause-overview__scope">查看范围
-        <select v-model="scope" class="app-input">
-          <option value="">全部班级</option>
-          <option v-for="c in overview?.class_names ?? []" :key="c" :value="c">{{ classLabel(c) }}</option>
-        </select>
-      </label>
+      <div class="cause-overview__scope"><label>查看范围
+        <TSelect v-model="scope" :options="[{ value: '', label: '全部班级' }, ...(overview?.class_names ?? []).map(c => ({ value: c, label: classLabel(c) }))]" />
+        </label>
+        <AppHelpTooltip label="错因人数与反复统计口径">
+          <p>人数为去重学生数。同一学生同一主题在本场至少 2 题出现，或本学期以前考试也错过，计为反复。两项可重叠。</p>
+          <p>只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>
+        </AppHelpTooltip>
+      </div>
       <span class="cause-overview__warn">含学生姓名，请勿直接外发</span>
     </div>
-    <p class="cause-overview__caption">人数为去重学生数；反复＝同一学生同一主题本场 ≥2 题或本学期以前考试也错过，两项可重叠；只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>
-    <StatePanel v-if="loading && !overview" kind="loading" title="正在读取错因分析" />
+    <p class="cause-overview__caption">按涉及人数排序 · 点主题展开具体表现，点题号或学生在侧边栏查看详情。</p>
+    <StatePanel v-if="loading" kind="loading" title="正在读取错因分析" />
     <StatePanel v-else-if="errorText" kind="error" title="错因分析暂时无法读取" :description="errorText" retry-label="重新加载" @retry="load" />
     <StatePanel v-else-if="overview && !overview.categories.length" kind="empty" title="本场还没有整理错因" description="点页面顶部「AI 整理」。" />
     <template v-else-if="overview">
@@ -147,8 +158,8 @@ async function saveThemeEdit(): Promise<void> {
             {{ card.label === '跨场仍在犯' ? `以前也错 ${card.theme.earlier_count}` : card.theme.student_count }}<small> 人 / {{ overview.students_with_errors }} 人有错因</small>
           </div>
           <div>
-            <span v-for="q in card.theme.questions.slice(0, 4)" :key="q.question_id" class="qchip" role="button" @click="questionLink(q.question_id)">{{ q.question_id }}</span>
-            <span v-if="card.theme.questions.length > 4" class="qchip">+{{ card.theme.questions.length - 4 }}</span>
+            <button v-for="q in card.theme.questions.slice(0, 4)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
+            <AppButton v-if="card.theme.questions.length > 4" variant="ghost" size="small" @click="expandedCategories.add(card.theme.category); openTheme = card.theme.key">另 {{ card.theme.questions.length - 4 }} 题</AppButton>
             <span class="badge repeat">反复 {{ card.theme.repeat_count }} 人</span>
           </div>
           <p>代表表现：{{ card.theme.manifestations[0]?.reason ?? card.theme.theme }}</p>
@@ -156,84 +167,78 @@ async function saveThemeEdit(): Promise<void> {
       </div>
       <div class="cause-overview__layout">
         <section class="panel cause-overview__main">
-          <h2 class="cause-overview__exam">{{ overview.session.name }} · 错因分析</h2>
+          <header class="cause-overview__section-head"><h2 class="cause-overview__exam">按错因查看</h2><span>每类先显示前 3 个主题</span></header>
           <div v-for="cat in overview.categories" :key="cat.category" class="cause-cat">
-            <div class="cause-cat__head">{{ cat.category }}
+            <div class="cause-cat__head"><h3>{{ cat.category }}</h3>
               <small>{{ cat.themes.length }} 主题 · {{ cat.student_count }} 人</small>
-              <span class="bar"><i :style="{ width: `${Math.round(cat.student_count / Math.max(1, overview.students_with_errors) * 100)}%` }"></i></span>
             </div>
-            <div v-for="t in cat.themes" :key="t.key" class="cause-theme">
-              <button type="button" class="cause-theme__top" :aria-expanded="openTheme === t.key" @click="openTheme = openTheme === t.key ? null : t.key">
-                <span class="name">{{ openTheme === t.key ? '▾' : '▸' }} {{ t.theme }}</span>
-                <span class="badge cat">{{ t.student_count }} 人</span>
-                <span class="bar"><i :style="{ width: `${Math.round(t.student_count / maxThemeCount * 100)}%` }"></i></span>
-                <span v-if="t.repeat_count" class="badge repeat">反复 {{ t.repeat_count }} 人</span>
-                <span v-if="t.earlier_count" class="badge cross">以前考试也出现</span>
-                <span class="meta"><span v-for="q in t.questions" :key="q.question_id" class="qchip" role="button" @click.stop="questionLink(q.question_id)">{{ q.question_id }}</span></span>
-              </button>
-              <div v-if="openTheme === t.key" class="cause-theme__detail">
+            <div v-for="t in expandedCategories.has(cat.category) ? cat.themes : cat.themes.slice(0, 3)" :key="t.key" class="cause-theme" :class="{ 'is-open': openTheme === t.key }">
+              <div class="cause-theme__row">
+                <button type="button" class="cause-theme__top" :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`" @click="openTheme = openTheme === t.key ? null : t.key">
+                  <component :is="openTheme === t.key ? ChevronDown : ChevronRight" :size="15" aria-hidden="true" />
+                  <span class="name">{{ t.theme }}</span>
+                  <span class="cause-theme__count">{{ t.student_count }} 人</span>
+                  <span class="bar" aria-hidden="true"><i :style="{ width: `${Math.round(t.student_count / maxThemeCount * 100)}%` }"></i></span>
+                  <span v-if="t.repeat_count" class="badge repeat">反复 {{ t.repeat_count }} 人</span>
+                  <span v-if="t.earlier_count" class="cause-theme__history">以前也错</span>
+                </button>
+                <div class="cause-theme__questions" aria-label="涉及题目">
+                  <button v-for="q in t.questions.slice(0, 3)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
+                  <AppButton v-if="t.questions.length > 3" variant="ghost" size="small" :aria-expanded="openTheme === t.key" @click="openTheme = openTheme === t.key ? null : t.key">+{{ t.questions.length - 3 }} 题</AppButton>
+                </div>
+              </div>
+              <div v-if="openTheme === t.key" :id="`cause-theme-${t.key}`" class="cause-theme__detail">
                 <p class="cause-overview__note">
                   反复 {{ t.repeat_count }} 人（本场多题 {{ t.within_count }} · 以前也错 {{ t.earlier_count }}，可重叠）<template v-if="t.earlier_only_count">；另有 {{ t.earlier_only_count }} 人以前错过、本场未再错</template>
                 </p>
                 <div v-for="m in t.manifestations" :key="m.reason" class="cause-mani">
-                  <span><b>表现</b> {{ m.reason }}</span>
+                  <span class="cause-mani__reason"><span class="cause-mani__label">具体表现</span>{{ m.reason }}</span>
                   <small>{{ m.questions.map(q => `${q.question_id} · ${q.count} 人`).join('，') }}</small>
                   <AppButton type="button" variant="ghost" size="small" @click="openThemeEdit(m.reason, t.category)">改主题</AppButton>
                 </div>
-                <div class="cause-overview__note">学生（反复的在前）</div>
+                <div v-if="t.questions.length > 3" class="cause-theme__all-questions"><span>涉及题目</span><button v-for="q in t.questions" :key="q.question_id" type="button" class="qchip" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button></div>
+                <div class="cause-overview__note">涉及学生 · {{ t.students.length }} 人（反复的在前）</div>
                 <div class="stu-line">
                   <button
-                    v-for="s in [...t.students].sort((a, b) => Number(isRepeated(b)) - Number(isRepeated(a)))"
+                    v-for="s in visibleStudents(t)"
                     :key="s.student_id" type="button" class="s" :class="{ rp: s.question_ids.length >= 2, xr: s.earlier.length }"
-                    @click="profileStudent = s.student_id"
+                    @click="showDetail({ kind: 'student', studentId: s.student_id }, $event)"
                   >
                     {{ s.student_name }}
                     <span v-if="s.question_ids.length >= 2" class="badge repeat">本场 {{ s.question_ids.length }} 题</span>
-                    <span v-for="e in s.earlier" :key="e.session_id" class="badge cross">{{ e.session_name }}也错</span>
+                    <span v-if="s.earlier.length" class="badge cross">以前也错</span>
                   </button>
                 </div>
+                <AppButton v-if="t.students.length > 8" variant="ghost" size="small" :aria-expanded="expandedStudents.has(t.key)" @click="toggleIn(expandedStudents, t.key)">{{ expandedStudents.has(t.key) ? '收起学生' : `查看其余 ${t.students.length - 8} 人` }}</AppButton>
               </div>
             </div>
+            <AppButton v-if="cat.themes.length > 3" class="cause-cat__more" variant="ghost" size="small" :aria-expanded="expandedCategories.has(cat.category)" @click="toggleIn(expandedCategories, cat.category)">{{ expandedCategories.has(cat.category) ? '收起主题' : `展开其余 ${cat.themes.length - 3} 个主题` }}</AppButton>
           </div>
         </section>
         <aside class="panel cause-overview__rail">
-          <h3>反复犯错的学生（{{ rail.length }} 人）</h3>
-          <p class="cause-overview__note">同一主题在本场 ≥2 题出现，或以前考试也错过；●＝以前考试也错过。</p>
-          <button v-for="r in rail" :key="r.student_id" type="button" class="stu" @click="profileStudent = r.student_id">
+          <h3>反复犯错的学生 <span>{{ rail.length }} 人</span></h3>
+          <p class="cause-overview__note">跨场反复的在前 · 点姓名查看记录</p>
+          <button v-for="r in showAllRepeatStudents ? rail : rail.slice(0, 6)" :key="r.student_id" type="button" class="stu" @click="showDetail({ kind: 'student', studentId: r.student_id }, $event)">
             <b>{{ r.student_name }}</b><small> · {{ classLabel(r.class_name) }} · {{ r.repeated.length }} 个主题反复{{ r.cross_count ? `（${r.cross_count} 个跨场）` : '' }}</small>
-            <span class="th"><span v-for="t in r.repeated" :key="t.key">{{ t.theme }}{{ t.earlier.length ? ' ●' : '' }}</span></span>
+            <span class="th"><span v-for="t in r.repeated.slice(0, 2)" :key="t.key">{{ t.theme }}{{ t.earlier.length ? ' · 以前也错' : '' }}</span><span v-if="r.repeated.length > 2">另 {{ r.repeated.length - 2 }} 个主题</span></span>
           </button>
+          <p v-if="!rail.length" class="cause-overview__note">当前范围没有反复犯错的学生。</p>
+          <AppButton v-if="rail.length > 6" variant="ghost" size="small" :aria-expanded="showAllRepeatStudents" @click="showAllRepeatStudents = !showAllRepeatStudents">{{ showAllRepeatStudents ? '收起名单' : `查看其余 ${rail.length - 6} 人` }}</AppButton>
         </aside>
       </div>
     </template>
 
-    <div v-if="profile" class="cause-profile" role="dialog" aria-label="学生错因档案">
-      <div class="cause-profile__head">
-        <b>{{ profile.name }}</b><small>{{ classLabel(profile.className) }}</small>
-        <AppButton type="button" variant="ghost" size="small" @click="openEvidence(profile.sid)">查看作答证据</AppButton>
-        <AppButton type="button" variant="ghost" size="small" @click="profileStudent = null">关闭</AppButton>
-      </div>
-      <p class="cause-overview__note">本场涉及 {{ profile.items.length }} 个主题，其中反复 {{ profile.items.filter(x => isRepeated(x.entry)).length }} 个。</p>
-      <div v-for="x in profile.items" :key="x.theme.key" class="qline">
-        <b>{{ x.theme.theme }}</b><span class="badge cat">{{ x.theme.category }}</span>
-        <span v-if="x.entry.question_ids.length >= 2" class="badge repeat">本场 {{ x.entry.question_ids.length }} 题</span>
-        <span v-if="x.entry.earlier.length" class="badge cross">以前也错</span>
-        <small>本场：{{ x.entry.question_ids.join('、') }}<template v-if="x.entry.earlier.length">；以前：{{ earlierText(x.entry) }}</template></small>
-      </div>
-      <p v-if="!profile.items.length" class="cause-overview__note">该生本场没有归类的错因。</p>
-    </div>
+    <CauseDetailDrawer v-if="overview" :session-id="overview.session.id" :session-name="overview.session.name" :themes="themes" :target="detailTarget" :class-name="scope" @close="detailTarget = null" @restore-focus="restoreDetailFocus" />
 
-    <div v-if="themeEdit" class="cause-profile" role="dialog" aria-label="改主题">
-      <div class="cause-profile__head"><b>改主题：{{ themeEdit.reason }}</b>
-        <AppButton type="button" variant="ghost" size="small" @click="themeEdit = null">关闭</AppButton></div>
-      <select v-model="themeEdit.theme" class="app-input">
-        <option value="">选择同一大类的已有主题…</option>
-        <option v-for="t in themeOptions" :key="t" :value="t">{{ t }}</option>
-      </select>
-      <input v-model="themeEdit.theme" class="app-input" placeholder="或输入新主题名（1–20 字）">
+    <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">
+      <template v-if="themeEdit">
+      <p class="cause-overview__note">具体表现：{{ themeEdit.reason }}</p>
+      <label class="cause-edit-field"><span>已有主题</span><TSelect v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '选择同一大类的已有主题…' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
+      <label class="cause-edit-field"><span>主题名称</span><input v-model="themeEdit.theme" class="app-input" maxlength="20" :disabled="themeEditLoading" placeholder="选择已有主题，或输入新名称（1–20 字）"></label>
       <p v-if="themeEditError" class="cause-overview__error" role="alert">{{ themeEditError }}</p>
-      <AppButton variant="primary" :loading="themeEditLoading" @click="saveThemeEdit">保存</AppButton>
-    </div>
+      </template>
+      <template #footer><AppButton variant="ghost" :disabled="themeEditLoading" @click="themeEdit = null">取消</AppButton><AppButton variant="primary" :loading="themeEditLoading" @click="saveThemeEdit">保存</AppButton></template>
+    </AppDialog>
   </div>
 </template>
 

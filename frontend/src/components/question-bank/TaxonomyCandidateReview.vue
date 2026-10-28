@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
 import {
@@ -743,20 +744,14 @@ onBeforeUnmount(() => {
                     <p>{{ row.reason }}</p>
                   </td>
                   <td v-if="store.batchPreview">
-                    <label
-                      v-if="row.category !== 'uncertain'"
-                      class="taxonomy-ai-results__check"
-                    >
-                      <input
-                        v-model="batchDraft(
+                    <TCheckbox v-if="row.category !== 'uncertain'" class="taxonomy-ai-results__check" v-model="batchDraft(
                           row.proposalId,
                           row.targetIds,
                           row.category === 'merge',
-                        ).selected"
-                        type="checkbox"
-                      >
+                        ).selected">
+
                       <span>{{ batchActionLabel(row.category) }}</span>
-                    </label>
+                    </TCheckbox>
                     <span v-else class="taxonomy-ai-results__defer-hint">
                       默认暂缓；返回候选后可单独处理
                     </span>
@@ -813,12 +808,12 @@ onBeforeUnmount(() => {
         </div>
         <div v-else-if="!store.batchPreview && !showHistoricalRun && store.loadState === 'error' && !store.proposals.length" class="taxonomy-review__state is-error">
           <strong>候选清单暂时无法读取</strong>
-          
+
           <AppButton variant="secondary" @click="store.load()">重新读取</AppButton>
         </div>
         <div v-else-if="!store.batchPreview && !showHistoricalRun && (store.loadState === 'empty' || pendingProposals.length === 0)" class="taxonomy-review__state">
           <strong>当前没有待审核新词</strong>
-          
+
         </div>
         <div v-else-if="!store.batchPreview && !showHistoricalRun && visibleGroups.length === 0" class="taxonomy-review__state">
           <strong>这个维度暂时没有候选</strong>
@@ -873,18 +868,12 @@ onBeforeUnmount(() => {
                 <div v-if="proposal.question_refs.length">
                   <dt>关联题目</dt>
                   <dd class="taxonomy-candidate__questions">
-                    <label v-for="questionId in proposal.question_refs" :key="questionId">
-                      <input
-                        type="checkbox"
-                        :checked="draftFor(proposal).selectedQuestionIds.includes(questionId)"
-                        :disabled="store.busyProposalId === proposal.id"
-                        :aria-label="`把题目 #${questionId} 纳入本次标签更新`"
-                        @change="toggleQuestion(
+                    <TCheckbox v-for="questionId in proposal.question_refs" :key="questionId" :checked="draftFor(proposal).selectedQuestionIds.includes(questionId)" :disabled="store.busyProposalId === proposal.id" :aria-label="`把题目 #${questionId} 纳入本次标签更新`" @change="checked => toggleQuestion(
                           proposal,
                           questionId,
-                          ($event.currentTarget as HTMLInputElement).checked,
-                        )"
-                      >
+                          checked,
+                        )">
+
                       <button
                         type="button"
                         class="taxonomy-question-link"
@@ -893,7 +882,7 @@ onBeforeUnmount(() => {
                       >
                         #{{ questionId }}
                       </button>
-                    </label>
+                    </TCheckbox>
                   </dd>
                 </div>
               </dl>
@@ -961,18 +950,10 @@ onBeforeUnmount(() => {
                   </label>
                   <fieldset class="taxonomy-candidate__term-options">
                     <legend>归并目标（可多选）</legend>
-                    <label
-                      v-for="term in matchingTerms(proposal)"
-                      :key="term.id"
-                    >
-                      <input
-                        v-model="draftFor(proposal).targetTermIds"
-                        type="checkbox"
-                        :value="term.id"
-                        :disabled="store.busyProposalId === proposal.id"
-                      >
+                    <TCheckbox v-for="term in matchingTerms(proposal)" :key="term.id" :checked="draftFor(proposal).targetTermIds.includes(term.id)" @change="checked => draftFor(proposal).targetTermIds = checked ? [...draftFor(proposal).targetTermIds, term.id] : draftFor(proposal).targetTermIds.filter(value => value !== term.id)" :value="term.id" :disabled="store.busyProposalId === proposal.id">
+
                       <span>{{ term.name }}</span>
-                    </label>
+                    </TCheckbox>
                   </fieldset>
                   <div class="taxonomy-candidate__merge-actions">
                     <span>
@@ -986,7 +967,7 @@ onBeforeUnmount(() => {
                     </span>
                     <AppButton variant="primary"
                       type="button"
-                      
+
                       :disabled="
                         selectedTerms(proposal).length === 0
                         || store.busyProposalId === proposal.id

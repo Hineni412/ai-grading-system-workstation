@@ -73,7 +73,7 @@ onBeforeUnmount(() => {
   gap: var(--space-6);
   min-height: 72px;
   padding: var(--space-3) var(--page-inset-x);
-  background: var(--color-bg-app);
+  background: var(--color-bg-surface);
   border-bottom: 1px solid transparent;
   transition:
     border-color var(--duration-base) ease,
@@ -128,10 +128,29 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.page-header__actions :deep(.app-button) {
+  --app-control-height: var(--control-height-small);
+  --app-control-padding: var(--space-3);
+  --app-control-font: var(--font-size-dense);
+  gap: var(--space-2);
+}
+
+.page-header__actions :deep(.app-button .t-button__text) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.page-header__actions :deep(.app-button__icon svg) {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
 .page-header__navigation {
-  align-self: stretch;
+  align-self: center;
   display: flex;
-  align-items: stretch;
+  align-items: center;
   margin-inline-start: auto;
   min-width: 0;
 }
@@ -142,7 +161,8 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1100px) {
   .page-header { flex-wrap: wrap; gap: var(--space-3) var(--space-4); }
-  .page-header__navigation { flex: 1 0 100%; order: 3; overflow-x: auto; }
+  .page-header__navigation { flex: 1 0 100%; order: 3; margin-inline-start: 0; overflow-x: auto; }
+  .page-header__navigation + .page-header__actions { margin-inline-start: auto; }
 }
 
 @media (max-width: 600px) {

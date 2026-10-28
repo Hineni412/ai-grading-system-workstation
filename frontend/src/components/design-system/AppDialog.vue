@@ -9,6 +9,7 @@ import {
   DialogTitle,
   VisuallyHidden,
 } from 'reka-ui'
+import { Card } from 'tdesign-vue-next'
 import AppIconButton from './AppIconButton.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -52,12 +53,14 @@ function onInteractOutside(event: Event) {
     <DialogPortal>
       <DialogOverlay class="app-dialog-overlay fx-overlay" />
       <DialogContent
+        as-child
         v-bind="{ ...$attrs, ...(description ? {} : { 'aria-describedby': undefined }) }"
         class="app-dialog fx-dialog"
         :class="[`app-dialog--${layout}`, width === 'wide' && 'app-dialog--wide']"
         @escape-key-down="onEscapeKeyDown"
         @interact-outside="onInteractOutside"
       >
+        <Card :bordered="false" :header-bordered="false">
         <header v-if="!hideHeader" class="app-dialog__header">
           <DialogTitle class="app-dialog__title">{{ title }}</DialogTitle>
           <slot name="header-extra" />
@@ -75,6 +78,7 @@ function onInteractOutside(event: Event) {
         <footer v-if="$slots.footer" class="app-dialog__footer">
           <slot name="footer" />
         </footer>
+        </Card>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
@@ -88,13 +92,29 @@ function onInteractOutside(event: Event) {
   background: var(--color-overlay-mask);
 }
 
-.app-dialog {
+.app-dialog.app-dialog {
   position: fixed;
   z-index: 1101;
   display: flex;
   flex-direction: column;
   background: var(--color-bg-surface);
   color: var(--color-text-primary);
+}
+
+/* TDesign Card 的 Loading 容器即使不加载也保留，需把高度传到弹窗正文。 */
+.app-dialog.t-card > .t-loading__parent {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  max-height: inherit;
+}
+
+.app-dialog.t-card > .t-loading__parent > .t-card__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0;
 }
 
 .app-dialog--center {
@@ -150,7 +170,7 @@ function onInteractOutside(event: Event) {
   padding: var(--space-5);
 }
 
-.app-dialog--center:has(> .app-dialog__description) .app-dialog__body {
+.app-dialog--center:has(.app-dialog__description) .app-dialog__body {
   padding-top: var(--space-3);
 }
 

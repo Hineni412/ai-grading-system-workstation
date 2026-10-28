@@ -311,7 +311,6 @@
   border-block: 0;
 }
 
-.results-panel--matrix .results-filter-bar select,
 .results-panel--matrix .results-filter-bar input[type="search"] {
   min-height: var(--control-height-default);
   padding-inline: var(--space-3);
@@ -322,7 +321,8 @@
   font-size: var(--font-size-dense);
 }
 
-.results-panel--matrix .results-filter-bar select {
+.results-panel--matrix .results-filter-bar__select {
+  width: 180px;
   min-width: 140px;
   max-width: 200px;
 }
@@ -1219,15 +1219,10 @@
   font-size: var(--font-size-dense);
 }
 
-.overview__compare select {
+.overview__compare .t-select {
+  width: 230px;
   min-height: var(--control-height-small);
   max-width: 280px;
-  padding-inline: var(--space-2);
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: var(--font-size-dense);
 }
 
 .overview__ranks {
@@ -2052,14 +2047,16 @@ button.class-analysis__score-chip:focus-visible {
 
 
 
-.class-analysis__toggle select {
+.class-analysis__toggle .t-select {
+  width: 220px;
   min-width: 180px;
   max-width: 260px;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--card);
-  color: var(--foreground);
+}
+
+/* Select 外框提供聚焦反馈，内部输入不重复绘制原生轮廓。 */
+.results-center .t-select .t-input__inner:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .class-analysis__score-bands {

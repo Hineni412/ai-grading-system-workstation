@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { ChevronDown } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -36,6 +37,7 @@ const sourcePopover = ref<HTMLDetailsElement | null>(null)
 const sourceSearchInput = ref<HTMLInputElement | null>(null)
 const sourceSearch = ref('')
 const facets = ref<QuestionBankFacets | null>(null)
+const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
 const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
   paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
@@ -66,7 +68,7 @@ const sourceSummary = computed(() => {
 })
 const singleType = computed(() => selection.value.typeKeys.length === 1 ? props.index?.types?.find(type => type.value === selection.value.typeKeys[0]) : undefined)
 function tagLabel(key: TagDimensionKey, value: string): string {
-  if (key === 'typeKeys') return (props.index?.types?.find(type => type.value === value)?.label ?? value).replace(/^题型[·：:]\s*/, '')
+  if (key === 'typeKeys') return knowledgeLeafLabel(typeNames.value.get(value) || props.index?.types?.find(type => type.value === value)?.label || value).replace(/^题型[·：:]\s*/, '')
   return key === 'knowledgePoints' ? knowledgeLeafLabel(value) : value
 }
 const legacyLabel = (key: string) => chapters.value.flatMap(chapter => [...chapter.cross_section_skills, ...chapter.sections.flatMap(section => section.skills)]).find(skill => skill.stable_key === key)?.display_name ?? key
@@ -139,6 +141,14 @@ async function reload() {
   try {
     const result = await questionBankApi.listFacets(next, controller.signal)
     if (controller.signal.aborted) return
+    const names = new Map<string, string>()
+    for (const item of result.task_types ?? []) if (item.label) names.set(item.value, item.label)
+    // 筛选到零题时，已选题型仍保留上次读到的中文名称。
+    for (const value of selection.value.typeKeys) {
+      const name = typeNames.value.get(value)
+      if (name && !names.has(value)) names.set(value, name)
+    }
+    typeNames.value = names
     facets.value = result
     if (pruneOnRead) {
       const chapterFacets = selection.value.typeKeys.length || selection.value.knowledgePoints.length
@@ -183,7 +193,7 @@ function chooseSource(value: string) {
   sourceSearch.value = ''
   if (sourcePopover.value) { sourcePopover.value.open = false; sourcePopover.value.querySelector<HTMLElement>('summary')?.focus() }
 }
-function selectPage(event: Event) { if (event.target instanceof HTMLInputElement) bank.selectCurrentPage(event.target.checked) }
+function selectPage(checked: boolean) { bank.selectCurrentPage(checked) }
 function closePopovers(event: PointerEvent | KeyboardEvent) {
   if (event instanceof KeyboardEvent && (event.key !== 'Escape' || event.defaultPrevented)) return
   for (const popover of layout.value?.querySelectorAll<HTMLDetailsElement>('details.qb-label-popover[open]') ?? []) {
@@ -208,7 +218,7 @@ onBeforeUnmount(() => {
     <aside class="qb-chapter-pane qb-browse-pane">
       <div class="qb-chapter-overview-scope">
         <OverviewScopeBar />
-        <p class="qb-chapter-evidence-note"><span class="qb-tier-key is-weak">明显薄弱</span><span class="qb-tier-key is-unsteady">还不稳</span><span class="qb-tier-key is-stable">较稳定</span><span class="qb-tier-key is-insufficient">证据不足</span><br>按所选学生统计；需关注 = 明显薄弱 + 还不稳；无色条 = 暂无作答证据</p>
+        <div class="qb-chapter-legend" aria-label="章节学情分档"><span class="qb-tier-key is-weak">明显薄弱</span><span class="qb-tier-key is-unsteady">还不稳</span><span class="qb-tier-key is-stable">较稳定</span><span class="qb-tier-key is-insufficient">证据不足</span></div>
         <p v-if="mastery.loadState === 'idle' || mastery.loadState === 'loading'" class="qb-chapter-evidence-note" role="status">正在读取班级学情…</p>
         <FeedbackBanner v-else-if="mastery.loadState === 'error' || mastery.loadState === 'stale-error'" role="status" tone="warning"
           :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
@@ -220,11 +230,10 @@ onBeforeUnmount(() => {
     </aside>
     <main ref="results" class="qb-tag-results qb-question-pane qb-browse-pane">
       <section class="qb-tag-panel" aria-label="筛选题目">
-        <QuestionTagBar :index="index" :volume-label="volumeLabel" :facets="facets" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
+        <QuestionTagBar :index="index" :volume-label="volumeLabel" :facets="facets" :type-names="typeNames" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
         <FeedbackBanner v-if="notice" role="status" tone="warning" :description="notice" />
-        <div class="qb-selected-conditions">
+        <div v-if="chips.length" class="qb-selected-conditions">
           <small>已选</small>
-          <span v-if="!chips.length" class="qb-tag-hint">未选条件，显示本学期全部题目</span>
           <span v-for="chip in chips" :key="`${chip.key}:${chip.value}`" class="qb-selected-chip" :class="{ 'is-legacy': chip.key === 'legacySkills' }">
             {{ chip.label }}<button type="button" :aria-label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)">×</button>
           </span>
@@ -253,12 +262,12 @@ onBeforeUnmount(() => {
         <div class="qb-filter-line qb-tag-bottom">
           <input v-model="filters.keyword" type="search" class="app-input qb-stem-search" aria-label="搜题干" placeholder="搜题干">
           <label class="qb-progress-filter">教学进度<select v-model="filters.progress" class="app-input" aria-label="教学进度"><option value="">不限</option><option v-for="chapter in scope.selectedVolume?.chapters ?? []" :key="chapter.id" :value="chapter.id">已学到{{ chapter.label }}</option></select></label>
-          <label class="qb-duplicate-toggle" :class="{ 'is-active': filters.collapse }"><input v-model="filters.collapse" type="checkbox">折叠重复题</label>
+          <TCheckbox class="qb-duplicate-toggle" :class="{ 'is-active': filters.collapse }" v-model="filters.collapse">折叠重复题</TCheckbox>
           <details class="qb-label-popover qb-more-filter"><summary>更多 <ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
             <label>标签完整度<select v-model="filters.tagStatus" class="app-input"><option value="all">全部</option><option value="tagged">完整</option><option value="untagged">待完善</option></select></label>
-            <label><input v-model="filters.criteriaReview" type="checkbox">判定点待审核</label><label><input v-model="filters.questionTypes" type="checkbox" value="多选题">多选题</label>
+            <TCheckbox v-model="filters.criteriaReview">判定点待审核</TCheckbox><TCheckbox :checked="filters.questionTypes.includes('多选题')" @change="checked => filters.questionTypes = checked ? [...filters.questionTypes, '多选题'] : filters.questionTypes.filter(value => value !== '多选题')" value="多选题">多选题</TCheckbox>
             <QuestionSortControl v-model="filters.questionSort" />
-            <label><input type="checkbox" :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="selectPage">选择本页</label>
+            <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>
           </div></details>
           <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
         </div>

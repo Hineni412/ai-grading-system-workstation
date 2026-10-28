@@ -75,25 +75,39 @@ def volume_uses_key_steps(conn: sqlite3.Connection, volume_id: object) -> bool:
     return any(skill_anchor_ids({"curriculum_anchors_json": row[0]}, volume) for row in rows)
 
 
-def load_skill_inventory(conn: sqlite3.Connection) -> dict[str, Any]:
+def _skill_nodes(conn: sqlite3.Connection, release_id: str | None, keys=None) -> dict[str, Any]:
+    columns = "*" if keys is None else "stable_key, display_name"
+    restriction = "" if keys is None else " AND stable_key IN (SELECT value FROM json_each(?))"
+    parameters = (release_id,) if keys is None else (release_id, json.dumps(sorted(keys)))
+    return {str(row["stable_key"]): dict(row) for row in conn.execute(
+        f"SELECT {columns} FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'" + restriction,
+        parameters)}
+
+
+def load_skill_inventory(conn: sqlite3.Connection, question_ids=None, *, include_nodes: bool = True) -> dict[str, Any]:
     """只读题目归属和节点；不打开题目正文或图片。"""
     active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
     release = str(active[0]) if active else None
-    nodes = {str(row["stable_key"]): dict(row) for row in conn.execute(
-        "SELECT * FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'", (release,))}
+    nodes = _skill_nodes(conn, release) if include_nodes else {}
+    restriction = "" if question_ids is None else " AND q.id IN (SELECT value FROM json_each(?))"
+    parameters = () if question_ids is None else (json.dumps(sorted(set(question_ids))),)
     questions = {int(row["id"]): dict(row) for row in conn.execute(
         "SELECT q.id,q.question_type,q.difficulty FROM questions q "
-        "JOIN papers p ON p.id=q.paper_id WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
+        "JOIN papers p ON p.id=q.paper_id WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'" + restriction,
+        parameters)}
     members: dict[int, set[int]] = defaultdict(set)
     volumes: dict[str, set[int]] = defaultdict(set)
     paper_volumes: dict[int, str | None] = {}
     entrance_ids: set[int] = set()
     from question_bank.services.exam_reference import is_entrance_paper
+    member_filter = "" if question_ids is None else " WHERE id IN (SELECT value FROM json_each(?))"
+    occurrence_filter = "" if question_ids is None else " WHERE question_id IN (SELECT value FROM json_each(?))"
     for row in conn.execute(
         "SELECT DISTINCT p.id,p.grade,p.semester,p.textbook_version,p.title,p.exam_type,q.id AS question_id FROM papers p "
-        "JOIN (SELECT id,paper_id FROM questions UNION SELECT question_id,paper_id FROM paper_question_occurrences) m "
+        "JOIN (SELECT id,paper_id FROM questions" + member_filter +
+        " UNION SELECT question_id,paper_id FROM paper_question_occurrences" + occurrence_filter + ") m "
         "ON m.paper_id=p.id JOIN questions q ON q.id=m.id "
-        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'"):
+        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'", parameters * 2):
         qid = int(row["question_id"])
         if qid not in questions:
             continue

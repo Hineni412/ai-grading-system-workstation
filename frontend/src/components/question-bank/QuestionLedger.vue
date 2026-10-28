@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import type { QuestionBankListItem } from '../../api/question-bank'
@@ -78,14 +79,10 @@ function collapseOnBlank(event: MouseEvent) {
         <h2 id="qb-ledger-title">试题内容</h2>
       </div>
       <div class="qb-ledger__heading-actions">
-        <label class="qb-select-page">
-          <input
-            type="checkbox"
-            :checked="allOnPage"
-            @change="store.selectCurrentPage(($event.currentTarget as HTMLInputElement).checked)"
-          >
+        <TCheckbox class="qb-select-page" :checked="allOnPage" @change="checked => store.selectCurrentPage(checked)">
+
           <span>选择本页</span>
-        </label>
+        </TCheckbox>
         <strong>共 {{ store.total }} 题</strong>
       </div>
     </header>

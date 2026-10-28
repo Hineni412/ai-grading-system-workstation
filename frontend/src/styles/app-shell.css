@@ -14,7 +14,7 @@
   transition: grid-template-columns var(--duration-drawer) var(--ease-out);
 }
 
-/* ≥1440px 且未折叠：导航常驻展开，占据整列并推动内容 */
+/* 桌面展开导航占据整列，并为工作区保留剩余空间。 */
 .app-shell--expanded {
   grid-template-columns: var(--shell-navigation-width) minmax(0, 1fr);
 }
@@ -206,29 +206,6 @@
   font-weight: var(--font-weight-semibold);
 }
 
-/* 滑动指示条就位时，激活链接让位给指示条底色，只保留文字色与字重 */
-.has-indicator .app-sidebar__link[aria-current='page'] {
-  background: transparent;
-}
-
-/* 当前项滑动指示条：位置/高度由 JS 测量注入 */
-.app-sidebar__indicator {
-  position: absolute;
-  inset-inline: 0;
-  border-radius: var(--radius-control);
-  background: var(--sidebar-active-bg);
-  box-shadow: inset 3px 0 0 var(--sidebar-active-bar);
-  pointer-events: none;
-  transition:
-    top var(--duration-drawer) var(--ease-out),
-    height var(--duration-drawer) var(--ease-out);
-}
-
-/* 布局驱动的重定位（尺寸变化/模式切换/字体就绪）直接到位，只有路由导航才滑动 */
-.app-sidebar__indicator--instant {
-  transition: none;
-}
-
 .app-sidebar__command {
   width: 100%;
   border-color: transparent;
@@ -316,7 +293,7 @@
   transform: rotate(180deg);
 }
 
-/* 侧栏考试切换卡（深色卡片，展开/抽屉模式） */
+/* 侧栏考试切换卡（展开/抽屉模式）。 */
 .exam-switcher {
   display: flex;
   align-items: center;
@@ -430,15 +407,14 @@
   color: var(--sidebar-status-attention);
 }
 
-/* 图标轨收起态（侧栏未悬停/未聚焦）：切换卡缩成 36px 图标钮，
-   图标盒左锚定到导航图标列，学期缩写置于盒下；
-   悬停/聚焦展开侧栏时同一按钮恢复整张卡片，图标部分让位 */
+/* 图标轨使用固定图标钮，教学学期缩写置于图标下。 */
 .exam-switcher--rail {
   display: flex;
-  justify-content: flex-start;
+  justify-content: center;
+  min-height: 68px;
 }
 
-.app-shell--rail .app-sidebar:not(:hover):not(:focus-within) .exam-switcher__card--rail {
+.app-shell--rail .exam-switcher__card--rail {
   width: 36px;
   /* 链接图标因 1px 描边内缩，中心线在 x=29；图标盒补 1px 对齐 */
   margin-inline-start: 1px;
@@ -450,14 +426,9 @@
   color: var(--sidebar-ink-2);
 }
 
-.app-shell--rail .app-sidebar:not(:hover):not(:focus-within) .exam-switcher__card--rail .exam-switcher__label-row,
-.app-shell--rail .app-sidebar:not(:hover):not(:focus-within) .exam-switcher__card--rail .exam-switcher__name-row,
-.app-shell--rail .app-sidebar:not(:hover):not(:focus-within) .exam-switcher__card--rail .exam-switcher__meta {
-  display: none;
-}
-
-.app-shell--rail .app-sidebar:is(:hover, :focus-within) .exam-switcher__icon-box,
-.app-shell--rail .app-sidebar:is(:hover, :focus-within) .exam-switcher__term {
+.app-shell--rail .exam-switcher__card--rail .exam-switcher__label-row,
+.app-shell--rail .exam-switcher__card--rail .exam-switcher__name-row,
+.app-shell--rail .exam-switcher__card--rail .exam-switcher__meta {
   display: none;
 }
 
@@ -890,209 +861,12 @@
   .app-sidebar {
     position: relative;
     z-index: calc(var(--shell-topbar-z-index) + 1);
-    width: var(--shell-navigation-collapsed-width);
-    transition:
-      width var(--duration-drawer) var(--ease-out),
-      box-shadow var(--duration-base);
+    transition: width var(--duration-drawer) var(--ease-out);
   }
 
-  .app-sidebar__brand {
-    justify-content: flex-start;
-    padding-inline: calc(var(--sidebar-icon-inset) - 6.5px);
-  }
-
-  .app-sidebar__link {
-    justify-content: flex-start;
-    padding-inline: var(--sidebar-icon-inset);
-  }
-
-  .app-sidebar__settings-toggle {
-    justify-content: flex-start;
-    padding-inline: var(--sidebar-icon-inset);
-  }
-
-  /* 图标轨：内边距收起/展开保持一致，图标锚点不动；只去间隙、图标不参与收缩，
-     否则 flex 间隙会在窄内容盒里把图标压没（快速跳转）或挤歪（任务中心徽标） */
-  .app-shell--rail .app-sidebar__link,
-  .app-shell--rail .workspace-ai-drawer-toggle {
-    gap: 0;
-  }
-
-  .app-shell--expanded .app-sidebar__command,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__command,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__command {
-    gap: 6px;
-    padding-inline: 8px;
-  }
-
-  .app-shell--rail .app-sidebar__link > svg,
-  .app-shell--rail .workspace-ai-drawer-toggle > svg {
-    flex: none;
-  }
-
-  /* 常驻展开模式：侧栏占满整列，标签始终可见 */
-  .app-shell--expanded .app-sidebar {
-    width: var(--shell-navigation-width);
-  }
-
-  /* 图标轨模式（901–1439px，或 ≥1440px 被折叠）：收起标签，悬停/聚焦时浮层展开 */
-
-  /* 细滚动条会占掉内容宽度，使滑动指示条比链接宽——图标轨下去掉轨道槽位 */
-  .app-shell--rail .app-sidebar__navigation {
-    scrollbar-width: none;
-    /* 向左借出侧栏内边距，让激活状态条能画到轨道最左缘而不被 overflow 裁掉 */
-    margin-inline-start: -10px;
-    padding-inline-start: 10px;
-  }
-
-  /* 图标轨下分组标题保留整行高度（只隐去文字），
-     收起/悬停/常驻展开三种状态的链接纵向位置一致。
-     具体行高恢复规则在隐藏标签公共规则之后（见下方覆写）。 */
-  .app-shell--rail .app-sidebar__group {
-    position: relative;
-  }
-
-  /* 分隔线改为绝对定位、叠在标题行中央（21px = 2+4 内边距 + 15px 行高），
-     不参与布局；悬停展开时淡出而不是移除 */
-  .app-shell--rail .app-sidebar__group:not(:first-child)::before {
-    content: '';
-    position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: 21px;
-    background: linear-gradient(var(--sidebar-shell-border), var(--sidebar-shell-border))
-      center / 16px 1px no-repeat;
-    opacity: 1;
-    pointer-events: none;
-    transition: opacity var(--duration-fast) var(--ease-out);
-  }
-
-  /* 激活项：背景块仍居中于 36px 列，状态条单独贴轨道左缘 */
-  .app-shell--rail .app-sidebar__link[aria-current='page'],
-  .app-shell--rail .app-sidebar__indicator {
-    box-shadow: none;
-  }
-
-  .app-shell--rail .app-sidebar__navigation > .app-sidebar__indicator {
-    inset-inline: 10px 0;
-  }
-
-  .app-shell--rail .app-sidebar__link[aria-current='page']::before,
-  .app-shell--rail .app-sidebar__indicator::before {
-    content: '';
-    position: absolute;
-    inset-block: 7px;
-    inset-inline-start: -10px;
-    width: 3px;
-    border-radius: 2px;
-    background: var(--sidebar-active-bar);
-  }
-
-  /* 设置区网格子项默认不小于 min-content，会把 36px 列撑成 ~48px——强制收缩 */
-  .app-shell--rail .app-sidebar__settings,
-  .app-shell--rail .app-sidebar__settings-links {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .app-shell--rail .app-sidebar__settings > * {
-    min-width: 0;
-  }
-
-  .app-shell--rail .app-sidebar__brand-copy,
-  .app-shell--rail .app-sidebar__link > span,
-  .app-shell--rail .app-sidebar__settings-toggle > span,
-  .app-shell--rail .app-sidebar__settings-chevron,
-  .app-shell--rail .app-sidebar__group > p,
-  .app-shell--rail .app-sidebar__command kbd {
-    width: 0;
-    max-width: 0;
-    /* border-box 下 width:0 的下限是 padding+border，kbd 要一并清零才真正收起 */
-    padding: 0;
-    border-width: 0;
-    opacity: 0;
-    overflow: hidden;
-    pointer-events: none;
-    visibility: hidden;
-    /* 收起：快速淡出，visibility 在淡出结束时才翻转 */
-    transition:
-      opacity var(--duration-fast) var(--ease-out),
-      visibility 0s linear var(--duration-fast);
-  }
-
-  /* 分组标题只折叠横向占位，纵向行高与展开态一致，链接位置不随悬停跳动 */
-  .app-shell--rail .app-sidebar__group > p {
-    padding-block: 2px 4px;
-    font-size: var(--font-size-caption);
-  }
-
-  .app-shell--rail .app-sidebar:hover,
-  .app-shell--rail .app-sidebar:focus-within {
-    width: var(--shell-navigation-width);
-    box-shadow: var(--shadow-overlay);
-  }
-
-  .app-shell--rail .app-sidebar:hover .app-sidebar__brand-copy,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__link > span,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__settings-toggle > span,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__settings-chevron,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__group > p,
-  .app-shell--rail .app-sidebar:hover .app-sidebar__command kbd,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__brand-copy,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__link > span,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__settings-toggle > span,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__settings-chevron,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__group > p,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__command kbd {
-    width: auto;
-    max-width: 100%;
-    opacity: 1;
-    pointer-events: auto;
-    visibility: visible;
-    /* 展开时标签淡入略滞后于宽度动画，避免展开过程中文字折行；
-       visibility 立即恢复，opacity 延迟 60ms 再淡入 */
-    transition:
-      opacity var(--duration-base) var(--ease-out) 60ms,
-      visibility 0s;
-  }
-
-  /* 悬停/聚焦展开后恢复行内间隙（内边距不动，图标锚点保持同一根轴） */
-  .app-shell--rail .app-sidebar:hover .app-sidebar__link,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__link,
-  .app-shell--rail .app-sidebar:hover .workspace-ai-drawer-toggle,
-  .app-shell--rail .app-sidebar:focus-within .workspace-ai-drawer-toggle {
-    gap: 10px;
-  }
-
-  /* 悬停展开后分组标题恢复文字形态，分隔线让位；kbd 恢复内边距与描边 */
-  .app-shell--rail .app-sidebar:hover .app-sidebar__group > p,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__group > p {
-    padding: 2px 10px 4px;
-    font-size: var(--font-size-caption);
-  }
-
-  /* kbd 的 margin-inline-start:auto 会吃掉全部自由空间、把图标挤到行首，收起时归零 */
-  .app-shell--rail .app-sidebar__command kbd {
-    margin-inline-start: 0;
-  }
-
-  .app-shell--rail .app-sidebar:hover .app-sidebar__command kbd,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__command kbd {
-    margin-inline-start: auto;
-    padding: 1px 5px;
-    border-width: var(--border-width);
-  }
-
-  .app-shell--rail .app-sidebar:hover .app-sidebar__group::before,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__group::before {
-    opacity: 0;
-  }
-
-  .app-shell--rail .app-sidebar:hover .app-sidebar__settings-chevron,
-  .app-shell--rail .app-sidebar:focus-within .app-sidebar__settings-chevron {
-    margin-inline-start: auto;
-  }
+  .app-shell--expanded .app-sidebar { width: var(--shell-navigation-width); }
+  .app-shell--rail .app-sidebar { width: var(--shell-navigation-collapsed-width); }
 }
-
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);

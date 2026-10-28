@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import { Play } from '@lucide/vue'
 
 import { ApiError } from '../api/errors'
 import {
@@ -326,6 +327,7 @@ onBeforeUnmount(() => {
           :title="sessionStore.selectedSessionId === null ? '请先选择考试' : '进入当前考试的批改执行'"
           @click="openGradingRun"
         >
+          <template #leading><Play :size="15" :stroke-width="2" aria-hidden="true" /></template>
           批改执行
         </AppButton>
       </template>

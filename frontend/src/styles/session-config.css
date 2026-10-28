@@ -134,6 +134,8 @@
 
 .rubric-ledger__bulk-scores label {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: var(--space-1);
   padding: 2px 2px 2px var(--space-2);
@@ -147,6 +149,7 @@
 
 .rubric-ledger__bulk-scores input {
   width: 64px;
+  flex: 0 0 64px;
   min-width: 0;
   min-height: var(--control-height-small);
 }

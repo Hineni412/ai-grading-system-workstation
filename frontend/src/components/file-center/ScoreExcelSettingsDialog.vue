@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -60,12 +61,8 @@ const manualStudentSearch = defineModel<string>('manualStudentSearch', { require
 
       <fieldset class="excel-settings-group">
         <legend>自动精简</legend>
-        <label class="excel-settings-checkline">
-          <input
-            v-model="hideBottomEnabled"
-            type="checkbox"
-            data-testid="excel-hide-bottom-enabled"
-          >
+        <TCheckbox class="excel-settings-checkline" v-model="hideBottomEnabled" data-testid="excel-hide-bottom-enabled">
+
           <span>每班隐藏总分最后</span>
           <input class="app-input"
             v-model.number="hideBottomN"
@@ -78,19 +75,15 @@ const manualStudentSearch = defineModel<string>('manualStudentSearch', { require
             aria-label="每班隐藏最后人数"
           >
           <span>名</span>
-        </label>
+        </TCheckbox>
               </fieldset>
 
       <fieldset class="excel-settings-group">
         <legend>手动补充</legend>
-        <label class="excel-settings-checkline">
-          <input
-            v-model="manualHideEnabled"
-            type="checkbox"
-            data-testid="excel-manual-enabled"
-          >
+        <TCheckbox class="excel-settings-checkline" v-model="manualHideEnabled" data-testid="excel-manual-enabled">
+
           <span>另外手动隐藏指定学生姓名</span>
-        </label>
+        </TCheckbox>
         <template v-if="manualHideEnabled">
           <label class="excel-settings-search">
             <span>查找学生</span>
@@ -106,21 +99,13 @@ const manualStudentSearch = defineModel<string>('manualStudentSearch', { require
             class="excel-settings-students"
             data-testid="excel-student-options"
           >
-            <label
-              v-for="student in filteredManualStudents"
-              :key="student.student_id"
-            >
-              <input
-                v-model="manualHiddenStudentIds"
-                type="checkbox"
-                :value="student.student_id"
-                :data-testid="`excel-student-${student.student_id}`"
-              >
+            <TCheckbox v-for="student in filteredManualStudents" :key="student.student_id" :checked="manualHiddenStudentIds.includes(student.student_id)" @change="checked => manualHiddenStudentIds = checked ? [...manualHiddenStudentIds, student.student_id] : manualHiddenStudentIds.filter(value => value !== student.student_id)" :value="student.student_id" :data-testid="`excel-student-${student.student_id}`">
+
               <span>
                 <strong>{{ student.student_name }}</strong>
                 {{ student.student_code || '无学号' }} · {{ student.class_name || '未分班' }} · {{ student.current_score }} 分
               </span>
-            </label>
+            </TCheckbox>
           </div>
           <StatePanel v-else kind="empty" compact :title="eligibleStudents.length ? '没有匹配的完整成绩学生。' : '完整成绩读取完成后，可在这里手动选择学生。'" />
         </template>

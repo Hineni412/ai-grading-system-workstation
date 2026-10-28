@@ -209,6 +209,10 @@ export interface AssemblyWeakness {
 }
 
 export interface AssemblyAssistantResult {
+  selection_summary?: {
+    scope_candidate_count: number; reference_reserved_count: number; student_fit_count: number
+    form_and_level_count: number; similar_folded_count: number; preferred_count: number
+  }
   student_count: number
   evidence_student_count: number
   exam_student_count: number
@@ -225,6 +229,7 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
   const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0
   const rate = (v: unknown) => v === null || (typeof v === 'number' && v >= 0 && v <= 1)
   const strings = (v: unknown) => Array.isArray(v) && v.every(item => typeof item === 'string')
+  const summary = isRecord(value) ? value.selection_summary : undefined
   if (!isRecord(value) || !count(value.student_count) || !count(value.evidence_student_count) || !count(value.exam_student_count)
     || !rate(value.exam_score_rate) || !count(value.exam_count) || !count(value.candidate_total)
     || !strings(value.selected_target_keys) || !Array.isArray(value.weaknesses)
@@ -240,7 +245,9 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
         || item.difficulty_band === 'lower' || item.difficulty_band === 'higher' || item.difficulty_band === 'unknown')
       && (item.similar_question_ids === undefined
         || (Array.isArray(item.similar_question_ids) && item.similar_question_ids.every(isPositiveInteger))))
-    || (value.target_kind !== undefined && !['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))) {
+    || (value.target_kind !== undefined && !['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
+    || (summary !== undefined && (!isRecord(summary) || ['scope_candidate_count', 'reference_reserved_count',
+      'student_fit_count', 'form_and_level_count', 'similar_folded_count', 'preferred_count'].some(key => !count(summary[key]))))) {
     throw new Error('Invalid class assembly candidates')
   }
   return value as unknown as AssemblyAssistantResult

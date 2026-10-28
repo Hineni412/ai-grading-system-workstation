@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref } from 'vue'
 import { knowledgeLeafLabel, type CurriculumVolume } from '../../api/question-bank'
 import { trainingTargetNodeKinds, trainingSourceReferenceCount, type TrainingReadDiagnosis } from '../../api/training'
@@ -94,13 +95,13 @@ function selectLearned() {
     <StatePanel v-if="mode === 'range' && !selectedStudents.length" kind="empty" compact title="勾选学生后显示" />
     <div v-for="chapter in chapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': unlearned(chapter.order) }">
       <header>
-        <label v-if="mode === 'range'"><input type="checkbox" :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)">{{ chapter.label }}</label>
+        <TCheckbox v-if="mode === 'range'" :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)">{{ chapter.label }}</TCheckbox>
         <button v-else-if="mode === 'select-one'" type="button" :class="{ 'is-active': chapterKey === chapter.knowledge_id && !sectionKey }" @click="select(chapter.knowledge_id)">{{ chapter.label }}</button>
         <strong v-else>{{ chapter.label }}</strong><span v-if="unlearned(chapter.order)" class="range-unlearned-label">未学</span>
       </header>
       <div v-for="section in [...chapter.sections].sort((a, b) => a.order - b.order)" :key="section.id" class="range-section">
         <div class="range-section-row">
-          <label v-if="mode === 'range'"><input type="checkbox" :aria-label="`选择${section.label}`" :checked="rangeKeys.includes(section.knowledge_id) || rangeKeys.includes(chapter.knowledge_id)" @change="toggleSection(section.knowledge_id)"><span>{{ section.label }}</span></label>
+          <TCheckbox v-if="mode === 'range'" :aria-label="`选择${section.label}`" :checked="rangeKeys.includes(section.knowledge_id) || rangeKeys.includes(chapter.knowledge_id)" @change="toggleSection(section.knowledge_id)"><span>{{ section.label }}</span></TCheckbox>
           <button v-else-if="mode === 'select-one'" type="button" :class="{ 'is-active': sectionKey === section.knowledge_id }" @click="select(chapter.knowledge_id, section.knowledge_id)">{{ section.label }}</button>
           <span v-else>{{ section.label }}</span><AppButton type="button" :aria-label="`${expanded.includes(section.knowledge_id) ? '收起' : '展开'}${section.label}`" :aria-expanded="expanded.includes(section.knowledge_id)" variant="ghost" size="small" @click="toggleExpanded(section.knowledge_id)">{{ expanded.includes(section.knowledge_id) ? '▴' : '▾' }}</AppButton>
         </div>

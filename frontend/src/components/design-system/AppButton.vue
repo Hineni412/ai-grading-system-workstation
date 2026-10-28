@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useAttrs, type Component } from 'vue'
 
-import { Button, type ButtonVariants } from '@/components/ui/button'
+import { Button } from 'tdesign-vue-next'
+import { Button as LinkButton } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 defineOptions({ inheritAttrs: false })
+const emit = defineEmits<{ click: [event: MouseEvent] }>()
 
 const props = withDefaults(defineProps<{
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -26,12 +28,19 @@ const props = withDefaults(defineProps<{
   ripple: false,
 })
 
-const variantMap: Record<NonNullable<typeof props.variant>, ButtonVariants['variant']> = {
-  primary: 'default',
+// 保留存量 RouterLink / as-child 用法；TDesign Button 的 tag 只接受原生标签。
+const attrs = useAttrs()
+const polymorphic = computed(() => Boolean(attrs.as || attrs.asChild || attrs['as-child']))
+const buttonComponent = computed<Component>(() => polymorphic.value ? LinkButton : Button)
+const linkVariants = { primary: 'default', secondary: 'outline', ghost: 'ghost', danger: 'destructive' } as const
+
+const variantMap = {
+  primary: 'base',
   secondary: 'outline',
-  ghost: 'ghost',
-  danger: 'destructive',
-}
+  ghost: 'text',
+  danger: 'base',
+} as const
+const theme = computed(() => props.variant === 'danger' ? 'danger' : props.variant === 'primary' ? 'primary' : 'default')
 
 const root = ref<{ $el?: HTMLElement } | null>(null)
 defineExpose({
@@ -73,29 +82,36 @@ function handleRippleClick(event: MouseEvent): void {
     ripples.value = ripples.value.filter((ripple) => ripple.key !== key)
   }, RIPPLE_DURATION_MS)
 }
+
+function handleClick(event: MouseEvent): void {
+  if (props.disabled || props.loading) return
+  handleRippleClick(event)
+  emit('click', event)
+}
 </script>
 
 <template>
-  <Button
+  <component
+    :is="buttonComponent"
     ref="root"
     v-bind="$attrs"
-    :variant="variantMap[variant]"
+    :variant="polymorphic ? linkVariants[variant] : variantMap[variant]"
+    :theme="theme"
+    :size="polymorphic ? (size === 'small' ? 'sm' : 'default') : (size === 'small' ? 'small' : 'medium')"
+    :loading="loading"
+    :block="block"
     :class="buttonClass"
     :data-variant="variant"
     :data-size="size"
     :type="type"
     :disabled="disabled || loading"
     :aria-busy="loading || undefined"
-    @click="handleRippleClick"
+    @click="handleClick"
   >
     <span v-if="$slots.leading" class="app-button__icon inline-flex items-center" aria-hidden="true">
       <slot name="leading" />
     </span>
-    <span
-      v-if="loading"
-      class="app-button__spinner size-3.5 animate-spin rounded-full border-2 border-current border-e-transparent"
-      aria-hidden="true"
-    />
+    <span v-if="polymorphic && loading" class="app-button__spinner size-3.5 animate-spin rounded-full border-2 border-current border-e-transparent" aria-hidden="true" />
     <span class="app-button__label inline-flex items-center"><slot /></span>
     <span v-if="loading" class="app-button__loading-label sr-only">{{ loadingLabel }}</span>
     <span
@@ -115,7 +131,7 @@ function handleRippleClick(event: MouseEvent): void {
         }"
       />
     </span>
-  </Button>
+  </component>
 </template>
 
 <style scoped>

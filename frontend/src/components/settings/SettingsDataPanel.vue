@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -88,7 +89,7 @@ async function refreshStorage() {
   } catch (reason) { if (!controller.signal.aborted) error.value = message(reason) }
   finally { loading.value = false }
 }
-function toggleAll(event: Event) { selected.value = (event.target as HTMLInputElement).checked ? selectableRows.value.map(row => row.session_id) : [] }
+function toggleAll(checked: boolean) { selected.value = checked ? selectableRows.value.map(row => row.session_id) : [] }
 function closeDialog(value = false) {
   if (!value && !busy.value && !ops.submitting) {
     dialog.value = null; phrase.value = ''; dialogError.value = ''
@@ -275,9 +276,9 @@ onBeforeUnmount(() => controller.abort())
       <header class="settings-panel__heading"><h2>考试原卷</h2><span v-if="clearableBytes > 0" class="settings-note">最多可腾出 {{ formatBytes(clearableBytes) }}</span></header>
       <div v-if="selectedRows.length" class="settings-selection-bar"><span>已选 {{ selectedRows.length }} 场 · 可腾出 {{ formatBytes(selectedRows.reduce((sum, row) => sum + row.clear_bytes, 0)) }}</span><div><AppButton variant="secondary" :disabled="!canReleaseBatch || busy" @click="beginCleanup('release', selectedRows)">释放扫描文件</AppButton><AppButton variant="danger" class="settings-danger-outline" :disabled="!canClearBatch || busy" @click="beginCleanup('clear', selectedRows)">清除原卷</AppButton></div></div>
       <div class="settings-table-scroll"><table class="app-table settings-originals-table">
-        <thead><tr><th><input type="checkbox" aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="toggleAll"></th><th>考试</th><th>状态</th><th class="is-num">扫描文件</th><th class="is-num">页面图</th><th>原卷</th><th>操作</th></tr></thead>
+        <thead><tr><th><TCheckbox aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="checked => toggleAll(checked)" /></th><th>考试</th><th>状态</th><th class="is-num">扫描文件</th><th class="is-num">页面图</th><th>原卷</th><th>操作</th></tr></thead>
         <tbody><tr v-for="row in storage?.sessions" :key="row.session_id">
-          <td><input v-model="selected" type="checkbox" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)"></td>
+          <td><TCheckbox :checked="selected.includes(row.session_id)" @change="checked => selected = checked ? [...selected, row.session_id] : selected.filter(value => value !== row.session_id)" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)" /></td>
           <td><strong>{{ row.name }}</strong><small>{{ time(row.created_at).slice(0, 10) }}</small></td><td><StatusBadge :label="row.status_label" :tone="row.status_label === '已完成' ? 'success' : 'neutral'" /></td>
           <td class="settings-num is-num">{{ row.scan_bytes ? formatBytes(row.scan_bytes) : '—' }}</td><td class="settings-num is-num">{{ row.page_bytes ? formatBytes(row.page_bytes) : '—' }}</td><td><StatusBadge :tone="row.originals_state === 'clearing' ? 'warning' : row.originals_state === 'complete' ? 'success' : 'neutral'" :label="stateLabels[row.originals_state]" /></td>
           <td><div class="settings-row-actions"><AppButton v-if="row.scan_bytes > 0 && row.originals_state !== 'cleared' && row.originals_state !== 'clearing'" variant="secondary" :disabled="!row.can_release_scans || busy" @click="beginCleanup('release', [row])">释放扫描文件</AppButton><AppButton v-if="row.originals_state !== 'cleared'" variant="danger" class="settings-danger-outline" :disabled="!row.can_clear || busy" @click="beginCleanup('clear', [row])">{{ row.originals_state === 'clearing' ? '继续清理' : '清除原卷' }}</AppButton></div><small v-if="row.blocked_reason">{{ row.blocked_reason }}</small></td>
@@ -299,7 +300,7 @@ onBeforeUnmount(() => controller.abort())
         <template v-if="dialog === 'restore-pick'">
           <p>选择一份备份，继续后再次确认。</p>
           <div class="settings-restore-list"><table class="app-table settings-backups-table"><thead><tr><th></th><th>时间</th><th>原因</th><th class="is-num">大小</th><th></th></tr></thead><tbody>
-            <tr v-for="item in zipBackups" :key="item.filename"><td><input v-model="selectedBackup" type="radio" name="restore-backup" :value="item.filename" :aria-label="`选择 ${time(item.created_at)} 的备份`"></td><td>{{ time(item.created_at) }}</td><td>{{ reasons[item.reason] ?? '未记录' }}</td><td class="is-num">{{ formatBytes(item.size_bytes) }}</td><td><AppButton variant="ghost" size="small" :disabled="busy || ops.hasBlockingOperation" @click="beginDeleteBackup(item)">删除</AppButton></td></tr>
+            <tr v-for="item in zipBackups" :key="item.filename"><td><TRadio :checked="selectedBackup === item.filename" @change="selectedBackup = item.filename" name="restore-backup" :value="item.filename" :aria-label="`选择 ${time(item.created_at)} 的备份`" /></td><td>{{ time(item.created_at) }}</td><td>{{ reasons[item.reason] ?? '未记录' }}</td><td class="is-num">{{ formatBytes(item.size_bytes) }}</td><td><AppButton variant="ghost" size="small" :disabled="busy || ops.hasBlockingOperation" @click="beginDeleteBackup(item)">删除</AppButton></td></tr>
           </tbody></table></div>
           <FeedbackBanner v-if="ops.backupsError" role="alert" tone="error" :description="ops.backupsError.message"><AppButton variant="ghost" size="small" @click="ops.refreshBackups(opsApi)">刷新</AppButton></FeedbackBanner><StatePanel v-else-if="!zipBackups.length" kind="empty" compact title="当前没有可恢复的备份" />
           <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>

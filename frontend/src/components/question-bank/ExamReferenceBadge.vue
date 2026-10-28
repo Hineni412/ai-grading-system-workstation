@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import StatusBadge from '../design-system/StatusBadge.vue'
 import type { ExamAssessment, ExamSameTypeMatch } from '../../api/question-bank'
 const props = defineProps<{ assessment?: ExamAssessment | null }>()
 const first = computed(() => props.assessment?.matches?.[0] ?? null)
@@ -33,6 +34,13 @@ const matchedSummary = computed(() => {
     : '符合深圳参考'
   return `${sameType.value ? '' : '考点相近 · '}${base} · 对应 ${assessment.matched_paper_count}/${assessment.reference_count} 套`
 })
+const selectionNote = computed(() => {
+  const assessment = props.assessment
+  if (!assessment) return ''
+  if (assessment.status === 'unmatched') return `${assessment.reason.replace('（仅供浏览）', '')} · 仍可按本学期内容和难度选题`
+  if (assessment.status === 'pending') return `${assessment.reason} · 学期选题仍按资料、内容和难度判断`
+  return assessment.reason
+})
 function candidateDifficulty(match: ExamSameTypeMatch): number | null {
   if (match.reference_difficulty === null || match.difficulty_gap === null) return null
   return Math.round((match.reference_difficulty + match.difficulty_gap) * 10) / 10
@@ -43,6 +51,7 @@ function difficultyText(value: number | null): string {
 </script>
 <template>
   <div v-if="visible && assessment" class="exam-reference-badge" :class="{ 'is-matched': assessment.status === 'matched' }">
+    <StatusBadge v-if="assessment.status === 'matched'" tone="success" label="深圳考情优先" title="符合深圳中考参照；通过教学范围、题型和学生适合难度检查后优先" />
     <details v-if="sameType" class="exam-reference-badge__same-type">
       <summary><span class="exam-reference-badge__same-chip">{{ sameTypeSummary }}</span></summary>
       <p v-for="match in sameType.matches" :key="`same:${match.paper_id}:${match.question_id}`"><RouterLink :to="{ path: '/question-bank', query: { tab: 'paper', paper: match.paper_id, question: match.question_id } }">{{ match.year ?? '年份待核对' }} · {{ match.position || `第 ${match.question_number} 题` }}</RouterLink>：参照难度 {{ difficultyText(match.reference_difficulty) }} · 本题难度 {{ difficultyText(candidateDifficulty(match)) }} · {{ gapText(match) }}</p>
@@ -51,13 +60,14 @@ function difficultyText(value: number | null): string {
       <summary>{{ matchedSummary }}</summary>
       <p v-for="match in assessment.matches" :key="`${match.paper_id}:${match.question_id}`"><RouterLink :to="{ path: '/question-bank', query: { tab: 'paper', paper: match.paper_id, question: match.question_id } }">{{ match.year ?? '年份待核对' }} · {{ match.position || `第 ${match.question_number} 题` }}</RouterLink>：{{ match.reason }}</p>
     </details>
-    <span v-else-if="assessment.status !== 'ordinary'">{{ assessment.reason }}<template v-if="['unmatched', 'pending', 'reference'].includes(assessment.status)"> · 可手动选入</template></span>
+    <span v-else-if="assessment.status !== 'ordinary'">{{ selectionNote }}<template v-if="assessment.status === 'reference'"> · 可手动选入</template></span>
   </div>
 </template>
 <style scoped>
 .exam-reference-badge { padding: 8px 12px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
 .exam-reference-badge summary { cursor: pointer; width: fit-content; }
 .exam-reference-badge p { margin: 6px 0; }
+.exam-reference-badge.is-matched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .exam-reference-badge__same-chip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-tag); background: var(--color-accent-subtle); color: var(--color-accent); font-weight: 600; }
 .exam-reference-badge__same-type > summary { list-style: none; }
 .exam-reference-badge__same-type > summary::after { content: ' ▾'; color: var(--color-text-muted); font-weight: 400; }

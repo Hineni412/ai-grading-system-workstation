@@ -84,7 +84,7 @@ const volumeLabel = computed(() => {
   return volume ? `${volume.grade.replace('年级', '')}${volume.semester.startsWith('上') ? '上' : volume.semester.startsWith('下') ? '下' : ''}` : '当前学期'
 })
 const scopeText = computed(() => data.value ? `学期范围：${data.value.scope.map(v => v.label).join('、')}（先本学期，后此前学期）` : '')
-const VOLUME_COLORS = ['#93c5fd', '#60a5fa', '#2563eb', '#a78bfa', '#f59e0b', '#ef4444', '#10b981']
+const VOLUME_COLORS = ['var(--color-chart-soft)', 'var(--color-chart-medium)', 'var(--color-chart-strong)', 'var(--color-ai)', 'var(--color-warning)', 'var(--color-danger)', 'var(--color-info)']
 const catalog = computed(() => scope.volumes)
 const volumeColor = computed(() => {
   const order = new Map(catalog.value.map((v, i) => [v.id, i]))
@@ -428,7 +428,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 
 <style scoped>
 .entrance-profile { padding: 20px; overflow: auto; }
-.entrance-profile__layout > div { min-width: 0; }
+.entrance-profile__layout > div { min-width: 0; overflow-x: auto; }
 .entrance-profile__detail { scroll-margin-top: 20px; }
 .entrance-profile h2 { font-size: 20px; margin: 0; }
 .entrance-profile h3 { font-size: 16px; margin: 0 0 4px; }
@@ -446,9 +446,10 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-filters button { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
 .entrance-filters button.is-on { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-subtle); }
 .entrance-block { background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
-.entrance-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.entrance-table { border-collapse: collapse; width: 100%; font-size: var(--font-size-caption); }
 .entrance-table th, .entrance-table td { border-bottom: 1px solid var(--color-border-subtle); padding: 6px 8px; text-align: left; vertical-align: middle; }
-.entrance-table thead th { color: var(--color-text-secondary); font-weight: 600; white-space: nowrap; }
+.entrance-table tr > * + * { border-inline-start: 1px solid var(--color-border-default); }
+.entrance-table thead th { background: var(--color-bg-subtle); color: var(--color-text-secondary); font-weight: 600; white-space: nowrap; }
 .entrance-row { cursor: pointer; }
 .entrance-row td:nth-child(n+2):not(:last-child) { white-space: nowrap; }
 .entrance-row:hover { background: var(--color-bg-subtle); }
@@ -505,8 +506,8 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-structure-stack > span { display: flex; align-items: center; justify-content: center; color: var(--color-bg-surface); font-weight: 600; }
 .entrance-structure-stack > span + span { border-left: 2px solid var(--color-bg-surface); }
 .entrance-structure-stack .is-form-0 { color: var(--color-text-primary); }
-.is-form-0 { background: #b9cfc9; }
-.is-form-1 { background: #526f7f; }
+.is-form-0 { background: var(--color-chart-soft); }
+.is-form-1 { background: var(--color-chart-strong); }
 .is-form-2 { background: var(--color-accent); }
 .entrance-structure-counts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; color: var(--color-text-secondary); }
 .entrance-structure-counts > span { display: inline-flex; align-items: center; gap: 5px; }

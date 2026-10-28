@@ -1425,7 +1425,7 @@ def _group_rank(group: Sequence[Mapping[str, Any]], needs: set,
     beneficiaries, practice_needs, no_core, repeated, match_level, fit, qid = static
     return (-len(beneficiaries - members), -sum(priorities.get(n, .5) for n in needs - covered),
             -len(needs - covered), no_core, repeated, -len(practice_needs - practiced),
-            match_level, *fit, *reference_priority(group[0]["candidate"]), qid)
+            match_level, *reference_priority(group[0]["candidate"]), *fit, qid)
 
 
 def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: int,
@@ -3042,7 +3042,9 @@ class PersonalizedRecommendationModule:
                 matching_keys=matching_keys, secondary_targets=secondary_targets,
                 source_texts=matching_texts, source_secondary_keys=source_secondary,
                 include_relations=False)
+        prepared_count = len(candidates)
         candidates = self._exam_reference_candidates(candidates)
+        reference_reserved_count = prepared_count - len(candidates)
         if direct_only:
             selected = set(config.target_keys or scope)
             candidates = tuple(candidate for candidate in candidates
@@ -3129,7 +3131,9 @@ class PersonalizedRecommendationModule:
                 fixed_candidate_inputs=fixed_candidate_inputs,
                 _borrow_inputs=_borrow_inputs,
                 recent=recent.get(sid, set()), excluded=excluded, direct_only=direct_only, core_only=core_only)
-        return {"pools": pools, "targets": targets_by_student, "warnings": warnings, "candidates": candidates}
+        return {"pools": pools, "targets": targets_by_student, "warnings": warnings, "candidates": candidates,
+                "selection_summary": {"scope_candidate_count": prepared_count,
+                                      "reference_reserved_count": reference_reserved_count}}
 
     def _handout_placements(self, items, candidates, config):
         if config.purpose != 'handout':
@@ -3255,13 +3259,16 @@ class PersonalizedRecommendationModule:
         from question_bank.services.exam_reference import automatic_candidate
         from question_bank.services.question_projection import exam_reference_assessments
         from question_bank.services.question_read_service import _read_connection
-        ids = [int(candidate["question_id"]) for candidate in candidates]
-        with _read_connection(self.db_path) as conn:
-            assessments = exam_reference_assessments(
-                conn, self.db_path, self.data_root, ids)
+        ids = [int(candidate["question_id"]) for candidate in candidates
+               if "exam_reference" not in candidate]
+        assessments = {}
+        if ids:
+            with _read_connection(self.db_path) as conn:
+                assessments = exam_reference_assessments(
+                    conn, self.db_path, self.data_root, ids)
         result = []
         for candidate in candidates:
-            assessment = assessments.get(int(candidate["question_id"]))
+            assessment = candidate.get("exam_reference", assessments.get(int(candidate["question_id"])))
             if assessment is None or automatic_candidate(assessment):
                 result.append({**candidate, "exam_reference": assessment})
         return tuple(result)
@@ -4636,6 +4643,7 @@ def _draft_item(
         "practice_role": (match_details or {}).get("practice_role", "supplement"),
         "difficulty_band": _difficulty_band({"candidate": candidate, "target": target}),
         "part_assessment": deepcopy(candidate.get("part_assessment")),
+        "exam_reference": deepcopy(candidate.get("exam_reference")),
         "practice_tasks": deepcopy(tasks),
         "response_modes": list(candidate.get("response_modes_by_key", {}).get(matched_key, [])),
         "source_paper": candidate["source_paper"],

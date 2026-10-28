@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -217,16 +218,12 @@ async function deleteRecord(recordId: string): Promise<void> {
               <option value="sections">按手动分节</option>
             </select>
           </label>
-          <label class="assembly-check">
-            <input
-              type="checkbox"
-              :checked="assembly.draft.include_answer"
-              @change="assembly.updateSettings({
-                include_answer: ($event.target as HTMLInputElement).checked,
-              })"
-            >
+          <TCheckbox class="assembly-check" :checked="assembly.draft.include_answer" @change="checked => assembly.updateSettings({
+                include_answer: checked,
+              })">
+
             <span>导出时包含答案</span>
-          </label>
+          </TCheckbox>
           </details>
         </div>
 

@@ -1,0 +1,41 @@
+[data-slot='sheet-content'].cause-drawer {
+  width: min(780px, calc(100vw - 40px));
+  max-width: none;
+  gap: 0;
+  padding: 0;
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-dense);
+}
+.cause-drawer__header { flex: none; padding: 24px 60px 20px 28px; border-bottom: 1px solid var(--color-border-subtle); }
+.cause-drawer__header h2 { margin: 0; font-size: var(--font-size-h2); font-weight: var(--font-weight-semibold); line-height: 1.5; }
+.cause-drawer__header p { margin: 5px 0 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.cause-drawer__body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px 28px 36px; }
+.cause-drawer__summary { margin: 0 0 12px; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
+.cause-drawer__muted { margin: 6px 0 12px; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.65; }
+.cause-drawer__section { margin-top: 24px; }
+.cause-drawer__section + .cause-drawer__section { padding-top: 22px; border-top: 1px solid var(--color-border-subtle); }
+.cause-drawer__section h3 { margin: 0 0 8px; font-size: var(--font-size-question); font-weight: var(--font-weight-medium); line-height: 1.5; }
+.cause-drawer__section h3 > span, .cause-drawer__theme h4 > span { margin-left: 8px; color: var(--color-text-muted); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
+.cause-drawer__theme { margin-top: 16px; }
+.cause-drawer__theme h4 { margin: 0 0 8px; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
+.cause-drawer__manifestation { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin: 6px 0; color: var(--color-text-secondary); }
+.cause-drawer__manifestation > span:last-child { flex: none; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.cause-drawer__student { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 12px 4px; border: 0; border-top: 1px solid var(--color-border-subtle); border-radius: 0; background: transparent; color: var(--color-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.cause-drawer__student small { display: block; margin-top: 3px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.cause-drawer__student:hover { background: var(--color-bg-subtle); }
+.cause-drawer__action { flex: none; color: var(--color-accent); font-size: var(--font-size-caption); }
+.cause-drawer__question-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cause-drawer__question-line > span { flex: 0 1 190px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.cause-drawer__preview { margin-top: 18px; border-block: 1px solid var(--color-border-subtle); }
+.cause-drawer__preview summary { padding: 12px 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); cursor: pointer; }
+.cause-drawer__preview .review-answer-panel { max-height: none; border: 0; border-radius: 0; }
+.cause-drawer__preview .review-answer-panel__body { overflow: visible; }
+.cause-drawer__score { margin: 14px 0; color: var(--color-text-secondary); }
+.cause-drawer__score strong { margin-left: 8px; color: var(--color-text-primary); font-size: var(--font-size-h2); font-weight: var(--font-weight-medium); }
+.cause-drawer__sources { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.cause-drawer__sources .app-button.app-button[aria-pressed='true'] { background: var(--color-accent-subtle); color: var(--color-accent); }
+.cause-drawer__evidence { height: 460px; min-height: 300px; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); overflow: hidden; }
+.cause-drawer__reason { margin: 18px 0; line-height: 1.75; }
+.cause-drawer__reason > span { display: block; margin-bottom: 6px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.cause-drawer button:focus-visible, .cause-drawer summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }

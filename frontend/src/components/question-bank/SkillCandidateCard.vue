@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import { computed, reactive, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import type {
@@ -116,17 +117,17 @@ function submit() {
     <p class="sc-card__reason">{{ suggestion.reason }}</p>
     <ul class="sc-card__gaps">
       <li v-for="ref in suggestion.gap_refs" :key="ref.gap_key">
-        <label><input v-model="draft.checked[ref.gap_key]" type="checkbox" :disabled="busy">
-          {{ ref.paper_title || '题目' }} 第{{ ref.question_number || '—' }}题 · 判定点：{{ ref.target }}</label>
+        <TCheckbox v-model="draft.checked[ref.gap_key]" :disabled="busy">
+          {{ ref.paper_title || '题目' }} 第{{ ref.question_number || '—' }}题 · 判定点：{{ ref.target }}</TCheckbox>
         <button class="qb-link" type="button" @click="emit('openQuestion', { questionId: ref.question_id, paperId: ref.paper_id ?? null })">看题</button>
       </li>
     </ul>
     <fieldset class="sc-card__choices" :disabled="busy">
-      <label><input v-model="draft.choice" type="radio" value="link_existing" :disabled="suggestion.stale"> 归入已有关键步骤</label>
+      <TRadio :checked="draft.choice === 'link_existing'" @change="draft.choice = 'link_existing'" value="link_existing" :disabled="suggestion.stale"> 归入已有关键步骤</TRadio>
       <select v-if="draft.choice === 'link_existing'" v-model="draft.skillKey" class="app-input">
         <option v-for="skill in skills" :key="skill.stable_key" :value="skill.stable_key">{{ skill.display_name }}</option>
       </select>
-      <label><input v-model="draft.choice" type="radio" value="new_skill" :disabled="suggestion.stale"> 作为新关键步骤</label>
+      <TRadio :checked="draft.choice === 'new_skill'" @change="draft.choice = 'new_skill'" value="new_skill" :disabled="suggestion.stale"> 作为新关键步骤</TRadio>
       <div v-if="draft.choice === 'new_skill'" class="sc-card__fields">
         <label>名称 <input v-model="draft.name" class="app-input" maxlength="120"></label>
         <label>所属小节 <select v-model="draft.sectionKey" class="app-input">
@@ -136,11 +137,11 @@ function submit() {
         <label>不包括（排除）<textarea v-model="draft.exclude" class="app-input" rows="2" /></label>
         <label>典型表现（每行一条，最多 3 条）<textarea v-model="draft.examplesText" class="app-input" rows="3" /></label>
       </div>
-      <label><input v-model="draft.choice" type="radio" value="merge_into_approved" :disabled="suggestion.stale || !approved.length"> 并入已批准的新关键步骤</label>
+      <TRadio :checked="draft.choice === 'merge_into_approved'" @change="draft.choice = 'merge_into_approved'" value="merge_into_approved" :disabled="suggestion.stale || !approved.length"> 并入已批准的新关键步骤</TRadio>
       <select v-if="draft.choice === 'merge_into_approved'" v-model="draft.approvedSkillId" class="app-input">
         <option v-for="skill in approved" :key="skill.skill_id" :value="skill.skill_id">{{ skill.name }}</option>
       </select>
-      <label><input v-model="draft.choice" type="radio" value="keep_section"> 保持只归小节</label>
+      <TRadio :checked="draft.choice === 'keep_section'" @change="draft.choice = 'keep_section'" value="keep_section"> 保持只归小节</TRadio>
     </fieldset>
     <p v-if="explanation" class="sc-card__explain">{{ explanation }}</p>
     <p v-if="notice" role="alert" class="qb-feedback is-error">{{ notice }}</p>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useWrongQuestionBookExport } from '../../features/training/wrong-question-book-export'
@@ -14,10 +15,10 @@ const { preview, loading, submitting, downloading, downloaded, message, job, job
   <div class="wrong-book-export">
     <template v-if="canSelect">
       <fieldset class="wrong-book-exams" :disabled="!valid"><legend>本学期考试</legend>
-        <label v-for="exam in preview?.sessions ?? []" :key="exam.session_id"><input v-model="sessionIds" type="checkbox" :value="exam.session_id"><span>{{ exam.session_name }}<small>已选学生错题 {{ preview?.session_wrong_counts[String(exam.session_id)] ?? 0 }} 道</small></span></label>
+        <TCheckbox v-for="exam in preview?.sessions ?? []" :key="exam.session_id" :checked="(sessionIds ?? []).includes(exam.session_id)" @change="checked => sessionIds = checked ? [...(sessionIds ?? []), exam.session_id] : (sessionIds ?? []).filter(value => value !== exam.session_id)" :value="exam.session_id" :disabled="!valid"><span>{{ exam.session_name }}<small>已选学生错题 {{ preview?.session_wrong_counts[String(exam.session_id)] ?? 0 }} 道</small></span></TCheckbox>
         <p v-if="preview && !preview.sessions.length">当前学期没有所选学生的考试成绩。</p>
       </fieldset>
-      <div class="wrong-book-options"><label><input v-model="includeSourceLabel" type="checkbox">每题标注来源（考试 · 题号）</label><label><input v-model="includeAnswerSpace" type="checkbox">每题后留作答空白</label></div>
+      <div class="wrong-book-options"><TCheckbox v-model="includeSourceLabel">每题标注来源（考试 · 题号）</TCheckbox><TCheckbox v-model="includeAnswerSpace">每题后留作答空白</TCheckbox></div>
       <p v-if="loading" role="status">正在统计错题…</p>
       <p v-else-if="preview" class="wrong-book-summary" role="status">{{ preview.students.length }} 人 · 可导出 {{ preview.question_count }} 道错题 · 缺题库原题 {{ preview.missing_items.length }} 道 · {{ preview.empty_students.length }} 人无错题不生成<span v-if="scopeKeys.length"> · 不在所选章节 {{ preview.out_of_scope_count }} 道</span></p>
     </template>

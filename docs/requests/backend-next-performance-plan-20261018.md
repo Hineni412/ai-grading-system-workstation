@@ -81,7 +81,7 @@ lang: zh
 因此，剩余成本不能全部归因于题库太大。
 这组对照也不能代表五阶段开始前与结束后的总收益。
 
-来源：[五阶段最终复验](backend-stage5-coordinator-acceptance-20261018.md)。
+来源：[五阶段最终复验](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/backend-stage5-coordinator-acceptance-20261018.md)。
 
 ## B 当前项目还在多做哪些工作
 
@@ -208,7 +208,7 @@ P1 保留学生差异和全部选题限制。
 上一轮统一统计范围内，生产 Python 代码净增 872 行。
 这不直接说明代码质量变差，但没有实现整体大幅减码。
 下一轮新增查询结构时，应同步标出替代了哪个旧入口。
-来源：[五阶段代码统计](backend-five-stages-results-20261018.md)。
+来源：[五阶段代码统计](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/backend-five-stages-results-20261018.md)。
 
 不再新建缓存管理平台、通用策略层或第二套调度器。
 也不增加登录、签名和隐私校验来解决本机读取速度。
@@ -292,7 +292,7 @@ P1 保留学生差异和全部选题限制。
 如果原图备份仍在同一磁盘，压缩后的存档图和原图备份都要计入总占用。
 把文件搬到同盘其他目录，也不会减少磁盘总占用。
 上一轮合成实验的页图减少约 66%，计入原图备份后整个目录只减少约 13%。
-来源：[存储完整成本](backend-stage5-coordinator-acceptance-20261018.md)。
+来源：[存储完整成本](https://github.com/Hineni412/ai-grading-system-workstation/blob/6c5cc0339b1242655b49de7d0c5920e52427be8c/docs/requests/backend-stage5-coordinator-acceptance-20261018.md)。
 
 建议建立以下可执行的保留规则，具体清理范围在实施时确认：
 

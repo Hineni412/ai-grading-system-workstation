@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Upload, FileSpreadsheet, Trash2, ChevronRight } from '@lucide/vue'
@@ -73,6 +74,7 @@ const studentOverrides = ref<Record<string, number | null>>({})
 const includedUploadIds = ref<Set<string>>(new Set())
 const fileInput = ref<HTMLInputElement | null>(null)
 const showAllMapping = ref(false)
+const retainedQuestionIds = ref<Set<string>>(new Set())
 const activeIssueKey = ref('')
 const editingSheet = ref('')
 const removingId = ref('')
@@ -246,8 +248,17 @@ function sectionCheckText(check: { label: string; total: number; sum: number | n
 
 const mappingQuestions = computed(() => preview.value?.questions ?? [])
 const attentionQuestions = computed(() => mappingQuestions.value.filter(q => q.choice !== 'combined' && questionNeedsAttention(q)))
+watch(attentionQuestions, questions => {
+  // Keep a question on screen after a preview resolves its warning.
+  retainedQuestionIds.value = new Set([
+    ...retainedQuestionIds.value,
+    ...questions.map(question => question.question_id),
+  ])
+})
 const visibleQuestions = computed(() => (
-  showAllMapping.value ? mappingQuestions.value.filter(q => q.choice !== 'combined') : attentionQuestions.value
+  mappingQuestions.value.filter(question => question.choice !== 'combined' && (
+    showAllMapping.value || retainedQuestionIds.value.has(question.question_id)
+  ))
 ))
 const orderedQuestionGroups = computed(() => {
   const combined = (preview.value?.groups ?? []).map(group => ({
@@ -500,6 +511,8 @@ onMounted(() => {
 onBeforeUnmount(() => { ++previewGeneration; if (previewTimer !== undefined) clearTimeout(previewTimer) })
 watch(sessionId, () => {
   ++previewGeneration
+  retainedQuestionIds.value = new Set()
+  showAllMapping.value = false
   editingSheet.value = ''
   sheetMappings.value = {}
   editorReady.value = false
@@ -574,13 +587,13 @@ watch(sessionId, () => {
             <p class="import-note import-files-note">总表会读取全部学生行，并按表内班级对应名册。只选总表或分班明细中的一套，避免重复导入。</p>
             <div v-for="upload in uploads" :key="upload.upload_id" class="import-file-group">
               <header class="import-file-heading">
-                <label><input type="checkbox" :aria-label="`本次导入使用 ${upload.filename}`" :checked="includedUploadIds.has(upload.upload_id)" :disabled="confirming || !!removingId" @change="setIncluded(upload.upload_id, ($event.target as HTMLInputElement).checked)"><FileSpreadsheet aria-hidden="true" /><strong>{{ upload.filename }}</strong></label>
+                <TCheckbox :aria-label="`本次导入使用 ${upload.filename}`" :checked="includedUploadIds.has(upload.upload_id)" :disabled="confirming || !!removingId" @change="checked => setIncluded(upload.upload_id, checked)"><FileSpreadsheet aria-hidden="true" /><strong>{{ upload.filename }}</strong></TCheckbox>
                 <span class="import-note">{{ upload.sheets.length }} 张工作表</span>
                 <AppButton variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)" :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)"><Trash2 :size="15" aria-hidden="true" />{{ removingId === upload.upload_id ? '正在移除…' : '移除' }}</AppButton>
               </header>
               <div v-for="original in upload.sheets" :key="original.name" class="import-sheet" :class="{ 'import-sheet--ignored': !includedUploadIds.has(upload.upload_id) || sheetMappings[upload.upload_id]?.[original.name]?.ignore }">
                 <div v-for="sheet in [displayedSheet(upload.upload_id, original)]" :key="sheet.name" class="import-sheet-row">
-                  <label class="import-sheet-name"><input type="checkbox" :checked="includedUploadIds.has(upload.upload_id) && !sheetMappings[upload.upload_id]?.[sheet.name]?.ignore" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`使用工作表 ${sheet.name}`" @change="setSheetMapping(upload.upload_id, sheet.name, { ...sheetMappings[upload.upload_id]?.[sheet.name], ignore: !($event.target as HTMLInputElement).checked })"><span>{{ sheet.name }}<small>{{ sheetMappings[upload.upload_id]?.[sheet.name]?.ignore ? '已跳过' : '参与预览' }}</small></span></label>
+                  <TCheckbox class="import-sheet-name" :checked="includedUploadIds.has(upload.upload_id) && !sheetMappings[upload.upload_id]?.[sheet.name]?.ignore" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`使用工作表 ${sheet.name}`" @change="checked => setSheetMapping(upload.upload_id, sheet.name, { ...sheetMappings[upload.upload_id]?.[sheet.name], ignore: !checked })"><span>{{ sheet.name }}<small>{{ sheetMappings[upload.upload_id]?.[sheet.name]?.ignore ? '已跳过' : '参与预览' }}</small></span></TCheckbox>
                   <span class="import-sheet-type">{{ sheetLabel(sheet) }}</span>
                   <span class="import-sheet-count">{{ sheet.row_count }} 行</span>
                   <div class="import-sheet-class"><span v-if="sheetHasClass(sheet)">全部班级 · 按表内班级</span>
@@ -634,10 +647,10 @@ watch(sessionId, () => {
               </tbody>
             </table></div>
           </template>
-          <label v-if="preview.has_results" class="import-radio import-replace">
-            <input v-model="replaceExisting" type="checkbox">
+          <TCheckbox v-if="preview.has_results" class="import-radio import-replace" v-model="replaceExisting">
+
             覆盖已有成绩（重新导入会替换本场上次导入的全部成绩）
-          </label>
+          </TCheckbox>
 
           <section id="import-students" class="import-mapping-section" aria-labelledby="import-students-title">
             <header class="import-mapping-heading">
@@ -675,7 +688,7 @@ watch(sessionId, () => {
           </section>
 
           <section id="import-questions" class="import-mapping-section" aria-labelledby="import-questions-title">
-            <header class="import-mapping-heading"><div><h3 id="import-questions-title">题目对应</h3><p class="import-note">共 {{ mappingQuestions.length }} 题 · {{ attentionQuestions.length ? `${attentionQuestions.length} 题需核对处理方式或满分依据` : '均已按列对应' }}</p></div><AppButton variant="ghost" size="small" @click="showAllMapping = !showAllMapping">{{ showAllMapping ? '只看需核对的题' : `查看全部 ${mappingQuestions.length} 题` }}</AppButton></header>
+            <header class="import-mapping-heading"><div><h3 id="import-questions-title">题目对应</h3><p class="import-note">共 {{ mappingQuestions.length }} 题 · {{ attentionQuestions.length ? `${attentionQuestions.length} 题需核对处理方式或满分依据` : '均已按列对应' }}</p></div><AppButton variant="ghost" size="small" @click="showAllMapping = !showAllMapping">{{ showAllMapping ? '只看本轮核对题' : `查看全部 ${mappingQuestions.length} 题` }}</AppButton></header>
           <div v-if="orderedQuestionGroups.length" class="import-question-groups">
             <section v-for="entry in orderedQuestionGroups" :key="entry.key" class="import-question-group" :aria-labelledby="entry.kind === 'combined' ? `import-group-${entry.group.group_id}` : `import-question-${entry.question.question_id}`">
               <template v-if="entry.kind === 'combined'">
@@ -691,8 +704,8 @@ watch(sessionId, () => {
                 <header class="import-question-heading">
                   <h4 :id="`import-question-${entry.question.question_id}`">第 {{ questionNumber(entry.question.question_id) }} 题</h4>
                   <div v-if="entry.question.choice === 'parts' || (entry.question.choice === 'whole' && canChooseParts(entry.question.columns))" class="import-question-choices" role="group" :aria-label="`第 ${questionNumber(entry.question.question_id)} 题导入方式`">
-                    <label class="import-radio"><input type="radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'parts'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'parts' }">按小问</label>
-                    <label class="import-radio"><input type="radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'whole'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'whole' }">按整题</label>
+                    <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'parts'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'parts' }">按小问</TRadio>
+                    <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'whole'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'whole' }">按整题</TRadio>
                   </div>
                   <span v-else class="import-note">{{ CHOICE_LABELS[entry.question.choice] ?? entry.question.choice }}</span>
                   <span v-if="entry.question.status === 'needs_confirm'" class="import-question-attention">待核对</span>
@@ -893,7 +906,8 @@ watch(sessionId, () => {
 .import-question-table-wrap { width: 100%; overflow-x: auto; }
 .import-section :is(.import-question-table, .import-combined-table) { table-layout: fixed; min-width: 22rem; }
 .import-section :is(.import-question-table, .import-combined-table) :is(th, td) { padding: var(--space-1) var(--space-2); }
-.import-section .import-question-table tbody :is(th, td) { padding-block: 0; }
+.import-section .import-question-table tbody :is(th, td) { padding-block: var(--space-1); }
+.import-question-table .import-column-max { background: var(--color-accent-subtle); }
 .import-question-table .import-column-source { width: 28%; }
 .import-question-table .import-column-item { width: 18%; }
 .import-question-table .import-column-max { width: 24%; }

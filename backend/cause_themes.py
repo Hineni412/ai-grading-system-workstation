@@ -342,7 +342,7 @@ def build_cause_overview(repositories: Any, session_id: int,
                          *, data_root: Path | None = None) -> dict[str, Any]:
     """错因分析页数据：本场主题分层 + 同册旧场反复；只读、不调用模型。"""
     from backend.class_analysis import (
-        ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs,
+        ClassAnalysisStateStore, assemble_cause_data,
         session_error_records, student_error_map, _index_saved_error_records)
     from backend.session_analysis import split_session_analysis_by_class
 
@@ -359,8 +359,7 @@ def build_cause_overview(repositories: Any, session_id: int,
         list(data.students) if not class_name
         else list(scope_group.students if scope_group is not None else []))
     scope_ids = {int(s.student_id) for s in scope_students}
-    sources = build_cause_inputs(data)
-    prepared = _index_saved_error_records(state, data, sources)
+    prepared = _index_saved_error_records(state, data)
 
     # 主题/表现/学生三套累计：主题键 (category, theme)。
     acc: dict[tuple[str, str], dict[str, Any]] = {}
@@ -368,7 +367,7 @@ def build_cause_overview(repositories: Any, session_id: int,
     for student in scope_students:
         sid = int(student.student_id)
         mapped = student_error_map(
-            state, student, sources, data, _prepared=prepared)
+            state, student, None, data, _prepared=prepared)
         for qid, rows in mapped.items():
             for row in rows:
                 if not isinstance(row, dict):

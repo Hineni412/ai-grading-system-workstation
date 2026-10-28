@@ -31,14 +31,14 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
   <section class="pr-card pr-hero">
     <div class="pr-radar">
       <svg viewBox="0 0 340 268" role="img" aria-label="试卷评价维度雷达图">
-        <polygon v-for="r in [20,40,60,80,100]" :key="r" :points="ring(r)" fill="none" stroke="#dfe5e1" />
+        <polygon v-for="r in [20,40,60,80,100]" :key="r" :points="ring(r)" fill="none" stroke="var(--color-border-default)" />
         <g v-for="(d,i) in review.dimensions" :key="d.key" class="pr-axis" tabindex="0" role="button" :aria-label="d.name" @click="toggle(d.key)" @keydown.enter="toggle(d.key)">
-          <line x1="170" y1="132" :x2="pt(i,1).x" :y2="pt(i,1).y" :stroke="d.score == null ? '#cdd5d1' : '#bfcac4'" :stroke-dasharray="d.score == null ? '4 4' : undefined" />
-          <text :x="pt(i,1.18).x" :y="pt(i,1.18).y + labelDy(i)" :text-anchor="anchor(i)" :fill="d.score == null ? '#98a2a0' : '#59656b'" font-size="12">{{ d.name }}</text>
-          <text :x="pt(i,1.18).x" :y="pt(i,1.18).y + labelDy(i) + 16" :text-anchor="anchor(i)" font-size="14" font-weight="700" :fill="d.score == null ? '#98a2a0' : '#202a30'">{{ d.score ?? '数据不足' }}</text>
+          <line x1="170" y1="132" :x2="pt(i,1).x" :y2="pt(i,1).y" :stroke="d.score == null ? 'var(--color-border-default)' : 'var(--color-border-strong)'" :stroke-dasharray="d.score == null ? '4 4' : undefined" />
+          <text :x="pt(i,1.18).x" :y="pt(i,1.18).y + labelDy(i)" :text-anchor="anchor(i)" :fill="d.score == null ? 'var(--color-text-muted)' : 'var(--color-text-secondary)'" font-size="12">{{ d.name }}</text>
+          <text :x="pt(i,1.18).x" :y="pt(i,1.18).y + labelDy(i) + 16" :text-anchor="anchor(i)" font-size="14" font-weight="700" :fill="d.score == null ? 'var(--color-text-muted)' : 'var(--color-text-primary)'">{{ d.score ?? '数据不足' }}</text>
         </g>
-        <polygon :points="polygon" fill="rgba(23,107,117,.18)" stroke="#176b75" stroke-width="1.6" />
-        <template v-for="(d,i) in review.dimensions" :key="`point-${d.key}`"><circle v-if="d.score != null" :cx="pt(i,d.score/100).x" :cy="pt(i,d.score/100).y" r="3" fill="#176b75" /></template>
+        <polygon :points="polygon" fill="color-mix(in srgb, var(--color-accent) 18%, transparent)" stroke="var(--color-accent)" stroke-width="1.6" />
+        <template v-for="(d,i) in review.dimensions" :key="`point-${d.key}`"><circle v-if="d.score != null" :cx="pt(i,d.score/100).x" :cy="pt(i,d.score/100).y" r="3" fill="var(--color-accent)" /></template>
       </svg>
       <p v-if="cls" class="pr-hint pr-center">雷达按全场计算</p>
     </div>
@@ -78,9 +78,9 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
     </template>
     <template v-else-if="open.key === 'distribution'">
       <svg class="pr-hist" viewBox="0 0 560 160" role="img" aria-label="得分率直方图">
-        <rect x="336" y="14" width="112" height="114" fill="rgba(47,125,92,.09)" /><text x="444" y="10" text-anchor="end" font-size="10" fill="#2f7d5c">均分目标 60至80%</text>
-        <g v-for="(count,i) in open.detail.bins" :key="i"><rect :x="i*56+8" :y="128-100*count/Math.max(...open.detail.bins,1)" width="40" :height="100*count/Math.max(...open.detail.bins,1)" rx="3" :fill="i<4 ? '#d08a76' : '#176b75'" /><text :x="i*56+28" y="148" text-anchor="middle" font-size="10">{{ i*10 }}%</text><text :x="i*56+28" :y="123-100*count/Math.max(...open.detail.bins,1)" text-anchor="middle" font-size="10">{{ count || '' }}</text></g>
-        <line :x1="open.detail.mean*560" :x2="open.detail.mean*560" y1="14" y2="128" stroke="#202a30" stroke-dasharray="4 3" />
+        <rect x="336" y="14" width="112" height="114" fill="var(--color-success-subtle)" /><text x="444" y="10" text-anchor="end" font-size="10" fill="var(--color-success)">均分目标 60至80%</text>
+        <g v-for="(count,i) in open.detail.bins" :key="i"><rect :x="i*56+8" :y="128-100*count/Math.max(...open.detail.bins,1)" width="40" :height="100*count/Math.max(...open.detail.bins,1)" rx="3" :fill="i<4 ? 'var(--color-danger)' : 'var(--color-accent)'" /><text :x="i*56+28" y="148" text-anchor="middle" font-size="10">{{ i*10 }}%</text><text :x="i*56+28" :y="123-100*count/Math.max(...open.detail.bins,1)" text-anchor="middle" font-size="10">{{ count || '' }}</text></g>
+        <line :x1="open.detail.mean*560" :x2="open.detail.mean*560" y1="14" y2="128" stroke="var(--color-text-primary)" stroke-dasharray="4 3" />
       </svg><p class="pr-hint">红色 = 低于 40% · 阴影 = 均分目标区间 · 均分 {{ pct(open.detail.mean,0) }}</p>
       <div class="pr-mini-gauges"><div v-for="(value,key) in open.detail.parts" :key="key"><span>{{ key === 'mean' ? '均分' : key === 'spread' ? '拉开差距' : '两端人数' }} <b :class="band(value)">{{ value }}</b></span><span class="pr-bar" :class="band(value)"><i :style="{width: `${value}%`}"></i></span></div></div>
     </template>

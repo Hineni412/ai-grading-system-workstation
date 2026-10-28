@@ -1,0 +1,78 @@
+/* TDesign 与现有业务组件共用同一套颜色与尺寸，保留语义状态色。 */
+:root {
+  --td-font-family: var(--font-family-sans);
+  --td-font-family-medium: var(--font-family-sans);
+  --td-font-size-body-small: var(--font-size-caption);
+  --td-font-size-body-medium: var(--font-size-dense);
+  --td-text-color-primary: var(--color-text-primary);
+  --td-text-color-secondary: var(--color-text-secondary);
+  --td-text-color-placeholder: var(--color-text-muted);
+  --td-text-color-disabled: #8992a7;
+  --td-brand-color: var(--color-accent);
+  --td-brand-color-hover: var(--color-accent-hover);
+  --td-brand-color-active: var(--color-accent-active);
+  --td-brand-color-focus: var(--color-accent-subtle);
+  --td-brand-color-disabled: #c5c5ed;
+  --td-brand-color-1: #efeffc;
+  --td-brand-color-2: #e3e3f8;
+  --td-brand-color-3: #d0d0f1;
+  --td-brand-color-4: #b3b3e8;
+  --td-brand-color-5: #9696e0;
+  --td-brand-color-6: #7474d7;
+  --td-brand-color-7: #5151cd;
+  --td-brand-color-8: #4343b8;
+  --td-brand-color-9: #3636a0;
+  --td-brand-color-10: #29297e;
+  --td-success-color: var(--color-success);
+  --td-success-color-1: var(--color-success-subtle);
+  --td-warning-color: var(--color-warning);
+  --td-warning-color-1: var(--color-warning-subtle);
+  --td-error-color: var(--color-danger);
+  --td-error-color-1: var(--color-danger-subtle);
+  --td-bg-color-page: var(--color-bg-app);
+  --td-bg-color-container: var(--color-bg-surface);
+  --td-bg-color-container-hover: var(--color-bg-subtle);
+  --td-bg-color-container-active: var(--color-bg-selected);
+  --td-bg-color-component: var(--color-bg-subtle);
+  --td-component-stroke: var(--color-border-default);
+  --td-border-level-1-color: var(--color-border-default);
+  --td-border-level-2-color: var(--color-border-strong);
+  --td-radius-small: var(--radius-tag);
+  --td-radius-default: var(--radius-control);
+  --td-radius-medium: var(--radius-panel);
+  --td-radius-large: var(--radius-overlay);
+}
+
+.t-button { font-family: var(--font-family-sans); }
+.t-button:active { transform: none; }
+.t-checkbox, .t-radio {
+  max-width: 100%;
+  gap: var(--space-2);
+  align-items: flex-start;
+  font-size: inherit;
+  line-height: var(--line-height-body);
+  white-space: normal;
+}
+.t-checkbox .t-checkbox__input, .t-radio .t-radio__input {
+  flex-shrink: 0;
+  margin-block-start: calc((1lh - 16px) / 2);
+}
+.t-checkbox .t-checkbox__label, .t-radio .t-radio__label {
+  min-width: 0;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.t-card { color: var(--color-text-primary); box-shadow: none; }
+.t-tag.status-badge { height: auto; min-height: 24px; padding: 2px 7px; font-size: var(--font-size-caption); line-height: 1.45; }
+
+/* 复用业务原生输入的事件与数据类型，外观与 TDesign 的控件保持一致。 */
+:where(input, select, textarea).app-input { border-radius: var(--radius-control); }
+:where(input, textarea)::placeholder { color: var(--color-text-muted); opacity: 1; }
+:where(input[type='checkbox'], input[type='radio']) { accent-color: var(--color-accent); }
+
+.page-header { background: var(--color-bg-surface); }
+.page-tabs button { box-shadow: none; border-radius: 0; }
+.page-tabs button.is-active { color: var(--color-accent); }

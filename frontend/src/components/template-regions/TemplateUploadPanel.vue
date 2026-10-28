@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Radio as TRadio } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import { computed, ref } from 'vue'
 
@@ -82,12 +83,12 @@ function assignCurrent(): void {
             <fieldset>
               <legend>新 PDF 第 1 页对应</legend>
               <div class="template-upload__role-options">
-                <label :class="{ 'is-selected': firstPageRole === 'front' }">
-                  <input v-model="firstPageRole" type="radio" value="front"> 正面
-                </label>
-                <label :class="{ 'is-selected': firstPageRole === 'back' }">
-                  <input v-model="firstPageRole" type="radio" value="back"> 反面
-                </label>
+                <TRadio :class="{ 'is-selected': firstPageRole === 'front' }" :checked="firstPageRole === 'front'" @change="firstPageRole = 'front'" value="front">
+                   正面
+                </TRadio>
+                <TRadio :class="{ 'is-selected': firstPageRole === 'back' }" :checked="firstPageRole === 'back'" @change="firstPageRole = 'back'" value="back">
+                   反面
+                </TRadio>
               </div>
               <output class="template-upload__assignment" aria-live="polite">{{ assignmentCopy }}</output>
               <small>该选择只作用于这次新上传的 PDF。</small>
@@ -114,12 +115,12 @@ function assignCurrent(): void {
         <fieldset>
           <legend>新 PDF 第 1 页对应</legend>
           <div class="template-upload__role-options">
-            <label :class="{ 'is-selected': firstPageRole === 'front' }">
-              <input v-model="firstPageRole" type="radio" value="front"> 正面
-            </label>
-            <label :class="{ 'is-selected': firstPageRole === 'back' }">
-              <input v-model="firstPageRole" type="radio" value="back"> 反面
-            </label>
+            <TRadio :class="{ 'is-selected': firstPageRole === 'front' }" :checked="firstPageRole === 'front'" @change="firstPageRole = 'front'" value="front">
+               正面
+            </TRadio>
+            <TRadio :class="{ 'is-selected': firstPageRole === 'back' }" :checked="firstPageRole === 'back'" @change="firstPageRole = 'back'" value="back">
+               反面
+            </TRadio>
           </div>
           <output class="template-upload__assignment" aria-live="polite">{{ assignmentCopy }}</output>
           <small>该选择只作用于这次新上传的 PDF。</small>

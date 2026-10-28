@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Radio as TRadio } from 'tdesign-vue-next'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { onBeforeRouteLeave } from 'vue-router'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
@@ -498,7 +499,7 @@ onBeforeUnmount(() => {
             <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
             <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>
-              <label v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check"><input v-model="draft.requestSpeedMode" type="radio" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</label>
+              <TRadio v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check" :checked="draft.requestSpeedMode === mode" @change="draft.requestSpeedMode = mode" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</TRadio>
               <div v-if="draft.requestSpeedMode === 'custom'" class="settings-field-pair">
                 <label class="settings-field"><span>同时请求数</span><input v-model.number="draft.maxConcurrentRequests" class="app-input" name="max-concurrent-requests" type="number" min="1" :max="MODEL_PROFILE_LIMITS.concurrentRequests" step="1" :disabled="isBusy" required></label>
                 <label class="settings-field"><span>每分钟请求数</span><input v-model.number="draft.requestsPerMinute" class="app-input" name="requests-per-minute" type="number" min="1" :max="MODEL_PROFILE_LIMITS.requestsPerMinute" step="1" :disabled="isBusy" required></label>
@@ -506,7 +507,7 @@ onBeforeUnmount(() => {
               <p class="settings-note">{{ requestSpeedSummary }}</p>
               <label class="settings-field"><span>失败自动重试次数</span><input v-model.number="draft.maxAutoRetries" class="app-input" name="max-auto-retries" type="number" min="0" :max="MODEL_PROFILE_LIMITS.maxAutoRetries" step="1" placeholder="默认" :disabled="isBusy"></label>
               <label class="settings-field"><span>等待超时（秒）</span><input v-model.number="draft.requestTimeoutSeconds" class="app-input" name="request-timeout-seconds" type="number" min="30" :max="MODEL_PROFILE_LIMITS.requestTimeoutSeconds" step="1" placeholder="默认" :disabled="isBusy"><small>30–1200</small></label>
-              
+
               <section v-if="!isNew" aria-label="当前运行状态">
                 <div class="settings-inline"><strong>当前运行状态</strong><AppButton variant="ghost" :disabled="executionStatusState === 'loading'" @click="loadExecutionStatus()">刷新</AppButton></div>
                 <p v-if="executionStatus" class="settings-note">正在请求 {{ executionStatus.active }} · 排队 {{ executionStatus.queued }} · 当前同时上限 {{ executionStatus.effective_max_in_flight }} / {{ executionStatus.configured_max_in_flight }} · 峰值 {{ executionStatus.peak_active }} · 已发送 {{ executionStatus.physical_request_count }} 次</p>

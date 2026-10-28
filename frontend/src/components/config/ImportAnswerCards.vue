@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { importCards, type ImportCardPage } from '../../api/score-import'
 import { fetchStudents, type StudentSummary } from '../../api/students'
@@ -284,7 +285,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
         <div class="import-cards-browser">
           <aside class="import-cards-students" aria-label="学生答题卡列表">
             <label class="import-cards-search">查找学生<input v-model="search" class="app-input" type="search" placeholder="姓名、班级或学号" aria-label="查找学生答题卡"></label>
-            <label v-if="pendingCount" class="import-cards-pending-filter"><input v-model="onlyPending" type="checkbox">只看待处理（{{ pendingCount }}）</label>
+            <TCheckbox v-if="pendingCount" class="import-cards-pending-filter" v-model="onlyPending">只看待处理（{{ pendingCount }}）</TCheckbox>
             <ul class="import-cards-student-list">
               <li v-for="group in visibleGroups" :key="group.key">
                 <button type="button" :aria-pressed="activeKey === group.key" @click="chooseStudent(group)">
@@ -343,7 +344,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
         <AppButton :disabled="busy" @click="propose">重新识别题框</AppButton>
       </fieldset>
       <div class="import-card-save">
-        <label v-if="peers.length"><input v-model="applyLayout" type="checkbox" :disabled="busy">题框调整应用到同一面的 {{ peers.length + 1 }} 张图片，各图片保留原来的学生对应</label>
+        <TCheckbox v-if="peers.length" v-model="applyLayout" :disabled="busy">题框调整应用到同一面的 {{ peers.length + 1 }} 张图片，各图片保留原来的学生对应</TCheckbox>
         <p v-else>调整题号或题框后保存。</p>
         <AppButton variant="primary" :disabled="busy" @click="save">保存调整</AppButton>
       </div>
