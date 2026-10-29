@@ -13,7 +13,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const filters = reactive<AssemblyAssistantRequest>({
     class_id: typeof previous.class_id === 'string' ? previous.class_id : '',
     class_ids: Array.isArray(previous.class_ids) ? previous.class_ids : previous.class_id ? [previous.class_id] : [],
-    session_ids: Array.isArray(previous.session_ids) ? previous.session_ids : [],
+    session_ids: [],
     curriculum_volume_id: '', chapter_id: '', teaching_progress_chapter_id: '', target_keys: null,
     question_type: '', difficulty_min: 1, difficulty_max: 8,
     exclude_exam_originals: true, exclude_recent: true,
@@ -27,7 +27,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const refreshMessage = ref('')
   const threshold = ref(70)
   const sort = ref<'weak' | 'rate'>('weak')
-  const includeTraining = ref(true)
   let examController: AbortController | null = null
   let examSerial = 0
   const questions = shallowRef<AssemblyQuestion[]>([])
@@ -51,7 +50,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   function cancelScheduled(): void { clearTimeout(scheduled); waiting.value = false }
   onScopeDispose(() => { cancelScheduled(); controller?.abort(); examController?.abort() })
 
-  function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'session_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
+  function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(filters[key as keyof AssemblyAssistantRequest]) === JSON.stringify(value))) return
     if (patch.class_ids !== undefined || patch.class_id !== undefined || patch.curriculum_volume_id !== undefined) {
       examSerial += 1
@@ -91,7 +90,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     return {
       ...filters,
       class_ids: filters.class_ids ? [...filters.class_ids] : undefined,
-      session_ids: filters.session_ids ? [...filters.session_ids] : undefined,
+      session_ids: [],
       target_keys: targetKeys ? [...targetKeys] : targetKeys,
     }
   }
@@ -222,7 +221,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       appliedKey.value = requestKey.value
       state.value = 'ready'
       if (resolved.length < ids.length) message.value = '部分候选题已不可用，可更新候选题重新筛选。'
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 2, class_ids: filters.class_ids, session_ids: filters.session_ids })) } catch { /* In-memory results remain usable. */ }
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, class_ids: filters.class_ids })) } catch { /* In-memory results remain usable. */ }
     } catch (error) {
       if (token !== serial) return
       state.value = 'error'
@@ -284,13 +283,10 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       )
       if (token !== examSerial) return
       examResult.value = next
-      const visible = new Set(next.exams.map(e => e.session_id))
-      const retained = filters.session_ids?.filter(id => visible.has(id)) ?? []
-      changeScope({ session_ids: retained.length ? retained : next.exams.slice(0, 2).map(e => e.session_id) })
       examState.value = 'ready'
     } catch { if (token === examSerial) { examState.value = 'error'; message.value = '考试依据暂时无法读取，请重试。' } }
   }
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, threshold, sort, includeTraining, loadExams, refreshing, refreshMessage }
+    examResult, examState, threshold, sort, loadExams, refreshing, refreshMessage }
 })
