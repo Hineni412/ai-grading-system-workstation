@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Download, History, RotateCw } from '@lucide/vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -15,8 +16,10 @@ import { useAssemblyStore } from '../../stores/assembly'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AssemblyPaperSheet from '../question-assembly/AssemblyPaperSheet.vue'
 import { useSheetSections } from '../question-assembly/assembly-sheet'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,6 +27,9 @@ const assembly = useAssemblyStore()
 const { confirm } = useConfirm()
 const jobs = useJobStore()
 const exportFormat = ref<AssemblyExportSubmitFormat>('docx')
+const recordsOpen = ref(false)
+
+watch(recordsOpen, (open) => { if (open) void assembly.loadRecords() })
 
 const { editableSections, sheetSections } = useSheetSections()
 
@@ -33,6 +39,22 @@ const currentJob = computed(() => (
 const currentJobDone = computed(() => (
   currentJob.value !== null && TERMINAL_JOB_STATUSES.has(currentJob.value.status)
 ))
+const currentJobLabel = computed(() => currentJob.value ? {
+  queued: '等待导出',
+  running: '正在导出',
+  paused: '导出已暂停',
+  succeeded: '导出完成',
+  failed: '导出失败',
+  cancelled: '导出已取消',
+}[currentJob.value.status] : '')
+
+watch(() => currentJob.value?.status, (status) => {
+  if (status === 'succeeded') void assembly.loadRecords()
+})
+
+async function restoreRecord(recordId: string): Promise<void> {
+  if (await assembly.restoreRecord(recordId)) recordsOpen.value = false
+}
 
 // ---- 出卷设置（原「这张卷」右栏并入此面板） ----
 const practiceRules = computed(() => (
@@ -162,6 +184,7 @@ async function deleteRecord(recordId: string): Promise<void> {
 </script>
 
 <template>
+  <Sheet v-model:open="recordsOpen">
   <div class="assembly-editor">
     <p v-if="assembly.message" class="assembly-feedback is-error" role="status">{{ assembly.message }}</p>
 
@@ -169,7 +192,6 @@ async function deleteRecord(recordId: string): Promise<void> {
       <aside class="assembly-editor-panel assembly-editor-panel--settings" aria-labelledby="assembly-settings-title">
         <header class="assembly-panel-heading">
           <div>
-            <p class="assembly-kicker">PAPER SETTINGS</p>
             <h2 id="assembly-settings-title">试卷设置</h2>
           </div>
         </header>
@@ -275,121 +297,129 @@ async function deleteRecord(recordId: string): Promise<void> {
             </div>
           </div>
           <div v-else class="assembly-default-sections"><div v-for="section in sheetSections" :key="section.id"><span>{{ section.title }}</span><small>{{ section.questions.length }} 题</small></div></div>
+          <p class="assembly-paper__hint">拖动卷面题目或题号，调整试题顺序。</p>
         </section>
 
       </aside>
 
       <main class="assembly-paper" aria-labelledby="assembly-preview-title">
         <header class="assembly-paper__heading">
-          <div>
-            <p class="assembly-kicker">PAPER</p>
-            <h2 id="assembly-preview-title">卷面即顺序 · 拖动题目调整</h2>
+          <div class="assembly-paper__intro">
+            <h2 id="assembly-preview-title">卷面预览</h2>
+            <span class="assembly-paper__count">{{ assembly.selectedQuestionCount }} 题</span>
           </div>
-          <span>{{ assembly.selectedQuestionCount }} 题</span>
+          <div class="assembly-paper__actions">
+            <template v-if="isTraining">
+              <AppButton
+                v-if="assembly.trainingDraftId"
+                variant="secondary"
+                size="small"
+                :as="RouterLink"
+                :to="{ path: '/training', query: { mode: 'paper', draft: assembly.trainingDraftId } }"
+              >继续这张训练卷</AppButton>
+              <AppButton
+                variant="primary"
+                size="small"
+                :disabled="!assembly.selectedQuestionCount || generating || Boolean(primaryReason)"
+                :loading="generating"
+                @click="generate"
+              >{{ generating ? '正在生成…' : '生成训练卷' }}</AppButton>
+            </template>
+            <template v-else>
+              <SheetTrigger as-child>
+                <AppButton variant="ghost" size="small">
+                  <template #leading><History :size="15" aria-hidden="true" /></template>
+                  导出记录<span v-if="assembly.records.length" class="assembly-history-count">{{ assembly.records.length }}</span>
+                </AppButton>
+              </SheetTrigger>
+              <div class="assembly-export-controls">
+                <select v-model="exportFormat" class="app-input assembly-export-format" aria-label="导出格式" :disabled="assembly.submitting">
+                  <option value="docx">Word（方便修改）</option>
+                  <option value="pdf">PDF（适合打印）</option>
+                </select>
+                <AppButton
+                  variant="primary"
+                  size="small"
+                  :disabled="!assembly.canExport || assembly.submitting"
+                  :loading="assembly.submitting"
+                  @click="assembly.submitExport(exportFormat)"
+                >
+                  <template #leading><Download :size="15" aria-hidden="true" /></template>
+                  导出 {{ exportFormat === 'pdf' ? 'PDF' : 'Word' }}
+                </AppButton>
+              </div>
+            </template>
+          </div>
         </header>
+        <div v-if="isTraining" class="assembly-training-notice">
+          <p v-if="primaryReason" class="assembly-rules-note" role="status">{{ primaryReason }}</p>
+          <p class="assembly-rules-note">回收批改会调用模型、产生费用，批改前在训练页确认；结果更新这些学生的掌握度，考试分数不受影响。</p>
+          <p v-if="generateMessage" class="assembly-feedback is-error" role="status">{{ generateMessage }}</p>
+        </div>
+        <div v-else-if="currentJob" class="assembly-job" :class="{ 'is-error': currentJob.status === 'failed' }" role="status">
+          <div class="assembly-job__summary">
+            <strong>{{ currentJobLabel }}</strong>
+            <span v-if="!currentJobDone">{{ Math.round(currentJob.progress * 100) }}%</span>
+            <span v-else>任务 #{{ currentJob.id }}</span>
+          </div>
+          <progress v-if="!currentJobDone" :value="currentJob.progress" max="1" aria-label="导出进度" />
+          <div class="assembly-job__actions">
+            <AppButton
+              v-if="currentJob.status === 'succeeded' && typeof currentJob.result.download_url === 'string'"
+              variant="primary" size="small" :as="'a'" :href="currentJob.result.download_url"
+            >下载文件</AppButton>
+            <AppButton v-if="!currentJobDone" variant="secondary" size="small" @click="jobs.cancel(currentJob.id)">取消</AppButton>
+            <AppButton
+              v-if="currentJob.status === 'failed' || currentJob.status === 'cancelled'"
+              variant="secondary" size="small" :disabled="assembly.submitting"
+              @click="assembly.retryExport(currentJob.id)"
+            >重试</AppButton>
+          </div>
+          <p v-if="currentJob.error" class="assembly-job__error">{{ currentJob.error }}</p>
+        </div>
         <div class="assembly-paper__body">
           <AssemblyPaperSheet variant="page" />
         </div>
       </main>
-
-      <aside class="assembly-editor-panel assembly-editor-panel--export" :aria-labelledby="isTraining ? 'assembly-training-title' : 'assembly-export-title'">
-        <header class="assembly-panel-heading">
-          <div>
-            <p class="assembly-kicker">{{ isTraining ? 'TRAINING' : 'EXPORT' }}</p>
-            <h2 :id="isTraining ? 'assembly-training-title' : 'assembly-export-title'">{{ isTraining ? '生成训练卷' : '导出' }}</h2>
-          </div>
-          <AppButton v-if="!isTraining" type="button" variant="ghost" size="small" @click="assembly.loadRecords">刷新</AppButton>
-        </header>
-
-        <div v-if="isTraining" class="assembly-export-actions">
-          <AppButton
-            type="button"
-            variant="primary"
-            :disabled="!assembly.selectedQuestionCount || generating || Boolean(primaryReason)"
-            @click="generate"
-          >{{ generating ? '正在生成…' : '生成训练卷 →' }}</AppButton>
-          <p v-if="primaryReason" class="assembly-rules-note" role="status">{{ primaryReason }}</p>
-          <AppButton
-            v-if="assembly.trainingDraftId"
-            variant="secondary"
-            :as="RouterLink"
-            :to="{ path: '/training', query: { mode: 'paper', draft: assembly.trainingDraftId } }"
-          >继续这张训练卷 →</AppButton>
-          <p class="assembly-rules-note">回收批改会调用模型、产生费用，批改前在训练页确认；结果更新这些学生的掌握度，考试分数不受影响。</p>
-          <p v-if="generateMessage" class="assembly-feedback is-error" role="status">{{ generateMessage }}</p>
-        </div>
-
-        <template v-else>
-          <div class="assembly-export-actions">
-            <select v-model="exportFormat" class="app-input assembly-export-format" aria-label="导出格式" :disabled="assembly.submitting">
-              <option value="docx">Word（方便修改）</option>
-              <option value="pdf">PDF（适合打印）</option>
-            </select>
-            <AppButton
-              variant="primary"
-              :disabled="!assembly.canExport || assembly.submitting"
-              @click="assembly.submitExport(exportFormat)"
-            >
-              导出 {{ exportFormat === 'pdf' ? 'PDF' : 'Word' }}
-            </AppButton>
-          </div>
-
-          <div v-if="currentJob" class="assembly-job">
-            <div>
-              <strong>导出任务 #{{ currentJob.id }}</strong>
-              <span>{{ currentJob.status }} · {{ Math.round(currentJob.progress * 100) }}%</span>
-            </div>
-            <progress :value="currentJob.progress" max="1" />
-            <div class="assembly-job__actions">
-              <AppButton
-                v-if="currentJob.status === 'succeeded' && typeof currentJob.result.download_url === 'string'" variant="primary" :as="'a'" :href="currentJob.result.download_url">
-                下载文件
-              </AppButton>
-              <AppButton v-if="!currentJobDone" variant="secondary" @click="jobs.cancel(currentJob.id)">取消</AppButton>
-              <AppButton
-                v-if="currentJob.status === 'failed' || currentJob.status === 'cancelled'"
-                variant="secondary"
-                @click="assembly.retryExport(currentJob.id)"
-              >
-                重试
-              </AppButton>
-            </div>
-          </div>
-
-          <section class="assembly-record-section">
-            <header>
-              <strong>导出记录</strong>
-              <span>{{ assembly.records.length }} 条</span>
-            </header>
-            <ul v-if="assembly.records.length" class="assembly-records">
-              <li v-for="record in assembly.records" :key="record.id">
-                <div>
-                  <strong>{{ record.title }}</strong>
-                  <span v-if="record.source === 'ai'" class="assembly-record-source">AI 组卷</span>
-                  <span>{{ record.question_count }} 题 · {{ record.export_format }}</span>
-                  <small>{{ record.filename }}</small>
-                </div>
-                <div>
-                  <AppButton :as="'a'" variant="ghost" size="small" :href="record.download_url">下载</AppButton>
-                  <AppButton type="button" variant="ghost" size="small" @click="assembly.restoreRecord(record.id)">恢复</AppButton>
-                  <AppButton type="button" class="is-danger" variant="ghost" size="small" @click="deleteRecord(record.id)">删除</AppButton>
-                </div>
-              </li>
-            </ul>
-            <p v-else>暂无导出记录。</p>
-          </section>
-        </template>
-      </aside>
     </div>
   </div>
+  <SheetContent class="assembly-history" :aria-describedby="'assembly-history-description'">
+    <SheetHeader class="assembly-history__heading">
+      <SheetTitle as="h2">导出记录</SheetTitle>
+      <SheetDescription id="assembly-history-description">重新下载文件，或恢复当时的试卷设置与题目。</SheetDescription>
+    </SheetHeader>
+    <section class="assembly-record-section">
+      <header>
+        <span>共 {{ assembly.records.length }} 条记录</span>
+        <AppButton variant="ghost" size="small" :loading="assembly.recordsState === 'loading'" @click="assembly.loadRecords">
+          <template #leading><RotateCw :size="15" aria-hidden="true" /></template>刷新
+        </AppButton>
+      </header>
+      <p v-if="assembly.message && assembly.recordsState !== 'error'" class="assembly-feedback is-error" role="status">{{ assembly.message }}</p>
+      <StatePanel v-if="assembly.recordsState === 'loading'" kind="loading" title="正在读取导出记录…" compact />
+      <StatePanel v-else-if="assembly.recordsState === 'error'" kind="error" title="导出记录暂时无法读取。" compact retry-label="重新读取" @retry="assembly.loadRecords" />
+      <ul v-else-if="assembly.records.length" class="assembly-records">
+        <li v-for="record in assembly.records" :key="record.id">
+          <div>
+            <strong>{{ record.title }}</strong>
+            <span v-if="record.source === 'ai'" class="assembly-record-source">AI 组卷</span>
+            <span>{{ record.question_count }} 题 · {{ record.export_format === 'docx' ? 'Word' : record.export_format.toUpperCase() }}</span>
+            <small>{{ record.filename }}</small>
+          </div>
+          <div>
+            <AppButton :as="'a'" variant="secondary" size="small" :href="record.download_url">下载</AppButton>
+            <AppButton variant="ghost" size="small" @click="restoreRecord(record.id)">恢复</AppButton>
+            <AppButton class="is-danger" variant="ghost" size="small" @click="deleteRecord(record.id)">删除</AppButton>
+          </div>
+        </li>
+      </ul>
+      <StatePanel v-else kind="empty" title="暂无导出记录" compact />
+    </section>
+  </SheetContent>
+  </Sheet>
 </template>
 
 <style scoped>
-.assembly-export-format {
-  width: 100%;
-  margin-bottom: 8px;
-}
-
 .assembly-rules {
   margin-top: 10px;
   border-top: 1px solid var(--color-border-subtle);
