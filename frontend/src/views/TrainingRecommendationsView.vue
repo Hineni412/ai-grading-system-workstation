@@ -12,7 +12,6 @@ import {
   type TrainingExamScopeRequest,
   type TrainingStudentScopeRequest,
 } from '../api/training'
-import TrainingScopeBar from '../components/knowledge-training/TrainingScopeBar.vue'
 import StudentPicker from '../components/knowledge-training/StudentPicker.vue'
 import KnowledgeRangeList from '../components/knowledge-training/KnowledgeRangeList.vue'
 import StudentQuickView from '../components/knowledge-training/StudentQuickView.vue'
@@ -146,6 +145,26 @@ const paperDiagnosis = computed<TrainingDiagnosis | TrainingPaperDiagnosis | nul
     students: diagnosis.students.filter(student => selected.has(student.student_id)) }
 })
 const panelStudentIds = computed(() => selectedStudentIds.value)
+const visibleStudentIds = ref<string[]>([])
+const rangeBasisIds = computed(() => selectedStudentIds.value.length ? selectedStudentIds.value : visibleStudentIds.value)
+const rangeBasisSelected = computed(() => selectedStudentIds.value.length > 0)
+const selectedStudents = computed(() => {
+  const selected = new Set(selectedStudentIds.value)
+  return (training.diagnosis?.students ?? [])
+    .filter(student => selected.has(student.student_id))
+    .sort((a, b) => a.class_id.localeCompare(b.class_id, 'zh-CN', { numeric: true })
+      || a.student_code.localeCompare(b.student_code, 'zh-CN', { numeric: true }))
+    .map(student => ({ id: student.student_id, name: student.student_name }))
+})
+function removeSelectedStudent(id: string) { selectedStudentIds.value = selectedStudentIds.value.filter(item => item !== id) }
+const classLabel = (name: string) => (/^\d+$/.test(name) ? `${name}班` : name)
+const paperSummary = computed(() => {
+  const n = paperStudentCount.value
+  const paperLabel = purpose.value === 'handout' ? '讲义' : '训练卷'
+  return paperMode.value === 'individual'
+    ? `${n} 名学生 · 各 1 份${paperLabel} · 每份 ≤${questionCount.value} 题 · 难度 ≤${difficultyMax.value} 级`
+    : `${n} 名学生共用 1 份${paperLabel} · ≤${questionCount.value} 题 · 难度 ≤${difficultyMax.value} 级`
+})
 const classes = computed(() => [...new Set(students.value.map(student => student.class_name).filter((name): name is string => Boolean(name)))].sort((a,b) => a.localeCompare(b, 'zh-CN', { numeric: true })))
 const selectedClass = computed(() => training.studentScope.mode === 'class' ? training.studentScope.classIds[0] || training.studentScope.classId : '')
 const wrongBookScopeKeys = computed(() => individualScope.value.fullVolume ? [] : individualScope.value.keys)
@@ -524,20 +543,19 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 </script>
 
 <template>
-  <section class="training-workspace knowledge-training-page" aria-labelledby="training-title">
+  <section class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" aria-labelledby="training-title">
     <PageHeader :title="draftOpen ? draftContext?.purpose === 'handout' ? '刷题讲义' : '训练卷' : pageCopy.title" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
       <template v-if="draftOpen" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
       <template #meta>
         <span v-if="draftOpen && draftContext">{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同一套卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
-        <template v-else><span>{{ curriculumScope.selectedVolume?.label ?? '未选择教学学期' }}</span><span v-if="training.diagnosis">{{ trainingMode === 'paper' ? paperStudentCount : selectedStudentCount }} 名学生</span></template>
+        <template v-else><span>{{ curriculumScope.selectedVolume?.label ?? '未选择教学学期' }}</span><template v-if="trainingMode !== 'paper'"><span>本学期 {{ training.diagnosis?.exam_scope.sessions?.length ?? 0 }} 场考试 + 已发布训练</span><span v-if="training.diagnosis">{{ selectedClass ? classLabel(selectedClass) + ' · ' : '' }}{{ selectedStudentCount }} 名学生</span>
+          <AppHelpTooltip label="口径说明"><p>考试作答和已发布训练共同提供掌握度证据。班级与考试得分率条件在学生名单上方设置。</p></AppHelpTooltip>
+          <AppHelpTooltip v-if="training.diagnosis?.warnings.length" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip></template>
+          <span v-else-if="training.diagnosis">{{ paperStudentCount }} 名学生</span></template>
       </template>
       <template v-if="!draftOpen" #navigation><KnowledgeTrainingTabs /></template>
       <template v-if="draftOpen && draftWorkspace" #actions><StepProgress :steps="draftWorkspace.steps" :current="draftWorkspace.current" aria-label="草稿步骤" @select="paperDraft?.selectWorkspaceStep($event)" /></template>
     </PageHeader>
-
-    <TrainingScopeBar v-if="referenceState !== 'error' && trainingMode !== 'paper'"
-      :volume-label="curriculumScope.selectedVolume?.label ?? '未选择教学学期'"
-      :session-count="training.diagnosis?.exam_scope.sessions?.length ?? 0" :selected-class="selectedClass" />
 
     <FeedbackBanner
       v-if="referenceState === 'error'"
@@ -556,28 +574,30 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       <div v-else-if="referenceState === 'ready'" class="practice-layout">
         <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :classes="classes"
           :selected-class="selectedClass" :score-min="training.studentScope.scoreRateMin" :score-max="training.studentScope.scoreRateMax"
-          @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange">
+          @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange" @filtered="visibleStudentIds = $event">
           <template #mode>
             <p v-if="adoptedGroup" class="training-adopted-group">已采用 {{ adoptedGroup.memberIds.length }} 人小组，按共同目标出卷。改变名单、范围或改为一人一卷后按普通出卷处理。</p>
           </template>
         </StudentPicker>
-        <KnowledgeRangeList v-if="training.diagnosis" mode="range" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
-          :student-ids="selectedStudentIds" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"
-          :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" @update:range-keys="setTrainingRanges" @clear-target="selectedTargetKeys = []" />
-        <StatePanel v-else :kind="training.analysisState === 'error' ? 'error' : 'loading'" title="正在汇总学生与知识点…" retry-label="重新加载" @retry="analyze" />
-        <PaperSettingsPanel context="student" :student-ids="panelStudentIds"
+        <PaperSettingsPanel :student-ids="panelStudentIds" :selected-students="selectedStudents" :summary="paperSummary"
           :volume-id="curriculumScope.selectedVolumeId ?? ''" :scope-keys="wrongBookScopeKeys" :valid="panelValid" :blocked-reason="blockedReason"
           :generating="draftRequestState === 'loading'" :target-kind="paperDiagnosis?.target_kind ?? training.diagnosis?.target_kind" v-model:purpose="purpose" v-model:paper-mode="paperMode"
           v-model:question-count="questionCount" v-model:difficulty-max="difficultyMax" v-model:max-questions-per-skill="maxQuestionsPerSkill"
           v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount"
           v-model:max-consolidation-questions="maxConsolidationQuestions" v-model:max-unmeasured-questions="maxUnmeasuredQuestions"
           v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace"
-          @go-paper="goPaper(paperMode)" />
+          @go-paper="goPaper(paperMode)" @remove-student="removeSelectedStudent">
+          <template #range>
+            <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
+              :student-ids="rangeBasisIds" :basis-selected="rangeBasisSelected" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"
+              :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" @update:range-keys="setTrainingRanges" @clear-target="selectedTargetKeys = []" />
+            <StatePanel v-else :kind="training.analysisState === 'error' ? 'error' : 'loading'" title="正在汇总学生与知识点…" retry-label="重新加载" @retry="analyze" />
+          </template>
+        </PaperSettingsPanel>
       </div>
       <StatePanel v-else kind="empty" title="当前范围尚未汇总掌握度。">
         <template #actions><AppButton @click="analyze">重新加载</AppButton></template>
       </StatePanel>
-      <AppHelpTooltip v-if="curriculumScope.selectedVolumeId && training.diagnosis?.warnings.length" class="training-data-note" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
       <StudentQuickView v-if="training.diagnosis" v-model:open="quickOpen" :student="quickStudent" :diagnosis="training.diagnosis" @wrong-book="chooseWrongBook" />
     </section>
 

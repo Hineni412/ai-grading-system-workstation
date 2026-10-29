@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出训练页重设计原型（合成数据）</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="variants.css">
+</head>
+<body>
+<nav class="rail" aria-label="主导航">
+  <div class="rail-brand" aria-hidden="true"></div>
+  <div class="rail-items" id="railItems"></div>
+</nav>
+<div class="page">
+  <header class="page-head">
+    <div class="page-title">
+      <h1>出训练</h1>
+      <span class="page-meta" id="pageMeta"></span>
+    </div>
+    <nav class="page-tabs" aria-label="页签">
+      <span class="tab">学情</span>
+      <span class="tab is-active">出训练</span>
+      <span class="tab">生成试卷</span>
+    </nav>
+  </header>
+  <main class="page-body" id="root"></main>
+</div>
+<div id="chrome"></div>
+<div id="overlay-root"></div>
+<script src="data.js"></script>
+<script src="common.js"></script>
+<script src="variant-a.js"></script>
+<script src="variant-b.js"></script>
+<script src="variant-c.js"></script>
+<script>App.boot()</script>
+</body>
+</html>
