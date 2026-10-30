@@ -6,6 +6,7 @@ import { ApiError } from '../../api/errors'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
+import { VisuallyHidden } from 'reka-ui'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 
 const props = defineProps<{
@@ -77,6 +78,7 @@ function onUpdateOpen(open: boolean): void {
       class="question-preview-sheet"
       :aria-describedby="undefined"
     >
+      <VisuallyHidden v-if="!detail"><SheetTitle>{{ title || '题目预览' }}</SheetTitle></VisuallyHidden>
       <StatePanel v-if="panelState === 'loading'" kind="loading" title="正在打开题库题目…" />
       <StatePanel
         v-else-if="panelState === 'missing'"

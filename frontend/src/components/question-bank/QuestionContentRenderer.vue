@@ -300,9 +300,13 @@ function handleViewerKey(event: KeyboardEvent): void {
   }
 }
 
+const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+// escape everything, then re-enable only the exact underline/sup/sub tags
+const fallbackText = (text: string) =>
+  escape(text).replace(/&lt;(\/?)(u|sup|sub)&gt;/g, '<$1$2>')
+
 function fallbackHtml(block?: QuestionBankRichBlock): string {
-  const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  if (!block?.segments?.length) return escape(block?.text ?? props.fallback ?? '')
+  if (!block?.segments?.length) return fallbackText(block?.text ?? props.fallback ?? '')
   return block.segments.map(segment => {
     let html = escape(segment.text)
     if (segment.underline) html = `<u>${html}</u>`
@@ -425,7 +429,8 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
       </div>
     </template>
     <QuestionHtmlBlock v-else-if="fallback && typesetText" :html="fallbackHtml()" typeset-text />
-    <p v-else-if="fallback" class="question-content__fallback">{{ fallback }}</p>
+    <!-- eslint-disable-next-line vue/no-v-html -->
+    <p v-else-if="fallback" class="question-content__fallback" v-html="fallbackHtml()" />
     <p v-else-if="!supplementalImageUrls.length" class="question-content__empty">{{ emptyLabel }}</p>
 
     <div v-if="supplementalImageUrls.length" class="question-content__media question-content__media--supplemental">

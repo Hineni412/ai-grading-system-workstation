@@ -968,7 +968,8 @@ class ReviewRepository:
                 sd.id AS detail_id,
                 sd.question_id,
                 ep.front_image,
-                ep.back_image
+                ep.back_image,
+                ep.student_id
             FROM session_details sd
             JOIN session_results sr ON sr.id = sd.result_id
             JOIN exam_papers ep ON ep.id = sr.paper_id

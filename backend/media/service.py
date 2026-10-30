@@ -129,17 +129,29 @@ class ReviewMediaService:
         regions = self._find_regions(
             int(session_id),
             str(context.get("question_id") or ""),
+            student_id=context.get("student_id"),
         )
         if not regions:
             raise ReviewMediaNotFound("Review media resource was not found.")
 
         sources: dict[str, tuple[bytes, bool]] = {}
-        needed = {"back" if str(region.get("page") or "").lower() == "back"
-                  else "front" for region in regions}
-        for page in needed:
-            source, archived = self._resolve_page_source(context[f"{page}_image"])
+        for region in regions:
+            key = _region_source_key(region)
+            if key in sources:
+                continue
+            if region.get("source_key"):
+                source_file = resolve_controlled_file(
+                    region["source_path"],
+                    root=self.data_root,
+                    data_root=self.data_root,
+                    allowed_suffixes=IMAGE_SUFFIXES,
+                )
+                source, archived = source_file, False
+            else:
+                page = "back" if str(region.get("page") or "").lower() == "back" else "front"
+                source, archived = self._resolve_page_source(context[f"{page}_image"])
             try:
-                sources[page] = (source.path.read_bytes(), archived)
+                sources[key] = (source.path.read_bytes(), archived)
             except OSError as exc:
                 raise ReviewMediaUnreadable(
                     "Review media resource could not be decoded."
@@ -320,7 +332,7 @@ class ReviewMediaService:
         """Crop every region; archived pages decode once per page then close."""
         by_page: dict[str, list[int]] = {}
         for index, region in enumerate(regions):
-            page = "back" if str(region.get("page") or "").lower() == "back" else "front"
+            page = _region_source_key(region)
             by_page.setdefault(page, []).append(index)
         crops: list[tuple[int, str, bytes]] = []
         for page, indexes in by_page.items():
@@ -436,6 +448,7 @@ class ReviewMediaService:
         question_id: str,
         *,
         source_region_id: int | None = None,
+        student_id: int | None = None,
     ) -> list[dict[str, Any]]:
         regions = sorted(
             self._regions_with_template_sizes(session_id),
@@ -446,6 +459,8 @@ class ReviewMediaService:
                 float(region.get("x") or 0),
             ),
         )
+        if not regions:
+            regions = self._import_page_regions(session_id, student_id)
 
         if source_region_id is not None:
             try:
@@ -543,6 +558,45 @@ class ReviewMediaService:
             except (ControlledFileError, OSError, UnidentifiedImageError):
                 continue
         return attach_region_source_image_sizes(regions, page_sizes)
+
+    def _import_page_regions(
+        self,
+        session_id: int,
+        student_id: int | None,
+    ) -> list[dict[str, Any]]:
+        """成绩导入场次：每张答题卡页的 regions_json 本身就是判题区。"""
+        from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+
+        rows = ImportDiagnosisRepository(self.db.db_path).pages(
+            int(session_id), int(student_id or 0),
+        )
+        regions: list[dict[str, Any]] = []
+        for row in rows:
+            entries = row.get("regions")
+            if not isinstance(entries, list):
+                continue
+            for index, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    continue
+                regions.append({
+                    "page": "front",
+                    "region_order": int(row.get("page_number") or 0) * 100 + index,
+                    "x": entry.get("x"), "y": entry.get("y"),
+                    "w": entry.get("w"), "h": entry.get("h"),
+                    "mapped_question_id": str(entry.get("question_id") or ""),
+                    "source_key": f"card:{row['id']}",
+                    "source_path": str(row["image_path"]),
+                    "source_width": int(row.get("width") or 0),
+                    "source_height": int(row.get("height") or 0),
+                })
+        regions.sort(key=lambda r: (float(r["y"] or 0), float(r["x"] or 0), r["region_order"]))
+        return regions
+
+
+def _region_source_key(region: dict[str, Any]) -> str:
+    if region.get("source_key"):
+        return str(region["source_key"])
+    return "back" if str(region.get("page") or "").lower() == "back" else "front"
 
 
 def _region_question_id(region: dict[str, Any]) -> str:
