@@ -1475,20 +1475,21 @@ def test_handout_100_exports_in_order_and_consumes_download_without_training(dir
         response = client.get(f"/api/jobs/{job_id}/download")
         assert response.status_code == 200
         with zipfile.ZipFile(BytesIO(response.content)) as archive:
-            assert len(archive.namelist()) == 2
-            for name, student in zip(archive.namelist(), draft["students"], strict=True):
-                doc = Document(BytesIO(archive.read(name)))
-                text = [p.text for p in doc.paragraphs]
-                assert f"{student['student_name']} 讲义" in text
-                answer_start = text.index("答案")
+            names = archive.namelist()
+            assert len(names) == 4
+            from question_bank.services.question_read_service import QuestionBankReadService
+            for idx, student in enumerate(draft["students"]):
                 expected = [i["question_id"] for i in sorted(student["items"], key=lambda i: i["item_order"])]
-                from question_bank.services.question_read_service import QuestionBankReadService
                 rows = QuestionBankReadService(direct_module.db_path).get_questions(expected)
                 by_id = {r["id"]: r for r in rows}
-                body_text = "\n".join(text[:answer_start])
-                offsets = [body_text.index(by_id[q]["question_text"]) for q in expected]
-                assert offsets == sorted(offsets)
-                assert len([p for p in text[answer_start:] if "合成答案" in p]) == 100
+                for name, with_answer in zip(names[idx * 2: idx * 2 + 2], (False, True)):
+                    doc = Document(BytesIO(archive.read(name)))
+                    text = [p.text for p in doc.paragraphs]
+                    assert f"{student['student_name']} 讲义" + ("（含答案）" if with_answer else "") in text
+                    body_text = "\n".join(text[:text.index("答案")] if with_answer else text)
+                    offsets = [body_text.index(by_id[q]["question_text"]) for q in expected]
+                    assert offsets == sorted(offsets)
+                    assert len([p for p in text if "合成答案" in p]) == (100 if with_answer else 0)
         assert not path.exists()
         assert client.get(f"/api/jobs/{job_id}/download").status_code == 410
         assert "download_url" not in client.get(f"/api/jobs/{job_id}").json()["result"]
@@ -1514,7 +1515,7 @@ def test_handout_100_exports_in_order_and_consumes_download_without_training(dir
         manager.wait(response.json()["id"], timeout=30)
         job = manager.store.get_job(response.json()["id"])
         assert job.status == "succeeded", job.error
-        assert job.result["paper_count"] == 1 and Path(job.result["file_path"]).suffix == ".docx"
+        assert job.result["paper_count"] == 1 and Path(job.result["file_path"]).suffix == ".zip"
         with pytest.raises(PaperInvalid, match="讲义"):
             papers.create_review_instance(shared["draft_id"], CreatePaperCommand(operation_token="0"*32,
                 expected_draft_revision=1, student_id="A", actor_ref="synthetic"))

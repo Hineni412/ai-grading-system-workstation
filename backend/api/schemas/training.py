@@ -198,6 +198,7 @@ class PersonalizedRecommendationCreateRequest(TrainingDiagnosisRequest, Recommen
 
 class PersonalizedHandoutExportRequest(_TrainingModel):
     expected_revision: int = Field(ge=1)
+    format: Literal["docx", "pdf"] = "docx"
 
 
 class PersonalizedRecommendationEditRequest(_TrainingModel):

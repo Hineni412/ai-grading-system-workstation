@@ -1253,6 +1253,7 @@ def export_personalized_handout(
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     payload = {"draft_id": draft_id, "expected_revision": body.expected_revision,
+               "format": body.format,
                "client_request_token": uuid.uuid4().hex}
     try:
         checked_handout_draft(module, draft_id, body.expected_revision)

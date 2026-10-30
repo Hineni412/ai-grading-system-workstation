@@ -590,11 +590,11 @@ async function trackHandoutJob(job: JobResponse): Promise<void> {
       ? `讲义已导出；${skipped} 名学生暂无可配补弱题，已跳过空卷。请下载后打印。`
       : '讲义已导出，请下载后打印；不会产生训练证据。'
   } else {
-    errorMessage.value = '讲义导出未完成，请重新核对草稿来源后再导出。'
+    errorMessage.value = String(handoutJob.value.error || '讲义导出未完成，请重新核对草稿来源后再导出。')
   }
 }
 
-async function exportHandout(): Promise<void> {
+async function exportHandout(format: 'docx' | 'pdf'): Promise<void> {
   if (!draft.value || !isHandout.value || paperBusy.value) return
   paperBusy.value = 'handout'
   errorMessage.value = ''
@@ -604,6 +604,7 @@ async function exportHandout(): Promise<void> {
   try {
     const job = await trainingApi.exportHandout(draft.value.draft_id, {
       expected_revision: draft.value.revision,
+      format,
     })
     if (!componentActive || submittedSettings !== requestSettings.value) return
     await trackHandoutJob(job)
@@ -890,7 +891,7 @@ async function editItem(
       </section>
 
       <section v-show="viewStep === 'print'" class="personalized-print">
-        <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出"><div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>讲义只打印，不回收、不更新掌握度。</p></div><AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="exportHandout">{{ paperBusy === 'handout' ? '正在导出讲义…' : '导出讲义' }}</AppButton><p v-if="handoutJob && ['queued', 'running'].includes(handoutJob.status)" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p><AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 {{ effectivePaperMode === 'shared' ? 'Word' : 'ZIP' }}</AppButton></section>
+        <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出"><div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>每名学生一份学生版和一份含答案版，打包为 ZIP。讲义只打印，不回收、不更新掌握度。</p></div><AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="exportHandout('pdf')">{{ paperBusy === 'handout' ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton><AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton><p v-if="handoutJob && ['queued', 'running'].includes(handoutJob.status)" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p><AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 ZIP</AppButton></section>
         <section v-else class="personalized-batch-panel" aria-labelledby="personalized-batch-title">
           <div><h3 id="personalized-batch-title">{{ hasPrintablePapers ? `${paperBatch?.succeeded_count ?? paperInstances.filter(item => item.status === 'frozen').length} 份 PDF 试卷已就绪` : effectivePaperMode === 'shared' ? `生成 ${draft.students.length} 份实名同题卷` : `生成 ${draft.students.length} 份个人训练卷` }}</h3></div>
           <AppButton v-if="!hasPrintablePapers" variant="primary" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '生成全部 PDF 试卷（可直接打印）' }}</AppButton>

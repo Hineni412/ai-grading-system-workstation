@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 
 from docx import Document
@@ -200,6 +201,9 @@ def _render_source(
     choices,
     footer,
     probes,
+    include_choice_answer_table=True,
+    answer_space_cap=None,
+    question_notes=None,
 ):
     layout = PaperLatexLayout(choices)
     body = [r"\begin{center}{\Large\bfseries " + escape_text(title) + r"}\end{center}"]
@@ -217,20 +221,33 @@ def _render_source(
                 + escape_text(f"{_section_index_label(section_index)}、{heading}")
                 + "}"
             )
-            if include_answer_space:
+            if include_answer_space and include_choice_answer_table:
                 body.append(_choice_answer_table(group))
         for index, question in group:
             lines = answer_space_lines(
                 question.get("question_type"), question.get("question_text")
             )
-            body.append(
-                layout.flow(
+            if answer_space_cap is not None:
+                lines = min(lines, answer_space_cap)
+            note = (question_notes or {}).get(int(question["id"]))
+            if note:
+                body.append(
+                    r"\noindent{\small\color{black!60}"
+                    + escape_text(note)
+                    + r"}\par\nopagebreak\vspace{2pt}"
+                )
+            try:
+                flow = layout.flow(
                     prepared[int(question["id"])][0],
                     data_root=data_root,
                     number=index,
                     answer_lines=lines if include_answer_space else 0,
                 )
-            )
+            except (LatexRenderError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
+                raise LatexRenderError(
+                    f"第 {index} 题（题库编号 {int(question['id'])}）暂不支持 PDF，请换掉这道题或选择 Word 导出"
+                ) from exc
+            body.append(flow)
     if include_answer:
         body.append(r"\newpage\section*{答案解析}")
         layout.mode = "answer"
@@ -244,20 +261,24 @@ def _render_source(
                     + "}"
                 )
             for index, question in group:
-                body.append(
-                    layout.flow(
+                try:
+                    flow = layout.flow(
                         prepared[int(question["id"])][1],
                         data_root=data_root,
                         number=index,
                     )
-                )
+                except (LatexRenderError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
+                    raise LatexRenderError(
+                        f"第 {index} 题（题库编号 {int(question['id'])}）暂不支持 PDF，请换掉这道题或选择 Word 导出"
+                    ) from exc
+                body.append(flow)
     header = lr._HEADER.replace(
         r"\setmainfont{SimSun}", r"\setmainfont{Times New Roman}"
     )
     header = header.replace("__HEADER_LINE__", "")
     header = header.replace(
         r"\begin{document}",
-        MACROS + TABLE_PROBE_MACROS + "\n" + footer + "\n" + r"\begin{document}",
+        r"\usepackage{xcolor}" + "\n" + MACROS + TABLE_PROBE_MACROS + "\n" + footer + "\n" + r"\begin{document}",
     )
     return (
         header
@@ -280,7 +301,10 @@ def export_question_paper_pdf(
     header_text: str | None = None,
     sections: list[SectionSpec] | None = None,
     include_answer_space: bool = True,
+    include_choice_answer_table: bool = True,
+    answer_space_cap: int | None = None,
     include_student_fields: bool = True,
+    question_notes: Mapping[int, str] | None = None,
     compiler: TectonicCompiler | None = None,
     check_cancelled=None,
 ) -> Path:
@@ -327,6 +351,9 @@ def export_question_paper_pdf(
                     header_text=header_text,
                     include_answer=include_answer,
                     include_answer_space=include_answer_space,
+                    include_choice_answer_table=include_choice_answer_table,
+                    answer_space_cap=answer_space_cap,
+                    question_notes=question_notes,
                     include_student_fields=include_student_fields,
                     choices=choices,
                     footer=footer,
@@ -339,7 +366,9 @@ def export_question_paper_pdf(
                 TypeError,
                 KeyError,
                 OSError,
-            ):
+            ) as exc:
+                if isinstance(exc, LatexRenderError) and "题库编号" in str(exc):
+                    raise
                 raise LatexRenderError(
                     "题目内容暂不支持 PDF，请检查题目或选择 Word 导出"
                 ) from None

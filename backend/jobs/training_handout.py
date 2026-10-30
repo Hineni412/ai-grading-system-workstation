@@ -7,10 +7,23 @@ from pathlib import Path
 
 from backend.jobs.manager import JobContext
 from question_bank.exporters.paper_docx_exporter import SectionSpec, export_question_paper_docx
+from question_bank.exporters.paper_pdf_exporter import export_question_paper_pdf
+from question_bank.personalized_papers.latex_render import LatexRenderError
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationModule,
     RecommendationRevisionConflict,
 )
+
+
+def _target_note(item: dict) -> str | None:
+    name = str(item.get("primary_skill_name") or "").strip()
+    if not name:
+        return None
+    label = str(item.get("primary_target_label") or "训练目标").strip() or "训练目标"
+    prefix = f"{label}·"
+    if name.startswith(prefix):
+        name = name[len(prefix):]
+    return f"{label}：{name}"
 
 
 def checked_handout_draft(module: PersonalizedRecommendationModule, draft_id: str,
@@ -41,6 +54,8 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
     output_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_root, prefix=f".job-{context.job_id}-") as staging:
         staging_root = Path(staging)
+        fmt = str(context.payload.get("format") or "docx")
+        export_paper = export_question_paper_pdf if fmt == "pdf" else export_question_paper_docx
         paths = []
         for index, student in enumerate(students, 1):
             context.raise_if_cancelled()
@@ -57,28 +72,33 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
                     if not sections or sections[-1].title != title:
                         sections.append(SectionSpec(title=title, question_ids=[]))
                     sections[-1].question_ids.append(int(item["question_id"]))
-            notes = {int(item["question_id"]): f"{item.get('primary_target_label') or '训练目标'}：{item['primary_skill_name']}"
-                     for item in items if item.get("primary_skill_name")}
-            path = export_question_paper_docx(question_bank_db_path, ids, student_root,
-                title=f"{label} 讲义", include_answer=True, grouped_by_type=False,
-                sections=sections or None, question_notes=notes or None)
-            paths.append(path)
+            notes = {int(item["question_id"]): note
+                     for item in items if (note := _target_note(item))}
+            common = dict(grouped_by_type=False, sections=sections or None,
+                          include_choice_answer_table=False, answer_space_cap=6,
+                          question_notes=notes or None)
+            if fmt != "pdf":
+                common["keep_question_together"] = True
+            try:
+                paths.append(export_paper(question_bank_db_path, ids, student_root,
+                    title=f"{label} 讲义", include_answer=False, **common))
+                context.raise_if_cancelled()
+                paths.append(export_paper(question_bank_db_path, ids, student_root,
+                    title=f"{label} 讲义（含答案）", include_answer=True, **common))
+            except LatexRenderError as exc:
+                raise LatexRenderError(f"{label} 讲义：{exc}") from exc
             context.report(.9 * index / len(students), "handout_export", "正在生成讲义")
-        if shared:
-            staged = paths[0]
-            filename = f"小组讲义-{context.job_id}.docx"
-        else:
-            filename = f"个性化讲义-{context.job_id}.zip"
-            staged = staging_root / filename
-            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for index, path in enumerate(paths, 1):
-                    archive.write(path, f"{index:03d}-{path.name}")
+        filename = f"{'小组' if shared else '个性化'}讲义-{context.job_id}.zip"
+        staged = staging_root / filename
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for index, path in enumerate(paths, 1):
+                archive.write(path, f"{index:03d}-{path.name}")
         # Sources/revision may change while Word files are rendering. Publish only the checked content.
         checked_handout_draft(module, draft_id, revision)
         context.raise_if_cancelled()
         published = output_root / filename
         os.replace(staged, published)
     return {"file_path": str(published), "filename": filename,
-            "format": "docx" if shared else "zip", "paper_count": len(students),
+            "format": "zip", "paper_count": len(students),
             "skipped_student_count": skipped,
             "question_count": sum(len(student["items"]) for student in students)}

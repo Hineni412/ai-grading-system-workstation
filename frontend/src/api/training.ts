@@ -1967,7 +1967,7 @@ export const trainingApi = {
       return value as unknown as TrainingPendingSummary
     } })
   },
-  exportHandout(draftId: string, body: { expected_revision: number }): Promise<JobResponse> {
+  exportHandout(draftId: string, body: { expected_revision: number; format: 'docx' | 'pdf' }): Promise<JobResponse> {
     return apiClient.request(`/api/training/personalized-drafts/${draftId}/handout-exports`, {
       method: 'POST', body, decode: decodeJobResponse,
     })

@@ -89,12 +89,15 @@ def _render_question_body(
     *,
     trailing_blank: int = 0,
     include_answer_space: bool = True,
+    answer_space_cap: int | None = None,
     question_notes: Mapping[int, str] | None = None,
+    keep_question_together: bool = False,
 ) -> None:
     """渲染单个题目的正文（题号 + 富文本/纯文本 + 图片）。
 
     抽出来供 sections 分支复用，消除原三段式里重复的渲染块。
     """
+    body_paragraph_start = len(document.paragraphs)
     note = (question_notes or {}).get(int(question['id']))
     if note:
         run = document.add_paragraph().add_run(note)
@@ -107,6 +110,8 @@ def _render_question_body(
         question.get("question_type"),
         question.get("question_text"),
     )
+    if answer_space_cap is not None:
+        minimum_lines = min(minimum_lines, answer_space_cap)
     style_profile = WordStyleProfile.from_export_config(config)
     metadata = metadata_by_id[int(question["id"])]
     rich_content = metadata.rich_content
@@ -178,6 +183,9 @@ def _render_question_body(
         for _ in range(trailing_blank):
             document.add_paragraph("")
     _reserve_floating_picture_space(document, body_start, style=style_profile)
+    if keep_question_together:
+        for paragraph in document.paragraphs[body_paragraph_start:-1]:
+            paragraph.paragraph_format.keep_with_next = True
 
 
 def _render_answer_body(
@@ -416,9 +424,12 @@ def export_question_paper_docx(
     sections: list[SectionSpec] | None = None,
     config: ExportConfig | None = None,
     include_answer_space: bool = True,
+    include_choice_answer_table: bool = True,
+    answer_space_cap: int | None = None,
     include_student_fields: bool = True,
     page_header_text: str | None = None,
     question_notes: Mapping[int, str] | None = None,
+    keep_question_together: bool = False,
 ) -> Path:
     service = QuestionBankReadService(Path(db_path))
     questions = service.get_questions_for_export(question_ids)
@@ -483,7 +494,7 @@ def export_question_paper_docx(
 
             # 选择题答题区表格：段内若含选择题则触发
             choice_in_sec = [(idx, q) for idx, q in sec_questions if _canonical_type_group(q.get("question_type")) == "选择题"]
-            if choice_in_sec and include_answer_space:
+            if choice_in_sec and include_answer_space and include_choice_answer_table:
                 _add_choice_answer_table(document, choice_in_sec)
 
             for idx, q in sec_questions:
@@ -497,7 +508,9 @@ def export_question_paper_docx(
                     fallbacks,
                     trailing_blank=0,
                     include_answer_space=include_answer_space,
+                    answer_space_cap=answer_space_cap,
                     question_notes=question_notes,
+                    keep_question_together=keep_question_together,
                 )
 
             sections_indexed.append((sec.title.strip(), sec_questions))
@@ -539,14 +552,16 @@ def export_question_paper_docx(
 
         if choices:
             document.add_heading("一、选择题", level=1)
-            if include_answer_space:
+            if include_answer_space and include_choice_answer_table:
                 _add_choice_answer_table(document, choices)
             for index, question in choices:
                 _render_question_body(
                     document, question, index, active_config,
                     metadata_by_id, data_root, fallbacks, trailing_blank=0,
                     include_answer_space=include_answer_space,
+                    answer_space_cap=answer_space_cap,
                     question_notes=question_notes,
+                    keep_question_together=keep_question_together,
                 )
 
         if blanks:
@@ -557,7 +572,9 @@ def export_question_paper_docx(
                     document, question, index, active_config,
                     metadata_by_id, data_root, fallbacks, trailing_blank=0,
                     include_answer_space=include_answer_space,
+                    answer_space_cap=answer_space_cap,
                     question_notes=question_notes,
+                    keep_question_together=keep_question_together,
                 )
 
         if solutions:
@@ -573,7 +590,9 @@ def export_question_paper_docx(
                     document, question, index, active_config,
                     metadata_by_id, data_root, fallbacks, trailing_blank=0,
                     include_answer_space=include_answer_space,
+                    answer_space_cap=answer_space_cap,
                     question_notes=question_notes,
+                    keep_question_together=keep_question_together,
                 )
     else:
         for index, question in indexed_questions:
@@ -581,7 +600,9 @@ def export_question_paper_docx(
                 document, question, index, active_config,
                 metadata_by_id, data_root, fallbacks, trailing_blank=0,
                     include_answer_space=include_answer_space,
+                    answer_space_cap=answer_space_cap,
                     question_notes=question_notes,
+                    keep_question_together=keep_question_together,
             )
 
     if include_answer:
