@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
+import unicodedata
 import zlib
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from docx.oxml.ns import qn
 from lxml.etree import XMLSyntaxError
 
 from question_bank.database.paths import project_data_root
+from question_bank.services.asset_path_service import resolve_question_bank_asset_path
 from question_bank.services.file_cache import cached_parsed_file, file_is_file
 
 RICH_CONTENT_VERSION = 3
@@ -96,6 +99,165 @@ def _strip_source_score_xml(xml: str, question_number: str | None) -> str:
             )
         offset += len(text)
     return root.xml
+
+
+def _strip_leading_number_xml(xml: str, pattern: "re.Pattern[str]") -> str:
+    root = parse_xml(xml)
+    pieces = _source_score_xml_pieces(root)
+    match = pattern.match("".join(text for _, text in pieces))
+    if match is None:
+        return xml
+    start, end = match.span()
+    offset = 0
+    for node, text in pieces:
+        if node is not None:
+            node.text = "".join(
+                char for index, char in enumerate(text, offset)
+                if not start <= index < end
+            )
+        offset += len(text)
+    return root.xml
+
+
+def strip_leading_question_number(
+    blocks: list[dict[str, object]], question_number: str | None = None,
+) -> list[dict[str, object]]:
+    """Remove a residual source-paper number (``8.``/``8．``/``8、`` plus
+    optional spaces) from the first text-bearing block's text and XML."""
+    num = str(question_number or "").strip()
+    cleaned = [dict(block) for block in blocks]
+    if not num:
+        return cleaned
+    pattern = re.compile(rf"^\s*{re.escape(num)}\s*[.。、．]\s*")
+    for block in cleaned:
+        text = str(block.get("text") or "")
+        xml = str(block.get("xml") or "")
+        if not text.strip() and not xml.strip():
+            continue
+        if text.strip():
+            visible, offsets = _stem_visible_characters(text)
+            match = pattern.match(visible)
+            if match is not None:
+                removed = set(offsets[: match.end()])
+                block["text"] = "".join(
+                    char for index, char in enumerate(text) if index not in removed
+                )
+        if xml.strip():
+            block["xml"] = _strip_leading_number_xml(xml, pattern)
+        break
+    return cleaned
+
+
+def _echo_normalized_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text)
+    stripped = strip_question_source_score(text)
+    visible, _ = _stem_visible_characters(stripped)
+    visible = re.sub(r"^\s*\d+\s*[.。、．]\s*", "", visible)
+    return re.sub(r"\s+", "", visible)
+
+
+def _block_echo_text(block: dict[str, object]) -> str:
+    text = str(block.get("text") or "")
+    if text.strip():
+        return text
+    xml = str(block.get("xml") or "")
+    if xml.strip():
+        try:
+            pieces = _source_score_xml_pieces(parse_xml(xml))
+        except (XMLSyntaxError, ValueError):
+            return ""
+        return "".join(piece for _, piece in pieces)
+    return ""
+
+
+_IMAGE_MARKER_INNER = re.compile(
+    r"\[\[IMAGE:([^\]]+?)\]\]", re.IGNORECASE | re.DOTALL
+)
+
+
+def _block_image_paths(block: dict[str, object]) -> set[str]:
+    paths = {
+        str(marker.group(1)).strip()
+        for marker in _IMAGE_MARKER_INNER.finditer(str(block.get("text") or ""))
+        if str(marker.group(1)).strip()
+    }
+    for value in (block.get("image_relationships") or {}).values():
+        path = str(value).strip()
+        if path:
+            paths.add(path)
+    return paths
+
+
+def strip_answer_question_echo(
+    question_blocks: list[dict[str, object]],
+    answer_blocks: list[dict[str, object]],
+    *,
+    data_root: Path | None = None,
+) -> list[dict[str, object]]:
+    """Drop leading answer blocks that merely reprint the question.
+
+    A bank answer section often opens with the stem, its source score and
+    figures before the real solution. Leading blocks whose normalized text
+    (NFKC punctuation folding, no whitespace, image markers, question number
+    or score) is contained in the normalized question text are echoes;
+    media-only leading blocks whose images already appear in the question
+    are echoes too (images compare by file content when data_root resolves
+    them, falling back to the stored path). Stripping stops at the first
+    block that is not an echo. If every block would be removed the original
+    list is returned unchanged.
+    """
+    normalized_question = "".join(
+        _echo_normalized_text(_block_echo_text(block))
+        for block in question_blocks
+    )
+    identity_cache: dict[str, str] = {}
+
+    def image_identity(path: str) -> str:
+        key = path.strip()
+        if key not in identity_cache:
+            digest = None
+            resolved = None
+            try:
+                resolved = resolve_question_bank_asset_path(
+                    key,
+                    data_root=data_root,
+                    search_subdirs=(
+                        "question_bank/extracted_images",
+                        "question_bank/previews",
+                    ),
+                )
+            except Exception:
+                resolved = None
+            if resolved is None or not resolved.is_file():
+                candidate = Path(key)
+                resolved = (
+                    candidate
+                    if candidate.is_absolute() and candidate.is_file()
+                    else None
+                )
+            if resolved is not None and resolved.is_file():
+                digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+            identity_cache[key] = (
+                f"sha256:{digest}" if digest else f"path:{key}"
+            )
+        return identity_cache[key]
+
+    question_images = {
+        image_identity(path)
+        for block in question_blocks
+        for path in _block_image_paths(block)
+    }
+    for index, block in enumerate(answer_blocks):
+        normalized = _echo_normalized_text(_block_echo_text(block))
+        if normalized and normalized_question and normalized in normalized_question:
+            continue
+        images = _block_image_paths(block)
+        if not normalized and images and {
+            image_identity(path) for path in images
+        } <= question_images:
+            continue
+        return list(answer_blocks[index:])
+    return list(answer_blocks)
 
 
 def strip_question_source_score_blocks(

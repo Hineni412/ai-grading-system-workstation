@@ -45,6 +45,7 @@ from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.file_cache import cached_processed_image_digest
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
+    strip_answer_question_echo,
     strip_question_source_score,
     strip_question_source_score_blocks,
 )
@@ -198,15 +199,23 @@ def _render_answer_body(
     fallbacks: list[FormulaFallback],
     *,
     trailing_blank: int = 1,
+    strip_answer_echo: bool = False,
 ) -> None:
     """渲染单个题目的答案正文。"""
     body_start = _body_content_size(document)
     inline_prefix = _question_prefix(index)
     metadata = metadata_by_id[int(question["id"])]
     rich_content = metadata.rich_content
+    answer_blocks = _rich_blocks(rich_content, "answer_blocks")
+    if strip_answer_echo:
+        answer_blocks = strip_answer_question_echo(
+            _rich_blocks(rich_content, "question_blocks"),
+            answer_blocks,
+            data_root=data_root,
+        )
     appended, embedded_paths = _add_rich_blocks(
         document,
-        _rich_blocks(rich_content, "answer_blocks"),
+        answer_blocks,
         strip_leading_number=True,
         inline_prefix=inline_prefix,
         config=config,
@@ -430,6 +439,7 @@ def export_question_paper_docx(
     page_header_text: str | None = None,
     question_notes: Mapping[int, str] | None = None,
     keep_question_together: bool = False,
+    strip_answer_echo: bool = False,
 ) -> Path:
     service = QuestionBankReadService(Path(db_path))
     questions = service.get_questions_for_export(question_ids)
@@ -532,6 +542,7 @@ def export_question_paper_docx(
                         data_root,
                         fallbacks,
                         trailing_blank=1,
+                        strip_answer_echo=strip_answer_echo,
                     )
 
         save_validated_legacy_export(

@@ -29,6 +29,7 @@ from question_bank.personalized_papers.latex_render import (
 from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
+    strip_answer_question_echo,
     strip_question_source_score,
     strip_question_source_score_blocks,
 )
@@ -67,7 +68,14 @@ def _checked_image(value: str, data_root: Path) -> Path:
     return resolved
 
 
-def _blocks(question: dict, metadata, key: str, data_root: Path) -> list[dict]:
+def _blocks(
+    question: dict,
+    metadata,
+    key: str,
+    data_root: Path,
+    *,
+    strip_echo: bool = False,
+) -> list[dict]:
     """Use original rich XML, or parse text through the existing Word parser.
 
     The temporary Word document lives only in memory; image relationships point
@@ -75,6 +83,12 @@ def _blocks(question: dict, metadata, key: str, data_root: Path) -> list[dict]:
     """
     blocks = list(_rich_blocks(metadata.rich_content, key))
     answer = key == "answer_blocks"
+    if answer and strip_echo:
+        blocks = strip_answer_question_echo(
+            list(_rich_blocks(metadata.rich_content, "question_blocks")),
+            blocks,
+            data_root=data_root,
+        )
     text = str(question.get("answer_text" if answer else "question_text") or "")
     if not answer:
         blocks = strip_question_source_score_blocks(
@@ -307,6 +321,7 @@ def export_question_paper_pdf(
     question_notes: Mapping[int, str] | None = None,
     compiler: TectonicCompiler | None = None,
     check_cancelled=None,
+    strip_answer_echo: bool = False,
 ) -> Path:
     engine = compiler or TectonicCompiler()
     if not engine.available:
@@ -327,7 +342,7 @@ def export_question_paper_pdf(
         )
         prepared[int(question["id"])] = (
             _blocks(question, metadata, "question_blocks", data_root),
-            _blocks(question, metadata, "answer_blocks", data_root)
+            _blocks(question, metadata, "answer_blocks", data_root, strip_echo=strip_answer_echo)
             if include_answer
             else [],
         )

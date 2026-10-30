@@ -39,11 +39,12 @@ from question_bank.document_pipeline import (
 )
 from question_bank.document_pipeline.contracts import math_expression_from_payload
 from question_bank.services.rich_content_service import (
+    strip_leading_question_number,
     strip_question_source_score,
     strip_question_source_score_blocks,
 )
 
-LAYOUT_VERSION = "personalized-paper-school-a4-v3"
+LAYOUT_VERSION = "personalized-paper-school-a4-v4"
 PAGE_IDENTITY_VERSION = "P4P2"
 LEGACY_PAGE_IDENTITY_VERSION = "P4P1"
 DOCX_MEDIA_TYPE = (
@@ -231,19 +232,32 @@ def render_review_docx(
         asset_resolver=lambda value: _controlled_asset_path(data_root, value),
     )
 
-    header = document.sections[0].header.paragraphs[0]
-    header.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _add_run(
-        header,
-        (
-            f"姓名：{student.get('student_name') or student.get('student_code') or student.get('student_id')}"
-            f"    班级：{student.get('class_id') or '________'}"
-            "    日期：____年__月__日"
-        ),
-        size=9,
-        color=_MUTED,
+    name_line = (
+        f"姓名：{student.get('student_name') or student.get('student_code') or student.get('student_id')}"
+        f"    班级：{student.get('class_id') or '________'}"
+        "    日期：____年__月__日"
     )
+    section = document.sections[0]
+    section.different_first_page_header_footer = True
+    header = section.header.paragraphs[0]
+    header.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _add_run(header, name_line, size=9, color=_MUTED)
     _add_hidden_run(header, paper_id)
+
+    config = _mapping(_mapping(snapshot.get("draft")).get("config"))
+    title = (
+        "个性化训练卷"
+        if str(config.get("paper_mode") or "individual") == "individual"
+        else "训练卷"
+    )
+    first_header = section.first_page_header
+    title_paragraph = first_header.paragraphs[0]
+    title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _add_run(title_paragraph, title, size=16, bold=True, color=_INK)
+    first_name = first_header.add_paragraph()
+    first_name.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _add_run(first_name, name_line, size=9, color=_MUTED)
+    _add_hidden_run(first_name, paper_id)
 
     # 隐藏实例身份码必须留在正文：inspect_docx 只扫描 body。
     marker = document.add_paragraph()
@@ -262,7 +276,10 @@ def render_review_docx(
         rich_result = renderer.add_rich_blocks(
             document,
             strip_question_source_score_blocks(
-                _mappings(question.get("rich_question_blocks")),
+                strip_leading_question_number(
+                    _mappings(question.get("rich_question_blocks")),
+                    str(context.get("question_number") or ""),
+                ),
                 question_number=str(context.get("question_number") or ""),
             ),
             strip_leading_number=True,
@@ -309,7 +326,12 @@ def render_review_docx(
                 for fallback in renderer.add_to_paragraph(
                     body,
                     strip_question_source_score(
-                        str(context.get("question_text") or ""),
+                        str(
+                            strip_leading_question_number(
+                                [{"text": str(context.get("question_text") or "")}],
+                                str(context.get("question_number") or ""),
+                            )[0].get("text")
+                        ),
                         question_number=str(context.get("question_number") or ""),
                     ),
                     question_id=str(
@@ -430,9 +452,13 @@ def stamp_frozen_pdf(
             )
             page.insert_text(
                 fitz.Point(26.0, footer_top + 27.0),
-                f"Identity {signature[:16]}  Instance {paper_instance_id[:12]}  Layout {layout_version}",
+                (
+                    f"编号 {paper_instance_id[:8].upper()}"
+                    if visible_font != "helv"
+                    else f"No. {paper_instance_id[:8].upper()}"
+                ),
                 fontsize=6.5,
-                fontname="helv",
+                fontname=visible_font,
                 color=(0.35, 0.4, 0.47),
                 overlay=True,
             )
@@ -495,7 +521,7 @@ def prepare_identity_font(text: str) -> bytes | None:
     if path is None:
         return None
     stat = path.stat()
-    characters = "".join(sorted(set(text + "姓名：班级：第页共0123456789 /Student-演算草稿区本页用于演算草稿，作答请写在题目下方的作答区。")))
+    characters = "".join(sorted(set(text + "姓名：班级：第页共0123456789 /Student-编号No.ABCDEF演算草稿区本页用于演算草稿，作答请写在题目下方的作答区。")))
     return _identity_font_subset(str(path), stat.st_mtime_ns, stat.st_size, characters)
 
 
@@ -622,7 +648,10 @@ def inspect_docx(
         context = _mapping(question.get("tagging_context"))
         rich_text = rich_block_text(
             strip_question_source_score_blocks(
-                _mappings(question.get("rich_question_blocks")),
+                strip_leading_question_number(
+                    _mappings(question.get("rich_question_blocks")),
+                    str(context.get("question_number") or ""),
+                ),
                 question_number=str(context.get("question_number") or ""),
             ),
             strip_leading_number=True,
@@ -631,7 +660,12 @@ def inspect_docx(
             rich_text
             if rich_text is not None
             else strip_question_source_score(
-                str(context.get("question_text") or ""),
+                str(
+                    strip_leading_question_number(
+                        [{"text": str(context.get("question_text") or "")}],
+                        str(context.get("question_number") or ""),
+                    )[0].get("text")
+                ),
                 question_number=str(context.get("question_number") or ""),
             )
         )

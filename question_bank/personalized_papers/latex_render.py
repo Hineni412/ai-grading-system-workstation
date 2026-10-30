@@ -25,7 +25,10 @@ from typing import Any
 
 from question_bank.document_pipeline.word_renderer import answer_space_lines
 from question_bank.personalized_papers.rendering import PaperRenderError
-from question_bank.services.rich_content_service import strip_question_source_score_blocks
+from question_bank.services.rich_content_service import (
+    strip_leading_question_number,
+    strip_question_source_score_blocks,
+)
 
 EMU_PER_MM = 36000
 _IMAGE_BLOCK_MAX_WIDTH_MM = 90.0
@@ -727,8 +730,10 @@ _HEADER = r"""\documentclass[11pt]{article}
 \fancyhf{}
 \fancyhead[C]{\small __HEADER_LINE__}
 \fancyfoot[C]{\small 第~\thepage~页}
+\fancypagestyle{titlepage}{\fancyhf{}\fancyhead[C]{\begin{tabular}[c]{@{}c@{}}{\large\bfseries __TITLE__}\\[1.5mm]{\small __HEADER_LINE__}\end{tabular}}\fancyfoot[C]{\small 第~\thepage~页}}
 \renewcommand{\headrulewidth}{0pt}
 \begin{document}
+\thispagestyle{titlepage}
 """
 
 _FOOTER = "\\end{document}\n"
@@ -755,6 +760,12 @@ def render_training_tex(
         f"姓名：{name}\\hspace{{2em}}班级：{class_id}"
         "\\hspace{2em}日期：\\_\\_\\_\\_年\\_\\_月\\_\\_日"
     )
+    config = _mapping(_mapping(snapshot.get("draft")).get("config"))
+    title = _escape_latex(
+        "个性化训练卷"
+        if str(config.get("paper_mode") or "individual") == "individual"
+        else "训练卷"
+    )
     body: list[str] = []
     for index, item in enumerate(items, start=1):
         question = _mapping(item.get("question_snapshot"))
@@ -765,9 +776,11 @@ def render_training_tex(
         if not blocks:
             raise LatexRenderError("question has no frozen rich blocks")
         lines = answer_space_lines(question_type, question_text)
+        question_number = str(context.get("question_number") or "")
         content = _question_blocks_latex(
             strip_question_source_score_blocks(
-                blocks, question_number=str(context.get("question_number") or ""),
+                strip_leading_question_number(blocks, question_number),
+                question_number=question_number,
             ),
             data_root=data_root,
             number=index,
@@ -775,7 +788,9 @@ def render_training_tex(
         )
         body.append(content)
     return (
-        _HEADER.replace("__HEADER_LINE__", header_line)
+        _HEADER
+        .replace("__TITLE__", title)
+        .replace("__HEADER_LINE__", header_line)
         + "\n".join(body)
         + _FOOTER
     )

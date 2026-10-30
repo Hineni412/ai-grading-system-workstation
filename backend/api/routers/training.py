@@ -1522,13 +1522,18 @@ def _project_snapshot_blocks(paper_instance_id: str, item_order: int,
     from question_bank.services.preview_html import block_preview_html
     from question_bank.services.question_read_service import (
         _question_asset_paths, _strip_image_markers, _structured_rich_text)
-    from question_bank.services.rich_content_service import strip_question_source_score_blocks
+    from question_bank.services.rich_content_service import (
+        strip_leading_question_number,
+        strip_question_source_score_blocks,
+    )
     prefix = f"/api/training/paper-instances/{paper_instance_id}/items/{item_order}/assets"
     if question:
         blocks = strip_question_source_score_blocks(
             [{**block, "xml": block.get("xml") or ""} for block in blocks],
             question_number=question_number,
         )
+    if question_number:
+        blocks = strip_leading_question_number(blocks, question_number)
     projected = []
     for position, block in enumerate(blocks):
         raw = str(block.get("text") or "")
@@ -1548,13 +1553,8 @@ def _project_snapshot_blocks(paper_instance_id: str, item_order: int,
             if path in asset_indexes
         }
         text = _strip_image_markers(raw)
-        if position == 0 and question_number:
-            num = re.escape(str(question_number))
-            text = re.sub(rf"^\s*{num}\s*[.。、．]\s*", "", text, count=1)
         structured = _structured_rich_text(text)
         html = block_preview_html(str(block.get("xml") or ""), rel_urls, expected_text=text) or ""
-        if position == 0 and question_number:
-            html = re.sub(num + r"\s*[.。、．]\s*", "", html, count=1)
         projected.append({
             "kind": structured["kind"], "text": text,
             "segments": structured["segments"], "rows": structured["rows"],
@@ -1591,6 +1591,11 @@ def paper_instance_items(
         answer_tail = [i for i, image in enumerate(images)
                        if str(image.get("role") or "") != "question" and i not in used]
         context = snapshot.get("tagging_context") or {}
+        from question_bank.services.rich_content_service import strip_answer_question_echo
+        answer_blocks = strip_answer_question_echo(
+            question_blocks, answer_blocks,
+            data_root=getattr(module, "data_root", None),
+        )
         items.append({
             "task_item_code": str(row["task_item_code"]),
             "item_order": int(row["item_order"]),

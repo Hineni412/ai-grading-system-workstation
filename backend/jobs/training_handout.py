@@ -77,7 +77,7 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
                      for item in items if (note := _target_note(item))}
             common = dict(grouped_by_type=False, sections=sections or None,
                           include_choice_answer_table=False, answer_space_cap=6,
-                          question_notes=notes or None)
+                          question_notes=notes or None, strip_answer_echo=True)
             if fmt != "pdf":
                 common["keep_question_together"] = True
             try:
