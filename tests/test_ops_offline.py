@@ -632,6 +632,31 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     assert delta_zip.name not in remaining
     assert base_zip.name not in remaining
 
+    # The protected migration preview must see data committed only in the WAL;
+    # a plain file copy of a live WAL database snapshots a stale main file.
+    from update_tools.migrate_db import preview_migrations
+    wal_db = tmp_path / "TEST-live" / "grading_system.db"
+    wal_db.parent.mkdir()
+    writer = sqlite3.connect(wal_db)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("CREATE TABLE TEST_wal_only(id INTEGER)")
+    writer.execute("INSERT INTO TEST_wal_only VALUES (1)")
+    writer.commit()
+    preview_migrations_dir = tmp_path / "TEST-live-migrations"
+    preview_migrations_dir.mkdir()
+    (preview_migrations_dir / "000_TEST_base.sql").write_text(
+        "CREATE TABLE TEST_dummy(id INTEGER);", encoding="utf-8")
+    (preview_migrations_dir / "001_TEST_wal.sql").write_text(
+        "ALTER TABLE TEST_wal_only ADD COLUMN note TEXT;", encoding="utf-8")
+    try:
+        preview = preview_migrations(
+            "grading", db_path=wal_db, migrations_dir=preview_migrations_dir)
+    finally:
+        writer.close()
+    assert preview["integrity"] == "ok"
+    assert "001_TEST_wal" in preview["applied"]
+
 
 def test_restore_rejects_corrupt_database_before_replacing_target(
     tmp_path: Path,

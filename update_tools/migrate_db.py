@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import logging
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -434,6 +433,14 @@ def _record_migration(
         conn.commit()
 
 
+def _snapshot_database(source_path: Path, destination_path: Path) -> None:
+    """Copy a database with the SQLite backup API so live WAL content is included."""
+    source_uri = source_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(source_uri, uri=True)) as source:
+        with closing(sqlite3.connect(destination_path)) as destination:
+            source.backup(destination)
+
+
 def _backup_database(db_path: Path, reason: str, *, backup_dir: Path | None = None) -> Path | None:
     """迁移前备份数据库。"""
     if not db_path.exists():
@@ -448,10 +455,7 @@ def _backup_database(db_path: Path, reason: str, *, backup_dir: Path | None = No
     ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     db_stem = db_path.stem
     backup_path = backup_dir / f"{db_stem}_before_{reason}_{ts}.db"
-    source_uri = db_path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(source_uri, uri=True)) as source:
-        with closing(sqlite3.connect(backup_path)) as destination:
-            source.backup(destination)
+    _snapshot_database(db_path, backup_path)
     return backup_path
 
 
@@ -826,7 +830,7 @@ def preview_migrations(
     with tempfile.TemporaryDirectory(prefix="ai-grading-migration-preview-") as temp_value:
         temp_root = Path(temp_value)
         candidate = temp_root / source.name
-        shutil.copy2(source, candidate)
+        _snapshot_database(source, candidate)
         before = get_migration_status(
             target_name,
             db_path_override=candidate,
