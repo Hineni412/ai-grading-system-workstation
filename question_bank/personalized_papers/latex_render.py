@@ -130,8 +130,9 @@ def _math_latex(node: ET.Element) -> str:
             "△": r"\triangle ", "∥": r"\parallel ", "⊥": r"\perp ", "∴": r"\therefore ", "∵": r"\because ",
             "′": "'", "＝": "=", "﹣": "-", "（": "(", "）": ")", "＞": ">", "＜": "<",
             "²": r"{}^{2}", "³": r"{}^{3}", "⋅": r"\cdot ",
-            "⋯": r"\cdots ", "⊙": r"\odot ", "□": r"\square ",
+            "⋯": r"\cdots ", "⊙": r"\odot ", "□": r"\square ", "⌢": r"\frown ",
             "★": r"\text{\fontspec{SimSun}★}",
+            "―": r"\text{\fontspec{SimSun}―}",
             "，": r"\text{，}", "：": r"\text{：}", "．": r"\text{．}",
             "；": r"\text{；}", "？": r"\text{？}", "ㅤ": r"\quad ", " ": r"\;",
             **{char: r"\text{\fontspec{SimSun}" + char + "}" for char in "①②③④"},
@@ -368,6 +369,60 @@ def _standalone_image(
     return asset, max(width_mm, 10.0)
 
 
+_IMAGE_MARKER = re.compile(
+    r"\[\[IMAGE:([^\]]+?)\]\]", re.IGNORECASE | re.DOTALL
+)
+
+
+def _marker_image(
+    marker_path: str,
+    relationships: Mapping[str, str],
+    *,
+    data_root: Path,
+    cap_mm: float,
+) -> tuple[Path, float]:
+    """(asset, width_mm) for an image named in a [[IMAGE:…]] text marker."""
+    from question_bank.services.asset_path_service import (
+        resolve_question_bank_asset_path,
+    )
+
+    candidate = marker_path
+    try:
+        resolved = resolve_question_bank_asset_path(
+            candidate,
+            data_root=data_root,
+            search_subdirs=(
+                "question_bank/extracted_images",
+                "question_bank/previews",
+            ),
+        ).resolve()
+    except Exception:
+        parts = Path(candidate).parts
+        resolved = None
+        for anchor in ("question_bank", "extracted_images"):
+            if anchor in parts:
+                tail = Path(*parts[parts.index(anchor) :])
+                try:
+                    resolved = resolve_question_bank_asset_path(
+                        str(tail),
+                        data_root=data_root,
+                        search_subdirs=(
+                            "question_bank/extracted_images",
+                            "question_bank/previews",
+                        ),
+                    ).resolve()
+                except Exception:
+                    resolved = None
+                if resolved is not None and resolved.is_file():
+                    break
+                resolved = None
+    if resolved is None or not resolved.is_file():
+        raise LatexRenderError("question image is missing its frozen asset")
+    if data_root.resolve() not in resolved.parents or not resolved.is_file():
+        raise LatexRenderError("question image is missing its frozen asset")
+    return _prepare_image(resolved, data_root=data_root), max(cap_mm, 10.0)
+
+
 def _tex_path(path: Path) -> str:
     return path.as_posix()
 
@@ -486,7 +541,31 @@ def _question_blocks_latex(
     for block in blocks:
         xml = str(block.get("xml") or "").strip()
         if not xml:
-            if str(block.get("text") or "").strip():
+            text = str(block.get("text") or "").strip()
+            if text:
+                markers = list(_IMAGE_MARKER.finditer(text))
+                if markers and not _IMAGE_MARKER.sub("", text).strip():
+                    empty_paragraph = ET.fromstring(
+                        f'<w:p xmlns:w="{_W}"/>'
+                    )
+                    for marker in markers:
+                        infos.append((
+                            "paragraph",
+                            empty_paragraph,
+                            relationships := {
+                                str(key): str(value)
+                                for key, value in _mapping(
+                                    block.get("image_relationships")
+                                ).items()
+                            },
+                            _marker_image(
+                                marker.group(1).strip(),
+                                relationships,
+                                data_root=data_root,
+                                cap_mm=cap_mm,
+                            ),
+                        ))
+                    continue
                 raise LatexRenderError("rich block has text but no frozen XML")
             continue
         try:

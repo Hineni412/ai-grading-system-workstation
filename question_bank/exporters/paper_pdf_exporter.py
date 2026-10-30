@@ -290,6 +290,8 @@ def _render_source(
         r"\setmainfont{SimSun}", r"\setmainfont{Times New Roman}"
     )
     header = header.replace("__HEADER_LINE__", "")
+    # 训练卷首页标题样式只给训练卷用；讲义与组卷 PDF 沿用原页眉。
+    header = header.replace("\\thispagestyle{titlepage}\n", "")
     header = header.replace(
         r"\begin{document}",
         r"\usepackage{xcolor}" + "\n" + MACROS + TABLE_PROBE_MACROS + "\n" + footer + "\n" + r"\begin{document}",

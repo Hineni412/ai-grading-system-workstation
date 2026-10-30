@@ -15,8 +15,56 @@ from itertools import pairwise
 from PIL import Image
 
 from question_bank.personalized_papers import latex_render as lr
+from question_bank.services.asset_path_service import (
+    resolve_question_bank_asset_path,
+)
 
 W = lr._W
+
+_IMAGE_MARKER = re.compile(r"\[\[IMAGE:([^\]]+?)\]\]", re.IGNORECASE | re.DOTALL)
+
+
+def _image_path_candidates(saved_path):
+    """Stored path plus data-root-relative tails for absolute frozen paths."""
+    yield str(saved_path)
+    parts = Path(str(saved_path)).parts
+    for anchor in ("question_bank", "extracted_images"):
+        if anchor in parts:
+            yield str(Path(*parts[parts.index(anchor) :]))
+
+
+def asset_info_path(saved_path, data_root):
+    """(asset, width, height, ratio) for a stored image path (no drawing node)."""
+    resolved = None
+    for candidate in _image_path_candidates(saved_path):
+        try:
+            resolved = resolve_question_bank_asset_path(
+                candidate,
+                data_root=data_root,
+                search_subdirs=(
+                    "question_bank/extracted_images",
+                    "question_bank/previews",
+                ),
+            ).resolve()
+        except Exception:
+            resolved = None
+        if resolved is not None and resolved.is_file():
+            break
+        resolved = None
+    if resolved is None:
+        raise lr.LatexRenderError("missing frozen image")
+    if data_root.resolve() not in resolved.parents or not resolved.is_file():
+        raise lr.LatexRenderError("missing frozen image")
+    if any(c in resolved.as_posix() for c in "{}%#^~\n\r"):
+        raise lr.LatexRenderError("image path cannot be represented safely")
+    with Image.open(resolved) as im:
+        if im.format not in {"PNG", "JPEG"}:
+            raise lr.LatexRenderError("unsupported picture format")
+        pw, ph = im.size
+    asset = lr._prepare_image(resolved, data_root=data_root)
+    width = min(174, pw * 25.4 / 200)
+    height = width * ph / pw
+    return asset, width, height, pw / ph
 
 
 def tag(node):
@@ -39,9 +87,20 @@ def escape_text(text):
 
 def asset_info(drawing, relationships, data_root):
     if tag(drawing) == "pict":
-        raise lr.LatexRenderError(
-            "old VML picture requires preservation before PDF use"
+        imagedata = next(
+            (
+                n
+                for n in drawing.iter()
+                if tag(n) == "imagedata" and n.get("{" + lr._R + "}id")
+            ),
+            None,
         )
+        rid = imagedata.get("{" + lr._R + "}id") if imagedata is not None else None
+        if not rid or rid not in relationships:
+            raise lr.LatexRenderError(
+                "old VML picture requires preservation before PDF use"
+            )
+        return asset_info_path(relationships[rid], data_root)
     embed = next(
         (
             n.get("{" + lr._R + "}embed")
@@ -54,7 +113,7 @@ def asset_info(drawing, relationships, data_root):
         raise lr.LatexRenderError("missing image relationship")
     asset = (data_root / relationships[embed]).resolve()
     if data_root.resolve() not in asset.parents or not asset.is_file():
-        raise lr.LatexRenderError("missing frozen image")
+        return asset_info_path(relationships[embed], data_root)
     extent = next((n for n in drawing.iter() if tag(n) == "extent"), None)
     if any(c in asset.as_posix() for c in "{}%#^~\n\r"):
         raise lr.LatexRenderError("image path cannot be represented safely")
@@ -62,6 +121,7 @@ def asset_info(drawing, relationships, data_root):
         if im.format not in {"PNG", "JPEG"}:
             raise lr.LatexRenderError("unsupported picture format")
         pw, ph = im.size
+    asset = lr._prepare_image(asset, data_root=data_root)
     width = float(extent.get("cx", 0)) / lr.EMU_PER_MM if extent is not None else 0
     height = float(extent.get("cy", 0)) / lr.EMU_PER_MM if extent is not None else 0
     if width <= 0:
@@ -272,6 +332,47 @@ MACROS = r"""
 """
 
 
+def _inner_table_text(inner, relationships, data_root):
+    """Flatten a table nested inside a cell: rows to lines, cells to \\quad."""
+    rows = []
+    for tr in inner.findall("{" + W + "}tr"):
+        cells = []
+        for tc in tr.findall("{" + W + "}tc"):
+            parts = [
+                fragment
+                for fragment in _cell_fragments(tc, relationships, data_root)
+                if fragment
+            ]
+            cells.append(r"\par ".join(parts))
+        rows.append(r" \quad ".join(c for c in cells if c))
+    return r"\par ".join(r for r in rows if r)
+
+
+def _cell_fragments(tc, relationships, data_root):
+    """Text fragments for one cell's children in document order.
+
+    Paragraphs render through run_segments; a table nested inside the cell is
+    flattened into the cell text instead of raising.
+    """
+    fragments = []
+    for child in tc:
+        if tag(child) == "p":
+            fragment = run_segments(
+                child,
+                relationships,
+                data_root=data_root,
+                inline_max_height_mm=65,
+                table_cell=True,
+            ).strip()
+        elif tag(child) == "tbl":
+            fragment = _inner_table_text(child, relationships, data_root)
+        else:
+            continue
+        if fragment:
+            fragments.append(fragment)
+    return fragments
+
+
 class PaperLatexLayout:
     """One paper's table probes and actual page positions."""
 
@@ -284,8 +385,6 @@ class PaperLatexLayout:
         self.mode = "question"
 
     def _simple_table(self, table, relationships, *, data_root):
-        if table.find(".//{" + W + "}tbl") is not None:
-            raise lr.LatexRenderError("nested table requires separate layout")
         raw = []
         boundaries = {0}
         totals = []
@@ -316,17 +415,8 @@ class PaperLatexLayout:
                     if width is not None and width.get("{" + W + "}type") == "dxa"
                     else 0
                 )
-                fragments = [
-                    run_segments(
-                        p,
-                        relationships,
-                        data_root=data_root,
-                        inline_max_height_mm=65,
-                        table_cell=True,
-                    ).strip()
-                    for p in tc.findall("{" + W + "}p")
-                ]
-                body = r"\par ".join(f for f in fragments if f)
+                fragments = _cell_fragments(tc, relationships, data_root)
+                body = r"\par ".join(fragments)
                 row.append((index, index + span, units, body))
                 index += span
                 boundaries.add(index)
@@ -388,8 +478,6 @@ class PaperLatexLayout:
     def _merged_table(self, table, relationships, *, data_root):
         if table.find(".//{" + W + "}vMerge") is None:
             return self._simple_table(table, relationships, data_root=data_root)
-        if table.find(".//{" + W + "}tbl") is not None:
-            raise lr.LatexRenderError("nested table requires separate layout")
         raw = []
         edges = {0}
         totals = []
@@ -419,17 +507,8 @@ class PaperLatexLayout:
                     if width is not None and width.get("{" + W + "}type") == "dxa"
                     else 0
                 )
-                fragments = [
-                    run_segments(
-                        p,
-                        relationships,
-                        data_root=data_root,
-                        inline_max_height_mm=65,
-                        table_cell=True,
-                    ).strip()
-                    for p in tc.findall("{" + W + "}p")
-                ]
-                body = r"\par ".join(f for f in fragments if f)
+                fragments = _cell_fragments(tc, relationships, data_root)
+                body = r"\par ".join(fragments)
                 vm = tc.find("{" + W + "}tcPr/{" + W + "}vMerge")
                 state = vm.get("{" + W + "}val", "continue") if vm is not None else None
                 key = (index, index + span)
@@ -719,7 +798,21 @@ class PaperLatexLayout:
         for b in blocks:
             xml = str(b.get("xml") or "").strip()
             if not xml:
-                if str(b.get("text") or "").strip():
+                text = str(b.get("text") or "").strip()
+                if text:
+                    markers = list(_IMAGE_MARKER.finditer(text))
+                    if markers and not _IMAGE_MARKER.sub("", text).strip():
+                        for marker in markers:
+                            entries.append(
+                                (
+                                    "image",
+                                    "",
+                                    asset_info_path(
+                                        marker.group(1), data_root
+                                    ),
+                                )
+                            )
+                        continue
                     raise lr.LatexRenderError("rich block has text but no frozen XML")
                 continue
             el = ET.fromstring(xml)
@@ -735,10 +828,8 @@ class PaperLatexLayout:
                 continue
             if tag(el) != "p":
                 raise lr.LatexRenderError("unsupported block")
-            if any(tag(n) == "pict" for n in el.iter()):
-                raise lr.LatexRenderError(
-                    "old VML picture requires preservation before PDF use"
-                )
+            for pict in [n for n in el.iter() if tag(n) == "pict"]:
+                entries.append(("image", "", asset_info(pict, rels, data_root)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
             if not visible and drawings:
