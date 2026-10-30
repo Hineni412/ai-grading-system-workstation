@@ -1526,6 +1526,44 @@ def _source_formula_markup(source: Any) -> dict[str, str]:
         return {}
 
 
+def _slim_personal_mastery_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Personal-report rendering reads only these fields; the rest of each
+    weak-point record (full evidence text, observation detail) must not stay
+    in the cached report context."""
+    refs = []
+    for ref in item.get('source_question_refs') or []:
+        assessment = ref.get('assessment') or {}
+        refs.append({
+            'session_id': ref.get('session_id'),
+            'session_name': ref.get('session_name'),
+            'question_id': ref.get('question_id'),
+            'score_awarded': ref.get('score_awarded'),
+            'full_score': ref.get('full_score'),
+            'assessment': {
+                'granularity': assessment.get('granularity'),
+                'point_observations': [
+                    {'stable_key': obs.get('stable_key'), 'achieved': obs.get('achieved')}
+                    for obs in assessment.get('point_observations') or [] if isinstance(obs, dict)
+                ],
+            },
+        })
+    return {
+        'knowledge_key': item.get('knowledge_key'),
+        'mastery': item.get('mastery'),
+        'tier': item.get('tier'),
+        'interval_low': item.get('interval_low'),
+        'interval_high': item.get('interval_high'),
+        'observation_count': item.get('observation_count'),
+        'full_correct_count': item.get('full_correct_count'),
+        'recent_trend': item.get('recent_trend'),
+        'parameter_version': item.get('parameter_version'),
+        'evidence_count': item.get('evidence_count'),
+        'effective_weight': item.get('effective_weight'),
+        'direct_evidence_count': item.get('direct_evidence_count'),
+        'source_question_refs': refs,
+    }
+
+
 def enrich_personal_knowledge(
     repositories: GradingRepositoryAccess, data: SessionAnalysisData,
     data_root: Path | None, *, student_ids: set[int] | None = None,
@@ -1606,7 +1644,7 @@ def enrich_personal_knowledge(
         profiles = {str(item['student_id']): item for item in profile.get('students', [])}
         for student in selected:
             student.knowledge_mastery = {
-                str(item['knowledge_key']): item
+                str(item['knowledge_key']): _slim_personal_mastery_item(item)
                 for item in profiles.get(str(student.student_id), {}).get('weak_points', [])
                 # A failed mastery calculation can leave exam-only diagnostic
                 # rates. Those are not current mastery and must not be relabeled.

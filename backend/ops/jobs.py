@@ -37,7 +37,7 @@ from .journal import (
 )
 from .lock import OpsOperationLock
 from .incremental import (
-    BackupDependencyError, backup_dependents, materialized_backup, prepare_page_archive_entries,
+    BackupDependencyError, backup_dependents, backup_manifest, materialized_backup, prepare_page_archive_entries,
     write_complete_backup, write_incremental_backup,
 )
 from .models import OpsOperation
@@ -49,12 +49,14 @@ class OpsPreBackupFailed(RuntimeError):
     pass
 
 
-AUTOMATIC_BACKUP_KEEP = 3
+BACKUP_KEEP = 1
 _BACKUP_NAME = re.compile(
     r"backup_(\d{8}_\d{6})_([a-z_]+?)(?:_[0-9a-f]{8})?\.zip"
 )
-_AUTOMATIC_BACKUP_REASONS = frozenset(
+_DATABASE_SNAPSHOT_NAME = re.compile(r"(?:grading(?:_system)?|question_bank)_before_[^/\\]+\.(?:db|zip)")
+_BACKUP_REASONS = frozenset(
     {
+        "manual",
         "before_update",
         "before_apply",
         "before_restore",
@@ -65,35 +67,49 @@ _AUTOMATIC_BACKUP_REASONS = frozenset(
 )
 
 
-def _automatic_backup_candidates(
+def _backup_candidates(
     backups_dir: Path,
-) -> list[tuple[str, str, Path]]:
-    candidates: list[tuple[str, str, Path]] = []
+) -> list[tuple[int, str, Path]]:
+    candidates: list[tuple[int, str, Path]] = []
     for path in backups_dir.glob("backup_*.zip"):
         match = _BACKUP_NAME.fullmatch(path.name)
-        if match is None or match.group(2) not in _AUTOMATIC_BACKUP_REASONS:
+        if match is None or match.group(2) not in _BACKUP_REASONS:
             continue
         if path.is_symlink() or not path.is_file():
             continue
-        candidates.append((match.group(1), path.name, path))
+        candidates.append((path.stat().st_mtime_ns, path.name, path))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return candidates
 
 
-def prune_automatic_backups(paths: Any) -> int:
-    """Keep the newest AUTOMATIC_BACKUP_KEEP automatic zips; return freed bytes."""
+def prune_backups(paths: Any) -> int:
+    """Keep the newest restore point, database coverage and required owners."""
     journal = OpsOperationJournal(Path(paths.ops_state_dir))
     if journal.pending_exists():
         return 0
-    candidates = _automatic_backup_candidates(Path(paths.backups_dir))
+    candidates = _backup_candidates(Path(paths.backups_dir))
     freed = 0
-    for _stamp, _name, path in candidates[AUTOMATIC_BACKUP_KEEP:]:
+    retained_databases: set[str] = set()
+    for index, (_stamp, _name, path) in enumerate(candidates):
         try:
+            manifest = backup_manifest(path)
+            if manifest is None:
+                with zipfile.ZipFile(path) as archive:
+                    members = archive.namelist()
+            else:
+                members = manifest["files"]
+            databases = {name for name in members if name.startswith("user_data/databases/") and name.endswith(".db")}
+            # A newer backup of one database cannot replace the other database's
+            # last restore point. Ordinary grading backups include both.
+            if index < BACKUP_KEEP or not databases.issubset(retained_databases):
+                retained_databases.update(databases)
+                continue
             if backup_dependents(Path(paths.backups_dir), path.name):
+                retained_databases.update(databases)
                 continue
             size = path.stat().st_size
             path.unlink()
-        except (OSError, BackupDependencyError):
+        except (OSError, BackupDependencyError, zipfile.BadZipFile):
             continue
         freed += size
     return freed
@@ -102,7 +118,7 @@ def prune_automatic_backups(paths: Any) -> int:
 def delete_backup(paths: Any, filename: str) -> int:
     """Delete one backup zip by name; returns freed bytes."""
     name = str(filename)
-    if name != Path(name).name or _BACKUP_NAME.fullmatch(name) is None:
+    if name != Path(name).name or not (_BACKUP_NAME.fullmatch(name) or _DATABASE_SNAPSHOT_NAME.fullmatch(name)):
         raise ValueError("backup filename is invalid")
     journal = OpsOperationJournal(Path(paths.ops_state_dir))
     with OpsOperationLock(Path(paths.ops_state_dir), timeout_seconds=2).acquire():
@@ -114,8 +130,22 @@ def delete_backup(paths: Any, filename: str) -> int:
         dependents = backup_dependents(Path(paths.backups_dir), name)
         if dependents:
             raise BackupDependencyError("其他备份仍需要这份文件：" + "、".join(dependents))
+        if name.endswith(".db"):
+            wal = target.with_name(name + "-wal")
+            if wal.exists() and wal.stat().st_size:
+                raise BackupDependencyError("数据库副本还有未合并的写入，请关闭占用后再处理。")
         size = target.stat().st_size
         target.unlink()
+        if name.endswith(".db"):
+            for suffix in ("-wal", "-shm"):
+                companion = target.with_name(name + suffix)
+                if companion.is_file() and not companion.is_symlink():
+                    try:
+                        companion_size = companion.stat().st_size
+                        companion.unlink()
+                        size += companion_size
+                    except OSError:
+                        pass
         return size
 
 
@@ -168,14 +198,22 @@ def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
             archive_path = staging_root / "backup.zip"
             scopes = list(parameters.get("scopes") or [])
             entries = _backup_entries(paths, staging_root, scopes=scopes)
-            storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
+            if parameters.get("full"):
+                write_complete_backup(entries, archive_path, backups_dir=output_root)
+                # write_complete_backup returns the destination path, not the
+                # incremental writer's stats dict — report the same keys.
+                with zipfile.ZipFile(archive_path) as written:
+                    written_count = len(written.namelist())
+                storage = {"reused_files": 0, "stored_files": written_count,
+                           "file_count": written_count}
+            else:
+                storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
             with materialized_backup(archive_path, backups_dir=output_root) as complete:
                 _validate_zip(complete, paths=paths)
             context.report(0.9, "ops_backup", "ready_to_publish")
             context.raise_if_cancelled()
             os.replace(archive_path, destination)
-        if reason != "manual":
-            prune_automatic_backups(paths)
+        prune_backups(paths)
         context.report(1.0, "ops_backup", "published")
         return {
             "operation_id": str(context.payload["operation_id"]),
@@ -299,7 +337,7 @@ def _reusable_automatic_backup(
     failure falls back to writing a fresh backup.
     """
     try:
-        candidates = _automatic_backup_candidates(backups_dir)
+        candidates = _backup_candidates(backups_dir)
         if not candidates:
             return None
         candidate = candidates[0][2]
@@ -620,13 +658,21 @@ def _safety_backup_entries(
         ensure_root = Path(paths.data_root)
         ensure_controlled_path(receipt_path, ensure_root)
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        names = ["user_data/" + item["path"] for item in receipt["files"]]
+        names = []
+        for item in receipt["files"]:
+            current = item.get("archive_path") if receipt.get("version") == 2 else item["path"]
+            if current and (ensure_root / current).is_file():
+                names.append("user_data/" + current)
+            elif (ensure_root / item["path"]).is_file():
+                names.append("user_data/" + item["path"])
         if receipt_name not in seen and not seen.intersection(names):
             continue
         for name in [receipt_name, *names]:
             if name not in seen:
                 source = _backup_source_path(paths, name)
                 ensure_controlled_path(source, ensure_root)
+                if not source.is_file():
+                    continue
                 entries.append(ExportEntry(source, name, source.stat().st_size, ensure_root))
                 seen.add(name)
     return entries

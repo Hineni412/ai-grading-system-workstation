@@ -591,6 +591,211 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     assert page_image.exists()
     assert originals_state(data_root, session_id) == "scans_released"
 
+    # 复核完成后的彩色压缩：准备、确认、别名读图、中断续做与整场恢复。
+    import hashlib
+    import io
+    import os
+    import zipfile
+    from PIL import ImageFilter
+    from backend.api.dependencies import (
+        get_backups_dir, get_data_root, get_media_service,
+        get_ops_self_check_service, get_review_application_service,
+        get_scan_grading_workspace,
+    )
+    from backend.files import page_archive
+    from backend.files.page_archive import (
+        apply_reviewed_page_archive, resolve_archived_page_path,
+        restore_archived_pages,
+    )
+    from backend.media.service import ReviewMediaService
+    from backend.scan_grading.workspace import ScanGradingWorkspaceError
+
+    paper_dir = data_root / "exams" / f"session_{session_id}" / "papers"
+    card_dir = data_root / "exams" / f"session_{session_id}" / "score_import" / "cards" / "u1"
+    paper_dir.mkdir(parents=True)
+    card_dir.mkdir(parents=True)
+    sizes = {}
+    for name in ("front.png", "back.png"):
+        path = paper_dir / name
+        Image.frombytes("RGB", (400, 300), os.urandom(400 * 300 * 3)).filter(
+            ImageFilter.GaussianBlur(1.5)).save(path)
+        sizes[path] = path.stat().st_mtime_ns
+    card_path = card_dir / "page-1.png"
+    Image.frombytes("RGB", (320, 240), os.urandom(320 * 240 * 3)).filter(
+        ImageFilter.GaussianBlur(1.5)).save(card_path)
+    card_rel = card_path.relative_to(data_root).as_posix()
+    with sqlite3.connect(db.db_path) as conn:
+        paper_id, student_id = conn.execute(
+            "SELECT id, student_id FROM exam_papers WHERE session_id=?",
+            (session_id,)).fetchone()
+        conn.execute(
+            "UPDATE exam_papers SET front_image=?, back_image=? WHERE id=?",
+            (str(paper_dir / "front.png"), str(paper_dir / "back.png"), paper_id))
+        conn.execute(
+            "INSERT INTO import_answer_pages "
+            "(session_id, upload_id, filename, page_number, image_path, width, height, student_id) "
+            "VALUES (?, 'u1', 'scan.png', 1, ?, 320, 240, ?)",
+            (session_id, card_rel, student_id))
+        template_id = conn.execute(
+            "INSERT INTO session_templates (session_id, front_template_path, back_template_path) "
+            "VALUES (?, ?, '')", (session_id, str(paper_dir / "front.png"))).lastrowid
+        conn.execute(
+            "INSERT INTO answer_regions (region_uuid, session_id, template_id, page, region_order,"
+            " x, y, w, h, mapped_question_id) VALUES ('r1', ?, ?, 'front', 1, 10, 10, 100, 60, 'Q1')",
+            (session_id, template_id))
+    backups_dir = data_root / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    members = {
+        f"user_data/{(paper_dir / name).relative_to(data_root).as_posix()}": (paper_dir / name).read_bytes()
+        for name in ("front.png", "back.png")
+    }
+    members[f"user_data/{card_rel}"] = card_path.read_bytes()
+    backup = backups_dir / "backup_20261029_000000_manual.zip"
+    with zipfile.ZipFile(backup, "w") as archive:
+        for name, blob in members.items():
+            archive.writestr(name, blob)
+    media_service = ReviewMediaService(
+        db, data_root=data_root, exams_dir=data_root / "exams",
+        templates_dir=data_root / "templates",
+        crop_cache_dir=data_root / "cache" / "review_crops")
+
+    class _Backups:
+        paths = type("P", (), {"backups_dir": backups_dir})()
+
+        def list_backups(self, limit):
+            return {"items": [{"kind": "zip", "filename": backup.name,
+                               "created_at": "2026-10-29T00:00:00",
+                               "reason": "manual", "size_bytes": backup.stat().st_size}]}
+
+    client.app.dependency_overrides[get_data_root] = lambda: data_root
+    client.app.dependency_overrides[get_backups_dir] = lambda: backups_dir
+    client.app.dependency_overrides[get_scan_grading_workspace] = lambda: workspace
+    client.app.dependency_overrides[get_review_application_service] = lambda: review_service
+    client.app.dependency_overrides[get_media_service] = lambda: media_service
+    client.app.dependency_overrides[get_ops_self_check_service] = lambda: _Backups()
+
+    snapshot = client.get(f"/api/sessions/{session_id}/originals").json()
+    assert snapshot["page_archive"]["state"] == "none"
+    assert snapshot["page_archive"]["can_archive"] is True
+
+    # 事先存在的同字节 JPEG 也不能被归档操作认领，更不能被恢复删除。
+    foreign_jpg = paper_dir / "front.archive.jpg"
+    with Image.open(paper_dir / "front.png") as _src:
+        _src.save(foreign_jpg, "JPEG", quality=88, subsampling=0, optimize=True)
+    foreign_bytes = foreign_jpg.read_bytes()
+
+    prepared = client.post(
+        f"/api/sessions/{session_id}/originals/archive/prepare",
+        json={"backup_filename": backup.name})
+    assert prepared.status_code == 200, prepared.text
+    body = prepared.json()
+    assert body["state"] == "prepared" and body["page_count"] == 3, body
+    assert body["saved_bytes"] > 0
+    revision = body["revision"]
+
+    # 预览逐页可读原图与候选；候选保持尺寸与 RGB。
+    first = client.get(body["files"][0]["preview_url"])
+    assert first.status_code == 200 and first.headers["content-type"] == "image/jpeg"
+    original = client.get(body["files"][0]["original_url"])
+    assert original.status_code == 200 and original.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(first.content)) as candidate:
+        candidate.load()
+        assert candidate.size == (400, 300) and candidate.mode == "RGB"
+
+    # 备份缺失或过时的修订都在改图前阻止。
+    assert client.post(f"/api/sessions/{session_id}/originals/archive/apply",
+        json={"expected_revision": "stale", "confirmation_phrase": "确认压缩"}).status_code == 409
+    hidden = backup.with_suffix(".missing")
+    backup.rename(hidden)
+    assert client.post(f"/api/sessions/{session_id}/originals/archive/apply",
+        json={"expected_revision": revision, "confirmation_phrase": "确认压缩"}).status_code == 409
+    hidden.rename(backup)
+
+    # 预览后改分不使候选失效：分数 8→7，教师最终分锁照旧。
+    rescored = client.post(
+        f"/api/sessions/{session_id}/review/questions/Q1/confirm",
+        json={"items": [{"result_id": result_id, "detail_id": detail_id, "score_awarded": 7}]})
+    assert rescored.status_code == 200
+
+    applied = client.post(
+        f"/api/sessions/{session_id}/originals/archive/apply",
+        json={"expected_revision": page_archive.page_archive_revision(db, session_id, data_root=data_root),
+              "confirmation_phrase": "确认压缩"})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["state"] == "archived"
+    assert applied.json()["processed_pages"] == 3
+    assert not (paper_dir / "front.png").exists()
+    assert not card_path.exists()
+    # 本操作没有覆盖外来文件：已有 front.archive.jpg 原样保留，新图分配别的名字。
+    assert foreign_jpg.read_bytes() == foreign_bytes
+    archive_jpgs = sorted(paper_dir.glob("front.archive-*.jpg"))
+    assert archive_jpgs and resolve_archived_page_path(
+        data_root, str(paper_dir / "front.png")).name == archive_jpgs[0].name
+
+    # 业务路径仍按逻辑引用读图：别名解析到压缩页，且保持尺寸与 RGB。
+    alias = resolve_archived_page_path(data_root, str(paper_dir / "front.png"))
+    assert alias.name == "front.archive-2.jpg" and alias.is_file()
+    with Image.open(alias) as image:
+        assert image.size == (400, 300) and image.mode == "RGB"
+    card_alias = resolve_archived_page_path(data_root, card_rel)
+    assert card_alias.name == "page-1.archive.jpg" and card_alias.is_file()
+
+    # 归档页的题区裁剪按当前请求生成，不新增持久裁剪缓存。
+    media_service.render_detail_crop(session_id, result_id, detail_id)
+    assert not any((data_root / "cache" / "review_crops").glob("*.jpg"))
+
+    # AI 入口对已归档场明确阻止，不触发任何模型请求。
+    with pytest.raises(ScanGradingWorkspaceError, match="恢复原图"):
+        workspace._require_original_pages(session_id)
+
+    # 重复提交是幂等完成；模拟首次切换中断后可续做且读图不中断。
+    again = apply_reviewed_page_archive(
+        db, data_root, session_id, workspace, review_service,
+        expected_revision=page_archive.page_archive_revision(db, session_id, data_root=data_root))
+    assert again["state"] == "archived" and again["processed_pages"] == 0
+    receipt_path = data_root / "exams" / f"session_{session_id}" / "page_archive_receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    restored_item = next(item for item in receipt["files"]
+                         if item["path"].endswith("back.png"))
+    (paper_dir / "back.png").write_bytes(
+        members[f"user_data/exams/session_{session_id}/papers/back.png"])
+    os.utime(paper_dir / "back.png", ns=(
+        restored_item["original_mtime_ns"], restored_item["original_mtime_ns"]))
+    receipt["state"] = "applying"
+    restored_item["released"] = False
+    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    resumed = apply_reviewed_page_archive(
+        db, data_root, session_id, workspace, review_service,
+        expected_revision=page_archive.page_archive_revision(db, session_id, data_root=data_root))
+    assert resumed["state"] == "archived"
+    assert not (paper_dir / "back.png").exists()
+    assert (paper_dir / "back.archive.jpg").is_file()
+
+    restored = client.post(
+        f"/api/sessions/{session_id}/originals/archive/restore",
+        json={"expected_revision": page_archive.page_archive_revision(db, session_id, data_root=data_root),
+              "confirmation_phrase": "确认恢复原图"})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["restored_pages"] == 3
+    for name in ("front.png", "back.png"):
+        restored_file = paper_dir / name
+        assert restored_file.is_file()
+        assert restored_file.stat().st_mtime_ns == sizes[restored_file]
+    assert card_path.is_file()
+    # 本操作创建的 JPEG 已被清除，外来同名字节仍原样保留。
+    assert foreign_jpg.read_bytes() == foreign_bytes
+    assert not any((paper_dir / name).exists() for name in (
+        "front.archive-2.jpg", "back.archive.jpg", "back.archive-2.jpg"))
+    assert restore_archived_pages(data_root, session_id) == 0
+    # 恢复只还原页面文件，改分后的成绩、最终分锁与页记录不变。
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute("SELECT front_image FROM exam_papers WHERE id=?",
+                            (paper_id,)).fetchone()[0] == str(paper_dir / "front.png")
+        assert conn.execute("SELECT revision FROM import_answer_pages WHERE session_id=?",
+                            (session_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT score_awarded FROM session_details WHERE id=?",
+                            (detail_id,)).fetchone()[0] == 7
+
 
 def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

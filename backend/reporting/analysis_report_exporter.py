@@ -414,6 +414,16 @@ def _region_page(region: dict[str, Any]) -> str:
     )
 
 
+def _resolve_page_image(raw_path: str, data_root: Path | None) -> Path:
+    """Stored page path resolved through the archive alias before legacy fallback."""
+    if data_root is not None:
+        from backend.files.page_archive import archived_page_path
+        archived = archived_page_path(Path(data_root), raw_path)
+        if archived is not None:
+            return archived
+    return resolve_stored_file_path(raw_path, data_root=data_root)
+
+
 def _crop_region_data_uri(
     image_path: Path,
     region: dict[str, Any] | None,
@@ -514,7 +524,7 @@ def lost_question_shot_specs(
             if not raw_path:
                 continue
             try:
-                image_path = resolve_stored_file_path(raw_path, data_root=data_root)
+                image_path = _resolve_page_image(raw_path, data_root)
             except ValueError:
                 continue
             if data_root is None:
@@ -535,7 +545,7 @@ def lost_question_shot_specs(
 
 
 
-def capture_lost_question_shots(repositories, data, student, *, regions, data_root, paper_context=None, include_full=False):
+def capture_lost_question_shots(repositories, data, student, *, regions, data_root, paper_context=None, include_full=False, page_assets=None):
     from backend.files.session_originals import originals_state
     if data_root is not None and originals_state(data_root, data.session_id) in {"clearing", "cleared"}:
         return {}
@@ -543,6 +553,49 @@ def capture_lost_question_shots(repositories, data, student, *, regions, data_ro
     used_bytes = 0
     for spec in lost_question_shot_specs(repositories, data, student, regions=regions,
                                        data_root=data_root, paper_context=paper_context, include_full=include_full):
+        if page_assets is not None:
+            # Offline display: embed each physical page once; shots only keep
+            # the region window into that shared page.
+            from backend.file_access import MEDIA_TYPES
+            page_path = _resolve_page_image(spec["image_path"], data_root)
+            page_key = page_path.resolve().relative_to(
+                Path(data_root).resolve()).as_posix()
+            asset = page_assets.get(page_key)
+            if asset is None:
+                try:
+                    page_bytes = page_path.read_bytes()
+                except OSError:
+                    continue
+                if used_bytes + len(page_bytes) > _SHOT_BUDGET_BYTES:
+                    continue
+                with Image.open(io.BytesIO(page_bytes)) as opened:
+                    width, height = opened.size
+                asset = {"id": f"ap-{len(page_assets)}", "page_key": page_key,
+                         "mime": MEDIA_TYPES.get(page_path.suffix.lower(), "image/jpeg"),
+                         "data": base64.b64encode(page_bytes).decode("ascii"),
+                         "width": width, "height": height}
+                page_assets[page_key] = asset
+                used_bytes += len(page_bytes)
+            if spec["region"] is not None:
+                try:
+                    left, top, right, bottom = scaled_region_bbox(
+                        spec["region"], asset["width"], asset["height"], padding=_SHOT_PADDING)
+                except Exception:
+                    continue
+            else:
+                left, top, right, bottom = 0, 0, asset["width"], asset["height"]
+            crop_w, crop_h = right - left, bottom - top
+            display_w = min(crop_w, _SHOT_MAX_WIDTH)
+            display_h = max(1, round(crop_h * display_w / crop_w))
+            shots[spec["key"]] = {
+                k: spec[k] for k in ("parent_question_id", "region_question_id", "caption", "page", "region")
+            }
+            shots[spec["key"]].update({
+                "page_asset_id": asset["id"],
+                "view_box": [left, top, crop_w, crop_h],
+                "display_width": display_w, "display_height": display_h,
+            })
+            continue
         data_uri = _crop_region_data_uri(spec["image_path"], spec["region"])
         if data_uri is None:
             continue
@@ -565,6 +618,11 @@ def _personal_image_inputs(
     data_root: Path | None,
 ) -> tuple[list[bytes], list[dict[str, Any]]]:
     """有序组织原卷、题图和作答概览；序号与同一次图文请求严格对应。"""
+    if data_root is not None:
+        from backend.files.page_archive import page_archive_status
+        if page_archive_status(data_root, data.session_id)["state"] in {
+                "applying", "archived", "restoring"}:
+            raise ValueError("答卷页面已压缩归档，请先恢复原图再生成 AI 报告。")
     images: list[bytes] = []
     image_map: list[dict[str, Any]] = []
     total_bytes = 0
@@ -624,7 +682,7 @@ def _personal_image_inputs(
         if not raw_path:
             continue
         uri = _crop_region_data_uri(
-            resolve_stored_file_path(raw_path, data_root=data_root), None,
+            _resolve_page_image(raw_path, data_root), None,
             max_width=1200,
         )
         if uri is not None:
@@ -773,7 +831,8 @@ border-radius:8px;padding:5px 14px;min-height:44px;font-size:14px;cursor:pointer
 .reference-figures{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
 .reference-figures img{max-width:100%;max-height:180px;object-fit:contain}
 .shot{border:1px solid var(--line);border-radius:8px;padding:8px;margin:10px 0 2px;background:#fcfcfd}
-.shot img{max-width:100%;display:block;margin:0 auto;border-radius:4px}
+.shot img,.shot svg{max-width:100%;display:block;margin:0 auto;border-radius:4px}
+.shot svg{height:auto}
 .shot .cap{font-size:11.5px;color:var(--muted);margin-top:6px;text-align:center}
 .question-stem>summary{cursor:pointer;font-size:13px;color:var(--accent)}
 .shot-reference{font-size:12.5px;margin-top:8px}
@@ -870,7 +929,17 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px;line-height:1.8}
  .dcard .ttl{font-size:16px;line-height:1.6}
  .ptask-do,.ptask-done{font-size:16px}
  .qgrid{grid-template-columns:repeat(6,1fr)}
+ .qcell{min-height:54px}
+ .qcell .qn{font-size:14px}
+ .qcell .qs{font-size:12px}
+ .pheat-cell,.pheat-me{font-size:12px}
+ .pheat-avglb,.pheat-ends,.pheat-cap{font-size:12px;color:#637086}
+ .stat3 .l,.stat3 .sub{font-size:12px;white-space:normal}
+ .psheet-nav,.psheet-close{min-height:44px}
  .kv{grid-template-columns:70px minmax(0,1fr)}
+}
+@media screen and (max-width:360px){
+ .qgrid{grid-template-columns:repeat(5,1fr)}
 }
 @page{size:A4;margin:13mm 14mm}
 @media print{
@@ -883,7 +952,7 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px;line-height:1.8}
  .report-print-only{display:block}
  .shot-viewer{display:none!important}
  .qcell{outline:none!important}
- .shot img{max-height:95mm;width:auto;object-fit:contain}
+ .shot img,.shot svg{max-height:95mm;width:auto;object-fit:contain}
  .shot-reference{display:none}
  .qcard.objective{padding:8px 12px;margin:8px 0}
  .qcard.objective .head{margin-bottom:4px}
@@ -921,9 +990,8 @@ _PERSONAL_GRID_JS = """
   document.addEventListener('click', function(e){
     var shot = e.target.closest('.shot-enlarge');
     if(shot && viewer){
-      var img = shot.querySelector('img');
-      var enlarged = document.createElement('img');
-      enlarged.src=img.src; enlarged.alt=img.alt;
+      var img = shot.querySelector('img,svg');
+      var enlarged = img.cloneNode(true);
       viewer.querySelector('.shot-viewer-scroll').replaceChildren(enlarged);
       viewer.showModal();
     }
@@ -1942,13 +2010,67 @@ def _shots_html(
     return "".join(parts)
 
 
+_PAGE_ASSET_HREF = re.compile(
+    r'<image([^>]*)data-answer-page-key="([^"]+)"([^>]*)'
+    r'href="data:([^;]+);base64,([A-Za-z0-9+/=]+)"([^>]*)/>')
+
+_MIME_EXT = {"image/jpeg": ".jpg", "image/png": ".png",
+             "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
+
+
+def _write_personal_zip(archive: zipfile.ZipFile, paths: list[Path]) -> None:
+    """Write HTML members plus one shared resource per embedded answer page."""
+    page_names: dict[str, str] = {}
+
+    def _replace(match: re.Match) -> str:
+        page_key = match.group(2)
+        name = page_names.get(page_key)
+        if name is None:
+            ext = _MIME_EXT.get(match.group(4), ".jpg")
+            name = f"answer_pages/page_{len(page_names)}{ext}"
+            archive.writestr(name, base64.b64decode(match.group(5)))
+            page_names[page_key] = name
+        return (f'<image{match.group(1)}data-answer-page-key="{page_key}"'
+                f'{match.group(3)}href="{name}"{match.group(6)}/>')
+
+    for path in paths:
+        if path.suffix.lower() != ".html":
+            archive.write(path, arcname=path.name)
+            continue
+        text = _PAGE_ASSET_HREF.sub(_replace, path.read_text(encoding="utf-8"))
+        archive.writestr(path.name, text)
+
+
+def _page_asset_defs(page_assets: dict[str, dict[str, Any]] | None) -> str:
+    """Hidden defs: each offline-embedded answer page exactly once."""
+    if not page_assets:
+        return ""
+    images = "".join(
+        f'<image id="{esc(asset["id"])}" data-answer-page-key="{esc(asset["page_key"])}" '
+        f'width="{asset["width"]}" height="{asset["height"]}" '
+        f'href="data:{asset["mime"]};base64,{asset["data"]}"/>'
+        for asset in page_assets.values()
+    )
+    return (f'<svg hidden width="0" height="0" style="display:none" aria-hidden="true">'
+            f'<defs>{images}</defs></svg>')
+
+
 def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True) -> str:
     sources = []
     for key, group in shots.items():
         label = group["label"]
+        def _shot_visual(shot: dict[str, Any]) -> str:
+            if shot.get("page_asset_id"):
+                left, top, width, height = shot["view_box"]
+                return (f'<svg viewBox="{left} {top} {width} {height}" '
+                        f'width="{shot["display_width"]}" height="{shot["display_height"]}" '
+                        f'role="img" aria-label="{esc(label)}作答截图">'
+                        f'<use href="#{esc(shot["page_asset_id"])}"/></svg>')
+            return (f'<img src="{esc(shot.get("src") or shot["data_uri"])}" '
+                    f'alt="{esc(label)}作答截图">')
         images = "".join(
             f'<div class="shot"><button type="button" class="shot-enlarge" aria-label="放大{esc(label)}作答截图">'
-            f'<img src="{esc(shot.get("src") or shot["data_uri"])}" alt="{esc(label)}作答截图"></button>'
+            f'{_shot_visual(shot)}</button>'
             f'<div class="cap">{esc(shot.get("caption") or "学生作答（原卷截图）")}</div></div>'
             for shot in group["items"]
         )
@@ -2454,6 +2576,7 @@ def _render_personal_html(
     ai_placeholder: bool | None = None,
     narrative_saved_at: str | None = None,
     step_diagnoses: dict[str, dict[str, Any]] | None = None,
+    page_assets: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     # 在线页 narrative_mode="none" 的数据版：AI 段落显示占位文案而不是失败提示。
     if ai_placeholder is None:
@@ -2707,7 +2830,7 @@ def _render_personal_html(
                 r.lost_points for r in student.records if r.question_id in qids
             )
             lost_pill = (
-                f'<span class="plost">失 {fmt_num(lost_sum)} 分</span>'
+                f'<span class="plost">关联题目失 {fmt_num(lost_sum)} 分</span>'
                 if qids and lost_sum > 0 else ""
             )
             recurrence_rows: list[Any] = []
@@ -2832,6 +2955,7 @@ def _render_personal_html(
 {_report_math_assets()}
 </head>
 <body>
+{_page_asset_defs(page_assets)}
 <div class="page">
 {pending_ai_note}
 {card_a}
@@ -3046,8 +3170,7 @@ class AnalysisReportGenerator:
         target = self.output_dir / session_export_path_name(data.session_name, '个人分析报告', 'zip',
                     datetime.now().strftime('%Y%m%d_%H%M%S'))
         with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
-            for path in [*self.last_personal_files.values(), checklist]:
-                archive.write(path, arcname=path.name)
+            _write_personal_zip(archive, [*self.last_personal_files.values(), checklist])
         return target
 
     def _export_personal(
@@ -3271,9 +3394,11 @@ class AnalysisReportGenerator:
                         )
                     from backend.files.session_originals import originals_state
                     try:
+                        display_assets: dict = {}
                         display_shots = capture_lost_question_shots(
                             self.repositories, data, student, regions=regions,
                             data_root=self.data_root, include_full=True,
+                            page_assets=display_assets,
                         )
                         html_text = _render_personal_html(
                             data,
@@ -3285,6 +3410,7 @@ class AnalysisReportGenerator:
                             error_history=error_history,
                             step_diagnoses=step_diagnoses.get(student.student_id),
                             originals_released=self.data_root is not None and originals_state(self.data_root, data.session_id) in {"clearing", "cleared"},
+                            page_assets=display_assets,
                             narrative_saved_at=(personal_store.load(data.session_id, student.student_id) or {}).get("generated_at") if personal_store is not None else None,
                         )
                         report_path.write_text(html_text, encoding="utf-8")
@@ -3334,8 +3460,7 @@ class AnalysisReportGenerator:
             timestamp,
         )
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
-            for path in [*report_files, checklist_path]:
-                archive.write(path, arcname=path.name)
+            _write_personal_zip(archive, [*report_files, checklist_path])
         return zip_path
 
 

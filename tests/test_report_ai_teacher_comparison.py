@@ -72,6 +72,58 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     manager.wait(exported.json()['id'], timeout=5)
     assert before == {path: path.read_bytes() for path in reports.rglob('*.json')}
 
+    # 离线自包含渲染：同一物理页只嵌一次，多题区通过共享 <use> 引用。
+    import shutil
+    import zipfile
+    from types import SimpleNamespace
+    from PIL import Image
+    from backend.personal_reports import render_personal_report
+    from backend.session_analysis import infer_data_root
+    present_id = next(p['student_id'] for p in papers if p['student_id'] != student_id)
+    offline_html = render_personal_report(db, sid, present_id, reports,
+                                          narrative_mode='none', online=False)
+    assert offline_html.count('data-answer-page-key=') == 1
+    assert '<use href="#ap-' in offline_html
+    assert 'data:image' in offline_html  # 自包含单 HTML 仍内嵌唯一页面
+
+
+
+    # ZIP 打包同一物理页只落一个资源文件，解包搬到新目录后仍可显示。
+    from backend.reporting.analysis_report_exporter import _write_personal_zip, _personal_image_inputs
+    single = reports.parent / 'report-one.html'
+    single.write_text(offline_html, encoding='utf-8')
+    target_zip = reports.parent / 'TEST-personal.zip'
+    with zipfile.ZipFile(target_zip, 'w', zipfile.ZIP_DEFLATED) as bundle:
+        _write_personal_zip(bundle, [single])
+    with zipfile.ZipFile(target_zip) as bundle:
+        page_members = [n for n in bundle.namelist() if n.startswith('answer_pages/')]
+        zipped_html = bundle.read('report-one.html').decode('utf-8')
+    assert len(page_members) == 1
+    assert 'data:image' not in zipped_html and 'answer_pages/' in zipped_html
+    extracted = reports.parent / 'TEST-report-extracted'
+    with zipfile.ZipFile(target_zip) as bundle:
+        bundle.extractall(extracted)
+    moved = reports.parent / 'TEST-report-moved'
+    shutil.copytree(extracted, moved)
+    page_resource = next((moved / 'answer_pages').iterdir())
+    with Image.open(page_resource) as page_image:
+        page_image.load()
+        assert page_image.size[0] > 0 and page_image.size[1] > 0
+    assert (moved / 'report-one.html').is_file()
+
+    # 已切换的 V2 归档不能作为 AI 原图输入；已存正文阅读不受影响。
+    data_root = infer_data_root(db.db_path)
+    archive_receipt = data_root / 'exams' / f'session_{sid}' / 'page_archive_receipt.json'
+    archive_receipt.parent.mkdir(parents=True, exist_ok=True)
+    archive_receipt.write_text(json.dumps({
+        'version': 2, 'session_id': sid, 'state': 'archived', 'source_revision': 'r',
+        'files': []}), encoding='utf-8')
+    with pytest.raises(ValueError, match='压缩归档'):
+        _personal_image_inputs(SimpleNamespace(session_id=sid), SimpleNamespace(material_notes=[]),
+                               {}, None, data_root)
+    archive_receipt.unlink()
+    assert before == {path: path.read_bytes() for path in reports.rglob('*.json')}
+
 
 def _write_rubric(tmp_path: Path) -> Path:
     from path_manager import get_path_manager

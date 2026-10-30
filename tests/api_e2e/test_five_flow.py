@@ -1384,3 +1384,61 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert pending_group_plan['groups'][0]['max_score'] is None
     assert pending_group_plan['proposed_rubric_total'] is None
     assert [issue['code'] for issue in pending_group_plan['issues'] if issue['level'] == 'block'] == ['original_maximum_missing']
+
+    # 复核后压缩：导入型答卷的归档在真实导入流程上验证——别名读图、
+    # 诊断阻止、最终分锁与模型计数不变，恢复后精确还原。
+    from backend.files.page_archive import page_archive_revision, resolve_archived_page_path, restore_archived_pages
+    bound_pages = [page for page in repository.pages(session_id) if page['student_id']]
+    assert bound_pages
+    with api_e2e.db._connect() as connection:
+        connection.execute("UPDATE import_answer_diagnostics SET state='confirmed'"
+                           " WHERE session_id=? AND state='unknown_result'", (session_id,))
+    import os
+    from PIL import ImageFilter
+    page_files = {page['id']: api_e2e.paths.data_root / page['image_path'] for page in bound_pages}
+    for index, path in enumerate(page_files.values()):
+        Image.frombytes('RGB', (400, 600), os.urandom(400 * 600 * 3)).filter(
+            ImageFilter.GaussianBlur(1.5)).save(path)
+    originals_bytes = {page_id: path.read_bytes() for page_id, path in page_files.items()}
+    mtimes = {page_id: path.stat().st_mtime_ns for page_id, path in page_files.items()}
+    backups_dir = api_e2e.paths.data_root / 'backups'
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    archive_backup = backups_dir / 'backup_20260702_000000_manual.zip'
+    import zipfile
+    with zipfile.ZipFile(archive_backup, 'w') as bundle:
+        for page in bound_pages:
+            bundle.writestr('user_data/' + page['image_path'], (api_e2e.paths.data_root / page['image_path']).read_bytes())
+    prepared = client.post(f'/api/sessions/{session_id}/originals/archive/prepare',
+                           json={'backup_filename': archive_backup.name})
+    assert prepared.status_code == 200, prepared.json()
+    preview = prepared.json()
+    assert preview['state'] == 'prepared' and preview['page_count'] == len(bound_pages), preview
+    applied = client.post(f'/api/sessions/{session_id}/originals/archive/apply',
+                          json={'expected_revision': preview['revision'], 'confirmation_phrase': '确认压缩'})
+    assert applied.status_code == 200, applied.json()
+    assert applied.json()['state'] == 'archived'
+    assert all(not path.exists() for path in page_files.values())
+
+    image_response = client.get(f'/api/sessions/{session_id}/score-import/cards/{bound_pages[0]["id"]}/image')
+    assert image_response.status_code == 200
+    assert image_response.headers['content-type'] == 'image/jpeg'
+    listed = {page['id']: page for page in repository.pages(session_id)}
+    assert all(listed[page['id']]['student_id'] == page['student_id'] and listed[page['id']]['regions'] == page['regions']
+               and listed[page['id']]['revision'] == page['revision'] for page in bound_pages)
+    plan = diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)
+    assert all('压缩' in item['reason'] for item in plan['blocked'])
+    assert api_e2e.result_scores(session_id) == saved_scores
+    assert api_e2e.controls.fake_llm_calls == []
+    with api_e2e.db._connect() as connection:
+        assert [tuple(row) for row in connection.execute(
+            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))] == saved_locks
+
+    restored = client.post(f'/api/sessions/{session_id}/originals/archive/restore',
+        json={'expected_revision': page_archive_revision(api_e2e.db, session_id, data_root=api_e2e.paths.data_root),
+              'confirmation_phrase': '确认恢复原图'})
+    assert restored.status_code == 200, restored.json()
+    assert all(path.is_file() and path.read_bytes() == originals_bytes[page_id]
+               and path.stat().st_mtime_ns == mtimes[page_id]
+               for page_id, path in page_files.items())
+    assert restore_archived_pages(api_e2e.paths.data_root, session_id) == 0
+    assert not list(api_e2e.paths.data_root.glob('exams/**/*.archive*.jpg'))

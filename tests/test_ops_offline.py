@@ -77,6 +77,18 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert json.loads(kept.source_path.read_text(encoding="utf-8"))["files"] == [{"path": "exams/session_1/page.jpg"}]
     assert "user_data/exams/session_2/page_archive_receipt.json" not in by_name
 
+    # V2 receipts are selected by the physical archive member, not the
+    # logical PNG that no longer exists in the business directory.
+    data_transfer_service__write(data_root / "exams/session_3/card.archive.jpg")
+    data_transfer_service__write(data_root / "exams/session_3/page_archive_receipt.json", json.dumps({
+        "version": 2, "state": "archived", "files": [
+            {"path": "exams/session_3/card.png", "archive_path": "exams/session_3/card.archive.jpg"}]}))
+    entries = prepare_page_archive_entries(build_export_manifest(default_export_sources(project_root, data_root), scope="lean"), tmp_path / "staging")
+    by_name = {entry.arc_name: entry for entry in entries}
+    kept3 = by_name["user_data/exams/session_3/page_archive_receipt.json"]
+    assert json.loads(kept3.source_path.read_text(encoding="utf-8"))["files"] == [
+        {"path": "exams/session_3/card.png", "archive_path": "exams/session_3/card.archive.jpg"}]
+
     # Private portable snapshots require an explicit credentials choice. A
     # custom source filename must still land at the portable configuration path.
     from tools.package_release import copy_private_data
@@ -99,6 +111,101 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
         data_root / "question_bank/raw_papers/paper.docx",
         data_root=private / "user_data", project_root=private)
     assert relocated == private / "user_data/question_bank/raw_papers/paper.docx"
+
+
+    # The storage panel cleans whole categories through the real API.
+    # Core data, paid report text and protected files survive; a busy job refuses.
+    from fastapi.testclient import TestClient
+    from backend.api.app import create_app
+    from backend.api.dependencies import (
+        get_data_root, get_grading_db, get_job_manager, get_ops_self_check_service,
+        get_ops_write_service, get_review_application_service, get_scan_grading_workspace,
+    )
+    cleanup_root = tmp_path / "TEST-storage-cleanup" / "user_data"
+    cleanup_paths = SimpleNamespace(data_root=cleanup_root, ops_state_dir=cleanup_root / "runtime_state/ops",
+                                    backups_dir=cleanup_root / "backups")
+    core = data_transfer_service__write(cleanup_root / "databases/grading_system.db", "TEST-score-locks")
+    paid = data_transfer_service__write(cleanup_root / "reports/.personal_reports/TEST.json", "TEST-paid-report")
+    cached = data_transfer_service__write(cleanup_root / "cache/TEST-cache.entry", "TEST-cache")
+    second = data_transfer_service__write(cleanup_root / "cache/TEST-second.entry", "TEST-more")
+    retry = data_transfer_service__write(cleanup_root / "temp/TEST-retry.json", "TEST-retry")
+    running_lock = data_transfer_service__write(cleanup_root / "cache/TEST-running.lock", "TEST-lock")
+    exported = data_transfer_service__write(cleanup_root / "reports/TEST-export.pdf", "TEST-export")
+    raw_paper = data_transfer_service__write(cleanup_root / "question_bank/raw_papers/TEST.docx", "TEST-source")
+    active = {"count": 0}
+    app = create_app()
+    app.dependency_overrides[get_ops_write_service] = lambda: SimpleNamespace(paths=cleanup_paths)
+    app.dependency_overrides[get_ops_self_check_service] = lambda: SimpleNamespace(paths=cleanup_paths)
+    app.dependency_overrides[get_job_manager] = lambda: SimpleNamespace(list=lambda **_kwargs: ([], active["count"]))
+    app.dependency_overrides[get_data_root] = lambda: cleanup_root
+    app.dependency_overrides[get_grading_db] = lambda: SimpleNamespace(
+        sessions=SimpleNamespace(list_grading_sessions=lambda **_kwargs: []))
+    app.dependency_overrides[get_scan_grading_workspace] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_review_application_service] = lambda: SimpleNamespace()
+    client = TestClient(app)
+    summary = client.get("/api/ops/storage/cache/cleanup").json()
+    assert (summary["deletable_count"], summary["deletable_bytes"]) == (2, len("TEST-cache") + len("TEST-more"))
+    kept = {item["reason"]: item for item in summary["kept"]}
+    assert kept["处理中间文件可能用于重试，保留。"]["count"] == 1
+    assert kept["用于协调读写的运行文件，保留。"]["count"] == 1
+    active["count"] = 1
+    assert client.post("/api/ops/storage/cache/cleanup").status_code == 409
+    assert cached.is_file() and second.is_file()
+    active["count"] = 0
+    result = client.post("/api/ops/storage/cache/cleanup").json()
+    assert (result["deleted_files"], result["freed_bytes"]) == (2, len("TEST-cache") + len("TEST-more"))
+    assert not cached.exists() and not second.exists()
+    assert core.read_text() == "TEST-score-locks"
+    assert paid.read_text() == "TEST-paid-report"
+    assert retry.read_text() == "TEST-retry"
+    assert running_lock.read_text() == "TEST-lock"
+    result = client.post("/api/ops/storage/reports/cleanup").json()
+    assert result["deleted_files"] == 1
+    assert not exported.exists() and paid.is_file()
+    old_backup = _write_zip(cleanup_root / "backups/backup_20260101_000001_manual.zip", {"TEST.txt": b"old"})
+    newest_backup = _write_zip(cleanup_root / "backups/backup_20260101_000002_manual.zip", {"TEST.txt": b"new"})
+    assert client.delete(f"/api/ops/backups/{old_backup.name}").status_code == 200
+    assert not old_backup.exists() and newest_backup.is_file()
+    snapshot = data_transfer_service__write(cleanup_root / "backups/question_bank_before_TEST_1.db", "TEST-old-snapshot")
+    pending_wal = data_transfer_service__write(snapshot.with_name(snapshot.name + "-wal"), "TEST-unmerged")
+    assert client.delete(f"/api/ops/backups/{snapshot.name}").status_code == 409
+    assert snapshot.is_file() and pending_wal.is_file()
+    pending_wal.write_bytes(b"")
+    assert client.delete(f"/api/ops/backups/{snapshot.name}").status_code == 200
+    assert not snapshot.exists() and not pending_wal.exists()
+    from dataclasses import replace
+    import os
+    journal = OpsOperationJournal(cleanup_paths.ops_state_dir)
+    old_id = "11111111-1111-4111-8111-111111111111"
+    recent_id = "22222222-2222-4222-8222-222222222222"
+    failed_id = "33333333-3333-4333-8333-333333333333"
+    manifest = OpsOperationManifest(operation_id=old_id, operation="restore", parameters={},
+        resource_fingerprint="0" * 64, staging_root=str(journal.operations_root / old_id / "staging"),
+        preparation_backup=str(newest_backup), created_at="2026-01-01T00:00:00+08:00")
+    journal.prepare(manifest); journal.mark_applied(old_id)
+    old_copy = data_transfer_service__write(Path(manifest.staging_root) / "TEST-old.db", "TEST-old")
+    os.utime(journal.operations_root / old_id / "status.json", (1, 1))
+    recent = replace(manifest, operation_id=recent_id, staging_root=str(journal.operations_root / recent_id / "staging"))
+    journal.prepare(recent); journal.mark_applied(recent_id)
+    recent_copy = data_transfer_service__write(Path(recent.staging_root) / "TEST-recent.db", "TEST-recent")
+    failed = replace(manifest, operation_id=failed_id, staging_root=str(journal.operations_root / failed_id / "staging"))
+    journal.prepare(failed); journal.mark_failed(failed_id, result_code="TEST-failed")
+    failed_copy = data_transfer_service__write(Path(failed.staging_root) / "TEST-recovery.db", "TEST-recovery")
+    summary = client.get("/api/ops/storage/update_copies/cleanup").json()
+    assert summary["deletable_count"] == 1
+    assert {item["reason"] for item in summary["kept"]} == {
+        "最近一次已结束操作的副本，默认保留。", "操作未结束、失败或状态不明，保留恢复资料。"}
+    result = client.post("/api/ops/storage/update_copies/cleanup").json()
+    assert result["deleted_files"] == 1
+    assert not old_copy.exists() and recent_copy.is_file() and failed_copy.is_file()
+    assert (journal.operations_root / old_id / "status.json").is_file()
+    categories = {item["key"]: item for item in client.get("/api/ops/storage").json()["categories"]}
+    assert categories["grading_database"]["bytes"] == core.stat().st_size
+    assert "bank_database" in categories
+    bank_part = next(part for part in categories["question_bank"]["parts"] if part["key"] == "raw_papers")
+    assert bank_part["bytes"] == raw_paper.stat().st_size
+    assert client.post("/api/ops/storage/bank_database/cleanup").status_code == 400
+    assert core.read_text() == "TEST-score-locks"
 
 
 OPERATION_ID = "11111111-1111-4111-8111-111111111111"
@@ -350,17 +457,17 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     backups = paths.backups_dir
     assert not (backups / "backup_20200101_000000_before_update.zip").exists()
     assert not (backups / "backup_20200102_000000_before_apply.zip").exists()
-    assert (backups / "backup_20200103_000000_before_import.zip").exists()
-    assert (backups / "backup_20200101_000000_manual.zip").exists()
+    assert not (backups / "backup_20200103_000000_before_import.zip").exists()
+    assert not (backups / "backup_20200101_000000_manual.zip").exists()
     assert (backups / "backup_source_manual.zip").exists()
-    from backend.ops.jobs import _AUTOMATIC_BACKUP_REASONS, _BACKUP_NAME
-    automatic = [
+    from backend.ops.jobs import _BACKUP_REASONS, _BACKUP_NAME
+    retained = [
         path
         for path in backups.glob("backup_*.zip")
         if (match := _BACKUP_NAME.fullmatch(path.name))
-        and match.group(2) in _AUTOMATIC_BACKUP_REASONS
+        and match.group(2) in _BACKUP_REASONS
     ]
-    assert len(automatic) == 3
+    assert len(retained) == 1
     assert not older_staging.exists()
     assert (older_root / "status.json").is_file()
     assert (paths.ops_state_dir / "operations" / OPERATION_ID / "status.json").is_file()
@@ -433,6 +540,98 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     assert restore_archived_pages(fresh / "user_data", 2) == 1
     assert (fresh / member).read_bytes() == original_bytes
 
+    # A V2 archive keeps the compressed JPEG in the business directory; the
+    # same dependency expansion still restores the original PNG bytes.
+    original_png = b"TEST original png bytes"
+    jpg = data_transfer_service__write(paths.exams_dir / "session_3" / "card.archive.jpg", "TEST compressed jpeg")
+    member3 = "user_data/exams/session_3/card.png"
+    base3 = _write_zip(paths.backups_dir / "backup_20261019_000000_manual.zip", {member3: original_png})
+    receipt3 = jpg.parent / "page_archive_receipt.json"
+    receipt3.write_text(json.dumps({
+        "version": 2, "session_id": 3, "state": "archived", "source_revision": "rev",
+        "backup": base3.name, "files": [{
+            "path": "exams/session_3/card.png",
+            "archive_path": "exams/session_3/card.archive.jpg",
+            "backup": base3.name, "backup_member": member3,
+            "original_bytes": len(original_png),
+            "original_sha256": hashlib.sha256(original_png).hexdigest(),
+            "original_mtime_ns": 1111111100,
+            "archive_bytes": jpg.stat().st_size,
+            "archive_sha256": hashlib.sha256(jpg.read_bytes()).hexdigest(),
+            "applied": True, "released": True,
+        }]}), encoding="utf-8")
+    export_entries3 = _transfer_export_entries(paths, tmp_path / "TEST-export-staging3", scope="lean")
+    exported3 = write_complete_backup(export_entries3, tmp_path / "TEST-export3.zip", backups_dir=paths.backups_dir)
+    imported3 = tmp_path / "TEST-export-restored3"
+    extract_validated_zip(exported3, imported3, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config"})
+    assert (imported3 / "user_data/exams/session_3/card.archive.jpg").is_file()
+    assert restore_archived_pages(imported3 / "user_data", 3) == 1
+    restored_png = imported3 / "user_data/exams/session_3/card.png"
+    assert restored_png.read_bytes() == original_png
+    assert restored_png.stat().st_mtime_ns == 1111111100
+    assert not (imported3 / "user_data/exams/session_3/card.archive.jpg").exists()
+    assert restore_archived_pages(imported3 / "user_data", 3) == 0
+    assert restore_archived_pages(paths.data_root, 3) == 1
+
+    # The real data directory exceeds the old 10k member cap; a synthetic
+    # 10,050-member archive still passes the same checks on write and restore.
+    big_backup = paths.backups_dir / "backup_20260101_000004_manual.zip"
+    bulk_names = [f"user_data/question_bank/extracted_images/TEST-bulk/TEST-{index:05d}.png"
+                  for index in range(10_050)]
+    empty_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    bulk_manifest = {"version": 1, "filename": big_backup.name, "files": {
+        name: {"owner": big_backup.name, "size": 0, "sha256": empty_sha} for name in bulk_names}}
+    with zipfile.ZipFile(big_backup, "w") as archive:
+        for name in bulk_names:
+            archive.writestr(name, b"")
+        archive.writestr("backup_manifest.json", json.dumps(bulk_manifest))
+    from backend.ops.archive import OpsArchivePolicy, inspect_zip
+    with materialized_backup(big_backup, backups_dir=paths.backups_dir) as complete:
+        inspect_zip(Path(complete), policy=OpsArchivePolicy(),
+                    allowed_roots={"user_data", "config", "logs"})
+
+    # A full backup is self-contained and lets retention drop the older base;
+    # it goes through the real job entry like the incremental path.
+    import os
+    from backend.jobs.manager import JobContext
+    from backend.ops.incremental import backup_manifest, write_incremental_backup
+    from backend.ops.jobs import _backup_entries, run_ops_backup_job
+    staging = tmp_path / "TEST-full-staging"
+    staging.mkdir()
+    # The restored card.png above carries a fixed pre-1980 mtime; ZIP cannot
+    # store it, so give it a real timestamp before any backup reads it.
+    os.utime(paths.exams_dir / "session_3" / "card.png")
+    entries = _backup_entries(paths, staging, scopes=["grading"])
+    base_zip = paths.backups_dir / "backup_20260101_000005_manual.zip"
+    delta_zip = paths.backups_dir / "backup_20260101_000006_manual.zip"
+    write_incremental_backup(entries, base_zip, filename=base_zip.name, backups_dir=paths.backups_dir)
+    write_incremental_backup(entries, delta_zip, filename=delta_zip.name, backups_dir=paths.backups_dir)
+    assert backup_manifest(delta_zip) is not None
+    store = SimpleNamespace(update_progress=lambda *a, **k: None,
+                            is_cancel_requested=lambda *a, **k: False)
+    context = JobContext(
+        job_id=41, job_type="ops_backup", store=store,
+        payload={"operation": "backup", "operation_id": OPERATION_ID,
+                 "parameters": {"reason": "manual", "scopes": ["grading"], "full": True}})
+    result = run_ops_backup_job(context=context, paths=paths)
+    assert result["outcome"] == "published"
+    assert result["reused_files"] == 0
+    assert int(result["stored_files"]) > 0
+    full_zip = Path(result["file_path"])
+    assert full_zip.name == result["filename"] and full_zip.is_file()
+    with zipfile.ZipFile(full_zip) as check:
+        names = check.namelist()
+    assert "backup_manifest.json" not in names
+    assert any(name.startswith("user_data/") for name in names)
+    assert backup_manifest(full_zip) is None
+    with materialized_backup(full_zip, backups_dir=paths.backups_dir) as complete:
+        inspect_zip(Path(complete), policy=OpsArchivePolicy(),
+                    allowed_roots={"user_data", "config", "logs"})
+    remaining = sorted(path.name for path in paths.backups_dir.glob("backup_*.zip"))
+    assert full_zip.name in remaining
+    assert delta_zip.name not in remaining
+    assert base_zip.name not in remaining
+
 
 def test_restore_rejects_corrupt_database_before_replacing_target(
     tmp_path: Path,
@@ -441,12 +640,14 @@ def test_restore_rejects_corrupt_database_before_replacing_target(
     paths = _paths(tmp_path)
     before = paths.db_path.read_bytes()
     from backend.files.data_transfer_service import ExportEntry
-    from backend.ops.incremental import BackupDependencyError, write_incremental_backup
-    from backend.ops.jobs import delete_backup
+    from backend.ops.incremental import BackupDependencyError, write_complete_backup, write_incremental_backup
+    from backend.ops.jobs import delete_backup, prune_backups
     from backend.ops.plan_store import OpsPlanStore
     from backend.ops.write_service import OpsWriteService
     source = data_transfer_service__write(paths.config_dir / "TEST-incremental.txt", "saved")
     entries = [ExportEntry(source, "user_data/config/TEST-incremental.txt", source.stat().st_size, paths.data_root)]
+    entries.extend(ExportEntry(path, f"user_data/databases/{path.name}", path.stat().st_size, paths.data_root)
+                   for path in (paths.db_path, paths.qb_db_path))
     base = paths.backups_dir / "backup_20261018_120000_manual.zip"
     delta = paths.backups_dir / "backup_20261018_120001_manual.zip"
     write_incremental_backup(entries, base, filename=base.name, backups_dir=paths.backups_dir)
@@ -465,6 +666,20 @@ def test_restore_rejects_corrupt_database_before_replacing_target(
             SimpleNamespace(operation="restore", backup_filename=delta.name))
     assert paths.db_path.read_bytes() == before
     hidden.rename(base)
+    assert prune_backups(paths) == 0
+    assert base.is_file() and delta.is_file()
+    complete = paths.backups_dir / "backup_20261018_120002_manual.zip"
+    write_complete_backup(entries, complete, backups_dir=paths.backups_dir)
+    assert prune_backups(paths) > 0
+    assert {path.name for path in paths.backups_dir.glob("backup_*.zip")} == {complete.name}
+    partial = _write_zip(paths.backups_dir / "backup_20261018_120003_before_update.zip",
+                         {"user_data/databases/question_bank.db": paths.qb_db_path.read_bytes()})
+    assert prune_backups(paths) == 0
+    assert complete.is_file() and partial.is_file()
+    newest = paths.backups_dir / "backup_20261018_120004_manual.zip"
+    write_complete_backup(entries, newest, backups_dir=paths.backups_dir)
+    assert prune_backups(paths) > 0
+    assert {path.name for path in paths.backups_dir.glob("backup_*.zip")} == {newest.name}
     journal = _prepare_restore(
         paths,
         {"user_data/databases/grading_system.db": b"not-sqlite"},
@@ -491,6 +706,36 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
     selected.execute("PRAGMA journal_mode=WAL")
     selected.close()
     before_value = "grading"
+    # cleanup_finished=False 时成功分支不得删除既有恢复点与旧暂存。
+    older_id = "33333333-3333-4333-8333-333333333333"
+    older_root = paths.ops_state_dir / "operations" / older_id
+    older_staging = older_root / "staging"
+    (older_staging / "migration-backups" / "question_bank").mkdir(parents=True)
+    (older_staging / "migration-backups" / "question_bank" / "TEST-staging.txt").write_text(
+        "TEST", encoding="utf-8")
+    older_journal = OpsOperationJournal(paths.ops_state_dir)
+    older_journal.prepare(
+        OpsOperationManifest(
+            operation_id=older_id,
+            operation="migration",
+            parameters={"target": "grading"},
+            resource_fingerprint="0" * 64,
+            staging_root=str(older_staging),
+            preparation_backup=str(
+                paths.backups_dir / "backup_20200101_000000_before_update.zip"
+            ),
+            created_at="2020-01-01T00:00:00+08:00",
+        )
+    )
+    older_journal.mark_applied(older_id)
+    old_backup_names = (
+        "backup_20200101_000000_before_update.zip",
+        "backup_20200102_000000_before_apply.zip",
+        "backup_20200103_000000_before_import.zip",
+        "backup_20200104_000000_before_update.zip",
+    )
+    for name in old_backup_names:
+        _write_zip(paths.backups_dir / name, {"x.txt": b"x"})
     journal = _prepare_restore(
         paths,
         {"user_data/databases/grading_system.db": paths.db_path.read_bytes()},
@@ -523,7 +768,7 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
             lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("apply failed")),
         )
 
-    assert apply_pending_operation(paths=paths) == 0
+    assert apply_pending_operation(paths=paths, cleanup_finished=False) == 0
     assert not Path(f"{paths.db_path}-wal").exists()
     assert not Path(f"{paths.db_path}-shm").exists()
     assert not Path(f"{paths.qb_db_path}-wal").exists()
@@ -541,6 +786,12 @@ def test_restore_clears_preexisting_database_companions_and_rolls_back_safely(
     assert public["status"] == (
         "rolled_back" if fail_apply else "applied"
     )
+    if not fail_apply:
+        # 关闭收尾清理后，既有恢复点与旧暂存原样保留。
+        assert (older_staging / "migration-backups" / "question_bank"
+                / "TEST-staging.txt").read_text(encoding="utf-8") == "TEST"
+        for name in old_backup_names:
+            assert (paths.backups_dir / name).is_file()
 
 
 def test_rollback_failure_stops_startup(

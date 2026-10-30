@@ -3,6 +3,7 @@ import { decodeJobResponse, type JobResponse } from './jobs'
 import { isRecord } from './validation'
 
 export type OriginalsState = 'complete' | 'scans_released' | 'clearing' | 'cleared'
+export type PageArchiveState = 'none' | 'prepared' | 'applying' | 'archived' | 'restoring' | 'restored' | 'unreadable'
 export interface StorageSession {
   session_id: number
   name: string
@@ -17,12 +18,40 @@ export interface StorageSession {
   can_clear: boolean
   blocked_reason: string | null
 }
+export interface StorageCategoryPart { key: string; label: string; bytes: number }
 export interface StorageOverview {
   total_bytes: number
   unreadable_count?: number
-  categories: Array<{ key: string; label: string; bytes: number }>
+  categories: Array<{ key: string; label: string; bytes: number; parts: StorageCategoryPart[] }>
   legacy_annotations: { bytes: number; files: number }
   sessions: StorageSession[]
+}
+export interface PageArchiveFile {
+  index: number
+  page_source: string
+  page_id: number
+  side: string | null
+  original_bytes: number
+  archive_bytes: number
+  original_url: string
+  preview_url: string
+}
+export interface PageArchive {
+  state: PageArchiveState
+  can_archive: boolean
+  can_restore: boolean
+  png_bytes?: number
+  revision: string
+  backup: string | null
+  source_revision?: string | null
+  page_count?: number
+  processed_pages?: number
+  source_bytes?: number
+  archive_bytes?: number
+  saved_bytes?: number
+  files?: PageArchiveFile[]
+  apply_phrase: string
+  restore_phrase: string
 }
 export interface SessionOriginals {
   originals_state: OriginalsState
@@ -38,26 +67,42 @@ export interface SessionOriginals {
   confirmation_phrase: string
   latest_backup_at: string | null
   backup_covers_originals: boolean
+  page_archive?: PageArchive
 }
 export interface OriginalsResult { originals_state: OriginalsState; freed_bytes: number; deleted_files: number; kept_unrendered: number }
 function originalsState(value: unknown): value is OriginalsState {
   return ['complete', 'scans_released', 'clearing', 'cleared'].includes(String(value))
+}
+function pageArchiveState(value: unknown): value is PageArchiveState {
+  return ['none', 'prepared', 'applying', 'archived', 'restoring', 'restored', 'unreadable'].includes(String(value))
 }
 function originalsNumbers(value: Record<string, unknown>): boolean {
   return ['scan_bytes', 'page_bytes', 'release_bytes', 'clear_bytes'].every(k => nonNegativeInteger(value[k]))
     && originalsState(value.originals_state) && typeof value.can_clear === 'boolean'
     && typeof value.can_release_scans === 'boolean' && (value.blocked_reason === null || typeof value.blocked_reason === 'string')
 }
+function decodePageArchive(value: unknown): PageArchive | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || !pageArchiveState(value.state)
+    || typeof value.can_restore !== 'boolean' || typeof value.revision !== 'string'
+    || !(value.backup === null || typeof value.backup === 'string' || value.backup === undefined)
+    || !(value.png_bytes === undefined || nonNegativeInteger(value.png_bytes))
+    || value.apply_phrase !== '确认压缩' || value.restore_phrase !== '确认恢复原图') throw new Error('页面存档状态暂时无法读取')
+  return value as unknown as PageArchive
+}
 function decodeOriginals(value: unknown): SessionOriginals {
   if (!isRecord(value) || !originalsNumbers(value) || typeof value.revision !== 'string'
     || value.confirmation_phrase !== '确认清除' || typeof value.backup_covers_originals !== 'boolean'
     || !(value.latest_backup_at === null || typeof value.latest_backup_at === 'string')) throw new Error('原卷状态暂时无法读取')
-  return value as unknown as SessionOriginals
+  const result = value as unknown as SessionOriginals
+  result.page_archive = decodePageArchive(value.page_archive)
+  return result
 }
 function decodeStorage(value: unknown): StorageOverview {
   if (!isRecord(value) || !nonNegativeInteger(value.total_bytes) || !Array.isArray(value.categories)
     || (value.unreadable_count !== undefined && !nonNegativeInteger(value.unreadable_count))
-    || !value.categories.every(c => isRecord(c) && typeof c.key === 'string' && typeof c.label === 'string' && nonNegativeInteger(c.bytes))
+    || !value.categories.every(c => isRecord(c) && typeof c.key === 'string' && typeof c.label === 'string' && nonNegativeInteger(c.bytes)
+      && Array.isArray(c.parts) && c.parts.every(p => isRecord(p) && typeof p.key === 'string' && typeof p.label === 'string' && nonNegativeInteger(p.bytes)))
     || !isRecord(value.legacy_annotations) || !nonNegativeInteger(value.legacy_annotations.bytes) || !nonNegativeInteger(value.legacy_annotations.files)
     || !Array.isArray(value.sessions) || !value.sessions.every(s => isRecord(s) && originalsNumbers(s) && nonNegativeInteger(s.session_id)
       && typeof s.name === 'string' && typeof s.status_label === 'string')) throw new Error('空间占用暂时无法读取')
@@ -72,7 +117,70 @@ function decodeOriginalsResult(value: unknown): OriginalsResult {
   if (!isRecord(value) || !originalsState(value.originals_state) || !nonNegativeInteger(value.kept_unrendered)) throw new Error('清理结果未知，请刷新状态')
   return value as unknown as OriginalsResult
 }
+export interface PageArchivePrepareResult {
+  state: string
+  blocked_reason?: string
+  revision: string
+  page_count: number
+  source_bytes: number
+  archive_bytes: number
+  saved_bytes: number
+  files: PageArchiveFile[]
+}
+export interface PageArchiveApplyResult { state: string; processed_pages: number; remaining_pages: number; saved_bytes: number }
+export interface PageArchiveRestoreResult { state: string; restored_pages: number }
+function decodePrepare(value: unknown): PageArchivePrepareResult {
+  if (!isRecord(value) || typeof value.state !== 'string' || typeof value.revision !== 'string'
+    || !nonNegativeInteger(value.page_count) || !nonNegativeInteger(value.source_bytes)
+    || !nonNegativeInteger(value.archive_bytes) || !nonNegativeInteger(value.saved_bytes)
+    || !Array.isArray(value.files)) throw new Error('压缩预览结果暂时无法读取')
+  return value as unknown as PageArchivePrepareResult
+}
+export interface StorageCleanupSummary {
+  category: string
+  deletable_count: number
+  deletable_bytes: number
+  kept: Array<{ reason: string; count: number; bytes: number }>
+}
+export interface StorageCleanupResult {
+  deleted_files: number
+  freed_bytes: number
+  skipped: Array<{ path: string; reason: string }>
+}
+function decodeCleanupSummary(value: unknown): StorageCleanupSummary {
+  if (!isRecord(value) || !nonNegativeInteger(value.deletable_count) || !nonNegativeInteger(value.deletable_bytes)
+    || !Array.isArray(value.kept) || !value.kept.every(item => isRecord(item)
+      && typeof item.reason === 'string' && nonNegativeInteger(item.count) && nonNegativeInteger(item.bytes))) throw new Error('清理明细暂时无法读取')
+  return value as unknown as StorageCleanupSummary
+}
 export const storageApi = {
+  getCleanupSummary: (category: string, signal?: AbortSignal) => apiClient.request(
+    `/api/ops/storage/${encodeURIComponent(category)}/cleanup`,
+    { decode: decodeCleanupSummary, signal, timeoutMs: 60000 }),
+  clearCategory: (category: string) => apiClient.request(
+    `/api/ops/storage/${encodeURIComponent(category)}/cleanup`, {
+      method: 'POST', body: {},
+      decode: (value: unknown): StorageCleanupResult => {
+        if (!isRecord(value) || !nonNegativeInteger(value.deleted_files) || !nonNegativeInteger(value.freed_bytes)
+          || !Array.isArray(value.skipped)) throw new Error('清理结果未知，请刷新状态')
+        return value as unknown as StorageCleanupResult
+      }, timeoutMs: 60000,
+    }),
+  preparePageArchive: (sessionId: number, backupFilename: string) => apiClient.request(`/api/sessions/${sessionId}/originals/archive/prepare`, {
+    method: 'POST', body: { backup_filename: backupFilename }, decode: decodePrepare, timeoutMs: 180000,
+  }),
+  applyPageArchive: (sessionId: number, revision: string, phrase: string) => apiClient.request(`/api/sessions/${sessionId}/originals/archive/apply`, {
+    method: 'POST', body: { expected_revision: revision, confirmation_phrase: phrase }, decode: (v: unknown) => {
+      if (!isRecord(v) || typeof v.state !== 'string' || !nonNegativeInteger(v.processed_pages)) throw new Error('压缩结果未知，请刷新状态')
+      return v as unknown as PageArchiveApplyResult
+    }, timeoutMs: 180000,
+  }),
+  restorePageArchive: (sessionId: number, revision: string, phrase: string) => apiClient.request(`/api/sessions/${sessionId}/originals/archive/restore`, {
+    method: 'POST', body: { expected_revision: revision, confirmation_phrase: phrase }, decode: (v: unknown) => {
+      if (!isRecord(v) || !nonNegativeInteger(v.restored_pages)) throw new Error('恢复结果未知，请刷新状态')
+      return v as unknown as PageArchiveRestoreResult
+    }, timeoutMs: 180000,
+  }),
   getStorage: (signal?: AbortSignal) => apiClient.request('/api/ops/storage', { decode: decodeStorage, signal, timeoutMs: 60000 }),
   getOriginals: (sessionId: number) => apiClient.request(`/api/sessions/${sessionId}/originals`, { decode: decodeOriginals }),
   releaseScans: (sessionId: number, revision: string) => apiClient.request(`/api/sessions/${sessionId}/originals/release-scans`, {
@@ -163,6 +271,7 @@ export type OpsPreflightRequest =
     reason: 'before_exam' | 'before_update' | 'before_import'
       | 'before_restore' | 'manual' | 'after_exam'
     scopes?: Array<'grading'>
+    full?: boolean
   }
   | { operation: 'restore'; backup_filename: string }
   | { operation: 'migration'; target: 'grading' | 'question_bank' | 'all' }

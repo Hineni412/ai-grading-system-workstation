@@ -582,7 +582,7 @@ def restore_backup(
 
 # ── 数据库快照压缩 ──────────────────────────────────
 
-def compress_database_snapshot(raw_db: Path, *, keep: int = 3) -> Path:
+def compress_database_snapshot(raw_db: Path, *, keep: int = 1) -> Path:
     """把写完的原始数据库快照压缩为同名 .zip，并按库保留最新 keep 份。
 
     输入是 ``<库名>_before_<原因>_<时间>.db`` 形式的完整快照；压缩包只含

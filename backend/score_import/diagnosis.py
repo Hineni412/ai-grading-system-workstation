@@ -72,8 +72,14 @@ def diagnosis_plan(db, session_id, data_root, upload_config_dir, student_ids=Non
             if not sources:
                 blocked.append({'student_id': student_id, 'question_id': qid, 'reason': '尚未确认本题题区'})
                 continue
-            if any(not (Path(data_root) / p['image_path']).is_file() for p in sources):
-                blocked.append({'student_id': student_id, 'question_id': qid, 'reason': '原卷已清理或文件不存在'})
+            missing = [p for p in sources if not (Path(data_root) / p['image_path']).is_file()]
+            if missing:
+                from backend.files.page_archive import archived_page_path
+                if any(archived_page_path(data_root, p['image_path']) is not None for p in missing):
+                    reason = '原卷已压缩归档，请先在「设置 › 数据管理」恢复原图'
+                else:
+                    reason = '原卷已清理或文件不存在'
+                blocked.append({'student_id': student_id, 'question_id': qid, 'reason': reason})
                 continue
             if not criteria.get('usable') or not points_of(criteria):
                 blocked.append({'student_id': student_id, 'question_id': qid, 'reason': '请先完成本次试卷分析并入库'})

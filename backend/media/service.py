@@ -90,16 +90,23 @@ class ReviewMediaService:
             matching = [item for item in pages if filename_metadata(item)["card_side"] == normalized_page]
             if len(matching) != 1:
                 raise ReviewMediaNotFound("该学生的这一面答题卡尚未唯一归卷，请到导入成绩页面核对。")
-            return resolve_controlled_file(
-                matching[0]["image_path"], root=self.exams_dir,
-                data_root=self.data_root, allowed_suffixes=IMAGE_SUFFIXES,
-            )
+            return self._resolve_page_source(matching[0]["image_path"])[0]
 
-        return resolve_controlled_file(
-            context[f"{normalized_page}_image"],
-            root=self.exams_dir,
-            data_root=self.data_root,
-            allowed_suffixes=IMAGE_SUFFIXES,
+        return self._resolve_page_source(context[f"{normalized_page}_image"])[0]
+
+    def _resolve_page_source(self, path_value: object) -> tuple[ResolvedFile, bool]:
+        """Resolve through the archive alias; report whether a compressed page was used."""
+        from backend.files.page_archive import archived_page_path
+
+        alias = archived_page_path(self.data_root, path_value)
+        return (
+            resolve_controlled_file(
+                alias if alias is not None else path_value,
+                root=self.exams_dir,
+                data_root=self.data_root,
+                allowed_suffixes=IMAGE_SUFFIXES,
+            ),
+            alias is not None,
         )
 
     def render_detail_crop(
@@ -126,25 +133,19 @@ class ReviewMediaService:
         if not regions:
             raise ReviewMediaNotFound("Review media resource was not found.")
 
-        crops = []
-        sources: dict[str, bytes] = {}
-        for region in regions:
-            page = "back" if str(region.get("page") or "").lower() == "back" else "front"
-            if page not in sources:
-                source = resolve_controlled_file(
-                    context[f"{page}_image"],
-                    root=self.exams_dir,
-                    data_root=self.data_root,
-                    allowed_suffixes=IMAGE_SUFFIXES,
-                )
-                try:
-                    sources[page] = source.path.read_bytes()
-                except OSError as exc:
-                    raise ReviewMediaUnreadable(
-                        "Review media resource could not be decoded."
-                    ) from exc
-            crops.append((page, self._cached_crop(sources[page], region, page, outline=outline)))
-        return _combine_region_crops(crops)
+        sources: dict[str, tuple[bytes, bool]] = {}
+        needed = {"back" if str(region.get("page") or "").lower() == "back"
+                  else "front" for region in regions}
+        for page in needed:
+            source, archived = self._resolve_page_source(context[f"{page}_image"])
+            try:
+                sources[page] = (source.path.read_bytes(), archived)
+            except OSError as exc:
+                raise ReviewMediaUnreadable(
+                    "Review media resource could not be decoded."
+                ) from exc
+        return _combine_region_crops(
+            self._render_region_crops(regions, sources, outline=outline))
 
     def detail_crop_layout(
         self,
@@ -175,12 +176,7 @@ class ReviewMediaService:
             if page in size_by_page:
                 continue
             try:
-                source = resolve_controlled_file(
-                    context[f"{page}_image"],
-                    root=self.exams_dir,
-                    data_root=self.data_root,
-                    allowed_suffixes=IMAGE_SUFFIXES,
-                )
+                source = self._resolve_page_source(context[f"{page}_image"])[0]
                 with Image.open(source.path) as opened:
                     size_by_page[page] = opened.size
             except (
@@ -295,22 +291,62 @@ class ReviewMediaService:
         )
         if not regions:
             raise ReviewMediaNotFound("Review media resource was not found.")
-        crops = []
-        sources: dict[str, bytes] = {}
-        for region in regions:
+        sources: dict[str, tuple[bytes, bool]] = {}
+        needed = {"back" if str(region.get("page") or "").lower() == "back"
+                  else "front" for region in regions}
+        for page in needed:
+            source = back_source if page == "back" else front_source
+            if source is None:
+                raise ReviewMediaNotFound("Review media resource was not found.")
+            try:
+                payload = Path(source).read_bytes()
+            except OSError as exc:
+                raise ReviewMediaUnreadable(
+                    "Review media resource could not be decoded."
+                ) from exc
+            from backend.files.page_archive import archived_page_path
+            archived = archived_page_path(self.data_root, source) is not None
+            sources[page] = (payload, archived)
+        return _combine_region_crops(
+            self._render_region_crops(regions, sources, outline=outline))
+
+    def _render_region_crops(
+        self,
+        regions: list[dict[str, Any]],
+        sources: dict[str, tuple[bytes, bool]],
+        *,
+        outline: bool = True,
+    ) -> list[tuple[str, bytes]]:
+        """Crop every region; archived pages decode once per page then close."""
+        by_page: dict[str, list[int]] = {}
+        for index, region in enumerate(regions):
             page = "back" if str(region.get("page") or "").lower() == "back" else "front"
-            if page not in sources:
-                source = back_source if page == "back" else front_source
-                if source is None:
-                    raise ReviewMediaNotFound("Review media resource was not found.")
+            by_page.setdefault(page, []).append(index)
+        crops: list[tuple[int, str, bytes]] = []
+        for page, indexes in by_page.items():
+            payload, archived = sources[page]
+            if archived:
                 try:
-                    sources[page] = Path(source).read_bytes()
-                except OSError as exc:
+                    image = Image.open(BytesIO(payload))
+                    image.load()
+                except (OSError, UnidentifiedImageError) as exc:
                     raise ReviewMediaUnreadable(
                         "Review media resource could not be decoded."
                     ) from exc
-            crops.append((page, self._cached_crop(sources[page], region, page, outline=outline)))
-        return _combine_region_crops(crops)
+                try:
+                    if image.mode != "RGB":
+                        image = image.convert("RGB")
+                    for index in indexes:
+                        crops.append((index, page, _render_crop_from_image(
+                            image, regions[index], outline=outline)))
+                finally:
+                    image.close()
+            else:
+                for index in indexes:
+                    crops.append((index, page, self._cached_crop(
+                        payload, regions[index], page, outline=outline)))
+        crops.sort(key=lambda item: item[0])
+        return [(page, crop) for _index, page, crop in crops]
 
     def _cached_crop(
         self, source_bytes: bytes, region: dict[str, Any], page: str,
@@ -664,34 +700,43 @@ def _render_crop_jpeg(
         ) from exc
 
     try:
-        x, y, region_right, region_bottom = scaled_region_bbox(
-            region,
-            image.width,
-            image.height,
-        )
-        left, top, right, bottom = _crop_window(region, image.width, image.height)
-        crop = image.crop((left, top, right, bottom))
-        try:
-            draw = ImageDraw.Draw(crop)
-            line_width = max(3, crop.width // 220)
-            if outline:
-                draw.rectangle(
-                    [
-                        x - left,
-                        y - top,
-                        min(crop.width - 1, region_right - left),
-                        min(crop.height - 1, region_bottom - top),
-                    ],
-                    outline=(220, 38, 38),
-                    width=line_width,
-                )
-            output = BytesIO()
-            crop.save(output, format="JPEG", quality=90)
-            return output.getvalue()
-        finally:
-            crop.close()
+        return _render_crop_from_image(image, region, outline=outline)
     finally:
         image.close()
+
+
+def _render_crop_from_image(
+    image: Image.Image,
+    region: dict[str, Any],
+    *,
+    outline: bool = True,
+) -> bytes:
+    x, y, region_right, region_bottom = scaled_region_bbox(
+        region,
+        image.width,
+        image.height,
+    )
+    left, top, right, bottom = _crop_window(region, image.width, image.height)
+    crop = image.crop((left, top, right, bottom))
+    try:
+        draw = ImageDraw.Draw(crop)
+        line_width = max(3, crop.width // 220)
+        if outline:
+            draw.rectangle(
+                [
+                    x - left,
+                    y - top,
+                    min(crop.width - 1, region_right - left),
+                    min(crop.height - 1, region_bottom - top),
+                ],
+                outline=(220, 38, 38),
+                width=line_width,
+            )
+        output = BytesIO()
+        crop.save(output, format="JPEG", quality=90)
+        return output.getvalue()
+    finally:
+        crop.close()
 
 
 def _combine_region_crops(crops: list[tuple[str, bytes]]) -> bytes:

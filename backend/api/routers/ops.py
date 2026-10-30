@@ -83,6 +83,28 @@ def get_storage(db=Depends(get_grading_db), data_root: Path=Depends(get_data_roo
     return {**overview, "sessions": rows}
 
 
+@router.get("/storage/{category}/cleanup")
+def get_storage_cleanup(category: str, service: OpsWriteService = Depends(get_ops_write_service)):
+    from backend.files.storage_cleanup import summarize_cleanup
+    try:
+        return summarize_cleanup(service.paths, category)
+    except (OSError, ValueError) as exc:
+        raise ApiError(400, "storage_cleanup_unavailable", str(exc)) from exc
+
+
+@router.post("/storage/{category}/cleanup")
+def clear_storage_category(category: str,
+                           service: OpsWriteService = Depends(get_ops_write_service),
+                           manager: JobManager = Depends(get_job_manager)):
+    from backend.files.storage_cleanup import clear_category
+    try:
+        return clear_category(service.paths, category, manager=manager)
+    except (OpsLockBusy, OpsOperationBusy, RuntimeError) as exc:
+        raise ApiError(409, "storage_cleanup_busy", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(400, "storage_cleanup_invalid", str(exc)) from exc
+
+
 @router.post("/storage/legacy-annotations/clear")
 def clear_old_annotations(db=Depends(get_grading_db), data_root: Path=Depends(get_data_root)):
     from backend.files.session_originals import clear_legacy_annotations

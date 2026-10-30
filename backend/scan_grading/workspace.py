@@ -1605,6 +1605,11 @@ class ScanGradingWorkspace:
                 raise ScanGradingWorkspaceError("preflight media was not found")
             path = Path(str(raw_path)).resolve()
             allowed_root = self.frozen_scan_dir(session_id).parent.resolve()
+            if not path.is_file() and self.data_root is not None:
+                from backend.files.page_archive import archived_page_path
+                alias = archived_page_path(self.data_root, raw_path)
+                if alias is not None:
+                    path = alias.resolve()
             if not path.is_file() or not path.is_relative_to(allowed_root):
                 raise ScanGradingWorkspaceError("preflight media is outside the frozen batch")
             return path
@@ -2038,9 +2043,20 @@ class ScanGradingWorkspace:
     def _require_original_pages(self, session_id: int) -> None:
         from backend.files.session_originals import require_original_pages
         require_original_pages(self.data_root or self.exams_root.parent, session_id)
-        from backend.files.page_archive import restore_archived_pages
+        from backend.files.page_archive import archive_receipt_path, restore_archived_pages
         try:
+            receipt_file = archive_receipt_path(
+                self.data_root or self.exams_root.parent, session_id)
+            if receipt_file.is_file():
+                receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+                if receipt.get("version") == 2:
+                    if receipt.get("state") in {"applying", "archived", "restoring"}:
+                        raise ScanGradingWorkspaceError(
+                            "这场考试的答卷已压缩归档，请先在「设置 › 数据管理」恢复原图，再开始 AI 批改。")
+                    return
             restore_archived_pages(self.data_root or self.exams_root.parent, session_id)
+        except ScanGradingWorkspaceError:
+            raise
         except Exception as exc:
             raise ScanGradingWorkspaceError(f"答卷原图恢复失败，尚未开始 AI 批改：{exc}") from exc
 

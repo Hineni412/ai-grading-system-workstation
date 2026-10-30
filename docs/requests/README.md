@@ -17,7 +17,7 @@
 | 推荐算法与向量实验 | [方法调查](training-recommendation-performance-options-20261004.md)、[向量实验](vector-similarity-experiment-20261001.md) | 尚未接入的候选方法；不代表默认推荐已使用向量模型 |
 | 性能剩余空间 | [首次刷新口径](backend-first-refresh-performance-investigation-20261003.md)、[学期重复计算调查](semester-mastery-s4-investigation-20261025.md)、[增量更新取舍](incremental-updates-3-5-20261025.md) | 按相同输入复测；区分已实施规则、旧测量和未实施选项 |
 | 性能研究背景 | [提速调研](training-speed-research-20261018.md)、[候选方案](backend-next-performance-plan-20261018.md)、[热点试验](training-two-hotspots-evaluation-20261010.md) | 历史建议与撤回试验供比较；不作为当前实现说明或性能承诺 |
-| 原卷与本机空间 | [空间调查](settings-space-investigation-20261011.md)、[备份清理依据](older-backup-inventory-20261011.md) | 历史授权和测量记录；当前保留、备份与清理规则见存储策略 |
+| 学情内存与原卷空间 | [归档与内存设计](learning-memory-and-answer-page-archive-20261029.md)、[空间调查](settings-space-investigation-20261011.md)、[备份清理依据](older-backup-inventory-20261011.md) | 包含只读测量与尚未实施的复核后压缩方案；当前保留、备份与清理规则见存储策略 |
 | 原型与视觉取舍 | [组卷](assembly-workbench-prototype-20261012/README.md)、[已有成绩导入](existing-exam-import-prototype-20261022/README.md)、[中考统一版](entrance-profile-unified-20261026/README.md)、[错因分析](cause-analysis-redesign-prototype-20261027/README.md)、[出训练重设计](training-page-redesign-prototype-20261028/README.md)、[界面选型](ui-visual-directions-20261027.md) | 使用合成或示例数据，不接真实业务；正式界面以样式文档和当前代码为准 |
 | 已放弃的分数段页面 | [原型结论](knowledge-band-prototype-20261027/README.md) | 不做正式版；训练页的分数范围筛选已覆盖对应选人需求 |
 

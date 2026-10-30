@@ -98,9 +98,15 @@ def import_card_image(session_id: int, page_id: int, db=Depends(get_grading_db),
     page = ImportDiagnosisRepository(db.db_path).page(session_id, page_id)
     if page is None:
         raise ApiError(404, 'card_not_found', '原卷页面不存在')
-    if not (Path(data_root) / page['image_path']).is_file():
+    from backend.file_access import MEDIA_TYPES
+    from backend.files.page_archive import resolve_archived_page_path
+    image_path = resolve_archived_page_path(Path(data_root), page['image_path'])
+    if not image_path.is_file():
         raise ApiError(410, 'original_unavailable', '原卷已清理或文件不存在，诊断记录仍保留')
-    return FileResponse(Path(data_root) / page['image_path'], media_type='image/png')
+    media_type = MEDIA_TYPES.get(image_path.suffix.lower())
+    if media_type is None:
+        raise ApiError(410, 'original_unavailable', '原卷文件类型不受支持，诊断记录仍保留')
+    return FileResponse(image_path, media_type=media_type)
 
 
 @router.post('/sessions/{session_id}/score-import/cards/{page_id}/proposal')

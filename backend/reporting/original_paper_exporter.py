@@ -236,7 +236,13 @@ class OriginalPaperExporter:
         return paths
 
     def _resolve_stored_file_path(self, path_value: object) -> Path:
-        return resolve_stored_file_path(path_value, data_root=self._data_root())
+        data_root = self._data_root()
+        if data_root is not None:
+            from backend.files.page_archive import archived_page_path
+            archived = archived_page_path(data_root, path_value)
+            if archived is not None:
+                return archived
+        return resolve_stored_file_path(path_value, data_root=data_root)
 
     def _data_root(self) -> Path | None:
         return self.db.db_path.parent.parent if self.db.db_path.parent.name == "databases" else None

@@ -1371,7 +1371,16 @@ class DiagnosisProfileService:
                     if s.get("class_name") in classes}
         sessions = [s for s in self.db.sessions.list_grading_sessions()
                     if not s.get("is_deleted") and s.get("curriculum_volume_id") == volume_id]
-        if not students or not sessions:
+        published = None
+        if self.materialized_mastery and students and sessions:
+            from integration.semester_mastery_store import SemesterMasteryStore, source_revision
+            published = SemesterMasteryStore(self.question_bank_db_path).read_assembly(
+                volume_id, source_revision(self, volume_id), datetime.now(UTC),
+                session_ids=[int(s["id"]) for s in sessions], student_ids=students,
+            )
+            if published is None or published[1]:
+                self.stale_semester_publication = True
+        if not students or not sessions or (self.materialized_mastery and published is None):
             try:
                 resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
             except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
@@ -1381,9 +1390,14 @@ class DiagnosisProfileService:
                     "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
         ids = [int(s["id"]) for s in sessions]
         projections = self._tag_projections(ids)
-        causes = self._error_cause_index(ids)
-        cause_availability = self._assembly_cause_availability_index(ids)
-        rows = self.db.results.get_active_assessment_rows(student_ids=[int(s) for s in students], session_ids=ids)
+        if self.materialized_mastery:
+            cause_availability, causes = published[0]
+        else:
+            causes = self._error_cause_index(ids)
+            cause_availability = self._compute_assembly_cause_availability_index(ids)
+        rows = self.db.results.get_active_assessment_rows(
+            student_ids=[int(s) for s in students], session_ids=ids,
+            include_diagnostics=False)
         score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid)['score'] for sid in ids}
         by_item: dict[tuple[int, str], dict[str, Any]] = {}
         for row in rows:
@@ -1540,7 +1554,7 @@ class DiagnosisProfileService:
                 "target_kind": chapter_target_kind(resolver, volume_id),
                     "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
 
-    def _assembly_cause_availability_index(
+    def _compute_assembly_cause_availability_index(
         self,
         session_ids: Iterable[int],
     ) -> dict[tuple[int, str], dict[str, Any]]:

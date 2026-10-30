@@ -27,7 +27,7 @@ from .database_validation import (
 )
 from .jobs import (
     create_safety_backup,
-    prune_automatic_backups,
+    prune_backups,
     run_ops_migration_prepare_job,
 )
 from .journal import (
@@ -50,13 +50,14 @@ class _QuietLogger:
         return None
 
 
-def apply_confirmed_migrations(*, paths: Any) -> dict[str, object]:
+def apply_confirmed_migrations(*, paths: Any, target: str = 'all',
+                               cleanup_finished: bool = True) -> dict[str, object]:
     """Apply an explicitly requested offline update through protected maintenance."""
     journal = OpsOperationJournal(Path(paths.ops_state_dir))
     if journal.pending_exists():
         raise OpsLockBusy("another protected operation is pending")
     service = OpsWriteService(paths, plan_store=OpsPlanStore())
-    preflight = service.preflight(SimpleNamespace(operation="migration", target="all"))
+    preflight = service.preflight(SimpleNamespace(operation="migration", target=target))
     pending = int(preflight["summary"]["pending_migrations"])
     if pending == 0:
         return {"status": "current", "migrations_applied": 0}
@@ -68,7 +69,7 @@ def apply_confirmed_migrations(*, paths: Any) -> dict[str, object]:
         report=lambda *_args: None,
     )
     run_ops_migration_prepare_job(context=context, paths=paths)
-    apply_pending_operation(paths=paths)
+    apply_pending_operation(paths=paths, cleanup_finished=cleanup_finished)
     record = journal.load_public(str(payload["operation_id"]))
     return {
         "status": record["status"],
@@ -79,7 +80,7 @@ def apply_confirmed_migrations(*, paths: Any) -> dict[str, object]:
     }
 
 
-def apply_pending_operation(*, paths: Any) -> int:
+def apply_pending_operation(*, paths: Any, cleanup_finished: bool = True) -> int:
     journal = OpsOperationJournal(Path(paths.ops_state_dir))
     try:
         record = journal.pending_record()
@@ -89,12 +90,14 @@ def apply_pending_operation(*, paths: Any) -> int:
         return 0
     try:
         with OpsOperationLock(Path(paths.ops_state_dir)).acquire():
-            return _apply_pending_locked(paths=paths, journal=journal)
+            return _apply_pending_locked(
+                paths=paths, journal=journal, cleanup_finished=cleanup_finished)
     except OpsLockBusy:
         return 2
 
 
-def _apply_pending_locked(*, paths: Any, journal: OpsOperationJournal) -> int:
+def _apply_pending_locked(*, paths: Any, journal: OpsOperationJournal,
+                          cleanup_finished: bool = True) -> int:
     try:
         record = journal.pending_record()
     except OpsJournalInvalid:
@@ -183,9 +186,10 @@ def _apply_pending_locked(*, paths: Any, journal: OpsOperationJournal) -> int:
         journal.mark_rolled_back(operation_id, result_code="apply_failed_rolled_back")
         return 0
     journal.mark_applied(operation_id)
-    with contextlib.suppress(OSError, OpsJournalError):
-        prune_automatic_backups(paths)
-        journal.prune_finished_staging(keep_operation_id=operation_id)
+    if cleanup_finished:
+        with contextlib.suppress(OSError, OpsJournalError):
+            prune_backups(paths)
+            journal.prune_finished_staging(keep_operation_id=operation_id)
     return 0
 
 

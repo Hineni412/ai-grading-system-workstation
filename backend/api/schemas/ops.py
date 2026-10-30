@@ -81,6 +81,7 @@ class OpsBackupPreflightRequest(_OpsModel):
         min_length=1,
         max_length=2,
     )
+    full: bool = False
 
 
 class OpsRestorePreflightRequest(_OpsModel):

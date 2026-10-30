@@ -157,6 +157,104 @@ def obsolete_derived_files(data_root: Path, *, apply: bool = False) -> dict:
     return _impl(data_root, apply=apply)
 
 
+def finalize_archived_pages(data_root: Path, session_id: int, *, ops_state_dir: Path, apply: bool = False) -> dict:
+    """Point a compressed session's page records at the archive JPEG files and
+    retire the receipt; originals are no longer referenced anywhere."""
+    import hashlib
+    import json
+    import shutil
+    import sqlite3
+    from contextlib import closing
+
+    receipt_path = data_root / "exams" / f"session_{session_id}" / "page_archive_receipt.json"
+    if not receipt_path.is_file():
+        raise ValueError(f"session {session_id} 没有页面压缩回执")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get("state") != "archived":
+        raise ValueError("只有已完成压缩（archived）的回执可以固定")
+    items = receipt.get("files") or []
+    for item in items:
+        archive_file = data_root / str(item["archive_path"]).replace("\\", "/")
+        if not archive_file.is_file():
+            raise ValueError(f"存档文件缺失: {item['archive_path']}")
+        expected = str(item.get("archive_sha256") or "")
+        if expected and hashlib.sha256(archive_file.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"存档文件内容已变化: {item['archive_path']}")
+    if not apply:
+        return {
+            "preview": "把本场页面记录指向存档 JPEG 并退役回执；原图不再被引用。添加 --apply 执行",
+            "session_id": session_id,
+            "pages": len(items),
+            "sources": sorted({str(item.get("page_source")) for item in items}),
+        }
+
+    from datetime import datetime
+    from backend.ops.journal import OpsOperationJournal
+    from backend.ops.lock import OpsOperationLock
+    if OpsOperationJournal(ops_state_dir).pending_exists():
+        raise ValueError("存在待执行的更新或恢复，暂不执行固定")
+
+    def _stored_variants(rel: str) -> list[str]:
+        return [rel.replace("/", "\\"), rel]
+
+    def _rewritten(stored: str, archive_rel: str) -> str:
+        if Path(stored.replace("/", "\\")).is_absolute() or ":" in stored[:3]:
+            return str((data_root / archive_rel.replace("\\", "/")).resolve())
+        return archive_rel.replace("/", "\\") if "\\" in stored else archive_rel
+
+    def _rel(item: dict) -> str:
+        return str(item["path"])
+
+    updated = 0
+    db_path = data_root / "databases" / "grading_system.db"
+    with OpsOperationLock(ops_state_dir).acquire():
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for item in items:
+                source = str(item.get("page_source"))
+                archive_rel = str(item["archive_path"]).replace("/", "\\")
+                if source == "import_answer_pages":
+                    rows = []
+                    for variant in _stored_variants(_rel(item)):
+                        rows = conn.execute(
+                            "SELECT rowid, image_path FROM import_answer_pages WHERE session_id=? AND image_path=?",
+                            (session_id, variant)).fetchall()
+                        if rows:
+                            break
+                    if len(rows) != 1:
+                        conn.rollback()
+                        raise ValueError(f"页面记录不唯一或缺失: {item['path']} -> {len(rows)}")
+                    cur = conn.execute(
+                        "UPDATE import_answer_pages SET image_path=? WHERE rowid=?",
+                        (_rewritten(rows[0][1], archive_rel), rows[0][0]))
+                    updated += cur.rowcount
+                elif source == "exam_papers":
+                    found = 0
+                    for column in ("front_image", "back_image"):
+                        for variant in _stored_variants(_rel(item)):
+                            cur = conn.execute(
+                                f"UPDATE exam_papers SET {column}=? WHERE session_id=? AND {column}=?",
+                                (_rewritten(variant, archive_rel), session_id, variant))
+                            found += cur.rowcount
+                            if cur.rowcount:
+                                break
+                    updated += found
+                    if found != 1:
+                        conn.rollback()
+                        raise ValueError(f"页面记录不唯一或缺失: {item['path']} -> {found}")
+                else:
+                    conn.rollback()
+                    raise ValueError(f"未知页面来源: {source}")
+            conn.commit()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        receipt_path.rename(receipt_path.with_name(f"page_archive_receipt.finalized-{stamp}.json"))
+        leftovers = data_root / "cache" / "page_archive" / f"session_{session_id}"
+        if leftovers.is_dir():
+            shutil.rmtree(leftovers)
+    return {"session_id": session_id, "finalized_pages": updated,
+            "receipt": f"page_archive_receipt.finalized-{stamp}.json"}
+
+
 def _pages_command(args, data_root: Path) -> dict:
     import sqlite3
     from contextlib import closing
@@ -194,11 +292,21 @@ def main() -> int:
     parser.add_argument("--backup", help="Existing original-image backup filename")
     parser.add_argument("--apply-pages", action="store_true")
     parser.add_argument("--restore-pages", action="store_true")
+    parser.add_argument("--finalize-pages-session", type=int)
+    parser.add_argument("--apply", action="store_true")
     parser.add_argument("--ops-state-dir", type=Path)
     args = parser.parse_args()
 
     project_root = Path(args.root).resolve()
     data_root = project_root / "user_data"
+    if args.finalize_pages_session is not None:
+        import json
+        result = finalize_archived_pages(
+            data_root, args.finalize_pages_session,
+            ops_state_dir=args.ops_state_dir or data_root / "runtime_state" / "ops",
+            apply=args.apply)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.obsolete_derived or args.pages_session is not None:
         import json
         result = (obsolete_derived_files(data_root, apply=args.apply_obsolete) if args.obsolete_derived

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from backend.files.page_archive import JPEG_PAGE_OPTIONS
 from backend.score_import.context import score_import_dir
 from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
 
@@ -29,8 +30,9 @@ def attach_cards(db_path, data_root, session_id, filename, content):
                 raise ValueError('答题卡 PDF 页数须在 1 至 1000 页之间')
             for i, page in enumerate(document):
                 pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                path = root / f'page-{i + 1}.png'
-                path.write_bytes(pixmap.tobytes('png'))
+                path = root / f'page-{i + 1}.jpg'
+                Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples).save(
+                    path, "JPEG", **JPEG_PAGE_OPTIONS)
                 rows.append((session_id, upload_id, filename, i + 1,
                     str(path.relative_to(data_root)), pixmap.width, pixmap.height))
     else:
@@ -38,8 +40,8 @@ def attach_cards(db_path, data_root, session_id, filename, content):
             for index in range(getattr(source, 'n_frames', 1)):
                 source.seek(index)
                 image = ImageOps.exif_transpose(source).convert('RGB')
-                path = root / f'page-{index + 1}.png'
-                image.save(path)
+                path = root / f'page-{index + 1}.jpg'
+                image.save(path, "JPEG", **JPEG_PAGE_OPTIONS)
                 rows.append((session_id, upload_id, filename, index + 1,
                     str(path.relative_to(data_root)), image.width, image.height))
     repository.add_pages(rows)
@@ -129,7 +131,8 @@ def propose_page(page, rubric, roster, data_root, *, layouts=(), keep_regions=Fa
         from backend.answer_regions.answer_region_models import QuestionBindingCatalog
         from backend.reporting.original_paper_exporter import read_ocr_lines
         engine = get_local_ocr()
-        path = Path(data_root) / page['image_path']
+        from backend.files.page_archive import resolve_archived_page_path
+        path = resolve_archived_page_path(Path(data_root), page['image_path'])
         with Image.open(path) as image:
             pixels = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
         regions = propose_card_frames(pixels, rubric, ocr_engine=engine)

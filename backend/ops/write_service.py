@@ -256,7 +256,7 @@ class OpsWriteService:
             "sensitive_skipped_count": len(preview["skipped_sensitive"]),
             "warnings": [],
         }
-        parameters = {"reason": reason, "scopes": scopes}
+        parameters = {"reason": reason, "scopes": scopes, "full": bool(getattr(request, "full", False))}
         return self._plan(OpsOperation.BACKUP, parameters, summary)
 
     def _preflight_restore(self, request: Any) -> OpsInternalPlan:

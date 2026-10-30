@@ -422,7 +422,12 @@ class ResultRepository:
     ) -> dict[int, dict[str, dict[str, Any]]]:
         """Per-student 合并给分组总分 written by the score import."""
         rows = self.session.connection.execute(
-            "SELECT student_id, raw_json FROM session_results WHERE session_id = ?",
+            "SELECT student_id, "
+            "CASE WHEN json_valid(raw_json) "
+            "THEN CASE WHEN json_type(raw_json)='object' "
+            "THEN json_object('combined_scores',json_extract(raw_json,'$.combined_scores')) "
+            "ELSE raw_json END ELSE raw_json END AS raw_json "
+            "FROM session_results WHERE session_id = ?",
             (int(session_id),),
         ).fetchall()
         result: dict[int, dict[str, dict[str, Any]]] = {}

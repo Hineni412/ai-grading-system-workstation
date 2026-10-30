@@ -194,12 +194,12 @@ def find_retention_candidates(data_root: Path, *, now_timestamp: float | None = 
     backups_dir = data_root / "backups"
     if backups_dir.exists():
         zip_backups = sorted(backups_dir.glob("backup_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for path in zip_backups[3:]:
+        for path in zip_backups[1:]:
             if _older_than(path, 30, now):
                 candidates.append(
                     RetentionCandidate(
                         path=str(path),
-                        reason="old_zip_backup_beyond_latest_3",
+                        reason="old_zip_backup_beyond_latest_1",
                         size=path.stat().st_size,
                         age_days=round(_age_days(path, now), 2),
                     )
@@ -209,18 +209,27 @@ def find_retention_candidates(data_root: Path, *, now_timestamp: float | None = 
             (
                 *backups_dir.glob("grading_before_*.db"),
                 *backups_dir.glob("grading_before_*.zip"),
+                *backups_dir.glob("grading_system_before_*.db"),
+                *backups_dir.glob("grading_system_before_*.zip"),
                 *backups_dir.glob("question_bank_before_*.db"),
                 *backups_dir.glob("question_bank_before_*.zip"),
             ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        for path in db_backups[20:]:
+        latest_per_database: set[str] = set()
+        for path in db_backups:
+            database = path.name.split("_before_", 1)[0]
+            if database in {"grading", "grading_system"}:
+                database = "grading_system"
+            if database not in latest_per_database:
+                latest_per_database.add(database)
+                continue
             if _older_than(path, 14, now):
                 candidates.append(
                     RetentionCandidate(
                         path=str(path),
-                        reason="old_db_backup_beyond_latest_20",
+                        reason="old_db_backup_beyond_latest_1",
                         size=path.stat().st_size,
                         age_days=round(_age_days(path, now), 2),
                     )

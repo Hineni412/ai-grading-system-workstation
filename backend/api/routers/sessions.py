@@ -11,6 +11,7 @@ from datetime import datetime
 
 from backend.api.app import ApiError
 from backend.api.dependencies import (
+    get_backups_dir,
     get_config_source_service,
     get_data_root,
     get_grading_db,
@@ -120,10 +121,30 @@ def _originals_snapshot(session_id, db, data_root, workspace, review_service, ba
     measured = measure_session_originals(db, data_root, session_id, shared_refs=shared_refs,
                                          backup_path=backup_path if covered else None)
     covered = covered and measured["backup_covers_originals"]
+    from backend.files.page_archive import (
+        archivable_png_bytes, page_archive_revision, page_archive_status,
+    )
+    archive_status = page_archive_status(data_root, session_id)
+    png_bytes = archivable_png_bytes(db, data_root, session_id)
+    page_archive = {
+        **archive_status,
+        "png_bytes": png_bytes,
+        "revision": (
+            "" if archive_status["state"] == "unreadable"
+            else page_archive_revision(db, session_id, data_root=data_root)),
+        "apply_phrase": "确认压缩",
+        "restore_phrase": "确认恢复原图",
+    }
+    page_archive["can_archive"] = (
+        reason is None
+        and page_archive["state"] in {"none", "restored"}
+        and png_bytes > 0
+    )
     return {**measured, "originals_state": state, "revision": f"{impact['revision']}:{state}",
             "can_release_scans": reason is None and measured["release_bytes"] > 0 and state not in {"clearing", "cleared"},
             "can_clear": reason is None and state != "cleared", "blocked_reason": reason,
-            "confirmation_phrase": "确认清除", "latest_backup_at": latest_backup, "backup_covers_originals": covered}
+            "confirmation_phrase": "确认清除", "latest_backup_at": latest_backup,
+            "backup_covers_originals": covered, "page_archive": page_archive}
 
 
 @router.get("/sessions/{session_id}/originals")
@@ -171,6 +192,95 @@ def clear_original_pages(session_id: int, request: OriginalsActionRequest, db=De
             return clear_session_originals(db, data_root, session_id, clear_crop_cache=media_service.clear_detail_crop_cache)
         except Exception as exc:
             raise ApiError(409, "originals_clear_incomplete", "原卷清理未完成，请刷新后点「继续清理」。", {"retryable": True}) from exc
+
+
+class PageArchivePrepareRequest(BaseModel):
+    backup_filename: str
+
+
+class PageArchiveConfirmRequest(BaseModel):
+    expected_revision: str
+    confirmation_phrase: str = ""
+
+
+def _archive_not_found(session_id: int, exc: ValueError) -> ApiError:
+    if "not found" in str(exc):
+        return ApiError(404, "session_not_found", "未找到这场考试。")
+    return ApiError(409, "page_archive_failed", str(exc))
+
+
+@router.post("/sessions/{session_id}/originals/archive/prepare")
+def prepare_originals_archive(session_id: int, request: PageArchivePrepareRequest,
+                              db=Depends(get_grading_db), data_root: Path=Depends(get_data_root),
+                              workspace=Depends(get_scan_grading_workspace),
+                              review_service=Depends(get_review_application_service),
+                              backups_dir: Path=Depends(get_backups_dir)):
+    from backend.files.data_transfer_service import ensure_controlled_path
+    from backend.files.page_archive import prepare_reviewed_page_archive
+    filename = str(request.backup_filename or "").strip()
+    if (not filename or not filename.lower().endswith(".zip")
+            or "/" in filename or "\\" in filename):
+        raise ApiError(422, "page_archive_backup_invalid", "备份文件名无效。")
+    backup_path = backups_dir / filename
+    ensure_controlled_path(backup_path, backups_dir)
+    if not backup_path.is_file():
+        raise ApiError(404, "page_archive_backup_missing", "所选备份不存在，请刷新备份列表。")
+    try:
+        return prepare_reviewed_page_archive(
+            db, data_root, session_id, workspace, review_service,
+            backup_path=backup_path)
+    except ValueError as exc:
+        raise _archive_not_found(session_id, exc) from exc
+
+
+@router.post("/sessions/{session_id}/originals/archive/apply")
+def apply_originals_archive(session_id: int, request: PageArchiveConfirmRequest,
+                            db=Depends(get_grading_db), data_root: Path=Depends(get_data_root),
+                            workspace=Depends(get_scan_grading_workspace),
+                            review_service=Depends(get_review_application_service)):
+    from backend.files.page_archive import apply_reviewed_page_archive
+    if request.confirmation_phrase != "确认压缩":
+        raise ApiError(422, "page_archive_confirmation_mismatch", "请输入「确认压缩」继续。")
+    try:
+        return apply_reviewed_page_archive(
+            db, data_root, session_id, workspace, review_service,
+            expected_revision=request.expected_revision)
+    except ValueError as exc:
+        raise _archive_not_found(session_id, exc) from exc
+
+
+@router.post("/sessions/{session_id}/originals/archive/restore")
+def restore_originals_archive(session_id: int, request: PageArchiveConfirmRequest,
+                              db=Depends(get_grading_db), data_root: Path=Depends(get_data_root)):
+    from backend.files.page_archive import page_archive_revision, restore_archived_pages
+    if request.confirmation_phrase != "确认恢复原图":
+        raise ApiError(422, "page_archive_confirmation_mismatch", "请输入「确认恢复原图」继续。")
+    try:
+        if page_archive_revision(db, session_id, data_root=data_root) != request.expected_revision:
+            raise ApiError(409, "originals_revision_changed", "这场考试的状态已变化，请刷新后重新确认。")
+        with session_lifecycle_guard(session_id):
+            restored = restore_archived_pages(data_root, session_id)
+    except ApiError:
+        raise
+    except ValueError as exc:
+        raise _archive_not_found(session_id, exc) from exc
+    return {"state": "restored", "restored_pages": restored, "session_id": int(session_id)}
+
+
+@router.get("/sessions/{session_id}/originals/archive/preview/{index}")
+def get_originals_archive_preview(session_id: int, index: int, original: bool=False,
+                                  data_root: Path=Depends(get_data_root)):
+    from backend.file_access import MEDIA_TYPES
+    from backend.files.page_archive import prepared_page_file
+    from fastapi.responses import FileResponse
+    try:
+        path = prepared_page_file(data_root, session_id, index, original=original)
+    except ValueError as exc:
+        raise ApiError(410, "page_archive_preview_unavailable", "预览暂不可用，请刷新状态。") from exc
+    if path is None:
+        raise ApiError(404, "page_archive_preview_not_found", "没有这张预览图。")
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix.lower(), "image/png"),
+                        headers={"Cache-Control": "no-store"})
 
 
 def _bool(value: Any) -> bool:

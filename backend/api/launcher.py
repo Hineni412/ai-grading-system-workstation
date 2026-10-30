@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os  # cap math-library thread pools before numpy loads; OpenBLAS buffers ~0.5 GiB
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import argparse
 import copy
 import socket

@@ -85,6 +85,14 @@ def _archive_receipts(archive):
                 yield name, receipt["files"]
 
 
+def _receipt_page_names(item: dict) -> set[str]:
+    """Physical members this receipt entry can appear as in an export."""
+    names = {"user_data/" + item["path"]}
+    if item.get("archive_path"):
+        names.add("user_data/" + item["archive_path"])
+    return names
+
+
 def prepare_page_archive_entries(entries, staging_root: Path):
     """Keep receipts only for pages actually included in this export."""
     names = {entry.arc_name for entry in entries}
@@ -92,7 +100,7 @@ def prepare_page_archive_entries(entries, staging_root: Path):
     for entry in entries:
         if Path(entry.source_path).name == "page_archive_receipt.json":
             receipt = json.loads(Path(entry.source_path).read_text(encoding="utf-8"))
-            selected = [item for item in receipt["files"] if "user_data/" + item["path"] in names]
+            selected = [item for item in receipt["files"] if _receipt_page_names(item) & names]
             if not selected:
                 continue
             if selected != receipt["files"]:
@@ -209,7 +217,7 @@ def _full_backup_manifest(path: Path, root: Path, working: Path):
             inspect_zip(path, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"})
         for _receipt, items in receipts:
             for item in items:
-                if "user_data/" + item["path"] not in files:
+                if not (_receipt_page_names(item) & set(files)):
                     raise BackupDependencyError("存档回执缺少对应答卷页面")
                 name = "user_data/archives/answer_page_originals/" + item["path"]
                 if name in files:

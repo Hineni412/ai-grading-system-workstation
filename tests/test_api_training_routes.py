@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import hashlib
+import pickle
 import re
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from backend.repositories.db_manager import DBManager
 from integration.diagnosis_profile_service import DiagnosisProfileService
+from integration.semester_mastery_store import SemesterMasteryStore
 from question_bank.database.schema import connect, initialize_database
 from question_bank.services.source_question_link_service import SourceQuestionLinkService
 
@@ -1484,6 +1486,64 @@ def test_refined_scanned_paper_updates_each_part_and_survives_reopen(
     assert recommendation.get(draft["draft_id"]) == draft
     assert reopened.get_feedback(submission_id, 1) == feedback
     assert paper.get(frozen["paper_instance_id"]) == frozen
+    if semester_scope:
+        volume = "bnu24-math-g8-upper"
+        values = dict(current)
+        alias = ("1", "TEST-alias")
+        values[alias] = next(iter(current.values()))
+        observed = {key: value for key, value in values.items() if value.observation_count > 0}
+        view = profile
+        original_mode = diagnosis_service.materialized_mastery
+        original_stale = diagnosis_service.stale_semester_publication
+        baseline = diagnosis_service.assembly_exam_questions(class_ids=["合成班"], volume_id=volume)
+        assembly = (
+            diagnosis_service._compute_assembly_cause_availability_index([1]),
+            diagnosis_service._error_cause_index([1]),
+        )
+        try:
+            diagnosis_service.materialized_mastery = True
+            waiting = diagnosis_service.assembly_exam_questions(class_ids=["合成班"], volume_id=volume)
+            assert waiting["exams"] == []
+            assert waiting["student_count"] == baseline["student_count"]
+            assert diagnosis_service.stale_semester_publication
+            store = SemesterMasteryStore(db_path)
+            store.request([volume], "TEST-compact", NOW)
+            assert store.publish(
+                volume, "TEST-compact", NOW, values, profile=view, overview=view,
+                assembly_data=assembly, mastery_inputs=("TEST-input",),
+            )
+            reopened_store = SemesterMasteryStore(db_path)
+            assert reopened_store.read(volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS) == (values, False)
+            assert reopened_store.read(
+                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
+                student_ids=["1"], target_keys=[alias[1]],
+            ) == ({alias: values[alias]}, False)
+            assert reopened_store.read(
+                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
+                include_unobserved=False,
+            ) == (observed, False)
+            assert reopened_store.read_profile(
+                volume, "TEST-compact", NOW,
+                lambda metadata: [row["id"] for row in metadata.pop("_student_index")],
+                view_kind="diagnosis",
+            ) == ((view, observed), False)
+            assert reopened_store.reusable_fit(volume, ("TEST-input",))[0] == values
+            with connect(db_path) as connection:
+                connection.execute(
+                    "UPDATE semester_mastery_values SET result_blob=? "
+                    "WHERE volume_id=? AND student_id=? AND stable_key=?",
+                    (pickle.dumps(values[alias], pickle.HIGHEST_PROTOCOL), volume, *alias),
+                )
+            assert SemesterMasteryStore(db_path).read(
+                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
+                student_ids=["1"], target_keys=[alias[1]],
+            ) == ({alias: values[alias]}, False)
+            assert diagnosis_service.assembly_exam_questions(
+                class_ids=["合成班"], volume_id=volume,
+            ) == baseline
+        finally:
+            diagnosis_service.materialized_mastery = original_mode
+            diagnosis_service.stale_semester_publication = original_stale
     if semester_scope:
         other = diagnosis_service.build_profiles(
             scope=scope,

@@ -65,7 +65,10 @@
     "CREATE TABLE question_versions (\n    question_id INTEGER PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
     "CREATE TABLE questions (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                paper_id INTEGER,\n                question_number TEXT NOT NULL,\n                question_type TEXT,\n                question_text TEXT NOT NULL,\n                answer_text TEXT,\n                source_file TEXT,\n                page_range TEXT,\n                image_paths TEXT NOT NULL DEFAULT '[]',\n                difficulty TEXT,\n                typicality TEXT,\n                reason TEXT,\n                needs_review INTEGER NOT NULL DEFAULT 0,\n                has_images INTEGER NOT NULL DEFAULT 0,\n                needs_image_review INTEGER NOT NULL DEFAULT 0,\n                is_deleted INTEGER NOT NULL DEFAULT 0,\n                deleted_at TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), paper_delete_operation_id TEXT,\n                FOREIGN KEY(paper_id) REFERENCES papers(id)\n            )",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
-    "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n, fit_inputs_blob BLOB)",
+    "CREATE TABLE semester_assembly_cause_questions (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    status TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, question_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
+    "CREATE TABLE semester_assembly_cause_students (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id),\n    FOREIGN KEY (volume_id, session_id, question_id)\n        REFERENCES semester_assembly_cause_questions(volume_id, session_id, question_id) ON DELETE CASCADE\n)",
+    "CREATE TABLE semester_assembly_error_records (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    student_id TEXT NOT NULL,\n    question_id TEXT NOT NULL,\n    record_order INTEGER NOT NULL,\n    kind TEXT,\n    category TEXT,\n    pattern TEXT,\n    pattern_status TEXT,\n    step_id TEXT,\n    step_ids_json TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id, record_order),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
+    "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n, fit_inputs_blob BLOB, value_contexts_blob BLOB, assembly_ready INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE semester_mastery_responses (\n    volume_id TEXT NOT NULL,\n    request_key TEXT NOT NULL,\n    validity TEXT NOT NULL,\n    content BLOB NOT NULL,\n    PRIMARY KEY (volume_id, request_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_students (\n    volume_id TEXT NOT NULL,\n    view_kind TEXT NOT NULL CHECK (view_kind IN ('diagnosis', 'overview')),\n    student_id TEXT NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, view_kind, student_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_updates (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    requested_at TEXT NOT NULL DEFAULT (datetime('now'))\n, observed_revision TEXT NOT NULL DEFAULT '')",
@@ -847,6 +850,14 @@
     [
       "058_analysis_ledger_version_scope",
       "4568c08d16e092d8c01bf5fdcaec0e01"
+    ],
+    [
+      "059_compact_mastery_and_assembly_evidence",
+      "31128fff5ace2e881df504830fd1bb31"
+    ],
+    [
+      "060_compress_training_snapshot_rows",
+      "f151b787631239da7913553645cadc8d"
     ]
   ],
   "schema": {
@@ -9937,9 +9948,245 @@
         ],
         "unique_constraints": []
       },
+      "semester_assembly_cause_questions": {
+        "checks": [],
+        "columns": {
+          "question_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "status": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_mastery_publications",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "session_id",
+              "question_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_assembly_cause_students": {
+        "checks": [],
+        "columns": {
+          "question_id": [
+            "text",
+            1,
+            "none",
+            4,
+            0
+          ],
+          "reason": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "student_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_assembly_cause_questions",
+            "question_id",
+            "question_id",
+            "NO ACTION",
+            "CASCADE"
+          ],
+          [
+            "semester_assembly_cause_questions",
+            "session_id",
+            "session_id",
+            "NO ACTION",
+            "CASCADE"
+          ],
+          [
+            "semester_assembly_cause_questions",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "session_id",
+              "student_id",
+              "question_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "semester_assembly_error_records": {
+        "checks": [],
+        "columns": {
+          "category": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "kind": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "pattern": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "pattern_status": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_id": [
+            "text",
+            1,
+            "none",
+            4,
+            0
+          ],
+          "record_order": [
+            "integer",
+            1,
+            "none",
+            5,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "step_id": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "step_ids_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "student_id": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "volume_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "semester_mastery_publications",
+            "volume_id",
+            "volume_id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "volume_id",
+              "session_id",
+              "student_id",
+              "question_id",
+              "record_order"
+            ],
+            0
+          ]
+        ]
+      },
       "semester_mastery_publications": {
         "checks": [],
         "columns": {
+          "assembly_ready": [
+            "integer",
+            1,
+            "0",
+            0,
+            0
+          ],
           "fit_inputs_blob": [
             "blob",
             0,
@@ -9985,6 +10232,13 @@
           "source_revision": [
             "text",
             1,
+            "none",
+            0,
+            0
+          ],
+          "value_contexts_blob": [
+            "blob",
+            0,
             "none",
             0,
             0

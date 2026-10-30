@@ -275,6 +275,7 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
     group = copy.deepcopy(group, {id(s): s for s in group.students})
     student = copy.deepcopy(student)
     released = originals_state(context["root"], session_id) in {"clearing", "cleared"}
+    page_assets: dict | None = None
     kwargs = dict(regions=context["regions"], data_root=context["root"], include_full=True)
     if released:
         shots = {}
@@ -283,11 +284,14 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
         shots = {spec["key"]: dict(spec, src=f"/api/sessions/{session_id}/personal-reports/{student_id}/shots/{quote(spec['key'])}")
                  for spec in lost_question_shot_specs(repositories, group, student, **kwargs)}
     else:
-        shots = capture_lost_question_shots(repositories, group, student, **kwargs)
+        page_assets = {}
+        shots = capture_lost_question_shots(repositories, group, student,
+                                            page_assets=page_assets, **kwargs)
     error_map = student_error_map(context["error_state"], student, context["error_sources"], context["data"])
     error_history = context["error_histories"].get(student_id)
     return _render_personal_html(group, student, narrative if narrative_mode == "auto" else None, shots,
         history=context["histories"].get(student_id, []), error_map=error_map, error_history=error_history,
         online=online, review_links=review_links, originals_released=released,
         step_diagnoses=context["step_diagnoses"].get(student_id),
+        page_assets=None if online else page_assets,
         narrative_saved_at=saved.get("generated_at") if isinstance(saved, dict) else None)

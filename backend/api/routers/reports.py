@@ -127,7 +127,9 @@ def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
     if spec is None:
         raise ApiError(404, "personal_report_shot_not_found", "没有这张作答图")
     try:
-        file = resolve_controlled_file(spec["image_path"], root=root, data_root=root,
+        from backend.files.page_archive import resolve_archived_page_path
+        file = resolve_controlled_file(
+            resolve_archived_page_path(root, spec["image_path"]), root=root, data_root=root,
             allowed_suffixes={".jpg", ".jpeg", ".png", ".webp", ".bmp"})
     except ControlledFileForbidden as exc:
         raise ApiError(403, "personal_report_shot_forbidden", "无法读取这张作答图") from exc

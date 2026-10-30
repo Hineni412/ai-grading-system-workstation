@@ -450,11 +450,90 @@ def _overview_entries(resolved_root: str, *, on_unreadable: Callable[[], None]) 
                 yield child_parts, info.st_size
 
 
+def storage_category(parts: tuple[str, ...]) -> str:
+    head, name = parts[0], parts[-1]
+    if head == "exams" or (head == "templates" and name == "template_source_full_class.pdf"):
+        return "originals"
+    if head in {"cache", "temp"} or parts[:2] == ("reports", ".training_diagnosis"):
+        return "cache"
+    if head in {"reports", "outputs"}:
+        return "reports"
+    if head in {"backups", "archives"}:
+        return "backups"
+    if (parts[:2] == ("runtime_state", "ops") and len(parts) >= 5
+            and parts[2] == "operations" and parts[4] == "staging"):
+        return "update_copies"
+    if head == "databases":
+        if name.startswith("question_bank.db"):
+            return "bank_database"
+        if name.startswith("grading_system.db"):
+            return "grading_database"
+        return "other"
+    return head if head == "question_bank" else "other"
+
+
+_STORAGE_CATEGORIES = (
+    ("originals", "学生原卷"), ("grading_database", "阅卷数据库"), ("reports", "报告与导出"),
+    ("question_bank", "题库文件"), ("bank_database", "题库数据库"), ("cache", "缓存"),
+    ("backups", "备份"), ("update_copies", "更新前副本"), ("other", "其他"),
+)
+_QUESTION_BANK_PARTS = {
+    "raw_papers": "题库原卷（Word）", "extracted_images": "题目图片",
+    "personalized_papers": "个性化训练卷", "knowledge_releases": "知识标准发布文件",
+    "rich_content": "题目排版正文", "import_staging": "导入暂存",
+    "entrance_trends": "中考趋势报告",
+}
+_OTHER_PARTS = {
+    "templates": "样卷模板", "config": "配置", "runtime_state": "运行状态",
+    "logs": "运行日志", "previews": "预览图", "annotated": "旧批注图",
+    "databases": "旧数据库文件",
+}
+
+
+def _overview_part(category: str, parts: tuple[str, ...]) -> tuple[str, str]:
+    """Sub-area (key, label) for one file inside its storage category."""
+    head, name = parts[0], parts[-1]
+    second = parts[1] if len(parts) > 1 else ""
+    if category == "question_bank":
+        key = second if len(parts) > 2 else "other"
+        return key, _QUESTION_BANK_PARTS.get(key, "其他")
+    if category in {"bank_database", "grading_database"}:
+        if name.endswith((".db-wal", ".db-shm")):
+            return "wal", "未合并的写入（自动合并）"
+        return "data", "数据文件"
+    if category == "cache":
+        if head == "temp":
+            return "temp", "处理中间文件"
+        if head == "reports":
+            return "training_diagnosis", "学情计算结果"
+        if second.startswith("question_projection.db"):
+            return "question_projection", "题库读取库"
+        if second == "review_crops":
+            return "review_crops", "复核裁剪图"
+        if second.startswith("question_identity.cache"):
+            return "question_identity", "题目身份摘要"
+        if second == "paper_reviews":
+            return "paper_reviews", "试卷评价结果"
+        return "other", "其他缓存"
+    if category == "reports":
+        if head == "outputs":
+            return "outputs", "工具输出"
+        if second == ".personal_reports":
+            return "personal_reports", "个人报告正文"
+        if second == ".class_analysis":
+            return "class_analysis", "班级分析"
+        if second.startswith("."):
+            return "dot_dirs", "其他报告正文"
+        return "exports", "导出文件"
+    if category == "backups":
+        return ("archives", "原图恢复资料") if head == "archives" else ("backups", "恢复点与数据库快照")
+    key = head if head in _OTHER_PARTS else "other"
+    return key, _OTHER_PARTS.get(key, "其他")
+
+
 def storage_overview(data_root: Path) -> dict[str, Any]:
-    categories = [("originals", "学生原卷"), ("question_bank", "题库资料"),
-                  ("reports", "报告与导出"), ("cache", "缓存（会自动重建）"), ("backups", "备份"),
-                  ("update_copies", "更新前副本"), ("databases", "数据库"), ("other", "其他")]
-    totals = dict.fromkeys((key for key, _ in categories), 0)
+    totals = dict.fromkeys((key for key, _ in _STORAGE_CATEGORIES), 0)
+    part_totals: dict[str, dict[str, list[Any]]] = {key: {} for key, _ in _STORAGE_CATEGORIES}
     legacy_bytes = legacy_files = 0
     unreadable = 0
     def count_unreadable():
@@ -466,20 +545,12 @@ def storage_overview(data_root: Path) -> dict[str, Any]:
             name = parts[-1]
             suffix = os.path.splitext(name)[1].lower()
             head = parts[0]
-            if head == "exams" or (head == "templates" and name == "template_source_full_class.pdf"):
-                key = "originals"
-            elif head == "cache" or head == "temp" or parts[:2] == ("reports", ".training_diagnosis"):
-                key = "cache"
-            elif head in {"reports", "outputs"}:
-                key = "reports"
-            elif head in {"backups", "archives"}:
-                key = "backups"
-            elif (parts[:2] == ("runtime_state", "ops") and len(parts) >= 5
-                    and parts[2] == "operations" and parts[4] == "staging"):
-                key = "update_copies"
-            else:
-                key = head if head in {"question_bank", "databases"} else "other"
+            key = storage_category(parts)
             totals[key] += size
+            if key not in {"originals", "update_copies"}:
+                part_key, part_label = _overview_part(key, parts)
+                part = part_totals[key].setdefault(part_key, [part_key, part_label, 0])
+                part[2] += size
             if (
                 (head == "annotated" and len(parts) == 3 and parts[1].startswith("session_")
                  and name.endswith("_annotated.jpg"))
@@ -488,7 +559,11 @@ def storage_overview(data_root: Path) -> dict[str, Any]:
             ):
                 legacy_bytes += size
                 legacy_files += 1
-    return {"total_bytes": sum(totals.values()), "unreadable_count": unreadable, "categories": [{"key": k, "label": label, "bytes": totals[k]} for k, label in categories],
+    return {"total_bytes": sum(totals.values()), "unreadable_count": unreadable,
+            "categories": [{"key": k, "label": label, "bytes": totals[k],
+                            "parts": [{"key": p[0], "label": p[1], "bytes": p[2]}
+                                      for p in sorted(part_totals[k].values(), key=lambda p: -p[2])]}
+                           for k, label in _STORAGE_CATEGORIES],
             "legacy_annotations": {"bytes": legacy_bytes, "files": legacy_files}}
 
 

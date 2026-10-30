@@ -149,6 +149,16 @@ class SemesterMasteryUpdates:
                     scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope)
                 resolver = calculator.resolver
                 overview = _semester_overview_population(service, exam_scope, resolver)
+                session_ids = [
+                    int(session["id"])
+                    for session in read.grading_db.sessions.list_grading_sessions()
+                    if not session.get("is_deleted")
+                    and session.get("curriculum_volume_id") == volume
+                ]
+                assembly_data = (
+                    service._compute_assembly_cause_availability_index(session_ids),
+                    service._error_cause_index(session_ids),
+                )
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
@@ -158,7 +168,7 @@ class SemesterMasteryUpdates:
                     self._refresh_targets(datetime.now(UTC))
                     published = self.store.publish(
                         volume, revision, now, values, profile=profile, overview=overview,
-                        mastery_inputs=inputs, reused_from=reused_from)
+                        assembly_data=assembly_data, mastery_inputs=inputs, reused_from=reused_from)
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
                 completed += 1
