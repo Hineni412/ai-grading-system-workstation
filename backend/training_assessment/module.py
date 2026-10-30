@@ -320,7 +320,8 @@ class TrainingAssessmentModule:
             WHERE dismissed_at IS NULL
               AND (students_json IS NOT NULL
                    OR EXISTS (SELECT 1 FROM personalized_paper_instances p
-                              WHERE p.draft_id = personalized_recommendation_drafts.draft_id))
+                              WHERE p.draft_id = personalized_recommendation_drafts.draft_id
+                                AND p.status = 'frozen'))
         """
         params: list[Any] = []
         if draft_id is not None:
