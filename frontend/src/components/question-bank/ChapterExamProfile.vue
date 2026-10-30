@@ -20,6 +20,7 @@ import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionLedger from './QuestionLedger.vue'
@@ -517,14 +518,12 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
         </nav>
         <p class="cep-subline">{{ subline }}</p>
       </div>
-      <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。" />
-      <div v-if="mergedSummary" class="cep-note">
-        同源卷合并：{{ mergedSummary }}
-        <details v-if="mergedTitles" class="cep-merged-details">
-          <summary>查看</summary>
-          <span>{{ mergedTitles }}</span>
-        </details>
-      </div>
+      <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。">
+        <div v-if="mergedSummary" class="cep-note cep-merged-summary">
+          <span>同源卷合并：{{ mergedSummary }}</span>
+          <AppHelpTooltip v-if="mergedTitles" label="查看同源卷合并明细"><p>{{ mergedTitles }}</p></AppHelpTooltip>
+        </div>
+      </OverviewScopeBar>
     </header>
     <nav v-if="currentChapter" class="cep-index" aria-label="小节索引">
       <button

@@ -16,8 +16,7 @@ export function useReviewKeyboard(options: {
   function isShortcutProtectedTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false
     if (target.closest('input, textarea, select, button')) return true
-    // 面板分隔条自身的 ←/→ 用于调整宽度
-    if (target.closest('.review-deep-workspace__divider')) return true
+    if (target.closest('.review-answer-panel--floating')) return true
     if (target instanceof HTMLElement && target.isContentEditable) return true
     const editableRoot = target.closest<HTMLElement>('[contenteditable]')
     if (editableRoot === null) return false

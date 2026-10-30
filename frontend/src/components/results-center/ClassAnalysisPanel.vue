@@ -53,7 +53,7 @@ const resultsStore = useResultsCenterStore()
 const analysis = ref<ClassAnalysisResponse | null>(null)
 const selectedClass = ref(props.initialClass ?? '')
 const listRoot = ref<HTMLElement | null>(null)
-const sortMode = ref<'loss' | 'type' | 'step'>('loss')
+const sortMode = ref<'rate' | 'type' | 'step'>('rate')
 const selectedStepKey = ref<string | null>(null)
 const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
@@ -108,8 +108,7 @@ const causeStatusText = computed(() => {
 })
 const diagnosticQuestions = computed(() => {
   const questions = data.value?.questions ?? []
-  return [...questions].sort((a, b) => a.class_rate - b.class_rate)
-    .map((question) => {
+  return questions.map((question) => {
       const sub = subQuestionLabelFor(question.question_id, question.stem_summary, questions)
       const limits = [0, Number((question.max_score / 3).toFixed(2)), Number((question.max_score * 2 / 3).toFixed(2)), question.max_score]
       const records = [...question.records].sort((a, b) => (b.score ?? -1) - (a.score ?? -1))
@@ -151,7 +150,7 @@ const diagnosticQuestions = computed(() => {
       }).filter((section) => section.causes.length)
       return {
         ...question,
-        // 人均丢分＝本题满分减人均得分；人均得分缺失为 null，排序靠后。
+        // 人均丢分＝本题满分减人均得分，仅用于显示和题型分组汇总。
         avgLoss: typeof question.class_avg === 'number'
           ? question.max_score - question.class_avg
           : null,
@@ -171,11 +170,10 @@ const naturalQuestionCompare = (
   a: { question_id: string }, b: { question_id: string },
 ) => a.question_id.localeCompare(b.question_id, 'zh-CN', { numeric: true })
 
-const lossCompare = (
-  a: { avgLoss: number | null; class_rate: number; question_id: string },
-  b: { avgLoss: number | null; class_rate: number; question_id: string },
-) => (b.avgLoss ?? -1) - (a.avgLoss ?? -1)
-  || a.class_rate - b.class_rate
+const rateCompare = (
+  a: { class_rate: number; question_id: string },
+  b: { class_rate: number; question_id: string },
+) => a.class_rate - b.class_rate
   || naturalQuestionCompare(a, b)
 
 // 按题型分组：组按组内人均丢分之和降序，组内按卷面题序，未关联题型在最后。
@@ -207,7 +205,7 @@ const sortedQuestions = computed(() => {
     }
     return [...questions].sort(naturalQuestionCompare)
   }
-  return [...questions].sort(lossCompare)
+  return [...questions].sort(rateCompare)
 })
 
 // 列表按分组渲染；未关联题型或普通排序时只有一组、无组头。
@@ -276,7 +274,7 @@ const selectedQuestion = computed(() => (
 ))
 
 function selectQuestion(questionId: string): void {
-  if (sortMode.value === 'step') sortMode.value = 'loss'
+  if (sortMode.value === 'step') sortMode.value = 'rate'
   if (questionId === selectedQuestionId.value && route.query.question === questionId) return
   void router.replace({ query: { ...route.query, question: questionId } })
 }
@@ -631,6 +629,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
       />
       <template v-else>
         <div v-if="analysis" class="class-analysis__toolbar">
+          <div class="class-analysis__scope-row">
           <label class="class-analysis__toggle">
             <span>查看范围</span>
             <TSelect v-model="selectedClass" aria-label="查看班级" :options="[{ value: '', label: '全部班级（合并）' }, ...(analysis.class_names ?? []).map(name => ({ value: name, label: name }))]" @change="load" />
@@ -642,14 +641,13 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               v-if="data.exam.graded_at"
             > · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template>
           </p>
+          <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
+          </div>
           <p v-if="data?.step_diagnosis" class="class-analysis__step-scope" data-testid="step-diagnosis-scope">
             有逐步记录 {{ data.step_diagnosis.students }} 人 · 教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条 ·
             教师最终分无可用步骤未计入 {{ data.step_diagnosis.excluded_teacher_total_only }} 条。记录按学生与题计数。
           </p>
           <p class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
-          <div class="class-analysis__toolbar-actions">
-            <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
-          </div>
         </div>
         <p v-if="analysis?.small_sample" class="class-analysis__note" data-testid="small-sample-note">
           当前范围参考人数较少，比率指标解读需谨慎。
@@ -692,10 +690,10 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               <div class="class-analysis__sort" role="group" aria-label="题目排序">
                 <button
                   type="button"
-                  :aria-pressed="sortMode === 'loss'"
-                  data-testid="sort-loss"
-                  @click="sortMode = 'loss'"
-                >按丢分</button>
+                  :aria-pressed="sortMode === 'rate'"
+                  title="得分率从低到高，相同得分率按题号排列"
+                  @click="sortMode = 'rate'"
+                >按得分率</button>
                 <button
                   type="button"
                   :aria-pressed="sortMode === 'type'"

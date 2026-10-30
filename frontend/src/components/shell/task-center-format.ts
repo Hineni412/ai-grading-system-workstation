@@ -14,7 +14,9 @@ const names: Record<string, string> = {
   individual_report: '生成学生个人报告', question_bank_sync: '考试试题入库与分析',
   question_import: '试卷导入', tagging_sync: '题目标签与判定点分析',
   criterion_backfill: '补齐题目判定点', question_bank_repair: '补齐题库资料',
-  question_type_pool: '整理新题型储备', question_type_pool_publish: '发布新题型',
+  classification_organize: '整理分类储备', classification_publish: '确认分类建议',
+  chapter_type_organize: '整理章节题型建议',
+  question_type_pool: '整理题型储备', question_type_pool_publish: '发布新题型',
   question_entrance_trends: '生成中考趋势报告',
   knowledge_link: '关联知识点与关键步骤', taxonomy_suggestion: '整理知识标准建议',
   assembly_export: '导出组卷', wrong_question_export: '导出错题本',
@@ -51,6 +53,20 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label, tone: job.status === 'failed' ? 'error' : 'neutral', note: '' }
   }
   const result = job.result
+  const classificationTask = ['classification_organize', 'chapter_type_organize', 'question_type_pool'].includes(job.job_type)
+  if (classificationTask && result.outcome === 'ready_for_review') {
+    return { label: '等待教师核对', tone: 'warning', note: '分类建议已保存，请到题库待处理页逐组确认，确认前不会发布新词。' }
+  }
+  if (classificationTask && result.outcome === 'outcome_unknown') {
+    return { label: '未完成', tone: 'warning', note: '本次请求结果未知，请保留原任务，不会自动重发。' }
+  }
+  if (classificationTask && ['dismissed', 'no_suggestions'].includes(String(result.outcome))) {
+    return { label: '继续储备', tone: 'neutral', note: '本批没有发布新词，题目继续积累；已保存的建议仍可复用。' }
+  }
+  if ((classificationTask || ['classification_publish', 'question_type_pool_publish'].includes(job.job_type)) && result.outcome === 'published') {
+    return { label: '已确认', tone: items(result.excluded) ? 'warning' : 'success',
+      note: items(result.excluded) ? '所选建议已确认，变化的题目已跳过；其余内容继续储备。' : '所选建议已确认，其余内容继续储备。' }
+  }
   const summary = mapping(result.summary)
   const failed = count(result.failed_count) || count(result.failed) || items(result.failed_question_ids)
     || items(result.failed_students) || count(summary.failed)
@@ -144,6 +160,7 @@ export function taskScope(job: JobResponse, examNames: Map<number, string>, pape
   if (job.job_type === 'assembly_export') return '组卷草稿'
   if (job.job_type === 'wrong_question_export') return '所选学生的本学期错题'
   if (['taxonomy_suggestion', 'knowledge_link', 'criterion_backfill'].includes(job.job_type)) return '题库知识与判定标准'
+  if (['classification_organize', 'classification_publish', 'chapter_type_organize', 'question_type_pool', 'question_type_pool_publish'].includes(job.job_type)) return '题库分类储备'
   if (job.job_type.startsWith('workspace_ai.')) return '工作台'
   return '所属对象未记录'
 }
@@ -172,6 +189,8 @@ const pageTargets: Record<string, { path: string; source: WorkspaceRouteId }> = 
   knowledge_link: { path: '/question-bank', source: 'question-bank' },
   answer_draft: { path: '/question-bank', source: 'question-bank' },
   taxonomy_suggestion: { path: '/question-bank', source: 'question-bank' },
+  classification_organize: { path: '/question-bank', source: 'question-bank' },
+  classification_publish: { path: '/question-bank', source: 'question-bank' },
   chapter_type_organize: { path: '/question-bank', source: 'question-bank' },
   question_type_pool: { path: '/question-bank', source: 'question-bank' },
   question_type_pool_publish: { path: '/question-bank', source: 'question-bank' },
@@ -206,6 +225,9 @@ export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | nul
   const target = pageTargets[job.job_type]
   if (job.job_type === 'question_entrance_trends') {
     return { route: { path: '/question-bank', query: { tab: 'entrance' } }, source: 'question-bank', sessionId: null }
+  }
+  if (['classification_organize', 'classification_publish', 'chapter_type_organize', 'question_type_pool', 'question_type_pool_publish'].includes(job.job_type)) {
+    return { route: { path: '/question-bank', query: { tab: 'todo' } }, source: 'question-bank', sessionId: null }
   }
   if (!target) return null
   return {

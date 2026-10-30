@@ -26,6 +26,7 @@ from backend.api.routers.jobs import _job_response
 from backend.api.schemas.jobs import JobResponse
 from backend.api.schemas.question_bank import (
     AnswerDraftJobRequest,
+    ClassificationPrepareRequest, ClassificationOrganizeRequest, ClassificationPublishRequest,
     CurriculumCatalog,
     QuestionDetailResponse,
     QuestionErrorPatternEditRequest,
@@ -1741,14 +1742,18 @@ def _pool_state_status(data_root: Path, job_id: int) -> str:
         return ''
 
 
+def _pool_review_jobs(manager: JobManager, data_root: Path) -> list[dict[str, Any]]:
+    jobs, _ = manager.store.list_jobs(job_types=('question_type_pool', 'chapter_type_organize'),
+        statuses=('succeeded',), result_outcome='ready_for_review', limit=100)
+    return [{'job_id': int(job.id), 'source': job.job_type,
+             'volume_id': job.result.get('volume_id'),
+             'proposal_count': len(job.result.get('proposal', {}).get('types', []))}
+            for job in jobs if _pool_state_status(data_root, int(job.id)) == 'ready_for_review']
+
+
 def _pool_review_job_id(manager: JobManager, data_root: Path) -> int | None:
-    # 新题型储备全部试卷共用：旧的按学期整理提案同样在此找到。
-    job = manager.store.find_latest_job_by_payload(
-        job_type='question_type_pool', payload_equals={}, statuses=('succeeded',))
-    if job is None or job.result.get('outcome') != 'ready_for_review':
-        return None
-    # 已发布或被教师放弃的提案不再提示；以状态文件为准。
-    return int(job.id) if _pool_state_status(data_root, int(job.id)) == 'ready_for_review' else None
+    jobs = _pool_review_jobs(manager, data_root)
+    return int(jobs[0]['job_id']) if jobs else None
 
 
 @router.get('/repair-preview', responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
@@ -1760,7 +1765,11 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
         preview_data = repair_preview(service, kind)
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
-    preview_data['pool_review_job_id'] = _pool_review_job_id(manager, service.data_root)
+    preview_data['type_review_jobs'] = _pool_review_jobs(manager, service.data_root)
+    preview_data['pool_review_job_id'] = (preview_data['type_review_jobs'][0]['job_id']
+                                          if preview_data['type_review_jobs'] else None)
+    preview_data['classification_review_count'] = sum(row['proposal_count'] for row in
+        preview_data['type_review_jobs'] + _classification_review_jobs(manager))
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
     return _display_response(json_bytes(preview_data), False)
@@ -1801,6 +1810,141 @@ def _pool_input_fingerprint(pool_items: Mapping[int, Mapping[str, Any]]) -> str:
                    str((item.get('no_match') or {}).get('types') or ''))
                   for qid, item in pool_items.items())
     return sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def _recover_classification_receipt(job, manager, data_root):
+    if job.status not in {'failed', 'cancelled'}:
+        return job
+    from backend.jobs.classifications import classification_state_path, _save_proposal
+    path = classification_state_path(data_root, job.id)
+    if not path.is_file():
+        return job
+    state = json.loads(path.read_text(encoding='utf-8'))
+    if state.get('status') == 'received':
+        from backend.jobs.manager import JobContext
+        context = JobContext(job_id=job.id, job_type=job.job_type, payload=job.payload, store=manager.store)
+        result = _save_proposal(context, path, state, state['prepared'], state['response'])
+    elif state.get('status') in {'ready_for_review', 'completed'}:
+        result = state['result']
+    else:
+        return job
+    manager.store.recover_classification_result(job.id, result)
+    return manager.store.get_job(job.id)
+
+
+def _classification_review_jobs(manager):
+    jobs, _ = manager.store.list_jobs(job_types=('classification_organize',), statuses=('succeeded',),
+        result_outcome='ready_for_review', limit=100)
+    return [{'job_id': int(job.id), 'field': job.result.get('field'), 'label': job.result.get('label'),
+        'question_count': job.result.get('question_count', 0),
+        'proposal_count': sum(g['action'] != 'keep' for g in job.result.get('groups', []))} for job in jobs]
+
+
+@router.get('/classification-reserve')
+def get_classification_reserve(service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service),
+        legacy_skills: SkillCandidateService = Depends(get_skill_candidate_service),
+        manager: JobManager = Depends(get_job_manager)):
+    from question_bank.services.classification_reserve import reserve_items
+    value = reserve_items(service, suggestions)
+    value['legacy_skill_reviews'] = legacy_skills.legacy_review_summary()
+    value['review_jobs'] = _classification_review_jobs(manager)
+    value['type_review_jobs'] = _pool_review_jobs(manager, service.data_root)
+    return value
+
+
+@router.post('/classification-reserve/prepare')
+def prepare_classification_reserve(body: ClassificationPrepareRequest,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service)):
+    from question_bank.services.classification_reserve import prepare_reserve, ClassificationReserveInvalid
+    try:
+        value = prepare_reserve(service, suggestions, body.field, body.item_keys)
+    except ClassificationReserveInvalid as exc:
+        raise ApiError(409, 'classification_reserve_changed', str(exc)) from exc
+    return {key: value[key] for key in ('field', 'label', 'question_ids', 'item_keys',
+        'input_fingerprint', 'base_release_id', 'question_count', 'item_count', 'planned_requests', 'model_calls', 'model_name')}
+
+
+@router.post('/classification-jobs', response_model=JobResponse, status_code=202)
+def organize_classification_reserve(body: ClassificationOrganizeRequest,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service),
+        manager: JobManager = Depends(get_job_manager)):
+    from question_bank.services.classification_reserve import prepare_reserve, ClassificationReserveInvalid
+    original = manager.store.find_latest_job_by_payload(job_type='classification_organize',
+        payload_equals={'client_request_token': body.client_request_token})
+    if original:
+        if original.payload.get('input_fingerprint') != body.input_fingerprint or original.payload.get('field') != body.field:
+            raise ApiError(409, 'classification_request_conflict', '本次请求编号已用于其他整理清单')
+        return _job_response(_recover_classification_receipt(original, manager, service.data_root))
+    pending = manager.store.find_latest_job_by_payload(job_type='classification_organize',
+        payload_equals={'field': body.field}, statuses=('queued', 'running', 'succeeded'))
+    if pending and (pending.status in {'queued', 'running'} or pending.result.get('outcome') == 'ready_for_review'):
+        return _job_response(pending)
+    saved = manager.store.find_latest_job_by_payload(job_type='classification_organize',
+        payload_equals={'input_fingerprint': body.input_fingerprint})
+    if saved:
+        return _job_response(_recover_classification_receipt(saved, manager, service.data_root))
+    try:
+        value = prepare_reserve(service, suggestions, body.field, body.item_keys)
+        if value['input_fingerprint'] != body.input_fingerprint:
+            raise ClassificationReserveInvalid('分类储备已变化，请重新查看')
+        payload = {**body.model_dump(), 'question_ids': value['question_ids'], 'fingerprint': value['input_fingerprint']}
+        job, _ = manager.submit_idempotent_classification(payload)
+    except ClassificationReserveInvalid as exc:
+        raise ApiError(409, 'classification_reserve_changed', str(exc)) from exc
+    except TaggingSyncJobRequestConflictError as exc:
+        raise ApiError(409, 'classification_request_conflict', '请求编号已用于其他清单') from exc
+    except UnsupportedJobTypeError as exc:
+        raise ApiError(503, 'job_type_not_supported', '分类整理暂不可用') from exc
+    return _job_response(job)
+
+
+@router.post('/classification-jobs/{job_id}/publish', response_model=JobResponse, status_code=202)
+def publish_classification_reserve(job_id: int, body: ClassificationPublishRequest,
+        manager: JobManager = Depends(get_job_manager)):
+    existing = manager.store.find_latest_job_by_payload(job_type='classification_publish',
+        payload_equals={'source_job_id': int(job_id)}, statuses=('queued', 'running', 'succeeded'))
+    if existing:
+        return _job_response(existing)
+    source = manager.store.get_job(job_id)
+    if not source or source.job_type != 'classification_organize':
+        raise ApiError(404, 'classification_job_not_found', '整理任务不存在')
+    allowed = {g['id'] for g in source.result.get('groups', []) if g['action'] != 'keep'}
+    if source.status != 'succeeded' or source.result.get('outcome') not in {'ready_for_review', 'dismissed'}:
+        raise ApiError(409, 'classification_not_ready', '分类建议尚未就绪')
+    if not set(body.group_ids).issubset(allowed):
+        raise ApiError(422, 'classification_groups_invalid', '勾选分组不在本次提案中')
+    try:
+        return _job_response(manager.submit('classification_publish', {'source_job_id': int(job_id),
+            'group_ids': list(dict.fromkeys(body.group_ids))}))
+    except UnsupportedJobTypeError as exc:
+        raise ApiError(503, 'job_type_not_supported', '分类发布暂不可用') from exc
+
+
+@router.post('/classification-jobs/{job_id}/dismiss', response_model=JobResponse)
+def dismiss_classification_reserve(job_id: int,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        manager: JobManager = Depends(get_job_manager)):
+    from backend.jobs.classifications import classification_state_path
+    source = manager.store.get_job(job_id)
+    if source is None or source.job_type != 'classification_organize':
+        raise ApiError(404, 'classification_job_not_found', '整理任务不存在')
+    publishing = manager.store.find_latest_job_by_payload(job_type='classification_publish',
+        payload_equals={'source_job_id': int(job_id)}, statuses=('queued', 'running'))
+    if publishing:
+        raise ApiError(409, 'classification_publishing', '本批正在发布，请等待本次确认结果')
+    path = classification_state_path(service.data_root, job_id)
+    if not path.is_file():
+        raise ApiError(404, 'classification_job_not_found', '整理提案不存在')
+    state = json.loads(path.read_text(encoding='utf-8'))
+    if state.get('status') not in {'ready_for_review', 'dismissed'}:
+        raise ApiError(409, 'classification_not_ready', '本批提案当前不能保留为储备')
+    state['status'] = 'dismissed'
+    write_json_atomic(path, state)
+    manager.store.complete_classification_review(job_id, 'dismissed')
+    return _job_response(manager.store.get_job(job_id))
 
 
 @router.post('/pool-type-jobs', response_model=JobResponse, status_code=202, responses=QUESTION_JOB_RESPONSES)
@@ -1844,7 +1988,7 @@ def publish_pool_type_job(job_id: int, body: QuestionPoolTypePublishRequest,
     if existing:
         return _job_response(existing)
     source = manager.store.get_job(job_id)
-    if source is None or source.job_type != 'question_type_pool':
+    if source is None or source.job_type not in {'question_type_pool', 'chapter_type_organize'}:
         raise ApiError(404, 'pool_job_not_found', '整理任务不存在')
     if source.result.get('outcome') != 'ready_for_review':
         raise ApiError(409, 'pool_review_not_ready', '整理结果尚未就绪，不能发布')
@@ -1866,7 +2010,7 @@ def dismiss_pool_type_job(job_id: int,
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
         manager: JobManager = Depends(get_job_manager)) -> JobResponse:
     source = manager.store.get_job(job_id)
-    if source is None or source.job_type != 'question_type_pool':
+    if source is None or source.job_type not in {'question_type_pool', 'chapter_type_organize'}:
         raise ApiError(404, 'pool_job_not_found', '整理任务不存在')
     path = Path(service.data_root) / 'question_bank' / 'pool_type_runs' / f'job-{int(job_id)}.json'
     if path.is_file():
@@ -1877,7 +2021,8 @@ def dismiss_pool_type_job(job_id: int,
         if state.get('status') == 'ready_for_review':
             state['status'] = 'dismissed'
             write_json_atomic(path, state)
-    return _job_response(source)
+    manager.store.complete_classification_review(job_id, 'dismissed')
+    return _job_response(manager.store.get_job(job_id))
 
 
 def _tagging_type_scope(question_ids: list[int], scope: object) -> tuple[int, ...]:

@@ -26,8 +26,8 @@ function pointTitle(point: StandingChartPoint): string {
 
 export function standingSparkline(points: StandingChartPoint[]): string {
   const w = 30 * points.length + 6
-  const h = 42
-  const pad = 8
+  const h = 32
+  const pad = 6
   const x = (i: number) => 3 + 15 + 30 * i
   const y = (p: number) => pad + (1 - p) * (h - pad * 2)
   let segs = ''
@@ -38,8 +38,8 @@ export function standingSparkline(points: StandingChartPoint[]): string {
     if (!p || p.status === 'missing') { prev = -1; return }
     if (p.status === 'absent') {
       marks += `<g><title>${esc(pointTitle(point))}</title>`
-        + `<circle cx="${x(i)}" cy="${y(0.5)}" r="4" fill="var(--color-bg-surface)" stroke="var(--color-danger)" stroke-width="1.6"/>`
-        + `<text x="${x(i)}" y="${h - 1}" font-size="8" fill="var(--color-danger)" text-anchor="middle">缺</text></g>`
+        + `<circle cx="${x(i)}" cy="${pad + 3}" r="4" fill="var(--color-bg-surface)" stroke="var(--color-danger)" stroke-width="1.6"/>`
+        + `<text x="${x(i)}" y="${h - 2}" font-size="var(--font-size-caption)" fill="var(--color-danger)" text-anchor="middle">缺</text></g>`
       prev = -1
       return
     }

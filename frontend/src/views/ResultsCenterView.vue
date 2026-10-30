@@ -56,6 +56,7 @@ const matrixScroller = ref<HTMLElement | null>(null)
 const matrixCollapsed = ref(false)
 let pendingRestoration: ResultsViewState | null = null
 const selectedStudent = ref<ResultsCenterStudent | null>(null)
+const drawerItemKey = ref<string | null>(null)
 const matrixSort = ref<{
   key: MatrixSortKey
   direction: SortDirection
@@ -742,10 +743,12 @@ async function onPaperPanelSaved(): Promise<void> {
 function openStudentDrawer(
   student: ResultsCenterStudent,
   event?: MouseEvent,
+  itemKey: string | null = null,
 ): void {
   drawerTrigger = event?.currentTarget instanceof HTMLElement
     ? event.currentTarget
     : null
+  drawerItemKey.value = itemKey
   selectedStudent.value = student
 }
 
@@ -794,6 +797,7 @@ function closeStudentDrawer(restoreFocus = true): void {
   if (selectedStudent.value === null) return
   const trigger = drawerTrigger
   selectedStudent.value = null
+  drawerItemKey.value = null
   drawerTrigger = null
   if (restoreFocus && trigger) void nextTick(() => trigger.focus())
 }
@@ -1115,7 +1119,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                       type="button"
                       :data-status="itemFor(student, question.question_id)!.score_status"
                       :aria-label="`${student.student_name}，${question.question_id}，${scoreStatusLabel(itemFor(student, question.question_id)!.score_status)}，得分 ${formatScore(itemFor(student, question.question_id)!.score_awarded)}，查看作答`"
-                      @click="navigateToReview(itemFor(student, question.question_id)!, student)"
+                      @click="openStudentDrawer(student, $event, itemFor(student, question.question_id)!.review_item_id)"
                     >
                       <strong>{{ formatScore(itemFor(student, question.question_id)!.score_awarded) }}</strong>
                       <span>{{ shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status) }}</span>
@@ -1184,6 +1188,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             :results="results"
             :student="selectedStudent"
             :items="orderedDrawerItems"
+            :initial-item-key="drawerItemKey"
             :editable="!isImportSession"
             :imported="isImportSession"
             @review="reviewFromPaperPanel"

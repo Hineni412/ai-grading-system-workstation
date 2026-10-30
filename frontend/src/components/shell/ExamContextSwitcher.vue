@@ -28,7 +28,7 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 type SwitcherMode = 'expanded' | 'rail' | 'drawer'
 
 const props = defineProps<{ mode?: SwitcherMode }>()
-const emit = defineEmits<{ navigate: [] }>()
+const emit = defineEmits<{ navigate: []; openChange: [open: boolean] }>()
 
 const route = useRoute()
 const sessionStore = useSessionStore()
@@ -43,6 +43,7 @@ const popoverSide = computed(() => (props.mode === 'drawer' ? 'bottom' : 'right'
 
 const open = ref(false)
 const managementOpen = ref(false)
+watch([open, managementOpen], ([popover, management]) => emit('openChange', popover || management))
 const searchQuery = ref('')
 const showOtherSessions = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)

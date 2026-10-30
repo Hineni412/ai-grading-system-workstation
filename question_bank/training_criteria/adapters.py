@@ -1198,7 +1198,7 @@ def _combined_prompt(
         "或 do_not_use_as_knowledge 的候选条（技能、本册小节与细项知识点均可链接），"
         "且必须把同一候选条的 id 与 name "
         "成对原样照抄；不得用其他维度、拟议标签、改写或自造词。没有完全匹配的受控知识时"
-        "返回空数组，真正新词只放在 tag_analysis.proposed_tags 供人工审核。"
+        "返回空数组。各字段真正的新词只放在 tag_analysis.proposed_tags，每字段最多1个，积累到分类储备，批量归并后由教师确认。"
         "fine_term_links 只挂该步骤解题真正必须用到的知识：学生用更早学过的内容"
         "就能完成的操作不挂到更晚章节的词条（例如完全平方数开方这类已会操作，"
         "不得因为式子里出现 √ 就挂到更晚章节的开平方词条）；"
@@ -1257,7 +1257,7 @@ def _combined_prompt(
             "次题型只放 secondary_type_ids，绝不挂到判定点，不参与掌握度。"
             "无合适题型时 primary_type_id 为字符串 \"\"，"
             "secondary_type_ids 为 []，proposed_type_name 为字符串 \"\"，不能使用 null；reason 写明待归类原因，"
-            "应用记为待归类，留给本章下次自动整理，不进入知识点新词待审。有主题型时 proposed_type_name 留空。"
+            "应用记为分类储备，积累后批量整理；教师确认后才能发布新题型。有主题型时 proposed_type_name 留空。"
             "其余题沿用原知识与技能规则，不要求题型标签。"
         )
         if include_evidence:

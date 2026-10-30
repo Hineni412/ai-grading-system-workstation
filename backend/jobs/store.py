@@ -380,7 +380,7 @@ class JobStore:
         payload: dict[str, Any],
         *, job_type: str = 'tagging_sync',
     ) -> tuple[JobRecord, bool]:
-        if job_type not in {'tagging_sync', 'question_bank_repair'}:
+        if job_type not in {'tagging_sync', 'question_bank_repair', 'classification_organize'}:
             raise ValueError('unsupported question-bank job type')
         clean_payload = dict(payload)
         token = _clean_request_token(clean_payload.get("client_request_token"))
@@ -418,7 +418,7 @@ class JobStore:
             question_ids,
             force_retag_question_ids,
             normalized_source_job_id,
-            clean_payload.get('fingerprint') if job_type == 'question_bank_repair' else None,
+            clean_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
             clean_payload.get('chapter_type_authorization'),
         )
         payload_json = json.dumps(
@@ -429,24 +429,30 @@ class JobStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                rows = conn.execute(
-                    """
-                    SELECT *
-                    FROM jobs
-                    WHERE job_type = ?
-                      AND (
-                        status IN ('queued', 'running', 'paused')
-                        OR (
-                          json_valid(payload_json) = 1
-                          AND json_extract(
-                            payload_json, '$.client_request_token'
-                          ) = ?
-                        )
-                      )
-                    ORDER BY id DESC
-                    """,
-                    (job_type, token),
-                ).fetchall()
+                if job_type != 'classification_organize':
+                    rows = conn.execute(
+                        """
+                        SELECT *
+                        FROM jobs
+                        WHERE job_type = ?
+                          AND (
+                            status IN ('queued', 'running', 'paused')
+                            OR (
+                              json_valid(payload_json) = 1
+                              AND json_extract(
+                                payload_json, '$.client_request_token'
+                              ) = ?
+                            )
+                          )
+                        ORDER BY id DESC
+                        """,
+                        (job_type, token),
+                    ).fetchall()
+                if job_type == 'classification_organize':
+                    rows = conn.execute(
+                        "SELECT * FROM jobs WHERE job_type=? AND json_valid(payload_json)=1 "
+                        "AND (json_extract(payload_json,'$.client_request_token')=? OR json_extract(payload_json,'$.fingerprint')=?) ORDER BY id DESC",
+                        (job_type, token, clean_payload.get('fingerprint'))).fetchall()
                 for row in rows:
                     try:
                         existing_payload = json.loads(
@@ -476,7 +482,7 @@ class JobStore:
                             if existing_payload.get("source_job_id") is not None
                             else None
                         ),
-                        existing_payload.get('fingerprint') if job_type == 'question_bank_repair' else None,
+                        existing_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
                         existing_payload.get('chapter_type_authorization'),
                     )
                     if existing_payload.get("client_request_token") == token:
@@ -488,7 +494,7 @@ class JobStore:
                         return _job_record(row), False
                     if (
                         existing_signature == signature
-                        and str(row["status"]) in {"queued", "running", "paused"}
+                        and (job_type == 'classification_organize' or str(row["status"]) in {"queued", "running", "paused"})
                     ):
                         conn.commit()
                         return _job_record(row), False
@@ -1399,6 +1405,7 @@ class JobStore:
         statuses: tuple[str, ...] = (),
         limit: int = 20,
         offset: int = 0,
+        result_outcome: str | None = None,
     ) -> tuple[list[JobRecord], int]:
         """Filter valid JSON payload session_id and return id-desc pagination."""
         clean_job_types = tuple(
@@ -1439,6 +1446,10 @@ class JobStore:
             conditions.append(f"status IN ({placeholders})")
             values.extend(clean_statuses)
 
+        if result_outcome is not None:
+            conditions.append("json_valid(result_json)=1 AND json_extract(result_json, '$.outcome')=?")
+            values.append(str(result_outcome))
+
         where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         with self._connect() as conn:
             total = int(
@@ -1452,6 +1463,28 @@ class JobStore:
                 [*values, int(limit), int(offset)],
             ).fetchall()
         return [_job_record(row) for row in rows], total
+
+    def recover_classification_result(self, job_id: int, result: dict[str, Any]) -> None:
+        """Finish a locally recovered response; never enqueue another paid request."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET status='succeeded',progress=1,result_json=?,error=NULL, "
+                "stage='分类建议已恢复',detail='已从本机保存的返回恢复，未再次调用模型', "
+                "updated_at=datetime('now','localtime'),finished_at=datetime('now','localtime') "
+                "WHERE id=? AND job_type='classification_organize' AND status IN ('failed','cancelled')",
+                (json.dumps(result, ensure_ascii=False, sort_keys=True), int(job_id)))
+
+    def complete_classification_review(self, job_id: int, outcome: str) -> None:
+        """Close the review flag, preserving the original proposal and request receipt."""
+        if outcome not in {"published", "dismissed"}:
+            raise ValueError("unsupported classification review outcome")
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET result_json=json_set(result_json, '$.outcome', ?), "
+                "updated_at=datetime('now','localtime') WHERE id=? AND status='succeeded' "
+                "AND job_type IN ('question_type_pool','chapter_type_organize','classification_organize') "
+                "AND json_valid(result_json)=1 AND json_extract(result_json, '$.outcome') IN ('ready_for_review','dismissed')",
+                (outcome, int(job_id)))
 
     def find_latest_job_by_payload(
         self,

@@ -19,6 +19,17 @@
   grid-template-columns: var(--shell-navigation-width) minmax(0, 1fr);
 }
 
+/* 自动展开覆盖正文，只为图标栏预留空间；固定展开仍占据整列。 */
+.app-shell--peek {
+  grid-template-columns: var(--shell-navigation-collapsed-width) minmax(0, 1fr);
+}
+
+.app-shell--peek .app-sidebar {
+  position: relative;
+  z-index: calc(var(--shell-topbar-z-index) + 2);
+  box-shadow: var(--shadow-floating);
+}
+
 .application-boundary__content {
   display: contents;
 }
@@ -411,7 +422,7 @@
 .exam-switcher--rail {
   display: flex;
   justify-content: center;
-  min-height: 68px;
+  min-height: 96px;
 }
 
 .app-shell--rail .exam-switcher__card--rail {

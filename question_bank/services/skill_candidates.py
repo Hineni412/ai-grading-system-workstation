@@ -367,6 +367,17 @@ class SkillCandidateService:
         run = active[-1]
         return {"run_id": str(run["run_id"]), "status": str(run["status"])}
 
+    def legacy_review_summary(self) -> list[dict[str, Any]]:
+        """Saved pre-unification drafts only; never generate suggestions here."""
+        with _STATE_LOCK:
+            state = self._read_state_unlocked()
+            volumes = {}
+            for suggestion in state['suggestions'].values():
+                if isinstance(suggestion, Mapping) and suggestion.get('status') == 'pending':
+                    volume = str(suggestion.get('curriculum_volume_id') or '')
+                    volumes[volume] = volumes.get(volume, 0) + 1
+            return [{'volume_id': volume, 'proposal_count': count} for volume, count in volumes.items() if volume]
+
     def summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         volume = self._volume(curriculum_volume_id)
         snapshot = self._snapshot(curriculum_volume_id)

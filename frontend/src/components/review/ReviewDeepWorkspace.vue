@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import {
   resolveReviewItem,
@@ -68,70 +68,6 @@ watch(
   },
   { immediate: true, flush: 'sync' },
 )
-
-// 题目与答案面板宽度：拖动分隔条调整（300px ~ 主体一半），双击复位 420px。
-const ANSWER_PANEL_WIDTH_KEY = 'ai-grading:review-answer-panel-width:v1'
-const ANSWER_PANEL_DEFAULT_WIDTH = 420
-const ANSWER_PANEL_MIN_WIDTH = 300
-const ANSWER_PANEL_KEY_STEP = 24
-
-const workspaceBody = ref<HTMLElement | null>(null)
-const bodyWidth = ref(0)
-
-function loadAnswerPanelWidth(): number {
-  try {
-    const raw = localStorage.getItem(ANSWER_PANEL_WIDTH_KEY)
-    const value = raw === null ? Number.NaN : Number(raw)
-    if (Number.isFinite(value) && value >= ANSWER_PANEL_MIN_WIDTH) return value
-  } catch { /* 存储不可用时用默认宽度 */ }
-  return ANSWER_PANEL_DEFAULT_WIDTH
-}
-
-const answerPanelWidth = ref(loadAnswerPanelWidth())
-const answerPanelMaxWidth = computed(() =>
-  Math.max(ANSWER_PANEL_MIN_WIDTH, Math.floor((bodyWidth.value || 1200) / 2)),
-)
-
-function applyAnswerPanelWidth(width: number): void {
-  answerPanelWidth.value = Math.min(
-    Math.max(width, ANSWER_PANEL_MIN_WIDTH),
-    answerPanelMaxWidth.value,
-  )
-  try {
-    localStorage.setItem(ANSWER_PANEL_WIDTH_KEY, String(answerPanelWidth.value))
-  } catch { /* 存储不可用时保持当次宽度 */ }
-}
-
-function onDividerPointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return
-  event.preventDefault()
-  const divider = event.currentTarget as HTMLElement
-  bodyWidth.value = workspaceBody.value?.clientWidth ?? bodyWidth.value
-  const startX = event.clientX
-  const startWidth = (divider.nextElementSibling as HTMLElement | null)?.offsetWidth
-    ?? answerPanelWidth.value
-  divider.setPointerCapture(event.pointerId)
-  const onMove = (move: PointerEvent): void => {
-    applyAnswerPanelWidth(startWidth + (startX - move.clientX))
-  }
-  const stop = (): void => divider.removeEventListener('pointermove', onMove)
-  divider.addEventListener('pointermove', onMove)
-  divider.addEventListener('pointerup', stop, { once: true })
-  divider.addEventListener('pointercancel', stop, { once: true })
-}
-
-function onDividerKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-  event.preventDefault()
-  bodyWidth.value = workspaceBody.value?.clientWidth ?? bodyWidth.value
-  applyAnswerPanelWidth(
-    answerPanelWidth.value + (event.key === 'ArrowRight' ? ANSWER_PANEL_KEY_STEP : -ANSWER_PANEL_KEY_STEP),
-  )
-}
-
-onMounted(() => {
-  bodyWidth.value = workspaceBody.value?.clientWidth ?? 0
-})
 
 const emit = defineEmits<{
   back: []
@@ -232,12 +168,7 @@ function onConfirmed(payload: { reviewItemId: string }): void {
     <slot name="strip" />
 
     <div
-      ref="workspaceBody"
       class="review-deep-workspace__body"
-      :class="{ 'review-deep-workspace__body--answers': answerPanelOpen === true }"
-      :style="answerPanelOpen === true
-        ? { '--review-answer-panel-width': `${answerPanelWidth}px` }
-        : undefined"
     >
       <div class="review-deep-workspace__evidence">
         <ReviewEvidenceViewer
@@ -268,27 +199,6 @@ function onConfirmed(payload: { reviewItemId: string }): void {
           </template>
         </ReviewEvidenceViewer>
       </div>
-      <template v-if="answerPanelOpen === true && sessionId !== null && questionId !== null">
-        <div
-          class="review-deep-workspace__divider"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整题目与答案面板宽度"
-          :aria-valuenow="answerPanelWidth"
-          :aria-valuemin="ANSWER_PANEL_MIN_WIDTH"
-          :aria-valuemax="answerPanelMaxWidth"
-          tabindex="0"
-          title="拖动调整宽度；双击恢复默认 420px；左右方向键微调"
-          @pointerdown="onDividerPointerDown"
-          @dblclick="applyAnswerPanelWidth(ANSWER_PANEL_DEFAULT_WIDTH)"
-          @keydown="onDividerKeydown"
-        ></div>
-        <ReviewAnswerPanel
-          :session-id="sessionId"
-          :question-id="questionId"
-          @close="emit('toggle-answer-panel')"
-        />
-      </template>
       <div class="review-deep-workspace__scoring">
         <ReviewScoringInspector
           :stay-after-confirm="stayAfterConfirm === true"
@@ -296,6 +206,10 @@ function onConfirmed(payload: { reviewItemId: string }): void {
         />
       </div>
     </div>
+    <ReviewAnswerPanel
+      v-if="answerPanelOpen === true && sessionId !== null && questionId !== null"
+      :session-id="sessionId" :question-id="questionId" @close="emit('toggle-answer-panel')"
+    />
     <ReviewImageDialog v-if="imageExpanded" :item="item" :source="selectedSource" @close="imageExpanded = false" />
   </section>
 </template>

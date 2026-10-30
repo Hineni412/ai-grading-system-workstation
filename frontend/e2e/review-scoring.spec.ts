@@ -10,12 +10,14 @@ if (!process.env.AI_GRADING_REVIEW_ARTIFACTS) {
 }
 
 function scoreInput(page: Page) {
-  return page.getByRole('textbox', { name: '第1步 给分，满分17', exact: true })
+  return page.getByRole('textbox', { name: '第1步给分，满分17', exact: true })
 }
 
 async function openAnswer(page: Page) {
   await page.goto('/results?tab=details')
   await page.getByRole('button', { name: /Synthetic Student A，Q1，/ }).click()
+  await expect(page).toHaveURL(/\/results\?tab=details/)
+  await expect(page.getByRole('dialog', { name: 'Synthetic Student A', exact: true })).toBeVisible()
   // With one rubric step, the existing total prefills the teacher's draft.
   // Opening the draft must not save teacher steps or invent AI step evidence.
   await expect(scoreInput(page)).toHaveValue('12')
@@ -27,8 +29,8 @@ async function openAnswer(page: Page) {
   expect(item).toMatchObject({ score_awarded: 12 })
   expect(item.metadata.teacher_review).toBeUndefined()
   expect(item.metadata.step_assessments ?? []).toEqual([])
-  const crop = page.getByRole('region', { name: '答卷证据查看器' }).getByRole('img')
-  await expect.poll(() => crop.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
+  const paper = page.getByRole('img', { name: '原卷正面', exact: true })
+  await expect.poll(() => paper.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
 }
 
 async function resultScores(page: Page) {
@@ -54,36 +56,33 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
   await openAnswer(stalePage)
   try {
     const score = scoreInput(page)
-    const confirm = page.getByTestId('confirm-single')
+    const confirm = page.getByRole('button', { name: '保存', exact: true })
 
     await test.step('invalid values and keyboard input do not silently save', async () => {
       for (const value of ['18', '15.5']) {
         await score.fill(value)
-        await expect(score).toHaveAttribute('aria-invalid', 'true')
         await expect(confirm).toBeDisabled()
         await score.press('Enter')
         await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 85, 'SYN-002': 70 })
       }
       await score.fill('16')
-      await expect(score).toHaveAttribute('aria-invalid', 'false')
+      await expect(confirm).toBeEnabled()
       await expect(score).toHaveValue('16')
       await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 85, 'SYN-002': 70 })
     })
 
     await test.step('the current confirmation control is visible and saves through the real API', async () => {
-      await page.getByRole('button', { name: '题目与答案', exact: true }).click()
       await expect(confirm).toBeVisible()
       await expect(confirm).toBeEnabled()
       await page.screenshot({ path: testInfo.outputPath('review-before-save.png') })
-      await page.getByRole('button', { name: '题目与答案', exact: true }).click()
       const saved = page.waitForResponse((response) =>
         response.url().endsWith('/review/questions/Q1/confirm') && response.request().method() === 'POST')
       await confirm.click()
       expect((await saved).status()).toBe(200)
-      await expect(page.getByTestId('review-feedback-toast')).toHaveCount(1)
       await expect(score).toHaveValue('16')
       await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 89, 'SYN-002': 70 })
-      await page.getByRole('button', { name: '返回成绩明细', exact: true }).click()
+      await page.getByRole('dialog', { name: 'Synthetic Student A', exact: true })
+        .getByRole('button', { name: '关闭', exact: true }).click()
       await expect(page).toHaveURL(/\/results\?tab=details/)
       const row = page.getByRole('row').filter({ hasText: 'SYN-001' })
       await expect(row.locator('.results-matrix__total strong')).toHaveText('89 / 100')
@@ -95,9 +94,9 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
       await scoreInput(stalePage).fill('15')
       const rejected = stalePage.waitForResponse((response) =>
         response.url().endsWith('/review/questions/Q1/confirm') && response.request().method() === 'POST')
-      await stalePage.getByTestId('confirm-single').click()
+      await stalePage.getByRole('button', { name: '保存', exact: true }).click()
       expect((await rejected).status()).toBe(409)
-      await expect(stalePage.getByTestId('review-feedback-toast')).toContainText('教师草稿仍保留')
+      await expect(stalePage.getByRole('alert')).toContainText('草稿已保留')
       await expect(scoreInput(stalePage)).toHaveValue('15')
       await expect(resultScores(stalePage)).resolves.toEqual({ 'SYN-001': 89, 'SYN-002': 70 })
       await stalePage.screenshot({ path: testInfo.outputPath('stale-window-draft-retained.png') })
@@ -113,6 +112,8 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
         await freshPage.goto('/results?tab=details')
         await freshPage.getByRole('button', { name: /Synthetic Student A，Q1，教师已确认，得分 16/ }).click()
         await expect(scoreInput(freshPage)).toHaveValue('16')
+        await freshPage.getByRole('button', { name: '去复核页细看', exact: true }).click()
+        await expect(freshPage.getByRole('textbox', { name: '第1步 给分，满分17', exact: true })).toHaveValue('16')
         await freshPage.screenshot({ path: testInfo.outputPath('review-reopened.png') })
       } finally {
         await freshContext.close()
@@ -243,7 +244,8 @@ print(json.dumps(uploads))
     await page.getByRole('button', { name: '确认诊断', exact: true }).click()
     await expect(page.locator('.import-diagnosis [role="status"]')).toContainText('诊断已保存')
     await page.reload()
-    await page.getByLabel('只看待处理').uncheck()
+    await page.locator('.diagnosis-toolbar label').filter({ hasText: '只看待处理' }).click()
+    await expect(page.getByLabel('只看待处理')).not.toBeChecked()
     await page.getByRole('button', { name: /Synthetic Student A.*第 1 题/ }).click()
     await expect(page.getByLabel('原卷依据')).toHaveValue('TEST teacher checked the visible expression')
     const scores = await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()
@@ -305,9 +307,5 @@ print(json.dumps(uploads))
     await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('aria-label', 'Synthetic Student B · 正面 · 第 4 题')
     await page.locator('.import-cards-browser').scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('import-cards-reopened.png') })
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.locator('.import-card-reader').scrollIntoViewIfNeeded()
-    await page.screenshot({ path: testInfo.outputPath('import-cards-narrow.png') })
-
   })
 })

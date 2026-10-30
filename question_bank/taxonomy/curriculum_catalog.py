@@ -444,7 +444,7 @@ def curriculum_knowledge_ancestors(knowledge_id: object) -> tuple[str, ...]:
     """Return the nearest parent first, followed by the remaining parent chain."""
 
     index = _knowledge_node_index()
-    current = index.get(str(knowledge_id or "").strip())
+    current = curriculum_knowledge_node(knowledge_id)
     result: list[str] = []
     while current is not None and current.get("parent_id"):
         parent_id = str(current["parent_id"])
@@ -456,8 +456,17 @@ def curriculum_knowledge_ancestors(knowledge_id: object) -> tuple[str, ...]:
 
 
 def curriculum_knowledge_node(knowledge_id: object) -> dict[str, Any] | None:
-    node = _knowledge_node_index().get(str(knowledge_id or "").strip())
-    return None if node is None else dict(node)
+    key = str(knowledge_id or "").strip()
+    node = _knowledge_node_index().get(key)
+    if node is not None:
+        return dict(node)
+    # Locally confirmed fine knowledge uses its bundled section as a stable
+    # prefix. This returns curriculum metadata; activation still belongs to KG.
+    parent_key, marker, suffix = key.rpartition('_c')
+    parent = _knowledge_node_index().get(parent_key)
+    if marker and len(suffix) == 12 and all(ch in '0123456789abcdef' for ch in suffix) and parent and parent['level'] == 2:
+        return {**parent, 'id': key, 'level': 3, 'parent_id': parent_key}
+    return None
 
 
 def curriculum_volume_contract(volume_id: object) -> dict[str, Any] | None:

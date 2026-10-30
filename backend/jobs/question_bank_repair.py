@@ -206,7 +206,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准发布新版本或本规则变化时全部重算；词表状态或修订号变化
 # 不触发重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 3
+REPAIR_ROW_RULES = 5
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -382,7 +382,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         # content is loaded below only for questions that land in the gap list.
         snapshot = load_snapshot(conn, db, service.data_root, sorted(scoped), inventory=inventory)
         if kind == 'skills':
-            scoped.intersection_update(snapshot['unlinked'])
+            scoped.intersection_update(snapshot['gap_points'])
             scoped.intersection_update(skill_capable)
         ids = sorted(scoped)
         states = analysis_states(conn, db, service.data_root, ids)
@@ -417,7 +417,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             missing.append('evidence')
         if not state['criteria_ready']:
             missing.append('criteria')
-        if qid in skill_capable and qid in snapshot['unlinked']:
+        if qid in skill_capable and qid in snapshot['gap_points']:
             missing.append('skills')
         if qid not in snapshot.get('primary_types', {}):
             missing.append('types')
@@ -452,15 +452,15 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                                if (marker := _status_marker(value, 'link_unmatched')) is not None
                                and marker.get('part') == part
                                and str(marker.get('evidence_version_id') or '') == evidence_version_id
-                               and str(marker.get('graph_release_id') or '') == release_id), None)
+                               ), None)
                 if record is None:
                     return ''
                 if record.get('review_source') == 'model_result':
-                    return ('AI 已核对当前知识细项，没有合适条目' if part == 'knowledge_points'
-                            else 'AI 已核对当前关键步骤，没有合适条目')
+                    return ('此前知识点匹配没有合适条目，等待批量归并' if part == 'knowledge_points'
+                            else '此前关键步骤匹配没有合适条目，等待批量归并')
                 if record.get('review_source') == 'no_candidates':
-                    return ('当前知识细项表没有本题可用的候选' if part == 'knowledge_points'
-                            else '当前关键步骤表没有本题可用的候选')
+                    return ('此前知识点候选不足，等待批量归并' if part == 'knowledge_points'
+                            else '此前关键步骤候选不足，等待批量归并')
                 return ''
 
             load_failures: dict[int, str] = {}
@@ -575,6 +575,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         'missing': missing, 'blocked_reason': blocked, 'blocked_kind': blocked_kind,
                         'type_pending_reason': type_pending, 'no_match': no_match,
                         'type_scope': type_scope,
+                        'curriculum_volume_id': volumes.get(qid),
+                        'skill_gap_points': snapshot['gap_points'].get(qid, []),
                         'legacy_unclassified': legacy_unclassified and type_scope == 'volume',
                         'stem_preview': (_stem_preview(inputs[qid].tagging_context.question_text)
                                          if qid in inputs else '')}

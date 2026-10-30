@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
-import { computed, ref, watch } from 'vue'
+import { GripVertical } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { KeyStepStats } from '../../api/step-diagnosis'
 
 import {
@@ -22,6 +23,8 @@ import { dedupeAcceptedAnswers } from '../../utils/answer-dedupe'
 import { loadReviewRubric } from './review-rubric-cache'
 import '../../styles/review-answer-panel.css'
 
+defineOptions({ inheritAttrs: false })
+
 const props = defineProps<{
   sessionId: number
   questionId: string
@@ -34,6 +37,85 @@ const emit = defineEmits<{
   close: []
   selectKeyStep: [key: string]
 }>()
+
+const panel = ref<HTMLElement | null>(null)
+const position = ref<{ x: number; y: number } | null>(null)
+const dragging = ref(false)
+let returnFocus: HTMLElement | null = null
+let dragStart: { pointerId: number; x: number; y: number; left: number; top: number } | null = null
+const floatingStyle = computed(() => props.embedded !== true && position.value
+  ? { left: `${position.value.x}px`, top: `${position.value.y}px`, right: 'auto' }
+  : undefined)
+
+function placeCard(x: number, y: number): void {
+  if (!panel.value || props.embedded === true) return
+  const bounds = panel.value.getBoundingClientRect()
+  position.value = {
+    x: Math.max(16, Math.min(x, window.innerWidth - bounds.width - 16)),
+    y: Math.max(16, Math.min(y, window.innerHeight - bounds.height - 16)),
+  }
+}
+
+function keepCardVisible(): void {
+  if (!panel.value) return
+  const bounds = panel.value.getBoundingClientRect()
+  placeCard(bounds.left, bounds.top)
+}
+
+function startDrag(event: PointerEvent): void {
+  if (event.button !== 0 || !panel.value) return
+  event.preventDefault()
+  const bounds = panel.value.getBoundingClientRect()
+  dragStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: bounds.left, top: bounds.top }
+  dragging.value = true
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+}
+
+function moveCard(event: PointerEvent): void {
+  if (!dragStart || event.pointerId !== dragStart.pointerId) return
+  placeCard(dragStart.left + event.clientX - dragStart.x, dragStart.top + event.clientY - dragStart.y)
+}
+
+function stopDrag(): void {
+  dragStart = null
+  dragging.value = false
+}
+
+function moveWithKeys(event: KeyboardEvent): void {
+  const directions: Record<string, [number, number]> = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }
+  const direction = directions[event.key]
+  if (!direction || !panel.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  const bounds = panel.value.getBoundingClientRect()
+  placeCard(bounds.left + direction[0], bounds.top + direction[1])
+}
+
+function closeOnEscape(event: KeyboardEvent): void {
+  if (props.embedded === true) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('close')
+}
+
+onMounted(() => {
+  if (props.embedded === true || !panel.value) return
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  placeCard(window.innerWidth - panel.value.offsetWidth - 24, 88)
+  panel.value.focus({ preventScroll: true })
+  window.addEventListener('resize', keepCardVisible)
+})
+
+onBeforeUnmount(() => {
+  if (props.embedded === true) return
+  window.removeEventListener('resize', keepCardVisible)
+  if (panel.value?.contains(document.activeElement)) {
+    const target = returnFocus?.isConnected ? returnFocus
+      : document.querySelector<HTMLElement>('.review-page .review-deep-workspace__panel-toggle')
+    target?.focus({ preventScroll: true })
+  }
+})
 
 const preview = ref<ClassQuestionPreview | null>(null)
 const previewState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -117,18 +199,27 @@ watch(
 </script>
 
 <template>
+  <Teleport to="body" :disabled="props.embedded === true">
   <aside
+    v-bind="$attrs"
+    ref="panel"
     class="review-answer-panel"
-    :class="{ 'review-answer-panel--embedded': props.embedded === true }"
+    :class="{ 'review-answer-panel--embedded': props.embedded === true, 'review-answer-panel--floating': props.embedded !== true, 'is-dragging': dragging }"
+    :style="floatingStyle"
     data-testid="review-answer-panel"
+    :role="props.embedded === true ? undefined : 'dialog'"
+    :aria-modal="props.embedded === true ? undefined : false"
+    :tabindex="props.embedded === true ? undefined : -1"
     aria-label="题目与答案"
+    @keydown.esc="closeOnEscape"
   >
     <header v-if="props.embedded !== true" class="review-answer-panel__header">
-      <h3>题目与答案</h3><AppIconButton label="关闭题目与答案面板"
-       
-       
-        @click="emit('close')"
-       icon="close" />
+      <h3><button type="button" class="review-answer-panel__drag-handle"
+        aria-label="移动题目与答案题卡，按方向键调整位置" title="拖动移动；方向键微调"
+        @pointerdown="startDrag" @pointermove="moveCard" @pointerup="stopDrag"
+        @pointercancel="stopDrag" @lostpointercapture="stopDrag" @keydown="moveWithKeys"
+      ><GripVertical :size="16" aria-hidden="true" />题目与答案</button></h3>
+      <AppIconButton label="关闭题目与答案面板" icon="close" @click="emit('close')" />
     </header>
 
     <div class="review-answer-panel__scroll">
@@ -240,4 +331,5 @@ watch(
       </section>
     </div>
   </aside>
+  </Teleport>
 </template>

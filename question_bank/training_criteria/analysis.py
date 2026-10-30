@@ -3781,7 +3781,7 @@ def _proposal_schema() -> dict[str, Any]:
     }
     return {
         "type": "array",
-        "maxItems": 1,
+        "maxItems": 6,
         "items": {
             "type": "object",
             "properties": properties,

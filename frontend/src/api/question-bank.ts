@@ -42,6 +42,7 @@ export interface QuestionRepairPreview {
   model_name?: string | null
   junior_type_candidate_count?: number
   pool_review_job_id?: number | null
+  classification_review_count?: number
   pool_fingerprint?: string
 }
 

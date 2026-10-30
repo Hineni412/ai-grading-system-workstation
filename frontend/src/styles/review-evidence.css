@@ -217,40 +217,6 @@
   grid-template-columns: minmax(0, 1.35fr) minmax(380px, 0.65fr);
 }
 
-.review-deep-workspace__body--answers {
-  grid-template-columns:
-    minmax(0, 1.1fr)
-    6px
-    minmax(300px, var(--review-answer-panel-width, 420px))
-    minmax(380px, 0.55fr);
-}
-
-.review-deep-workspace__divider {
-  position: relative;
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.review-deep-workspace__divider::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 50%;
-  width: 1px;
-  background: var(--color-border-default);
-  transform: translateX(-50%);
-}
-
-.review-deep-workspace__divider:hover::before,
-.review-deep-workspace__divider:focus-visible::before {
-  width: 3px;
-  background: var(--color-accent);
-}
-
-.review-deep-workspace__divider:focus-visible {
-  outline: none;
-}
-
 .review-deep-workspace__evidence,
 .review-deep-workspace__scoring {
   min-width: 0;
@@ -291,10 +257,6 @@
 
   .review-deep-workspace__body {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .review-deep-workspace__divider {
-    display: none;
   }
 
   .review-deep-workspace__evidence {

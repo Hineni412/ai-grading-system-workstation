@@ -293,13 +293,12 @@
 }
 @media(max-width:900px) { .assembly-editor__workspace { display: flex; flex-direction: column; } .assembly-editor-panel { overflow: visible; } .assembly-editor { flex: none; } }
 
-/* 试卷篮抽屉（推开式右栏，班级组卷与题库管理共用） */
-.assembly-basket { width: clamp(340px, 30vw, 470px); min-width: 340px; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--color-border-default); border-radius: 12px; box-shadow: var(--shadow-raised); min-height: 0; max-height: calc(100dvh - 90px); overflow: hidden; position: sticky; top: 0; }
-.assembly-basket__head { flex: none; display: flex; align-items: center; gap: 8px; padding: 11px 13px 9px; border-bottom: 1px solid var(--color-border-subtle); }
+/* 试卷篮复用覆盖式抽屉，不参与题库与班级组卷的列宽分配。 */
+.assembly-basket[data-slot="sheet-content"] { width: min(520px, calc(100vw - 32px)); max-width: none; min-height: 0; padding: 0; gap: 0; overflow: hidden; background: var(--card); border-radius: 0; }
+.assembly-basket__head { flex: none; display: flex; flex-direction: row; align-items: center; gap: var(--space-2); padding: var(--space-5) 60px var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-border-subtle); }
 .assembly-basket__head h2 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); flex: none; }
 .assembly-basket__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: var(--font-size-caption); }
-.assembly-basket__x { flex: none; width: 26px; height: 26px; min-height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--color-text-muted); font-size: 15px; cursor: pointer; padding: 0; }
-.assembly-basket__x:hover { background: var(--color-bg-subtle); color: var(--color-text-primary); }
+.assembly-basket > .app-icon-button { top: var(--space-4); }
 .assembly-basket__scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 14px; }
 .assembly-basket__foot { flex: none; display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--color-border-subtle); }
 .assembly-basket__foot > *:first-child { flex: 1; }

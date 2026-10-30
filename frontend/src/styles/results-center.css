@@ -4,7 +4,7 @@
   max-width: none;
   margin-inline: auto;
   padding: 0 0 var(--page-inset-bottom);
-  gap: var(--space-5);
+  gap: var(--page-inset-top);
 }
 
 .results-center > :not(.page-header):not(.page-header__sentinel) {
@@ -1215,14 +1215,32 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex: none;
+  max-width: 100%;
   color: var(--muted-foreground);
   font-size: var(--font-size-dense);
 }
 
-.overview__compare .t-select {
-  width: 230px;
+.overview__compare > span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.overview__compare .t-select__wrap {
+  flex: 0 1 240px;
+  width: 240px;
+  min-width: 0;
+}
+
+.overview__compare .t-input {
+  height: var(--control-height-small);
+  font-size: var(--font-size-dense);
+}
+
+.overview-compare-popup .t-select-option {
   min-height: var(--control-height-small);
-  max-width: 280px;
+  line-height: var(--control-height-small);
+  font-size: var(--font-size-dense);
 }
 
 .overview__ranks {
@@ -1579,8 +1597,6 @@
   gap: var(--space-5);
 }
 
-.class-analysis__toolbar,
-.class-analysis__toolbar-actions,
 .class-analysis__dialog-heading,
 .class-analysis__dialog-actions,
 .class-analysis__dialog-actions > div {
@@ -1591,39 +1607,44 @@
 }
 
 .class-analysis__toolbar {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.class-analysis__scope-row {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
 }
 
 .class-analysis__exam-meta {
-  flex: none;
+  flex: 1 1 24rem;
   margin: 0;
   color: var(--muted-foreground);
   font-size: var(--font-size-dense);
 }
 
 .class-analysis__cause-status {
-  flex: 1;
-  min-width: 12rem;
   margin: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
-  font-size: var(--font-size-dense);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--font-size-caption);
 }
 
 .class-analysis__toggle {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: var(--font-size-dense);
   font-weight: var(--font-weight-medium);
 }
 
-.class-analysis__toolbar-actions {
+.class-analysis__toggle > span {
   flex: none;
-  color: var(--muted-foreground);
-  font-size: var(--font-size-caption);
+  white-space: nowrap;
 }
 
 .class-analysis__banner {
@@ -2047,10 +2068,10 @@ button.class-analysis__score-chip:focus-visible {
 
 
 
-.class-analysis__toggle .t-select {
+.class-analysis__toggle .t-select__wrap {
+  flex: none;
   width: 220px;
-  min-width: 180px;
-  max-width: 260px;
+  min-width: 0;
 }
 
 /* Select 外框提供聚焦反馈，内部输入不重复绘制原生轮廓。 */
@@ -2380,8 +2401,7 @@ button.class-analysis__score-chip:focus-visible {
 .key-step__counts { display: grid; grid-template-columns: 1fr auto; gap: var(--space-2); }
 .key-step__counts dd { margin: 0; }
 
-.class-analysis__toolbar { flex-wrap: wrap; }
-.class-analysis__step-scope { flex: 1 0 100%; order: 1; margin: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); white-space: normal; }
+.class-analysis__step-scope { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .key-step__detail .class-analysis__note { color: var(--color-text-muted); }
 
 .overview__combined {

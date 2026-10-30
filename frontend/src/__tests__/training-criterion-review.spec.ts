@@ -4,6 +4,7 @@ import { createPinia } from 'pinia';
 
 import { ApiError } from '../api/errors';
 import { questionBankApi } from '../api/question-bank';
+import { classificationApi } from '../api/question-bank-classification'
 import { questionBankCriteriaApi, type TrainingCriterionVersion, type TrainingCriterionWorkspace } from '../api/question-bank-criteria';
 import TrainingCriterionReview from '../components/question-bank/TrainingCriterionReview.vue'
 import QuestionBankTodo from '../components/question-bank/QuestionBankTodo.vue'
@@ -282,6 +283,8 @@ describe('training criterion review', () => {
       counts: { tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0 },
       items,
     })
+    vi.spyOn(classificationApi, 'overview').mockResolvedValue({ fields: [], question_count: 0,
+      question_meta: {}, notices: [], review_jobs: [], type_review_jobs: [], legacy_skill_reviews: [] })
     const item1 = repairItem(1, '1')
     const item2 = repairItem(2, '2')
     let saved = false
@@ -347,7 +350,8 @@ describe('training criterion review', () => {
     const todoRows = () => [...host.querySelectorAll<HTMLElement>('.qb-todo-row')]
     todoRows()[0]!.click()
     await vi.waitFor(() => {
-      expect(host.querySelector('.qb-todo-pane .qb-annotation')).toBeTruthy()
+      expect([...host.querySelectorAll<HTMLButtonElement>('.qb-task-bar button')]
+        .some(button => button.textContent?.includes('修改判定点'))).toBe(true)
     })
     ;[...host.querySelectorAll<HTMLButtonElement>('.qb-task-bar button')]
       .find((button) => button.textContent?.includes('修改判定点'))!.click()
@@ -361,7 +365,6 @@ describe('training criterion review', () => {
       .find((button) => button.textContent?.trim() === '保存')!.click()
 
     await vi.waitFor(() => {
-      expect(host.querySelector('.qb-todo-lanes')).toBeTruthy()
       expect(bank.selectedQuestionId).toBe(2)
     })
     expect(host.querySelector('.qb-todo-row.is-selected')?.textContent).toContain('TEST-试卷2')

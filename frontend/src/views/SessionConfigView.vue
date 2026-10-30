@@ -911,6 +911,6 @@ watch(
 
 <style scoped>
 .session-config-view p { margin: 0; }
-.session-config-view__state { margin: var(--space-4) var(--space-6); }
+.session-config-view__state { margin: 0 var(--page-inset-x); }
 .config-workspace__panel { min-width: 0; }
 </style>

@@ -137,6 +137,9 @@ def enrich_attribute_definitions(catalog: Mapping[str, Any]) -> dict[str, Any]:
             continue
         name = str(term["name"])
         if name not in definitions:
+            if str(term.get('origin') or '').startswith('classification:') and all(
+                    str(term.get(key) or '').strip() for key in ('definition', 'include_scope', 'exclude_scope')):
+                continue
             raise ValueError(f"missing attribute definition: {name}")
         term.update(definitions[name])
         found.add(name)

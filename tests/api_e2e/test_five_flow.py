@@ -1385,7 +1385,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert pending_group_plan['proposed_rubric_total'] is None
     assert [issue['code'] for issue in pending_group_plan['issues'] if issue['level'] == 'block'] == ['original_maximum_missing']
 
-    # 复核后压缩：导入型答卷的归档在真实导入流程上验证——别名读图、
+    # 旧版 PNG 兼容：真实导入已保存为 JPEG，在此显式构造旧页面，验证归档别名读图、
     # 诊断阻止、最终分锁与模型计数不变，恢复后精确还原。
     from backend.files.page_archive import page_archive_revision, resolve_archived_page_path, restore_archived_pages
     bound_pages = [page for page in repository.pages(session_id) if page['student_id']]
@@ -1393,6 +1393,11 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     with api_e2e.db._connect() as connection:
         connection.execute("UPDATE import_answer_diagnostics SET state='confirmed'"
                            " WHERE session_id=? AND state='unknown_result'", (session_id,))
+        for page in bound_pages:
+            page['image_path'] = Path(page['image_path']).with_suffix('.png').as_posix()
+            connection.execute(
+                'UPDATE import_answer_pages SET image_path=? WHERE id=? AND session_id=?',
+                (page['image_path'], page['id'], session_id))
     import os
     from PIL import ImageFilter
     page_files = {page['id']: api_e2e.paths.data_root / page['image_path'] for page in bound_pages}

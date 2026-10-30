@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>题库待处理 · 重设计原型</title>
+  <link rel="icon" href="brand-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?rev=2">
+</head>
+<body>
+  <a href="#main" class="skip-link">跳到工作区</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="应用导航">
+      <a class="brand" href="index.html" aria-label="阅知首页"><img src="brand-mark.svg" alt="阅知" width="34" height="34"></a>
+      <div class="semester" title="当前教学学期：八年级上册"><svg class="icon" aria-hidden="true"><use href="icons.svg#clipboard-list"></use></svg><span>八上</span></div>
+      <button class="nav-icon" aria-label="工作台" data-demo="工作台"><svg class="icon"><use href="icons.svg#layout-dashboard"></use></svg></button>
+      <button class="nav-icon" aria-label="考试配置" data-demo="考试配置"><svg class="icon"><use href="icons.svg#file-text"></use></svg></button>
+      <button class="nav-icon" aria-label="考试批改" data-demo="考试批改"><svg class="icon"><use href="icons.svg#circle-check"></use></svg></button>
+      <button class="nav-icon" data-surface="results" aria-label="成绩中心"><svg class="icon"><use href="icons.svg#chart-column-increasing"></use></svg></button>
+      <button class="nav-icon active" data-surface="bank" aria-label="题库管理"><svg class="icon"><use href="icons.svg#book-open"></use></svg></button>
+      <button class="nav-icon" aria-label="组卷工作台" data-demo="组卷工作台"><svg class="icon"><use href="icons.svg#layers"></use></svg></button>
+      <button class="nav-icon" aria-label="知识与训练" data-demo="知识与训练"><svg class="icon"><use href="icons.svg#network"></use></svg></button>
+      <button class="nav-icon settings" aria-label="设置" data-demo="设置"><svg class="icon"><use href="icons.svg#settings"></use></svg></button>
+    </aside>
+    <div class="page">
+      <header class="page-header" id="page-header"></header>
+      <main id="main" tabindex="-1"></main>
+      <footer class="basket" id="basket"><strong>试卷篮 <span>1</span> 题</strong><span class="basket-tag">第 11 题 · 填空题</span><button class="btn primary small" data-action="basket">查看试卷篮</button></footer>
+    </div>
+  </div>
+  <section class="preview-tools" aria-label="原型控制">
+    <button class="preview-toggle" id="tools-toggle" aria-expanded="true">设计预览<svg class="icon"><use href="icons.svg#chevron-down"></use></svg></button>
+    <div class="preview-controls" id="preview-controls">
+      <span>合成数据 · 无模型调用</span>
+      <label for="scenario">演示场景</label>
+      <select id="scenario"><option value="mixed">有待处理题目</option><option value="empty">与截图相同：0 题待处理</option><option value="ai">只有 AI 可补齐</option><option value="pool">只有新题型储备</option><option value="error">清单读取失败</option></select>
+      <button class="preview-link" data-action="compare">对照成绩中心入口</button>
+      <button class="preview-link" data-action="reset">重置演示</button>
+    </div>
+  </section>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+  <script type="module" src="app.js?rev=2"></script>
+</body>
+</html>

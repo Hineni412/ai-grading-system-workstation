@@ -980,7 +980,7 @@ onMounted(() => {
       </div>
       <label v-if="comparisonOptions.length" class="overview__compare">
         <span>对比：</span>
-        <TSelect :value="comparisonId ?? undefined" size="small" aria-label="对比考试" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />
+        <TSelect :value="comparisonId ?? undefined" aria-label="对比考试" :popup-props="{ overlayClassName: 'overview-compare-popup' }" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />
       </label>
     </div>
 

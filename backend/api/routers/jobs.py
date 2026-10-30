@@ -173,6 +173,8 @@ def submit_job(
         "config_generation",
         "question_import",
         "chapter_type_organize",
+        "classification_organize",
+        "classification_publish",
         "question_entrance_trends",
         "semester_mastery_update",
         "question_bank_sync",

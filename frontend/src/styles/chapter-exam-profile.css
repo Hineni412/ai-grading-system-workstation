@@ -1,5 +1,5 @@
 /* 章节考情报告页：期中＝主题色、期末＝暖琥珀；难度档用同色系的浅→深连续色（与琥珀明显区分）。
-   掌握度薄弱仍沿用危险色含义。单栏报告页：头部 → 小节索引条 → 滚动区。 */
+   掌握度薄弱仍沿用危险色含义。报告按可用宽度并列，头部和小节索引保持固定。 */
 
 .chapter-exam {
   --cep-midterm: var(--color-accent);
@@ -10,6 +10,7 @@
 }
 
 .chapter-exam.qb-browse-pane {
+  container-type: inline-size;
   flex: 1;
   height: 100%;
   min-height: 0;
@@ -138,7 +139,8 @@
   gap: 10px;
   padding: 12px 14px;
   border: 1px solid var(--color-border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
+  min-width: 0;
   background: var(--color-bg-surface);
 }
 
@@ -177,6 +179,7 @@
 .chapter-exam .cep-subchart-title {
   margin: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   font-size: var(--font-size-dense);
@@ -312,10 +315,38 @@
   cursor: default;
 }
 
-/* 本章总览在内容区内单列堆叠。 */
+/* 出卷率和命题结构并列，保留完整统计与题单入口。 */
 .chapter-exam .cep-ov-grid {
   display: grid;
-  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.chapter-exam .cep-ov-grid > :last-child {
+  grid-column: 1 / -1;
+}
+
+.chapter-exam .cep-section-block > .cep-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+  align-items: start;
+}
+
+.chapter-exam .cep-section-block > .cep-card > .cep-card-head {
+  grid-column: 1 / -1;
+}
+
+.chapter-exam .cep-section-block .cep-subchart {
+  min-width: 0;
+}
+
+@container (max-width: 1000px) {
+  .chapter-exam .cep-ov-grid,
+  .chapter-exam .cep-section-block > .cep-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .chapter-exam .cep-skill-title {
@@ -393,23 +424,17 @@
   color: var(--color-text-primary);
 }
 
-.chapter-exam .cep-merged-details {
-  display: inline;
-  margin-left: 6px;
-}
-
-.chapter-exam .cep-merged-details summary {
-  display: inline;
-  cursor: pointer;
-  list-style: none;
-  color: var(--color-accent);
-}
-
-.chapter-exam .cep-merged-details > span {
-  display: block;
-  margin-top: 2px;
+.chapter-exam .cep-merged-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+  padding-inline: var(--space-2);
   color: var(--color-text-secondary);
-  white-space: normal;
+}
+
+.chapter-exam .cep-head .overview-scope-definition {
+  margin-inline-start: 0;
 }
 
 /* 选中条：抽屉关闭但有勾选时贴在内容底部。 */
@@ -736,8 +761,10 @@
   flex-direction: row-reverse;
 }
 
-.chapter-exam .cep-bfly-label {
+.chapter-exam .cep-bfly-label,
+.chapter-exam button.cep-bfly-label {
   justify-self: center;
+  justify-content: center;
   text-align: center;
   white-space: normal;
 }
@@ -749,7 +776,7 @@
 
 .chapter-exam .cep-quad {
   position: relative;
-  height: 280px;
+  height: 200px;
   margin: 6px 14px 6px 46px;
   border-left: 1px solid var(--color-border-subtle);
   border-bottom: 1px solid var(--color-border-subtle);
@@ -1389,6 +1416,12 @@ button.cep-tv-answer-toggle {
   color: var(--color-text-muted);
   font-size: var(--font-size-caption);
 }
-@media (min-width:901px) {
-  .chapter-exam .cep-dumb-row { grid-template-columns:minmax(130px,200px) 1fr 128px; }
+@container (min-width: 1001px) {
+  .chapter-exam .cep-dumb-row { grid-template-columns: minmax(130px, 170px) minmax(80px, 1fr) 110px; }
+  .chapter-exam .cep-dumb-row { gap: var(--space-2); }
+  .chapter-exam .cep-dumb-label { flex-wrap: wrap; white-space: normal; gap: 0 var(--space-1); }
+  .chapter-exam .cep-bfly-axis,
+  .chapter-exam .cep-bfly-row { grid-template-columns: minmax(0, 1fr) 140px minmax(0, 1fr); }
+  .chapter-exam .cep-how-row { grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) 145px; gap: var(--space-2); }
+  .chapter-exam .cep-how-weak { flex-wrap: wrap; white-space: normal; }
 }

@@ -687,7 +687,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 </template>
 
 <style scoped>
-.training-workspace{grid-template-columns:minmax(0,1fr);min-width:0;gap:var(--space-4)}
+.training-workspace{grid-template-columns:minmax(0,1fr);min-width:0}
 .training-heading--compact{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);padding:0;border:0;min-height:0}
 .training-heading h1{font-size:var(--font-size-h1);margin:0}
 .training-page-summary{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-3);color:var(--color-text-muted);font-size:var(--font-size-dense)}

@@ -414,7 +414,7 @@ def _normalize_proposed_tags(value: object) -> list[dict[str, str]]:
                 "why_not_reuse": _clean_text(item.get("why_not_reuse"))[:500],
             }
         )
-        if len(normalized) >= 2:
+        if len(normalized) >= 6:
             break
     return normalized
 

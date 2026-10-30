@@ -2,8 +2,8 @@
 
 掌握度按本场考试时间截取（见 session_analysis.enrich_personal_knowledge）。
 两块内容：「成绩走势」折线（孩子实线与班级平均虚线对照）和
-「学过的题型」题片图（按章列出，老问题带 ↻反复出错 / ↑已改正 徽标，
-↑已改正 的题片用浅绿底色提示）。
+「学过的题型」题片图（按章列出，隐藏待观察，都做对了默认折叠；
+同类题多次失分带 ↻ 徽标，最近一次做对带 ↑ 徽标并用浅绿底色提示）。
 """
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ STATE_LABEL = {"stable": "较稳定", "allright": "都做对了", "weak": "明�
 BAR_ORDER = ("weak", "unsteady", "watch", "allright", "stable")
 STATE_SORT = {"weak": 0, "unsteady": 1, "watch": 2, "allright": 3, "stable": 4}
 CELL_SYM = {"full": "✓", "part": "△", "zero": "✗"}
-TRACK_LABEL = {"repeat": "反复出错", "new": "这次新出现",
-               "pending": "还没再考", "fixed": "已改正"}
+TRACK_LABEL = {"repeat": "同类题多次失分", "new": "这次新出现",
+               "pending": "还没再考", "fixed": "最近一次做对"}
 
 PORTRAIT_CSS = """
 /* ---- 学情肖像 ---- */
@@ -67,6 +67,15 @@ border-radius:50%;flex:none}
 .pv-qpill{font:inherit;font-size:12px;border-radius:999px;padding:2px 10px;
 border:1px solid var(--accent);color:var(--accent);background:#fff;
 cursor:pointer;min-height:26px}
+.pv-allright-group{margin-top:10px;border-top:1px solid var(--line)}
+.pv-allright-group>summary{cursor:pointer;min-height:40px;padding:8px 0;
+font-size:13px;color:var(--good)}
+.pv-allright-body{padding:2px 0 4px}
+@media screen and (max-width:560px){
+.pvguide,.pv-sub,.pvlg-row{font-size:13px}
+.pv-chip,.pv-qpill{min-height:44px}
+.pv-allright-group>summary{min-height:44px;font-size:14px}
+}
 @media print{
 .pv-chipinfo,.pv-chiplinks{display:none!important}
 .pvchap{break-inside:avoid}
@@ -241,7 +250,7 @@ def build_portrait_view(data, student, history):
 
 def _trail_text(cells: list[dict[str, Any]], exams: list[dict[str, Any]],
                 status: str) -> str:
-    """「第二周 ✗ → 第三周 ✗ · 反复出错」式的一行历次轨迹。"""
+    """「第二周 ✗ → 第三周 ✗ · 同类题多次失分」式的一行历次轨迹。"""
     marks: list[tuple[str, bool]] = []
     for i, c in enumerate(cells):
         name = exams[i]["short"] if i < len(exams) else ""
@@ -267,11 +276,12 @@ def portrait_card_html(view: dict | None) -> str:
 
     tl = view["target_label"]
     n = view["n_sessions"]
-    counts = view["counts"]
+    visible_targets = [t for t in view["targets"] if t["state"] != "watch"]
+    counts = {s: sum(t["state"] == s for t in visible_targets) for s in BAR_ORDER}
     track = view.get("track") or {}
     exams = view.get("exams") or []
     current_sid = view.get("current_sid")
-    n_targets = len(view["targets"])
+    n_targets = len(visible_targets)
 
     trend_json = esc(json.dumps(view.get("trend") or [], ensure_ascii=False))
     block_a = (
@@ -287,27 +297,35 @@ def portrait_card_html(view: dict | None) -> str:
     legend = "".join(
         f'<span class="pvlg"><i class="pvsw pv-{s}"></i>{STATE_LABEL[s]} {counts[s]}</span>'
         for s in BAR_ORDER if counts.get(s))
-    legend += ('<span class="pvlg"><i class="pv-cb cb-repeat">↻</i>反复出错</span>'
-               '<span class="pvlg"><i class="pv-cb cb-fixed">↑</i>已改正</span>')
+    for status, css_class, symbol in (("repeat", "cb-repeat", "↻"),
+                                      ("fixed", "cb-fixed", "↑")):
+        if any((track.get(t["key"]) or {}).get("status") == status
+               for t in visible_targets):
+            legend += (f'<span class="pvlg"><i class="pv-cb {css_class}">{symbol}</i>'
+                       f'{TRACK_LABEL[status]}</span>')
 
     def _rank(key: str) -> int:
         st = (track.get(key) or {}).get("status")
         return 0 if st == "repeat" else (1 if st == "fixed" else 2)
 
-    chap_html = []
+    chap_html, allright_chapters = [], []
     for chap in view["chapters"]:
         cname = (re.sub(r"^第[0-9一二三四五六七八九十百]+章[　\s]*", "", chap["chapter"])
                  or chap["chapter"])
         targets = [t for sec in chap["sections"] for t in sec["targets"]]
         targets.sort(key=lambda t: (STATE_SORT.get(t["state"], 9), _rank(t["key"])))
-        chips, infos = [], []
+        chips, infos, allright_chips, allright_infos = [], [], [], []
         for t in targets:
+            if t["state"] == "watch":
+                continue
+            target_chips = allright_chips if t["state"] == "allright" else chips
+            target_infos = allright_infos if t["state"] == "allright" else infos
             tr = track.get(t["key"])
             status = (tr or {}).get("status")
             badge = ('<i class="pv-cb cb-repeat">↻</i>' if status == "repeat"
                      else '<i class="pv-cb cb-fixed">↑</i>' if status == "fixed" else "")
             fixed = " pv-fixed" if status == "fixed" else ""
-            chips.append(
+            target_chips.append(
                 f'<button type="button" class="pv-chip pv-{t["state"]}{fixed}" '
                 f'data-tkey="{esc(t["key"])}">{esc(t["label"])}{badge}</button>')
             detail = (f'{esc(t["label"])} · {esc(STATE_LABEL.get(t["state"], t["state"]))}'
@@ -328,20 +346,32 @@ def portrait_card_html(view: dict | None) -> str:
                         f'{esc(_question_display_label(q["q"]))}</button>'
                         for q in cur_cell["qs"])
                     detail += f'<div class="pv-chiplinks">{pills}</div>'
-            infos.append(
+            target_infos.append(
                 f'<div class="pv-chipinfo" data-tkey="{esc(t["key"])}" hidden>{detail}</div>')
-        chap_html.append(
-            f'<div class="pvchap"><div class="pvchap-n">{esc(cname)}</div>'
-            f'<div class="pvchips">{"".join(chips)}</div>{"".join(infos)}</div>')
+        for group_chips, group_infos, chapters in (
+                (chips, infos, chap_html),
+                (allright_chips, allright_infos, allright_chapters)):
+            if group_chips:
+                chapters.append(
+                    f'<div class="pvchap"><div class="pvchap-n">{esc(cname)}</div>'
+                    f'<div class="pvchips">{"".join(group_chips)}</div>{"".join(group_infos)}</div>')
+
+    allright_html = (
+        f'<details class="pv-allright-group"><summary>都做对了 · {counts["allright"]}个{esc(tl)}</summary>'
+        f'<div class="pv-allright-body">{"".join(allright_chapters)}</div></details>'
+        if allright_chapters else ""
+    )
+    empty_note = '<div class="note">暂无可展示的题型状态。</div>' if not n_targets else ""
 
     return f"""<div class="card">
 <h2>本学期学情肖像</h2>
 <div class="pv-sub">本学期 {n} 场考试，截至 {esc(view["session_name"])}</div>
 {block_a}
-<div class="pblock pv-map"><h3 class="pb-t">学过的{esc(tl)} · {n_targets} 个</h3>
+<div class="pblock pv-map"><h3 class="pb-t">学过的{esc(tl)} · 展示{n_targets}个</h3>
 <div class="pvbar">{bar}</div>
 <div class="pvlg-row">{legend}</div>
 {''.join(chap_html)}
+{allright_html}{empty_note}
 </div>
 </div>"""
 

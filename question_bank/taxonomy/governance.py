@@ -1887,6 +1887,14 @@ class TaxonomyGovernance:
         scoped_knowledge_by_id = {
             str(item["id"]): item for item in scoped_knowledge_nodes
         }
+        if volume_contract is not None:
+            allowed_volumes = set(volume_contract.get('eligible_knowledge_volume_ids', []))
+            if entrance:
+                allowed_volumes = {v['id'] for v in load_curriculum_catalog()['volumes']}
+            for term in active_by_dimension['knowledge']:
+                node = curriculum_knowledge_node(term['id'])
+                if node and node['volume_id'] in allowed_volumes:
+                    scoped_knowledge_by_id.setdefault(term['id'], node)
         question_text = _text(values.get("question_text") or values.get("text"))
         answer_text = _text(values.get("answer_text"))
         question_type = _text(values.get("question_type"))
@@ -2081,6 +2089,8 @@ class TaxonomyGovernance:
                             )
                         ),
                     }
+                    if metadata is not None and '_c' in str(term['id']) and metadata['level'] == 3:
+                        metadata = {**metadata, 'label': term['name'].rsplit('知识点·', 1)[-1]}
                     if metadata is not None:
                         item.update(
                             {
@@ -2161,7 +2171,7 @@ class TaxonomyGovernance:
                 "thought": "只选跨知识主题复用的通用思考策略，不与具体方法混放。",
                 "model": "只选题目满足明确条件的稳定结构，不按图形外观或网络绰号自由命名。",
                 "unknown": (
-                    "知识点候选中确无匹配时可返回 proposed_tags；每题最多1个。"
+                    "各字段确无合适候选时可返回 proposed_tags；每个字段每题最多1个，仅保存到分类储备。"
                     "本地会先与完整正式词表匹配，仍未知才进入教师审核。"
                 ),
                 "forbidden_dimensions": [
@@ -2299,7 +2309,8 @@ class TaxonomyGovernance:
             if key in free_keys:
                 return True
             limit = 1 if restricted else 2
-            if len(free_keys) >= limit:
+            used = sum(item[0] == dimension for item in free_keys) if restricted else len(free_keys)
+            if used >= limit:
                 proposal_overflow.append(
                     {
                         "dimension": dimension,
@@ -2571,7 +2582,7 @@ class TaxonomyGovernance:
             # value is model drift rather than a new vocabulary proposal.
             # Knowledge keeps the single controlled escape hatch needed when
             # local retrieval misses a legitimate concept.
-            if restricted and dimension != "knowledge":
+            if restricted and (dimension == 'curriculum' or (dimension != 'knowledge' and source_field != 'proposed_tags')):
                 return
             if not reserve_free_slot(
                 key,

@@ -25,6 +25,7 @@ const submitting = ref(false)
 const status = ref<ReportPipelineStatus | null>(null)
 const error = ref('')
 const regenerateExisting = ref(false)
+const selectedScope = ref<'causes' | 'reports' | 'themes'>('causes')
 let controller: AbortController | null = null
 
 const running = computed(() => (
@@ -178,7 +179,7 @@ onBeforeUnmount(() => controller?.abort())
   <AppDialog
     v-if="open"
     open
-    title="AI 整理（错因与个人报告）"
+    title="AI 整理 · 错因与个人报告"
     width="wide"
     :dismissible="!submitting"
     data-testid="report-pipeline-dialog"
@@ -209,34 +210,21 @@ onBeforeUnmount(() => controller?.abort())
         <p class="excel-settings-dialog__explanation">
           {{ regenerateExisting ? '本次重新整理本场错因和个人报告。成功后替换原内容；失败保留上次成功内容。' : '本次只补尚未保存的内容，已有内容继续使用。' }}
         </p>
-        <div class="excel-settings-preview" aria-label="整理内容概览">
-          <div>
-            <span>目标服务</span>
-            <strong data-testid="pipeline-service">{{ status.service_name ?? '未配置' }}</strong>
-          </div>
-          <div>
-            <span>模型</span>
-            <strong data-testid="pipeline-model">{{ status.model_name ?? '未配置' }}</strong>
-          </div>
-          <div>
-            <span>模型调用次数</span>
-            <strong data-testid="pipeline-call-count">{{ totalCalls }} 次</strong>
-          </div>
-          <div>
-            <span>文本 token 量（粗略估算）</span>
-            <strong data-testid="pipeline-tokens">{{ formatTokenCount(totalTokens) }}</strong>
-          </div>
+        <div class="report-ai-focus">
+          <nav aria-label="本次整理内容">
+            <button type="button" :class="{ 'is-active': selectedScope === 'causes' }" :aria-pressed="selectedScope === 'causes'" @click="selectedScope = 'causes'"><span>错因整理</span><small>{{ status.causes.pending_questions }} 题</small></button>
+            <button v-if="!importSession" type="button" :class="{ 'is-active': selectedScope === 'reports' }" :aria-pressed="selectedScope === 'reports'" @click="selectedScope = 'reports'"><span>个人报告</span><small>{{ status.personal_reports.pending }} 人</small></button>
+            <button type="button" :class="{ 'is-active': selectedScope === 'themes' }" :aria-pressed="selectedScope === 'themes'" @click="selectedScope = 'themes'"><span>错法主题</span><small>{{ status.themes.pending_patterns }} 条</small></button>
+          </nav>
+          <section>
+            <template v-if="selectedScope === 'causes'"><h3>整理学生为什么做错</h3><p>{{ importSession ? '按已保存的作答选项整理选择题错因，无需调用模型。' : '根据本场题目与学生作答，补齐尚未保存的错因分析。' }}</p></template>
+            <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>整理每位学生的本场表现；可复用的报告继续使用。</p></template>
+            <template v-else><h3>把相近错法归为主题</h3><p>将本场错法整理为便于教学查看的主题。{{ themeText }}</p></template>
+            <p v-if="importSession" data-testid="pipeline-breakdown">错因整理 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
+            <p v-else data-testid="pipeline-breakdown">错因 {{ status.causes.pending_questions }} 题 · 个人报告 {{ status.personal_reports.pending }} 人，其中 {{ status.personal_reports.cache_hits }} 份复用已生成内容。</p>
+          </section>
         </div>
-
-        <p v-if="importSession" class="excel-settings-dialog__explanation" data-testid="pipeline-breakdown">
-          错因整理 {{ status.causes.pending_questions }} 题（按作答选项整理，无需调用模型）；
-          导入的考试不生成个人报告。{{ themeText }}
-        </p>
-        <p v-else class="excel-settings-dialog__explanation" data-testid="pipeline-breakdown">
-          错因整理 {{ status.causes.pending_questions }} 题（约 {{ status.causes.call_count }} 次调用）；
-          个人报告 {{ status.personal_reports.pending }} 人（其中 {{ status.personal_reports.cache_hits }}
-          份复用已生成内容）。{{ themeText }}
-        </p>
+        <p class="report-ai-usage" aria-label="整理内容概览"><span data-testid="pipeline-service">{{ status.service_name ?? '未配置' }}</span> · <span data-testid="pipeline-model">{{ status.model_name ?? '未配置' }}</span> · 预计调用 <strong data-testid="pipeline-call-count">{{ totalCalls }} 次</strong> · 文本 token 约 <span data-testid="pipeline-tokens">{{ formatTokenCount(totalTokens) }}</span></p>
         <p
           v-if="status.review_pending > 0"
           class="excel-settings-dialog__explanation"
@@ -293,3 +281,14 @@ onBeforeUnmount(() => controller?.abort())
     </form>
   </AppDialog>
 </template>
+
+<style scoped>
+.report-ai-focus { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; margin: 20px 0; }
+.report-ai-focus nav { display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--color-border-default); padding-right: 16px; }
+.report-ai-focus button { display: flex; justify-content: space-between; gap: 12px; padding: 12px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.report-ai-focus button.is-active { color: var(--color-accent); background: var(--color-accent-subtle); }
+.report-ai-focus button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.report-ai-focus h3 { margin: 8px 0 12px; font-size: var(--font-size-h3); }
+.report-ai-focus p { color: var(--color-text-secondary); line-height: 1.8; margin: 0 0 12px; }
+.report-ai-usage { font-size: var(--font-size-caption); color: var(--color-text-secondary); line-height: 1.8; }
+</style>

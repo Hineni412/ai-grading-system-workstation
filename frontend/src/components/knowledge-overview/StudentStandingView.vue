@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Checkbox as TCheckbox, Select as TSelect, type SelectValue } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -9,6 +9,7 @@ import type {
   TrainingOverviewStudent,
 } from '../../api/training'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { STANDING_TIER_META as TIER_META, shortNodeName, tierOf } from './model'
 import { isItem } from './metrics'
@@ -54,6 +55,7 @@ const windowSessions = computed(() =>
   win.value === 'recent' ? sessions.value.slice(-3) : sessions.value)
 const typeMode = computed(() => props.overview.target_kind === 'type')
 const targetLabel = computed(() => (typeMode.value ? '题型' : '训练目标'))
+const weakTargetLabel = computed(() => `明显薄弱${targetLabel.value}`)
 
 function shortSessionName(name: string): string {
   const short = name.replace(/学情反馈|复习卷/g, '')
@@ -116,6 +118,22 @@ const tierCounts = computed(() => {
   }
   return counts
 })
+const tierOptions = computed(() => [
+  ...TIER_ORDER.map(tier => ({ value: tier, label: `${TIER_META[tier].label}（${tierCounts.value.get(tier) ?? 0} 人）` })),
+  { value: '__none__', label: `场次不足（${tierCounts.value.get('__none__') ?? 0} 人）` },
+])
+const tierSummary = computed(() => {
+  const selected = tierOptions.value.filter(option => tierFilter.value.has(option.value))
+  return selected.length === 1 ? selected[0]!.label : `已选 ${selected.length} 个档次`
+})
+const conditionOptions = CONDS.map(([value, label]) => ({ value, label }))
+const conditionSummary = computed(() => {
+  const selected = CONDS.filter(([key]) => conds.value.has(key))
+  return selected.length === 1 ? selected[0]![1].replace(/（.*$/, '') : `已选 ${selected.length} 项条件`
+})
+function filterValues(value: SelectValue): Set<string> {
+  return new Set(Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
+}
 
 function passConds(student: TrainingOverviewStudent): boolean {
   const st = standingOf(student)
@@ -153,6 +171,9 @@ function sortValue(s: TrainingOverviewStudent): number {
 function toggleSort(key: 'avg' | 'trend' | 'weak') {
   if (sortKey.value === key) sortDir.value *= -1
   else { sortKey.value = key; sortDir.value = -1 }
+}
+function sortOrder(key: 'avg' | 'trend' | 'weak') {
+  return sortKey.value === key ? (sortDir.value === 1 ? 'ascending' : 'descending') : 'none'
 }
 
 function tierOfStudent(s: TrainingOverviewStudent): StandingTier | null {
@@ -214,43 +235,45 @@ watch(() => route.query.student, (id) => {
 </script>
 <template>
   <div class="standing-view">
-    <div class="card standing-filters">
-      <div class="frow" v-if="sessions.length > 3">
-        <span class="flabel">考试范围</span>
-        <div class="app-segmented" role="group" aria-label="考试范围">
-          <button type="button" :class="{ 'is-active': win === 'semester' }" :aria-pressed="win === 'semester'"
-            @click="win = 'semester'">本学期全部（{{ sessions.length }} 场）</button>
-          <button type="button" :class="{ 'is-active': win === 'recent' }" :aria-pressed="win === 'recent'"
-            @click="win = 'recent'">最近 3 场</button>
-        </div>
+    <div class="card standing-filters" role="group" aria-label="学生筛选">
+      <div v-if="sessions.length > 3" class="standing-filter-field">
+        <span class="standing-filter-label">考试范围</span>
+        <TSelect :value="win" class="standing-window-select" aria-label="考试范围" placeholder="考试范围"
+          :options="[{ value: 'semester', label: `本学期全部（${sessions.length} 场）` }, { value: 'recent', label: '最近 3 场' }]"
+          @change="value => { if (value === 'semester' || value === 'recent') win = value }" />
       </div>
-      <div class="frow">
-        <span class="flabel">档次</span>
-        <button v-for="tier in TIER_ORDER" :key="tier" type="button"
-          class="chip" :class="{ 'is-active': tierFilter.has(tier) }" @click="toggle(tierFilter, tier)">
-          <i class="chip-dot" :style="{ background: TIER_META[tier].color }"></i>{{ TIER_META[tier].label }}
-          <span class="chip-count">{{ tierCounts.get(tier) ?? 0 }}</span>
-        </button>
-        <button type="button" class="chip" :class="{ 'is-active': tierFilter.has('__none__') }"
-          @click="toggle(tierFilter, '__none__')">场次不足<span class="chip-count">{{ tierCounts.get('__none__') ?? 0 }}</span></button>
-        <span class="fnote">档次按全部学生同卷位次计算，切换班级不改变档次</span>
+      <div class="standing-filter-field">
+        <span class="standing-filter-label">档次<AppHelpTooltip label="档次计算说明"><p>档次按全部学生同卷位次计算，切换班级不改变档次。</p></AppHelpTooltip></span>
+        <TSelect :value="[...tierFilter]" :value-display="tierFilter.size ? tierSummary : undefined"
+          :options="tierOptions" multiple clearable class="standing-tier-select" aria-label="学生档次"
+          placeholder="全部档次" panel-bottom-content="多选时满足任一档次。"
+          @change="tierFilter = filterValues($event)" />
       </div>
-      <div class="frow">
-        <span class="flabel">条件</span>
-        <button v-for="[key, label] in CONDS" :key="key" type="button"
-          class="chip" :class="{ 'is-active': conds.has(key) }" @click="toggle(conds, key)">{{ label }}</button>
-        <input v-model="search" class="app-input standing-search" type="search" placeholder="姓名或学号" aria-label="姓名或学号" />
+      <div class="standing-filter-field">
+        <span class="standing-filter-label">条件</span>
+        <TSelect :value="[...conds]" :value-display="conds.size ? conditionSummary : undefined"
+          :options="conditionOptions" multiple clearable class="standing-condition-select" aria-label="学生筛选条件"
+          :popup-props="{ overlayInnerStyle: { minWidth: '360px' } }"
+          placeholder="全部条件" panel-bottom-content="多选时须同时满足。" @change="conds = filterValues($event)" />
       </div>
+      <input v-model="search" class="app-input standing-search" type="search" placeholder="姓名或学号" aria-label="姓名或学号" />
+      <span class="standing-result-count">显示 {{ rows.length }} 人</span>
     </div>
 
     <div class="card standing-table-card">
       <table class="standing-table">
         <thead><tr>
           <th></th><th>学生</th><th>班</th><th>档次</th>
-          <th class="is-sortable" :aria-sort="sortKey === 'avg' ? 'descending' : 'none'" @click="toggleSort('avg')">位置{{ sortKey === 'avg' ? ' ▼' : '' }}</th>
+          <th class="is-sortable" :aria-sort="sortOrder('avg')">
+            <AppButton variant="ghost" size="small" aria-label="按位置排序" @click="toggleSort('avg')">位置<span v-if="sortKey === 'avg'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+          </th>
           <th>各场走势</th>
-          <th class="is-sortable" @click="toggleSort('trend')">最近{{ sortKey === 'trend' ? ' ▼' : '' }}</th>
-          <th class="is-sortable" @click="toggleSort('weak')">{{ targetLabel }}{{ sortKey === 'weak' ? ' ▼' : '' }}</th>
+          <th class="is-sortable" :aria-sort="sortOrder('trend')">
+            <AppButton variant="ghost" size="small" aria-label="按最近走势排序" @click="toggleSort('trend')">最近<span v-if="sortKey === 'trend'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+          </th>
+          <th class="is-sortable" :aria-sort="sortOrder('weak')">
+            <AppButton variant="ghost" size="small" :aria-label="`按${weakTargetLabel}数量排序`" @click="toggleSort('weak')">{{ weakTargetLabel }}<span v-if="sortKey === 'weak'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+          </th>
         </tr></thead>
         <tbody>
           <tr v-if="!rows.length"><td colspan="8"><StatePanel kind="empty" compact title="当前筛选条件下没有匹配的学生。" /></td></tr>
@@ -260,7 +283,14 @@ watch(() => route.query.student, (id) => {
               <tr class="standing-row" :class="{ 'is-open': expanded.has(item.student.student_id), 'is-checked': checked.has(item.student.student_id) }"
                 @click="toggle(expanded, item.student.student_id)">
                 <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
-                <td class="standing-name"><strong>{{ item.student.student_name }}</strong><br /><small>{{ item.student.student_code }}</small></td>
+                <td class="standing-name">
+                  <AppButton variant="ghost" size="small" class="standing-student-toggle"
+                    :aria-label="`${expanded.has(item.student.student_id) ? '收起' : '展开'}${item.student.student_name}的学情详情`"
+                    :aria-expanded="expanded.has(item.student.student_id)"
+                    @click.stop="toggle(expanded, item.student.student_id)">
+                    <span class="standing-student-identity"><strong>{{ item.student.student_name }}</strong><small>{{ item.student.student_code }}</small></span>
+                  </AppButton>
+                </td>
                 <td>{{ item.student.class_id ? (/^\d+$/.test(item.student.class_id) ? item.student.class_id + ' 班' : item.student.class_id) : '—' }}</td>
                 <td><span v-if="tierOfStudent(item.student)" class="standing-tier" :class="`is-${tierOfStudent(item.student)}`">{{ TIER_META[tierOfStudent(item.student)!].label }}</span>
                   <span v-else class="standing-tier is-none">场次不足</span></td>
@@ -272,7 +302,7 @@ watch(() => route.query.student, (id) => {
                   </template>
                   <span v-else class="standing-muted">—</span>
                 </td>
-                <td><span v-html="standingSparkline(pointsOf(item.student))"></span></td>
+                <td><span class="standing-sparkline" v-html="standingSparkline(pointsOf(item.student))"></span></td>
                 <td><template v-if="standingOf(item.student)">
                     <span v-if="(standingOf(item.student)!.trend ?? 0) >= TREND_STEP" class="trend-up">↑ +{{ Math.round(standingOf(item.student)!.trend! * 100) }}</span>
                     <span v-else-if="(standingOf(item.student)!.trend ?? 0) <= -TREND_STEP" class="trend-down">↓ {{ Math.round(standingOf(item.student)!.trend! * 100) }}</span>
@@ -317,9 +347,24 @@ watch(() => route.query.student, (id) => {
 
     <div v-if="checked.size" class="standing-select-bar">
       <span>已选 {{ checked.size }} 人</span>
-      <button type="button" class="link-btn" @click="selectAllFiltered">全选当前筛选结果</button>
+      <AppButton variant="ghost" size="small" @click="selectAllFiltered">全选当前筛选结果</AppButton>
       <AppButton variant="primary" @click="trainSelected">给这些学生出训练</AppButton>
-      <button type="button" class="link-btn" @click="checked = new Set()">清空</button>
+      <AppButton variant="ghost" size="small" @click="checked = new Set()">清空</AppButton>
     </div>
   </div>
 </template>
+
+<style scoped>
+.standing-student-toggle {
+  height: auto;
+  padding: 0;
+}
+
+.standing-student-identity {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  line-height: var(--line-height-body);
+  text-align: left;
+}
+</style>

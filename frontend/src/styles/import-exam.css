@@ -4,7 +4,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-6);
-  margin-block: var(--space-5);
+  margin-block: var(--page-inset-top) var(--space-5);
 }
 .import-work-head > div { min-width: 0; }
 .import-work-head h2 { margin: 0; font-size: var(--font-size-h2); line-height: var(--line-height-tight); }

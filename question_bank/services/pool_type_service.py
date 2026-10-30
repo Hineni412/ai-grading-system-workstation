@@ -69,16 +69,20 @@ def load_pool_question_rows(db_path: Path, data_root: Path, question_ids: Sequen
                 'answer_text': str(row.get('answer_text') or ''),
                 'solution_evidence': profile.get('evidence') or {},
                 'point_knowledge': point_knowledge,
+                'point_links': {pid: [{'stable_key': link.stable_key, 'role': link.role,
+                    'resolved': link.resolution_status == 'resolved', 'source_kind': link.source_kind}
+                    for link in links] for pid, links in linked.get(
+                        str(profile.get('evidence_version_id') or ''), {}).items()},
                 'no_match_reason': (f'AI 已核对全初中候选题型：{reasons[qid]}' if qid in reasons else ''),
                 'question_revision': question_revision(conn, qid)})
     return rows
 
 
-def pool_question_snapshot(db_path: Path, data_root: Path, question_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
+def pool_question_snapshot(db_path: Path, data_root: Path, question_ids: Sequence[int], *, connection=None) -> dict[int, dict[str, Any]]:
     """每题快照：修订号、正文哈希、判定版本与证据哈希，供发布前核对。"""
     from question_bank.services.question_revision import question_revision
     snapshot: dict[int, dict[str, Any]] = {}
-    with _reading(db_path) as conn:
+    with _reading(db_path, external_connection=connection) as conn:
         profiles = load_profiles(db_path, [int(q) for q in question_ids],
                                  connection=conn, data_root=data_root, verify_source=True)
         for qid in question_ids:
@@ -233,8 +237,8 @@ def build_pool_release(base, types: Sequence[Mapping[str, Any]], *,
             'rationale': f"锚题 { '；'.join(row['anchors']) }。教师勾选后发布。"})
     payload, catalog, key_map = _build_type_release(
         base.payload, vocabulary, new_types, release_id=release_id,
-        taxonomy_revision=taxonomy_revision, source_id='pool-type-organize',
-        source_locator='question-bank-pool-types')
+        taxonomy_revision=taxonomy_revision, source_id=f'pool-type-organize:{release_id}',
+        source_locator=f'question-bank-pool-types:{release_id}')
     payload['taxonomy_catalog'] = catalog
     payload['content_hash'] = compute_content_hash(payload)
     candidate = KnowledgeGraphRelease.from_mapping(payload)
@@ -351,3 +355,34 @@ def publish_pool_types(*, db_path: Path, data_root: Path, base_release_id: str,
             raise PoolTypeInvalid('发布引用校验失败，事务已回退')
     return {'release_id': candidate.release_id, 'published': published,
             'assigned': assigned, 'excluded': excluded, 'dropped_types': dropped_types}
+
+
+def apply_existing_type_assignments(*, db_path, data_root, base, assignments, snapshots) -> int:
+    """Existing terms may be selected by AI; this never creates vocabulary."""
+    if not assignments:
+        return 0
+    from question_bank.current_knowledge import CurrentKnowledgeResolver
+    from question_bank.database.schema import connect
+    from question_bank.services.question_write_service import sync_question_type_labels
+    ids = [int(a['question_ref'][1:]) for a in assignments]
+    current = pool_question_snapshot(db_path, data_root, ids)
+    from question_bank.knowledge_graph_release.loader import load_taxonomy_catalog_for_release
+    resolver = CurrentKnowledgeResolver(base, load_taxonomy_catalog_for_release(base))
+    matched = 0
+    with connect(db_path) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
+        if not active or str(active[0]) != base.release_id:
+            raise PoolTypeInvalid('知识标准已变化，未应用已有题型匹配')
+        for a in assignments:
+            qid = int(a['question_ref'][1:])
+            saved = snapshots.get(str(qid), snapshots.get(qid))
+            if current.get(qid) != saved:
+                continue
+            if any(is_type_key(str(r[0])) for r in conn.execute(
+                    "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'", (qid,))):
+                continue
+            sync_question_type_labels(conn, qid, a['primary_type_id'], a.get('secondary_type_ids', []),
+                resolver, source='taxonomy', data_root=data_root, allow_cross_volume=True)
+            matched += 1
+    return matched

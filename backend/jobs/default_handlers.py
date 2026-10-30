@@ -323,6 +323,24 @@ def register_default_job_handlers(
             question_bank_db_path=resolved_question_bank_db, data_root=base_data_root,
             publication_guard=lambda: manager.standard_publication_guard(context))
 
+    def classification_handler(context):
+        from .classifications import run_classification_job
+        from question_bank.services.question_read_service import QuestionBankReadService
+        from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionService
+        read = QuestionBankReadService(resolved_question_bank_db, data_root=base_data_root)
+        suggestions = TaxonomySuggestionService(
+            state_path=base_data_root / 'question_bank' / 'taxonomy_suggestions.json',
+            governance=resolved_taxonomy_governance, question_loader=read.get_questions)
+        return run_classification_job(context=context, read_service=read,
+            taxonomy_suggestions=suggestions, ai_service_factory=resolved_tagging_factory)
+
+    def classification_publish_handler(context):
+        from .classifications import run_classification_publish_job
+        return run_classification_publish_job(context=context, db_path=resolved_question_bank_db,
+            data_root=base_data_root, publication_guard=lambda: manager.standard_publication_guard(context))
+
+    manager.register('classification_organize', classification_handler)
+    manager.register('classification_publish', classification_publish_handler)
     manager.register('question_type_pool', pool_type_handler)
     def entrance_trends_handler(context):
         from .entrance_trends import run_entrance_trends

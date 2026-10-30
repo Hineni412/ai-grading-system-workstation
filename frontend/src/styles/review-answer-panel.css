@@ -1,4 +1,4 @@
-/* 题目与答案面板（深评页停靠列 / 试题诊断嵌入列共用，由 ReviewAnswerPanel 自引入） */
+/* 批改页使用可拖动浮动题卡；试题诊断等页面保留嵌入模式。 */
 .review-answer-panel {
   display: grid;
   min-width: 0;
@@ -6,6 +6,19 @@
   grid-template-rows: auto minmax(0, 1fr);
   border-inline-end: var(--border-width) solid var(--color-border-default);
   background: var(--color-bg-surface);
+}
+
+.review-answer-panel--floating {
+  position: fixed;
+  z-index: calc(var(--shell-topbar-z-index) + 1);
+  top: 88px;
+  right: 24px;
+  width: min(540px, calc(100vw - 64px));
+  height: min(620px, calc(100dvh - 144px));
+  overflow: hidden;
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
 }
 
 .review-answer-panel__header {
@@ -18,19 +31,38 @@
 }
 
 .review-answer-panel__header h3 {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: var(--font-size-h3);
 }
 
-.review-answer-panel__header button {
+.review-answer-panel__drag-handle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
   min-height: var(--control-height-small);
-  padding-inline: var(--space-3);
+  padding: 0;
   border: 0;
   background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-h3);
-  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
+
+.review-answer-panel__drag-handle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: var(--focus-offset);
+  border-radius: var(--radius-control);
+}
+
+.review-answer-panel.is-dragging .review-answer-panel__drag-handle { cursor: grabbing; }
+
+.review-answer-panel--floating .review-answer-panel__scroll { overscroll-behavior: contain; }
 
 .review-answer-panel__scroll {
   min-width: 0;
@@ -186,15 +218,6 @@
 .review-answer-panel__details dd {
   min-width: 0;
   margin: 0;
-}
-
-@media (max-width: 1100px) {
-  /* 深评页窄屏时停靠面板改为纵向堆叠并限高；嵌入列不受影响 */
-  .review-answer-panel:not(.review-answer-panel--embedded) {
-    max-height: 60vh;
-    border-inline-end: 0;
-    border-block-end: var(--border-width) solid var(--color-border-default);
-  }
 }
 
 .review-answer-panel__step-stats { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); flex: 1 0 100%; color: var(--color-text-muted); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }

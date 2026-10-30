@@ -9,8 +9,8 @@ const hovered = ref<{ year: number | null; row: TrendOccurrence } | null>(null)
 const colors = ['var(--color-accent)', 'var(--color-warning)', 'var(--color-info)']
 const papers = computed(() => [...props.statistics.papers].sort((a, b) => (a.year ?? 0) - (b.year ?? 0)))
 const positions = computed(() => [...new Set(props.statistics.occurrences.map(r => `${r.form}:${r.position}`))])
-const x = (index: number) => 44 + index * (876 / Math.max(positions.value.length - 1, 1))
-const y = (value: number) => 240 - (value - 1) * (210 / 9)
+const x = (index: number) => 28 + index * (566 / Math.max(positions.value.length - 1, 1))
+const y = (value: number) => 218 - (value - 1) * (190 / 9)
 const series = computed(() => papers.value.map((paper, index) => {
   const rows = props.statistics.occurrences.filter(r => r.paper_id === paper.id)
   const valid = rows.filter((r): r is TrendOccurrence & { difficulty: number } => r.difficulty !== null)
@@ -36,67 +36,57 @@ function inspect(row: TrendOccurrence) {
     explanation: `该题的公式难度为 ${row.difficulty ?? '待补充'}，取整题各小问的最高值。` })
 }
 </script>
-
 <template>
   <section class="trend-difficulty" aria-labelledby="trend-difficulty-title">
-    <header class="trend-section-heading">
-      <div><span class="trend-eyebrow">系统统计</span><h3 id="trend-difficulty-title">难度落在什么位置</h3></div>
-      <p>点击年份切换曲线，点击题目圆点查看原题。</p>
-    </header>
-    <div class="trend-difficulty__legend" aria-label="年份与平均公式难度">
-      <button v-for="s in series" :key="s.paper.id" type="button" :aria-pressed="!hidden.has(s.paper.id)"
-        :style="{ '--series-color': s.color }" @click="toggle(s.paper.id)">
-        <span class="trend-difficulty__dot" aria-hidden="true" />
-        <span>{{ s.paper.year }} <small>平均</small> <strong>{{ s.mean }}</strong></span>
-        <small>{{ s.valid.length }}/{{ s.rows.length }} 题有难度</small>
-      </button>
+    <header class="trend-section-heading"><h3 id="trend-difficulty-title">难度落在什么位置</h3><p>点年份切换曲线，点题目查看原题</p></header>
+    <div class="trend-difficulty__columns">
+      <div class="trend-difficulty__curve">
+        <svg viewBox="0 0 620 250" role="group" aria-label="各年按题位排列的公式难度，范围 1 至 10">
+          <g v-for="value in [1, 4, 7, 10]" :key="value" aria-hidden="true"><line x1="28" :y1="y(value)" x2="594" :y2="y(value)" stroke="var(--color-border-default)" stroke-dasharray="3 4" /><text x="18" :y="y(value) + 4" text-anchor="end">{{ value }}</text></g>
+          <g v-for="s in series" :key="s.paper.id" :visibility="hidden.has(s.paper.id) ? 'hidden' : 'visible'">
+            <path :d="s.path" fill="none" :stroke="s.color" stroke-width="2" />
+            <circle v-for="row in s.valid" :key="`${row.position}:${row.question_id}`" :cx="x(positions.indexOf(`${row.form}:${row.position}`))" :cy="y(row.difficulty)" r="5.5" :fill="s.color" stroke="var(--color-bg-surface)" stroke-width="1.2" role="button" tabindex="0"
+              :aria-label="`${s.paper.year} 年第 ${row.number} 题，公式难度 ${row.difficulty}，查看原题`"
+              @mouseenter="hovered = { year: s.paper.year, row }" @focus="hovered = { year: s.paper.year, row }" @mouseleave="hovered = null" @blur="hovered = null" @click="inspect(row)" @keydown.enter="inspect(row)" @keydown.space.prevent="inspect(row)" />
+          </g>
+          <text v-for="(position, i) in positions" :key="position" :x="x(i)" y="242" text-anchor="middle" aria-hidden="true">{{ statistics.occurrences.find(r => `${r.form}:${r.position}` === position)?.number }}</text>
+        </svg>
+        <p class="trend-note">整题取最难小问的公式估计值。该数值不代表得分率，也不能单独说明整卷变难或变易。</p>
+        <p v-if="hovered" class="trend-difficulty__hover" aria-live="polite">{{ hovered.year }} 年 · 第 {{ hovered.row.number }} 题 · 公式难度 {{ hovered.row.difficulty }}</p>
+      </div>
+      <div class="trend-difficulty__values">
+        <div class="trend-difficulty__legend" aria-label="年份与平均公式难度"><button v-for="s in series" :key="s.paper.id" type="button" :aria-pressed="!hidden.has(s.paper.id)" :style="{ '--series-color': s.color }" @click="toggle(s.paper.id)"><span class="trend-difficulty__dot" aria-hidden="true" /><span>{{ s.paper.year }} · 平均 <strong>{{ s.mean }}</strong></span><small>{{ s.valid.length }}/{{ s.rows.length }} 题</small></button></div>
+        <details class="trend-difficulty__table"><summary>查看逐题数值与计算口径</summary>
+          <p class="trend-note">横轴按作答形式与题序排列。缺失难度不连线、不计入平均值；年度平均值按有难度的题目等权计算。</p>
+          <div class="trend-table-scroll"><table><thead><tr><th>题位</th><th v-for="s in series" :key="s.paper.id">{{ s.paper.year }}</th></tr></thead><tbody><tr v-for="position in positions" :key="position"><th>{{ statistics.occurrences.find(r => `${r.form}:${r.position}` === position)?.number }}</th><td v-for="s in series" :key="s.paper.id">{{ s.rows.find(r => `${r.form}:${r.position}` === position)?.difficulty ?? '待补充' }}</td></tr></tbody></table></div>
+        </details>
+      </div>
     </div>
-    <div class="trend-difficulty__plot">
-      <svg viewBox="0 0 960 278" role="group" aria-label="各年按题位排列的公式难度，范围 1 至 10">
-        <g v-for="value in [1, 4, 7, 10]" :key="value" aria-hidden="true">
-          <line x1="44" :y1="y(value)" x2="920" :y2="y(value)" stroke="var(--color-border-default)" stroke-dasharray="3 4" />
-          <text x="26" :y="y(value) + 4" text-anchor="end">{{ value }}</text>
-        </g>
-        <g v-for="s in series" :key="s.paper.id" :visibility="hidden.has(s.paper.id) ? 'hidden' : 'visible'">
-          <path :d="s.path" fill="none" :stroke="s.color" stroke-width="2.5" />
-          <circle v-for="row in s.valid" :key="`${row.position}:${row.question_id}`"
-            :cx="x(positions.indexOf(`${row.form}:${row.position}`))" :cy="y(row.difficulty)" r="5"
-            :fill="s.color" stroke="var(--color-bg-surface)" stroke-width="2" role="button" tabindex="0"
-            :aria-label="`${s.paper.year} 年第 ${row.number} 题，公式难度 ${row.difficulty}，查看原题`"
-            @mouseenter="hovered = { year: s.paper.year, row }" @focus="hovered = { year: s.paper.year, row }"
-            @mouseleave="hovered = null" @blur="hovered = null" @click="inspect(row)"
-            @keydown.enter="inspect(row)" @keydown.space.prevent="inspect(row)" />
-        </g>
-        <text v-for="(position, i) in positions" :key="position" :x="x(i)" y="267" text-anchor="middle" aria-hidden="true">
-          {{ statistics.occurrences.find(r => `${r.form}:${r.position}` === position)?.number }}
-        </text>
-      </svg>
-    </div>
-    <p class="trend-difficulty__hover" aria-live="polite">{{ hovered ? `${hovered.year} 年 · 第 ${hovered.row.number} 题 · 公式难度 ${hovered.row.difficulty}` : '横轴按作答形式与题序排列；缺失难度不连线、不计入平均值。' }}</p>
-    <p class="trend-note">整题难度取最难小问的公式估计值，年度平均值按有难度的题目等权计算。它不代表学生得分率，也不能单独证明整卷变难或变易。</p>
-    <details class="trend-difficulty__table"><summary>查看逐题数值</summary>
-      <div class="trend-table-scroll"><table><thead><tr><th>题位</th><th v-for="s in series" :key="s.paper.id">{{ s.paper.year }}</th></tr></thead>
-        <tbody><tr v-for="position in positions" :key="position"><th>{{ position.split(':').slice(1).join(':') }}</th>
-          <td v-for="s in series" :key="s.paper.id">{{ s.rows.find(r => `${r.form}:${r.position}` === position)?.difficulty ?? '待补充' }}</td>
-        </tr></tbody>
-      </table></div>
-    </details>
   </section>
 </template>
 
 <style scoped>
-.trend-difficulty__legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 4px; }
-.trend-difficulty__legend button { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border: 1px solid var(--color-border-default); border-radius: 8px; cursor: pointer; background: var(--color-bg-surface); color: var(--color-text-primary); }
-.trend-difficulty__legend button[aria-pressed='false'] { opacity: .5; }
-.trend-difficulty__legend strong { font-size: 20px; font-variant-numeric: tabular-nums; }
-.trend-difficulty__legend small { color: var(--color-text-secondary); font-size: 13px; }
-.trend-difficulty__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--series-color); }
-.trend-difficulty__plot { overflow-x: auto; margin-top: 16px; }
-svg { display: block; width: 100%; min-width: 560px; max-height: 330px; }
-svg text { fill: var(--color-text-secondary); font-size: 13px; }
+.trend-difficulty__columns { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(220px, 1fr); gap: 28px; align-items: start; border-top: 1px solid var(--color-border-default); padding-top: 16px; }
+.trend-difficulty__curve, .trend-difficulty__values { min-width: 0; }
+.trend-difficulty__values { border-left: 1px solid var(--color-border-subtle); padding-left: 24px; }
+svg { display: block; width: 100%; height: auto; aspect-ratio: 620 / 250; }
+svg text { fill: var(--color-text-muted); font-size: 14px; }
 svg circle { cursor: pointer; }
-svg circle:hover, svg circle:focus-visible { r: 7; stroke: var(--color-text-primary); outline: none; }
-.trend-difficulty__hover { min-height: 22px; margin: 8px 0; color: var(--color-text-secondary); font-size: 13px; }
-.trend-difficulty__table { margin-top: 12px; }
-summary { cursor: pointer; color: var(--color-accent); font-size: 14px; }
+svg circle:hover, svg circle:focus-visible { r: 7; stroke: var(--color-text-primary); stroke-width: 2; outline: none; }
+.trend-difficulty__legend { display: grid; }
+.trend-difficulty__legend button { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 11px 0; text-align: left; border: 0; border-bottom: 1px solid var(--color-border-subtle); background: transparent; color: var(--color-text-secondary); font-size: 12px; cursor: pointer; }
+.trend-difficulty__legend button:first-child { padding-top: 0; }
+.trend-difficulty__legend button[aria-pressed='false'] { opacity: .5; }
+.trend-difficulty__legend strong { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-text-primary); }
+.trend-difficulty__legend small { color: var(--color-text-muted); font-size: 12px; }
+.trend-difficulty__dot { width: 8px; height: 8px; align-self: center; border-radius: 50%; background: var(--series-color); }
+.trend-difficulty__curve .trend-note { margin: 10px 0 0; font-size: 12px; }
+.trend-difficulty__hover { margin: 8px 0 0; color: var(--color-text-secondary); font-size: 12px; }
+.trend-difficulty__table summary { padding-top: 14px; font-size: 12px; line-height: 1.7; color: var(--color-accent); cursor: pointer; }
+.trend-difficulty__table .trend-note { margin: 10px 0; }
+.trend-difficulty__table .trend-table-scroll { max-height: 275px; overflow: auto; border: 0; border-radius: 0; }
+.trend-difficulty__table table { width: 100%; table-layout: fixed; font-size: 12px; }
+.trend-difficulty__table th, .trend-difficulty__table td { padding: 7px 4px; text-align: center; }
+@media (max-width: 1000px) { .trend-difficulty__columns { grid-template-columns: minmax(0, 1.2fr) minmax(180px, .8fr); gap: 20px; } .trend-difficulty__values { padding-left: 16px; } svg text { font-size: 20px; } }
+@media (max-width: 560px) { .trend-difficulty__columns { grid-template-columns: minmax(0, 1fr); } .trend-difficulty__values { border-left: 0; padding-left: 0; } }
 </style>

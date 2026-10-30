@@ -60,6 +60,8 @@ export function chapterTypeJobSummary(parent: JobResponse | null, jobs: Readonly
   if (child?.status === 'cancelled') return empty('题型整理已取消；请核对现有标准，不会自动追加请求。')
   if (child?.status !== 'succeeded') return empty(child?.status === 'running' ? '题型整理进行中。' : child?.status === 'paused' ? '题型整理已暂停。' : '等待题型整理完成。')
   if (child.result.outcome === 'skipped') return empty('本次可用题目尚未达到章节整理条件，原标准保持。')
+  if (child.result.outcome === 'ready_for_review') return empty('题型建议已保存，请到题库“待处理 → 需要你处理”确认后发布。')
+  if (child.result.outcome === 'matched_existing') return empty('已匹配已有题型，本次没有新增词条。')
   if (child.result.outcome !== 'published') return empty('题型整理已结束，请核对整理结果。')
   const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0
   const chapters = (Array.isArray(child.result.chapter_summaries) ? child.result.chapter_summaries : [])

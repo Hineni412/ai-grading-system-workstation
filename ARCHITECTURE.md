@@ -52,6 +52,8 @@
 
 题库读取由 `question_bank/services/question_read_service.py` 组织。可用性、判定点数、知识与题型、难度、技能缺口、分析状态、中考参照及补齐结论按写入版本维护在派生投影中。列表先按条件查表、排序和分页，再取当页正文、图片与名称；首次建立、库替换或知识目录变化按批重建，批次全部完成后推进完成标记。
 
+分类储备属于题库模块。未匹配结论和词表观察提供储备输入；`backend/jobs/classifications.py` 负责一次授权请求及免费确认发布。完整输入与返回保存在题库受控目录，任务表提供待确认状态；章节题型整理也先进入提案，再复用题型发布事务。考试分数、教师最终分锁和训练证据不随分类整理改变。
+
 `question_skill_index.py`、`question_projection.py` 与 `chapter_exam_profile.py` 共享题目范围和当前有效关联。章节考情与逐题考频共用同源卷组、阶段分母及难度准备，并在同一派生库事务保存。原题所属卷组从考频分子、分母同时剔除，无分母返回空值。
 
 推荐和班级组卷先按投影限定训练目标、前置范围和整题难度，再读取合格候选的详细资料，不截断合格候选数量。重复题代表仍按原题号和既有去重规则确定；个人卷按本人记录排除近期原题，同组卷按成员并集排除。逐生难度、任务可观察性、相似题和整卷数量限制由现有选题服务判断。
@@ -120,7 +122,7 @@ Word 导入共用 `question_bank/importers/docx_importer.py`。旧 MathType 公�
 | 知识目录与发布 | `question_bank/taxonomy/curriculum_catalog.py`、`question_bank/knowledge_graph_release/loader.py` |
 | 题库读取与派生投影 | `question_bank/services/question_read_service.py`、`question_projection.py`、`question_skill_index.py` |
 | 分析接收与判定点 | `question_bank/training_criteria/`、`question_bank/solution_evidence/` |
-| 题型自动整理与储备发布 | `question_bank/services/chapter_type_service.py`、`question_bank/services/pool_type_service.py` |
+| 章节题型提案与分类储备 | `question_bank/services/chapter_type_service.py`、`question_bank/services/pool_type_service.py`；`classification_reserve.py` 组织各字段储备，`classification_publish.py` 复用知识标准与逐点关联事务完成教师确认发布 |
 | 技能缺口与候选 | `question_bank/services/skill_gaps.py`、`question_bank/services/skill_candidates.py` |
 | 中考参照与趋势 | `question_bank/services/exam_reference.py`、`question_bank/services/entrance_trends.py` |
 | 推荐、冻结与训练导出 | `question_bank/personalized_papers/module.py`、`question_bank/recommendation/` |

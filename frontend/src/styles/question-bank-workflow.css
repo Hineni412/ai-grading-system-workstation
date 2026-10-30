@@ -165,3 +165,58 @@ button.qb-todo-lane__row.is-active { border-color: var(--color-warning); backgro
 .qb-pool-type__section, .qb-pool-type__scope, .qb-pool-type__anchors { color: var(--color-text-secondary); font-size: 12px; }
 .qb-pool-done { margin: 8px 0; padding-left: 18px; }
 .qb-pool-done li { padding: 3px 0; font-size: 13px; }
+
+/* 当前操作只展示一个详情区；同类问题由短导航切换。 */
+.qb-todo-v3 { display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 0 0 24px; }
+.qb-todo-v3 .qb-workflow-heading { padding: 2px 0 4px; align-items: flex-start; }
+.qb-todo-v3 .qb-workflow-heading h2 { margin: 2px 0 6px; font-size: var(--font-size-h2); }
+.qb-workflow-modes { display: flex; gap: 28px; border-bottom: 1px solid var(--color-border-default); }
+.qb-workflow-modes > button { display: flex; gap: 9px; align-items: center; padding: 13px 0; border: 0; border-radius: 0; border-bottom: 2px solid transparent; background: transparent; font: inherit; color: var(--color-text-secondary); cursor: pointer; }
+.qb-workflow-modes > button b { font-size: var(--font-size-caption); font-weight: 500; padding: 2px 7px; border-radius: var(--radius-control); background: var(--color-bg-subtle); }
+.qb-workflow-modes > button.is-active { color: var(--color-accent); border-bottom-color: var(--color-accent); font-weight: 600; }
+.qb-workflow-modes > button.is-active b { background: var(--color-accent-subtle); }
+.qb-focus-layout { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 30px; min-width: 0; align-items: start; }
+.qb-focus-nav { display: flex; flex-direction: column; gap: 3px; min-width: 0; border-right: 1px solid var(--color-border-default); padding-right: 16px; }
+.qb-focus-nav > button { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; justify-content: space-between; min-height: 48px; padding: 10px 12px; text-align: left; color: var(--color-text-secondary); border: 0; border-radius: var(--radius-control); background: transparent; font: inherit; cursor: pointer; }
+.qb-focus-nav > button span { font-weight: 600; line-height: 1.5; }
+.qb-focus-nav > button small { font-size: var(--font-size-caption); line-height: 1.5; }
+.qb-focus-nav > button:hover { background: var(--color-bg-subtle); }
+.qb-focus-nav > button.is-active { background: var(--color-accent-subtle); color: var(--color-accent); }
+.qb-focus-nav__caption { margin: 0 0 8px; font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.qb-focus-detail { min-width: 0; padding: 8px 8px 16px 0; }
+.qb-focus-detail h3 { margin: 2px 0 14px; font-size: var(--font-size-h3); line-height: 1.5; }
+.qb-focus-detail h4 { margin: 20px 0 10px; font-size: var(--font-size-dense); }
+.qb-focus-detail > p { max-width: 76ch; margin: 0 0 14px; line-height: 1.8; }
+.qb-focus-muted { color: var(--color-text-secondary); font-size: var(--font-size-dense); line-height: 1.7; }
+.qb-evidence-list { list-style: none; padding: 0; margin: 20px 0 0; max-height: 290px; overflow: auto; }
+.qb-evidence-list > li { display: flex; align-items: baseline; gap: 16px; padding: 10px 2px; border-bottom: 1px solid var(--color-border-default); font-size: var(--font-size-dense); line-height: 1.7; }
+.qb-evidence-list > li > b { flex: 0 0 auto; font-weight: 500; }
+.qb-evidence-list > li > span { color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.qb-evidence-list > li > div { display: grid; min-width: 0; gap: 3px; }
+.qb-evidence-list small { color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.qb-evidence-list .qb-evidence-paper { color: var(--color-text-muted); font-weight: 600; font-size: var(--font-size-caption); border: 0; padding-top: 14px; }
+.qb-question-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 22px; }
+.qb-question-chips > span { padding: 3px 8px; border-radius: var(--radius-control); background: var(--color-bg-subtle); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.qb-reserve-intro { margin: 0; color: var(--color-text-secondary); line-height: 1.7; }
+.qb-workflow-footnote { display: flex; gap: 7px; align-items: center; margin: 10px 0 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.qb-workflow-local-notice { margin: 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.qb-classification-definition { display: grid; grid-template-columns: 46px minmax(0,1fr); gap: 8px 12px; font-size: var(--font-size-dense); line-height: 1.8; margin: 16px 0; }
+.qb-classification-definition dt { color: var(--color-text-muted); }
+.qb-classification-definition dd { margin: 0; }
+.qb-classification-check { display: flex; gap: 9px; align-items: center; padding: 12px 0; color: var(--color-accent); font-size: var(--font-size-dense); cursor: pointer; }
+.qb-classification-check input { accent-color: var(--color-accent); width: 16px; height: 16px; }
+.qb-selection-note { font-size: var(--font-size-caption); color: var(--color-success); }
+.qb-classification-preflight { grid-template-columns: 170px minmax(0,1fr); }
+.qb-preflight-number { padding: 16px 24px 20px 0; border-right: 1px solid var(--color-border-default); display: flex; flex-direction: column; gap: 8px; color: var(--color-text-secondary); }
+.qb-preflight-number b { color: var(--color-text-primary); font-size: 28px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.qb-preflight-number small { color: var(--color-text-muted); }
+.qb-classification-dialog .qb-focus-layout { min-height: 250px; }
+.qb-classification-dialog .qb-focus-nav { max-height: 420px; overflow: auto; }
+.qb-classification-dialog .qb-focus-nav button { flex-direction: column; align-items: flex-start; }
+.qb-repair-dialog-v3 .qb-repair-lead { margin: 0 0 22px; }
+.qb-repair-dialog-v3 .qb-focus-layout { margin-bottom: 18px; }
+.qb-repair-dialog-v3 .qb-repair-cost { margin: 16px 0 0; padding: 12px 0 0; border-top: 1px solid var(--color-border-default); background: transparent; }
+.qb-repair-dialog-v3 .qb-repair-cost p { margin: 0 0 6px; }
+.qb-focus-nav button:focus-visible, .qb-workflow-modes button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+
+.qb-todo-tab-count.has-review { inline-size: auto; min-inline-size: 2em; padding-inline: 6px; white-space: nowrap; }

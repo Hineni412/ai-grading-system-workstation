@@ -58,6 +58,7 @@ const props = defineProps<{
   results: ResultsCenterResponse
   student: ResultsCenterStudent
   items: ResultsCenterItem[]
+  initialItemKey?: string | null
   editable?: boolean
   imported?: boolean
 }>()
@@ -72,6 +73,7 @@ const draftStore = useReviewDraftStore()
 const page = ref<PageRole>('front')
 const scale = ref(1)
 const selectedItemKey = ref<string | null>(null)
+const paperList = ref<HTMLOListElement | null>(null)
 
 const workspace = ref<RegionWorkspace | null>(null)
 const cards = ref<ImportCardPage[]>([])
@@ -378,6 +380,7 @@ function loadReviewContext(item: ResultsCenterItem): void {
       rubricFailed: rubricResult.failed,
     }
     prepareDraft()
+    void nextTick(scrollToSelectedRow)
   })
 }
 
@@ -466,20 +469,27 @@ function dedupedAnswers(point: ReviewRubricPoint): string[] {
   return dedupeAcceptedAnswers(point.accepted_answers, point.standard_answer)
 }
 
-function scoreInputMaxLength(maxScore: number): number {
-  return Math.max(1, Math.min(3, String(Math.max(0, maxScore)).length + 1))
+function scrollToSelectedRow(): void {
+  paperList.value?.querySelector<HTMLElement>('[aria-expanded="true"]')
+    ?.scrollIntoView?.({ block: 'start' })
+}
+
+function scrollToSelectedMark(): void {
+  const mark = selectedItemKey.value ? markByItem.value.get(selectedItemKey.value) : null
+  if (mark) {
+    document.getElementById(`paper-mark-${mark.key}`)
+      ?.scrollIntoView?.({ block: 'center', inline: 'center' })
+  }
 }
 
 function selectItem(item: ResultsCenterItem): void {
   selectedItemKey.value = item.review_item_id
   const mark = markByItem.value.get(item.review_item_id)
-  if (mark) {
-    page.value = mark.page
-    void nextTick(() => {
-      document.getElementById(`paper-mark-${mark.key}`)
-        ?.scrollIntoView?.({ block: 'center', inline: 'center' })
-    })
-  }
+  if (mark) page.value = mark.page
+  void nextTick(() => {
+    scrollToSelectedRow()
+    scrollToSelectedMark()
+  })
 }
 
 watch(
@@ -511,6 +521,16 @@ watch(() => props.student.student_id, () => {
   submitFailed.value = ''
   imageFailed.value = { front: false, back: false }
 })
+
+watch(() => props.initialItemKey, (key) => {
+  const item = props.items.find((entry) => entry.review_item_id === key)
+  if (item) selectItem(item)
+}, { immediate: true, flush: 'post' })
+
+// 题框异步读回后，再定位到目标题所在的正面或反面。
+watch(markByItem, () => {
+  if (selectedItem.value) selectItem(selectedItem.value)
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -563,6 +583,7 @@ watch(() => props.student.student_id, () => {
           <img
             :src="pageUrl!"
             :alt="`原卷${page === 'front' ? '正面' : '反面'}`"
+            @load="scrollToSelectedMark"
             @error="imageFailed[page] = true"
           >
           <PaperMarksLayer
@@ -585,12 +606,13 @@ watch(() => props.student.student_id, () => {
         </p>
       </div>
     </div>
-    <ol class="paper-list">
+    <ol ref="paperList" class="paper-list">
       <li v-for="item in items" :key="item.review_item_id">
         <button
           type="button"
           class="paper-list__row"
           :class="{ 'is-selected': highlightedItemKeys.has(item.review_item_id) }"
+          :aria-expanded="selectedItemKey === item.review_item_id"
           :data-status="item.score_status"
           @click="selectItem(item)"
         >
@@ -680,7 +702,6 @@ watch(() => props.student.student_id, () => {
                         :value="pointStep(entry.point)!.scoreText"
                         type="text"
                         inputmode="numeric"
-                        :maxlength="scoreInputMaxLength(entry.point.score)"
                         :aria-label="`第${entry.index + 1}步给分，满分${formatScore(entry.point.score)}`"
                         :disabled="submitting"
                         @input="updatePointScore(entry.point, $event)"
@@ -734,7 +755,6 @@ watch(() => props.student.student_id, () => {
                 :value="currentDraft.scoreText"
                 type="text"
                 inputmode="numeric"
-                :maxlength="scoreInputMaxLength(item.max_score)"
                 aria-label="教师最终分"
                 :aria-invalid="draftIssue !== null ? 'true' : 'false'"
                 :disabled="submitting"

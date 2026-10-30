@@ -251,7 +251,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     import backend.api.app  # 先加载 app，避免 routers 包初始化顺序问题
     from backend.api.routers.question_bank import question_repair_preview
     preview_route_manager = SimpleNamespace(
-        store=SimpleNamespace(find_latest_job_by_payload=lambda **kwargs: None))
+        store=SimpleNamespace(find_latest_job_by_payload=lambda **kwargs: None, list_jobs=lambda **kwargs: ([], 0)))
     preview_route = json.loads(question_repair_preview('all',
         service=QuestionBankReadService(service.db_path, data_root=service.data_root),
         manager=preview_route_manager).body)
@@ -561,7 +561,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
         taxonomy_governance=governance)
     assert calls['link'] == 0 and calls['gateway'] == 1
-    assert 'AI 已核对当前知识细项' in next(item['reason'] for item in result['remaining'] if item['id'] == 4)
+    assert '等待批量归并' in next(item['reason'] for item in result['remaining'] if item['id'] == 4)
     assert next(item['reason'] for item in result['remaining'] if item['id'] == 5) == '分析结果未通过保存检查。；TEST-模型返回缺少题型结果。'
     # 请求失败不保存结论：同一题下次仍可重试。
     def failing_gateway(request):
@@ -909,7 +909,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     job_store.finish(pub_rec.id, 'failed', error='TEST-failed')
     repub = client.post(f'/api/question-bank/pool-type-jobs/{pending_rec.id}/publish',
                         json={'type_ids': ['new_pool_a']})
-    assert repub.status_code == 202 and repub.json()['id'] != pub_rec.id, repub.text
+    assert repub.status_code == 409 and repub.json()['error']['code'] == 'pool_review_not_ready', repub.text
 
     # 中考题按直接知识点进入对应学期待处理；尚无知识点的中考题每个学期都列。
     # 首轮题型候选已是全初中，已核对无匹配的结论直入新题型储备，不重复送检。
@@ -1048,6 +1048,154 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert stale.status_code == 409 and stale.json()['error']['code'] == 'repair_preview_changed', stale.text
     with pytest.raises(ValueError, match='补齐题目已不存在'):
         repair_preview(read, 'all', [987654])
+
+    # 各字段共用“储备→提案→人工确认”；整理本身不能发布新词。
+    from backend.jobs.classifications import run_classification_job, run_classification_publish_job
+    from question_bank.services.classification_reserve import prepare_reserve, reserve_items
+    from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionService
+    suggestions = TaxonomySuggestionService(state_path=service.data_root / 'TEST-suggestions.json',
+        governance=governance, question_loader=read.get_questions)
+    current_release = load_active_release(service.db_path).release_id
+    for qid in (40, 41, 42, 43):
+        seed_pool_question(qid, str(qid))
+        version = f'{qid + 100:064x}'
+        with connect(service.db_path) as conn:
+            conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=? AND stable_key LIKE 'sk_%'", (qid,))
+            conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(?,'tag_status',?,'taxonomy')",
+                (qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
+                    'evidence_version_id': version, 'graph_release_id': current_release, 'point_ids': [f'{qid}p1']})))
+    prepared = prepare_reserve(read, suggestions, 'skills', [f'skills:{qid}' for qid in (40, 41, 42, 43)])
+    assert prepared['question_count'] == 4 and prepared['planned_requests'] == 1
+    class_calls = []
+    def organize_classifications(request):
+        class_calls.append(request)
+        return {'groups': [{'id': 'new-step', 'action': 'new', 'target_id': '',
+            'name': 'TEST-确认后才启用的关键步骤', 'definition': '观察指定数学操作',
+            'include_scope': '操作证据明确', 'exclude_scope': '只有最后答案',
+            'section_id': section_id, 'reason': '四道题显示同一种可观察操作',
+            'members': [item['id'] for item in request['items']]}]}
+    class_payload = {'field': 'skills', 'item_keys': prepared['item_keys'],
+        'question_ids': prepared['question_ids'], 'input_fingerprint': prepared['input_fingerprint'],
+        'fingerprint': prepared['input_fingerprint'], 'client_request_token': '7' * 32}
+    direct_submit = client.post('/api/jobs/classification_organize', json={'payload': class_payload})
+    assert direct_submit.status_code == 422 and direct_submit.json()['error']['code'] == 'dedicated_job_endpoint_required'
+    class_record = job_store.create_job('classification_organize', class_payload)
+    class_context = JobContext(job_id=class_record.id, job_type='classification_organize', store=job_store, payload=class_payload)
+    class_result = run_classification_job(context=class_context, read_service=read, taxonomy_suggestions=suggestions,
+        ai_service_factory=lambda: SimpleNamespace(organize_classifications=organize_classifications))
+    job_store.finish(class_record.id, 'failed', error='TEST-返回保存后中断')
+    assert class_result['outcome'] == 'ready_for_review' and len(class_calls) == 1
+    from backend.jobs.classifications import classification_state_path
+    received_path = classification_state_path(service.data_root, class_record.id)
+    received = json.loads(received_path.read_text(encoding='utf-8'))
+    received['status'] = 'received'
+    received.pop('result', None)
+    write_json_atomic(received_path, received)
+    recovered_response = client.post('/api/question-bank/classification-jobs', json={
+        'field': 'skills', 'item_keys': prepared['item_keys'], 'input_fingerprint': prepared['input_fingerprint'],
+        'client_request_token': '7' * 32})
+    assert recovered_response.status_code == 202 and recovered_response.json()['status'] == 'succeeded', recovered_response.text
+    assert recovered_response.json()['result'] == class_result
+    assert run_classification_job(context=class_context, read_service=read, taxonomy_suggestions=suggestions,
+        ai_service_factory=lambda: pytest.fail('已收到的模型结果应免费恢复')) == class_result
+    assert load_active_release(service.db_path).release_id == current_release
+    assert not any('TEST-确认后才启用' in node['display_name'] for node in load_active_release(service.db_path).payload['core_nodes'])
+    assert run_classification_job(context=class_context, read_service=read, taxonomy_suggestions=suggestions,
+        ai_service_factory=lambda: pytest.fail('重入不能增加模型费用')) == class_result
+    reused, created = job_store.create_idempotent_tagging_sync_job(
+        {**class_payload, 'client_request_token': '8' * 32}, job_type='classification_organize')
+    assert not created and reused.id == class_record.id
+    with connect(service.db_path) as conn:
+        conn.execute("UPDATE questions SET question_text='TEST-整理后修改，旧建议不得覆盖' WHERE id=43")
+    held = client.post(f'/api/question-bank/classification-jobs/{class_record.id}/dismiss')
+    assert held.status_code == 200 and held.json()['result']['outcome'] == 'dismissed', held.text
+    publication = job_store.create_job('classification_publish', {'source_job_id': class_record.id, 'group_ids': ['new-step']})
+    publication_context = JobContext(job_id=publication.id, job_type='classification_publish',
+        store=job_store, payload=publication.payload)
+    outcome = run_classification_publish_job(context=publication_context, db_path=service.db_path,
+        data_root=service.data_root, publication_guard=contextlib.nullcontext)
+    assert outcome['published_count'] == 1 and outcome['assigned_count'] == 3
+    assert outcome['excluded'] == [{'id': 43, 'reason': '题目、判定资料或教师确认的关联已变化'}]
+    skill_key = outcome['published_groups'][0]['stable_key']
+    assert skill_key.startswith('sk_')
+    with connect(service.db_path) as conn:
+        assert [int(row[0]) for row in conn.execute(
+            "SELECT DISTINCT question_id FROM effective_evidence_point_knowledge_links WHERE graph_release_id=? AND stable_key=? ORDER BY question_id",
+            (outcome['release_id'], skill_key))] == [40, 41, 42]
+    assert job_store.get_job(class_record.id).result['outcome'] == 'published'
+    assert run_classification_publish_job(context=publication_context, db_path=service.db_path,
+        data_root=service.data_root, publication_guard=contextlib.nullcontext) == outcome
+    remaining_skills = next(field for field in reserve_items(read, suggestions)['fields'] if field['key'] == 'skills')
+    assert not {40, 41, 42}.intersection(remaining_skills['question_ids'])
+    assert len(class_calls) == 1
+    # 普通字段只留下提词草稿，多个字段不相互挤掉，也不写入正常标签。
+    constrained = governance.constrain({'proposed_tags': [
+        {'dimension': 'method', 'name': 'TEST-待归并的方法', 'reason': '当前无合适方法'},
+        {'dimension': 'model', 'name': 'TEST-待归并的模型', 'reason': '当前无合适模型'},
+        {'dimension': 'ability', 'name': 'TEST-待归并的能力', 'reason': '当前无合适能力'}]},
+        context={'allowed_term_ids': {key: [] for key in ('knowledge', 'method', 'thought', 'ability', 'model', 'special_type', 'curriculum')}})
+    assert {p['dimension'] for p in constrained['proposals']} == {'method', 'model', 'ability'}
+    assert all(not constrained['accepted_analysis'][key] for key in ('method', 'model', 'ability'))
+    # 对同一批题确认方法词：发布后能读取，也不妨碍以后发布题型。
+    from question_bank.services.classification_publish import publish_classifications
+    from question_bank.services.pool_type_service import pool_question_snapshot
+    method_units = [{'id': f'm{qid}', 'question_id': qid, 'part_id': '', 'point_id': '',
+        'reserve_key': 'term:TEST-method'} for qid in (40, 41, 42)]
+    method_prepared = {'field': 'method', 'question_ids': [40, 41, 42],
+        'base_release_id': outcome['release_id'], 'question_snapshots': pool_question_snapshot(service.db_path, service.data_root, [40, 41, 42]),
+        'payload': {'items': method_units}}
+    method_group = {'id': 'method', 'action': 'new', 'target_id': '', 'name': 'TEST-确认的方法',
+        'definition': '使用明确的变形步骤', 'include_scope': '有完整操作证据', 'exclude_scope': '只有数值结果',
+        'section_id': '', 'section_label': '', 'reason': '三题具有相同操作', 'members': [u['id'] for u in method_units]}
+    method_outcome = publish_classifications(db_path=service.db_path, data_root=service.data_root,
+        prepared=method_prepared, groups=[method_group], source_job_id=class_record.id + 1000,
+        on_candidate=lambda *args: None)
+    current_catalog = __import__('question_bank.knowledge_graph_release.loader', fromlist=['load_taxonomy_catalog_for_release']).load_taxonomy_catalog_for_release(load_active_release(service.db_path))
+    assert any(term['name'] == 'TEST-确认的方法' and term['dimension'] == 'method' for term in current_catalog['terms'])
+    from question_bank.taxonomy.attribute_definitions import enrich_attribute_definitions
+    assert enrich_attribute_definitions(current_catalog)['revision'] == load_active_release(service.db_path).taxonomy_revision
+    with connect(service.db_path) as conn:
+        assert [row[0] for row in conn.execute("SELECT question_id FROM question_tags WHERE tag_type='method' AND tag_value=? ORDER BY question_id",
+            (method_outcome['published_groups'][0]['stable_key'],))] == [40, 41, 42]
+    # 章节整理也只产出草稿；使用同一确认发布路径，不再自动落正式题型。
+    from backend.jobs import chapter_types as chapter_job
+    from question_bank.services.chapter_type_service import _chapter_inputs
+    frozen_base = load_active_release(service.db_path)
+    frozen_volume, chapter_groups = _chapter_inputs(service.db_path, service.data_root, volume['id'])
+    chapter_rows = [row for rows_ in chapter_groups.values() for row in rows_ if row['id'] in {40, 41, 42}]
+    assert len(chapter_rows) == 3
+    chapter = {'chapter_id': chapter_rows[0]['chapter_id'], 'label': 'TEST-章节提案'}
+    authorization = {'input_fingerprint': 'e' * 64, 'volume_id': volume['id'], 'request_limit': 1}
+    chapter_record = job_store.create_job('chapter_type_organize', {'authorization': authorization})
+    chapter_ctx = JobContext(job_id=chapter_record.id, job_type='chapter_type_organize', store=job_store, payload=chapter_record.payload)
+    chapter_calls = []
+    def chapter_response(request):
+        chapter_calls.append(request)
+        return {'types': [{'type_id': 'new_chapter_confirm', 'name': 'TEST-章节确认题型', 'definition': 'd',
+            'include_scope': 'i', 'exclude_scope': 'e', 'section_id': section_id, 'anchors': ['q40']}],
+            'assignments': [{'question_ref': f'q{qid}', 'primary_type_id': 'new_chapter_confirm', 'secondary_type_ids': []}
+                for qid in (40, 41, 42)]}
+    original_authorized = chapter_job.authorized_chapter_inputs
+    chapter_job.authorized_chapter_inputs = lambda **kwargs: (frozen_base, frozen_volume, [(chapter, chapter_rows)])
+    try:
+        chapter_result = chapter_job.run_chapter_type_job(context=chapter_ctx, question_bank_db_path=service.db_path,
+            data_root=service.data_root, ai_service_factory=lambda: SimpleNamespace(organize_chapter_types=chapter_response),
+            publication_guard=contextlib.nullcontext)
+        assert chapter_result['outcome'] == 'ready_for_review' and chapter_result['published_count'] == 0
+        assert load_active_release(service.db_path).release_id == frozen_base.release_id
+        assert len(chapter_calls) == 1
+        assert chapter_job.run_chapter_type_job(context=chapter_ctx, question_bank_db_path=service.db_path,
+            data_root=service.data_root, ai_service_factory=lambda: pytest.fail('等待确认期间不能重新计费'),
+            publication_guard=contextlib.nullcontext) == chapter_result
+    finally:
+        chapter_job.authorized_chapter_inputs = original_authorized
+    job_store.finish(chapter_record.id, 'succeeded', result=chapter_result)
+    chapter_publish = JobContext(job_id=chapter_record.id + 1, job_type='question_type_pool_publish', store=job_store,
+        payload={'source_job_id': chapter_record.id, 'type_ids': [chapter_result['proposal']['types'][0]['type_id']]})
+    final_chapter = run_pool_type_publish_job(context=chapter_publish, question_bank_db_path=service.db_path,
+        data_root=service.data_root, publication_guard=contextlib.nullcontext)
+    assert final_chapter['assigned_count'] == 3 and len(chapter_calls) == 1
+    assert job_store.get_job(chapter_record.id).result['outcome'] == 'published'
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),

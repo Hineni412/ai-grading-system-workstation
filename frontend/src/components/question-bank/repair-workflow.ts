@@ -38,39 +38,39 @@ export function partState(item: RepairItem, part: QuestionRepairPart): RepairPar
 }
 
 /* ===== 待处理页与补齐对话共用的一道题归位规则 =====
-   判定点已退回 > 资料待核对 > 新题型储备 > AI 找不到合适关联 > 可交给 AI。 */
+   判定点已退回 > 资料待核对 > 分类储备 > AI 找不到合适关联 > 可交给 AI。 */
 export type TodoManualKind = 'criteria' | 'source' | 'no_link'
 export type TodoKind = TodoManualKind | 'pool'
 export const todoKindLabels: Record<TodoKind, string> = {
   criteria: '判定点已退回',
   source: '资料待核对',
   no_link: 'AI 找不到合适关联',
-  pool: '新题型储备',
+  pool: '分类储备',
 }
 export const todoManualKinds: TodoManualKind[] = ['criteria', 'source', 'no_link']
 
 export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind {
   if (inCriteria) return 'criteria'
-  if (repairStage(item) === 'review' || item.blocked_kind === 'standard') return 'source'
+  if (repairStage(item) === 'review') return 'source'
   if (item.blocked_reason) {
-    if (item.blocked_kind === 'type_pending' || item.blocked_kind === 'type_pool'
-        || (item.blocked_kind === 'no_match' && item.missing.includes('types'))) return 'pool'
-    return 'no_link'
+    if (['type_pending', 'type_pool', 'no_match'].includes(item.blocked_kind ?? '')) return 'pool'
+    return 'source'
   }
   return 'ai'
 }
 
 export interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string }
 
-// 页签提示与待处理清单共用归位结果；新题型储备另计。
+// 页签提示与待处理清单共用归位结果；分类储备另计。
 export function groupTodoItems(preview: QuestionRepairPreview | null) {
   const ai: RepairItem[] = []
   const rows: TodoRow[] = []
   const counts: Record<TodoKind, number> = { criteria: 0, source: 0, no_link: 0, pool: 0 }
   const criteriaIds = new Set((preview?.criteria_review ?? []).map(question => question.id))
   const seen = new Set<number>()
+  const standardNotices = [...new Set((preview?.items ?? []).filter(item => item.blocked_kind === 'standard').map(item => item.blocked_reason))]
   for (const item of preview?.items ?? []) {
-    if (seen.has(item.id)) continue
+    if (item.blocked_kind === 'standard' || seen.has(item.id)) continue
     seen.add(item.id)
     const kind = todoLane(item, criteriaIds.has(item.id))
     if (kind === 'ai') { ai.push(item); continue }
@@ -87,7 +87,7 @@ export function groupTodoItems(preview: QuestionRepairPreview | null) {
     counts.criteria += 1
     rows.push({ ...question, kind: 'criteria', problem: '判定点已退回，待确认' })
   }
-  return { ai, rows, counts, criteriaIds }
+  return { ai, rows, counts, criteriaIds, standardNotices }
 }
 
 /* ===== AI 补齐步骤：按题缺失部分推导，no_match 的部分不再提交 ===== */
@@ -96,9 +96,9 @@ export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_jun
 export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; keep: string; miss: string }> = {
   analysis: { title: '补基础分析', do: '补齐缺失的判定点、解题证据或基础标签与难度', keep: '已有合格内容保留', miss: '留在清单并写明原因' },
   types: { title: '确认题型', do: '从题目所在学期的候选题型中选主题型；中考题直接用全初中题型', keep: '不改判定点与知识点', miss: '下次转入「到全初中题型里找」' },
-  types_junior: { title: '到全初中题型里找', do: '本册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「新题型储备」' },
-  knowledge_points: { title: '补知识点关联', do: '为判定点挂上知识点', keep: '不改判定点正文', miss: '转入「需要你处理」' },
-  skills: { title: '补关键步骤关联', do: '为判定点挂上关键步骤', keep: '不改判定点正文', miss: '转入「辅助维护 · 关键步骤缺口」' },
+  types_junior: { title: '到全初中题型里找', do: '本册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「分类储备」' },
+  knowledge_points: { title: '补知识点关联', do: '为判定点挂上知识点', keep: '不改判定点正文', miss: '进入「分类储备」，积累后统一归并' },
+  skills: { title: '补关键步骤关联', do: '为判定点挂上关键步骤', keep: '不改判定点正文', miss: '进入「分类储备」，积累后统一归并' },
 }
 export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {
   analysis: analysisParts,
@@ -147,8 +147,8 @@ export function repairNext(item: RepairItem): string {
       const steps: string[] = []
       if (item.blocked_kind === 'standard') steps.push('先恢复当前知识标准')
       if (item.missing.includes('types')) steps.push('选已有题型，或保留未归类')
-      if (item.missing.includes('knowledge_points')) steps.push('先保留，或在知识标准修订中补词条')
-      if (item.missing.includes('skills')) steps.push('整理成关键步骤候选并审核')
+      if (item.missing.includes('knowledge_points')) steps.push('进入分类储备，批量归并后确认')
+      if (item.missing.includes('skills')) steps.push('进入分类储备，批量归并后确认')
       return steps.join('；') || item.blocked_reason
     }
     case 'review': return item.blocked_kind === 'source' ? '先核对原题内容与图片' : '先核对题面、判定点或教师确认的关联'

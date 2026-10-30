@@ -7,6 +7,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AssemblyPaperSheet from '../question-assembly/AssemblyPaperSheet.vue'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import '../../styles/question-assembly.css'
 
 const props = defineProps<{ open: boolean; context: 'class' | 'bank'; covered?: number; total?: number }>()
@@ -50,9 +51,20 @@ const unmetRules = computed(() => {
   return unmet
 })
 
+let returnFocus: HTMLElement | null = null
 watch(() => props.open, (open) => {
-  if (open && assembly.loadState === 'idle') void assembly.load()
-})
+  if (!open) return
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (assembly.loadState === 'idle') void assembly.load()
+}, { immediate: true, flush: 'sync' })
+
+function restoreFocus(event: Event): void {
+  event.preventDefault()
+  const target = returnFocus?.isConnected ? returnFocus : document.querySelector<HTMLElement>(
+    props.context === 'bank' ? '.qb-basket-tray button' : '.class-assembly .basket-handle',
+  )
+  target?.focus({ preventScroll: true })
+}
 
 const handleCount = computed(() => (
   rules.value
@@ -72,7 +84,18 @@ watch(() => assembly.selectedQuestionCount, (count, previous) => {
 })
 
 function openRules(): void {
+  emit('update:open', false)
   void router.push({ path: '/question-assembly', query: { mode: 'edit', rules: '1' } })
+}
+
+function replaceQuestion(id: number): void {
+  emit('replace', id)
+  emit('update:open', false)
+}
+
+function proceed(): void {
+  emit('update:open', false)
+  emit('proceed')
 }
 
 async function clear(): Promise<void> {
@@ -102,12 +125,12 @@ async function clear(): Promise<void> {
     title="展开试卷篮（B 键）"
     @click="emit('update:open', true)"
   ><span class="basket-handle__label">试卷篮</span><span class="basket-handle__count">{{ handleCount }}</span></button>
-  <aside v-else class="assembly-basket" aria-label="试卷篮">
-    <header class="assembly-basket__head">
-      <h2>试卷篮</h2>
+  <Sheet :open="open" @update:open="emit('update:open', $event)">
+  <SheetContent class="assembly-basket" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
+    <SheetHeader class="assembly-basket__head">
+      <SheetTitle as="h2">试卷篮</SheetTitle>
       <span class="assembly-basket__title" :title="assembly.draft.title">{{ assembly.draft.title || '未命名试卷' }}</span>
-      <button type="button" class="assembly-basket__x" aria-label="收起试卷篮" @click="emit('update:open', false)">×</button>
-    </header>
+    </SheetHeader>
     <div class="assembly-basket__scroll">
       <div class="assembly-basket__sum">
         <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }} 题</b> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
@@ -124,21 +147,23 @@ async function clear(): Promise<void> {
       <p v-if="assembly.loadState === 'loading'" role="status" class="assembly-basket__note">正在读取试卷篮…</p>
       <FeedbackBanner v-if="assembly.message" role="status" tone="info" :description="assembly.message" />
       <FeedbackBanner v-if="assembly.missingQuestionIds.length" tone="warning" description="部分篮中题目已不可用，请到编辑页核对。" />
-      <AssemblyPaperSheet variant="drawer" :swap="context === 'class'" @replace="(id) => emit('replace', id)" />
+      <AssemblyPaperSheet variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
     </div>
     <footer class="assembly-basket__foot">
       <AppButton
         v-if="context === 'class'"
         variant="primary"
-        @click="emit('proceed')"
+        @click="proceed"
       >{{ isTraining ? '去整理与生成 →' : '去整理与导出 →' }}</AppButton>
       <AppButton
         v-else
         variant="primary"
         :to="{ path: '/question-assembly', query: { mode: 'edit' } }"
         :as="RouterLink"
+        @click="emit('update:open', false)"
       >{{ isTraining ? '去整理与生成 →' : '去整理与导出 →' }}</AppButton>
       <AppButton variant="ghost" class="is-danger" :disabled="!assembly.selectedQuestionCount" @click="clear">清空</AppButton>
     </footer>
-  </aside>
+  </SheetContent>
+  </Sheet>
 </template>

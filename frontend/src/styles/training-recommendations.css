@@ -1,7 +1,7 @@
 .training-workspace {
   box-sizing: border-box;
   display: grid;
-  gap: var(--space-6);
+  gap: var(--page-inset-top);
   max-width: none;
   margin: 0 auto;
   padding: 0 0 var(--page-inset-bottom);

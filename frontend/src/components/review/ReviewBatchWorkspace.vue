@@ -59,10 +59,6 @@ const root = ref<HTMLElement | null>(null)
 const rubric = ref<ReviewRubricSection | null>(null)
 const rubricState = ref<'loading' | 'ready' | 'error'>('loading')
 let rubricGeneration = 0
-const answerPanelWidth = computed(() => {
-  try { return Math.max(300, Number(localStorage.getItem('ai-grading:review-answer-panel-width:v1')) || 420) }
-  catch { return 420 }
-})
 const currentQuestion = computed(() => props.questions.find((entry) => entry.question_id === props.selectedQuestionId))
 const imageAspects = ref<Record<string, number>>({})
 const wideAnswers = computed(() => props.items.some((item) =>
@@ -312,7 +308,7 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
     </div>
 
     <p v-if="rubricState === 'error'" class="review-field-error review-batch-rubric-notice">评分标准暂时无法读取，不影响查看和编辑当前分数。</p>
-    <div class="review-batch-body" :class="{ 'review-batch-body--answers': answerPanelOpen }" :style="{ '--review-answer-panel-width': `${answerPanelWidth}px` }">
+    <div class="review-batch-body">
     <div class="review-batch-grid-wrap">
     <StatePanel
       v-if="items.length === 0 && loading"
@@ -347,8 +343,8 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
     </div>
 
     </div>
-    <ReviewAnswerPanel v-if="answerPanelOpen && sessionId" :session-id="sessionId" :question-id="selectedQuestionId" @close="emit('toggleAnswerPanel')" />
     </div>
+    <ReviewAnswerPanel v-if="answerPanelOpen && sessionId" :session-id="sessionId" :question-id="selectedQuestionId" @close="emit('toggleAnswerPanel')" />
 
     <footer class="review-batch-actions">
       <div>

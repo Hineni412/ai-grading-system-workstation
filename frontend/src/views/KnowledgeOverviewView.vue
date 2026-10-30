@@ -39,6 +39,17 @@ const view = computed(() => {
   if (route.query.focus) return 'types'
   return 'students'
 })
+const viewScroll = { students: 0, types: 0 }
+watch(view, async (current, previous) => {
+  const workspace = document.getElementById('main-workspace')
+  if (!workspace) return
+  viewScroll[previous] = workspace.scrollTop
+  await nextTick()
+  workspace.scrollTop = viewScroll[current]
+})
+const studentMetricNote = computed(() => view.value === 'students'
+  ? `学生表的“明显薄弱${typeMode.value ? '题型' : '训练目标'}”表示该学生在当前教学册别中判为明显薄弱的项目数量，不是全部项目数量。位置和最近走势按学生视图选定的考试范围计算。`
+  : undefined)
 const targets = computed(() => volumeItems(overview.value?.nodes ?? [])
   .filter(node => node.target_kind === 'knowledge' ? node.kind === 'topic'
     : node.kind === (node.target_kind === 'type' || typeMode.value ? 'type' : 'skill')))
@@ -234,7 +245,7 @@ async function close() {
 }
 function onBlank(event: MouseEvent) {
   const target = event.target as HTMLElement
-  if (!target.closest('button, summary, a, input, tr, .mastery-map-drawer, .overview-scope-definition')) void close()
+  if (!target.closest('button, [role="button"], summary, a, input, tr, .mastery-map-drawer, .overview-scope-definition')) void close()
 }
 function onEscape(event: KeyboardEvent) { if (event.key === 'Escape') { event.preventDefault(); void close() } }
 function findCell(key: string): HTMLElement | null {
@@ -284,7 +295,14 @@ onBeforeUnmount(() => {
     <PageHeader title="学情" title-id="knowledge-graph-title" class="knowledge-training-header">
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>
-    <OverviewScopeBar />
+    <OverviewScopeBar :weak-share-note="studentMetricNote">
+      <div v-if="overview" class="overview-view-switch">
+        <div class="app-segmented" role="group" aria-label="学情视图">
+          <button type="button" :aria-pressed="view === 'students'" :class="{ 'is-active': view === 'students' }" @click="router.replace({ name: 'knowledge-overview', query: { view: 'students' } })">看学生</button>
+          <button type="button" :aria-pressed="view === 'types'" :class="{ 'is-active': view === 'types' }" @click="router.replace({ name: 'knowledge-overview', query: { view: 'types' } })">看题型</button>
+        </div>
+      </div>
+    </OverviewScopeBar>
 
     <StatePanel v-if="!curriculum.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
     <StatePanel v-else-if="store.loadState === 'loading' && !overview" kind="loading" title="正在汇总本学期掌握度…" />
@@ -308,16 +326,11 @@ onBeforeUnmount(() => {
         tone="info"
         :title="store.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'"
       />
-      <div class="overview-view-switch">
-        <div class="app-segmented app-segmented--big" role="group" aria-label="学情视图">
-          <button type="button" :aria-pressed="view === 'students'" :class="{ 'is-active': view === 'students' }" @click="router.replace({ name: 'knowledge-overview', query: { view: 'students' } })">看学生</button>
-          <button type="button" :aria-pressed="view === 'types'" :class="{ 'is-active': view === 'types' }" @click="router.replace({ name: 'knowledge-overview', query: { view: 'types' } })">看题型</button>
-        </div>
-      </div>
+      <KeepAlive>
+        <StudentStandingView v-if="view === 'students'" :overview="overview" />
+      </KeepAlive>
 
-      <StudentStandingView v-if="view === 'students'" :overview="overview" />
-
-      <template v-else>
+      <template v-if="view === 'types'">
         <p class="overview-types-legend">
           <span class="mastery-tier-legend overview-distribution-key"><span class="is-weak">明显薄弱</span><span class="is-unsteady">还不稳</span><span class="is-stable">较稳定</span><span class="is-insufficient">证据不足</span></span>
           <span>数字是明显薄弱人数</span>
@@ -409,7 +422,7 @@ onBeforeUnmount(() => {
           <button v-if="typeKeySteps.length > 5" type="button" class="drawer-inline-toggle" @click="keyStepsAll = !keyStepsAll">{{ keyStepsAll ? '收起' : `展开全部（${typeKeySteps.length}）` }}</button>
         </section>
         <p v-else-if="selected.kind === 'type' && keyStepStatsLoading" class="overview-location">正在汇总关键步骤…</p>
-        <p v-if="selected.kind === 'type'" class="drawer-section-label">明显薄弱学生</p>
+        <p v-if="selected.kind === 'type'" class="drawer-section-label">明显薄弱学生（姓名旁为考试得分率）</p>
         <StudentTierChips :node="selected" :students="overview.students" :weak-only="selected.kind === 'type'" />
         <section v-if="selected.kind === 'type' && selected.typical_question" class="mastery-map-typical">
           <p class="mastery-map-typical-lead">典型题：本班考过的这类题中得分率最低的一道 · {{ sessionShortName(selected.typical_question.session_name) }} 第{{ questionParent(selected.typical_question.question_label) }}题 · 本班得分率 {{ formatPercent(selected.typical_question.class_rate) }}</p>

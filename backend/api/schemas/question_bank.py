@@ -1088,3 +1088,17 @@ class SkillCandidateApprovedUpdateRequest(_QuestionBankModel):
     exclude: str = Field(default="", max_length=2000)
     examples: list[str] = Field(default_factory=list, max_length=8)
     expected_revision: int = Field(ge=0)
+
+
+class ClassificationPrepareRequest(_QuestionBankModel):
+    field: Literal['types', 'knowledge', 'skills', 'ability', 'method', 'thought', 'model', 'special_type']
+    item_keys: list[str] = Field(default_factory=list, max_length=200)
+
+
+class ClassificationOrganizeRequest(ClassificationPrepareRequest):
+    input_fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')
+    client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
+
+
+class ClassificationPublishRequest(_QuestionBankModel):
+    group_ids: list[str] = Field(min_length=1, max_length=200)

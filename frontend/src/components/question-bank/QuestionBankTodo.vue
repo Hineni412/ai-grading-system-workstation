@@ -1,270 +1,173 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronDown } from '@lucide/vue'
-import type { QuestionRepairKind, QuestionRepairPreview, QuestionSkillIndex, SkillCandidateSummary } from '../../api/question-bank'
-import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
+import { Sparkles, Layers, ClipboardCheck, CircleHelp } from '@lucide/vue'
+import type { QuestionRepairKind, QuestionRepairPreview, QuestionSkillIndex } from '../../api/question-bank'
+import { classificationApi, type ClassificationOverview, type ClassificationField, type ClassificationReviewJob, type TypeReviewJob } from '../../api/question-bank-classification'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
-import QuestionBankStandardSummary from './QuestionBankStandardSummary.vue'
+import ClassificationReserveDialog from './ClassificationReserveDialog.vue'
 import PoolTypeDialog from './PoolTypeDialog.vue'
-import SkillCandidateRunDialog from './SkillCandidateRunDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
-import {
-  groupTodoItems, itemRepairSteps, repairStepMeta, repairStepOrder,
-  todoKindLabels, todoManualKinds,
-  type TodoKind, type TodoRow,
-} from './repair-workflow'
-import '../../styles/skill-candidates.css'
+import { groupTodoItems, itemRepairSteps, repairStepMeta, repairStepOrder, todoKindLabels, todoManualKinds, type TodoKind, type TodoRow, type RepairStepKey } from './repair-workflow'
 import '../../styles/question-bank-workflow.css'
 
-const props = defineProps<{ index: QuestionSkillIndex | null; pendingCount: number }>()
+defineProps<{ index: QuestionSkillIndex | null; pendingCount: number }>()
 const emit = defineEmits<{ openQuestion: [ref: { questionId: number; paperId: number | null }]; skill: [key: string]; taxonomy: []; repair: [kind: QuestionRepairKind] }>()
-const scope = useCurriculumScopeStore()
 const bank = useQuestionBankStore()
-const summaryRef = ref<InstanceType<typeof QuestionBankStandardSummary> | null>(null)
-const candidateSummary = ref<SkillCandidateSummary | null>(null)
-const maintenanceLoaded = ref(false)
-const runDialogOpen = ref(false)
-const reviewOpen = ref(false)
-const gapActive = computed(() => !!candidateSummary.value?.active_run)
-const reviewDisabled = computed(() => !candidateSummary.value || (!candidateSummary.value.pending_suggestion_count && !candidateSummary.value.approved_unpublished_skill_count))
-// 清单覆盖全部试卷；只有底部「辅助维护」跟随当前学期。
-const storedPreview = computed(() => bank.repairPreviews.get('all') ?? null)
 const kept = ref<QuestionRepairPreview | null>(null)
+const storedPreview = computed(() => bank.repairPreviews.get('all') ?? null)
 watch(storedPreview, value => { if (value) kept.value = value })
 const repairPreview = computed(() => storedPreview.value ?? kept.value)
-const skillsRequired = computed(() => !!scope.selectedVolumeId
-  && (repairPreview.value?.key_step_volume_ids ?? []).includes(scope.selectedVolumeId))
-const previewFailed = ref(false)
+const overview = ref<ClassificationOverview | null>(null)
 const previewLoading = ref(false)
-const itemLimit = ref(20)
-const selectedId = ref<number | null>(null)
-
-const taskTitles: Record<TodoKind, string> = {
-  criteria: '判定点已退回', source: '需核对资料', no_link: 'AI 找不到合适关联', pool: '新题型储备',
-}
-const manualLaneNotes: Record<string, string> = {
-  criteria: '查看退回来源与理由；核对后可确认无误或修改判定点',
-  source: '题面、判定点或资料需要人工核对',
-  no_link: 'AI 已核对当前标准，没有合适条目',
-}
+const previewFailed = ref(false)
+const reserveFailed = ref(false)
+const legacyVolume = ref<string | null>(null)
+const mode = ref<'manual' | 'ai' | 'reserve'>('manual')
+const manualMode = ref<'questions' | 'classifications'>('questions')
 const lanes = computed(() => groupTodoItems(repairPreview.value))
 const aiCount = computed(() => lanes.value.ai.length)
 const manualCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + lanes.value.counts[kind], 0))
-const poolCount = computed(() => lanes.value.counts.pool)
-const poolEligibleCount = computed(() => (repairPreview.value?.items ?? [])
-  .filter(item => item.blocked_kind === 'type_pool' && !lanes.value.criteriaIds.has(item.id)).length)
-const typePendingCount = computed(() => poolCount.value - poolEligibleCount.value)
-const poolReviewJobId = computed(() => repairPreview.value?.pool_review_job_id ?? null)
-const poolDialogOpen = ref(false)
-async function afterPoolRefresh() {
-  bank.invalidateRepairPreviews()
-  bank.invalidateReadSnapshots()
-  await loadPreview()
-}
-const aiSteps = computed(() => repairStepOrder
-  .map(key => ({ key, meta: repairStepMeta[key], count: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)).length }))
-  .filter(step => step.count > 0))
-const legacyTypeCount = computed(() => lanes.value.ai.filter(item => item.legacy_unclassified && item.missing.includes('types')).length)
+const reserveCount = computed(() => overview.value?.question_count ?? lanes.value.counts.pool)
+const reviewCount = computed(() => (overview.value?.review_jobs ?? []).reduce((n, j) => n + j.proposal_count, 0)
+  + (overview.value?.type_review_jobs ?? []).reduce((n, j) => n + j.proposal_count, 0)
+  + (overview.value?.legacy_skill_reviews ?? []).reduce((n, j) => n + j.proposal_count, 0))
+const reviewJobs = computed(() => [
+  ...(overview.value?.review_jobs ?? []).map(job => ({ ...job, kind: 'classification' as const })),
+  ...(overview.value?.type_review_jobs ?? []).map(job => ({ ...job, field: 'types' as const, label: '题型', question_count: 0, kind: 'type' as const })),
+])
+const activeReviewId = ref<number | null>(null)
+const currentReview = computed(() => reviewJobs.value.find(j => j.job_id === activeReviewId.value) ?? reviewJobs.value[0])
+watch(reviewCount, n => { if (n && !manualCount.value) manualMode.value = 'classifications' })
+const activeField = ref<ClassificationField>('types')
+const reserveFields = computed(() => (overview.value?.fields ?? []).filter(field => field.question_count > 0))
+const reserveField = computed(() => reserveFields.value.find(field => field.key === activeField.value) ?? reserveFields.value[0])
+const activeStep = ref<RepairStepKey>('analysis')
+const aiSteps = computed(() => repairStepOrder.map(key => ({ key, meta: repairStepMeta[key],
+  items: lanes.value.ai.filter(item => itemRepairSteps(item).includes(key)) })).filter(step => step.items.length))
+const currentStep = computed(() => aiSteps.value.find(step => step.key === activeStep.value) ?? aiSteps.value[0])
+const taskTitles: Record<TodoKind, string> = { criteria: '判定点已退回', source: '需核对资料', no_link: '关联待核对', pool: '分类储备' }
 type TodoFilter = 'all' | TodoKind
 const filter = ref<TodoFilter>('all')
-const chips = computed(() => [
-  { key: 'all' as const, label: `全部 ${manualCount.value}`, pool: false },
-  ...todoManualKinds
-    .filter(kind => lanes.value.counts[kind] > 0)
-    .map(kind => ({ key: kind as TodoKind, label: `${todoKindLabels[kind]} ${lanes.value.counts[kind]}`, pool: false })),
-  ...(poolCount.value > 0 ? [{ key: 'pool' as const, label: `新题型储备 ${poolCount.value}`, pool: true }] : []),
-])
-const rows = computed(() => (
-  filter.value === 'all' ? lanes.value.rows.filter(row => row.kind !== 'pool')
-    : lanes.value.rows.filter(row => row.kind === filter.value)
-))
-const displayRows = computed(() => rows.value.slice(0, itemLimit.value))
+const itemLimit = ref(20)
+const selectedId = ref<number | null>(null)
 const lastRow = ref<TodoRow | null>(null)
+const rows = computed(() => lanes.value.rows.filter(row => row.kind !== 'pool' && (filter.value === 'all' || row.kind === filter.value)))
+const displayRows = computed(() => rows.value.slice(0, itemLimit.value))
 const selectedRow = computed(() => rows.value.find(row => row.id === selectedId.value) ?? (lastRow.value?.id === selectedId.value ? lastRow.value : null))
-const panelTask = computed(() => (selectedRow.value && bank.detail?.id === selectedRow.value.id
-  ? { kind: selectedRow.value.kind, title: taskTitles[selectedRow.value.kind], reason: selectedRow.value.problem }
-  : undefined))
-function setFilter(kind: TodoFilter) {
-  filter.value = kind
-  itemLimit.value = 20
-  if (selectedId.value !== null && !rows.value.some(row => row.id === selectedId.value)) {
-    const first = rows.value[0] ?? null
-    selectedId.value = first?.id ?? null
-    void bank.selectQuestion(first?.id ?? null)
-  }
-}
+const panelTask = computed(() => selectedRow.value && bank.detail?.id === selectedRow.value.id ?
+  { kind: selectedRow.value.kind, title: taskTitles[selectedRow.value.kind], reason: selectedRow.value.problem } : undefined)
 function choose(row: TodoRow) {
   if (row.id === selectedId.value) return
-  selectedId.value = row.id
-  void bank.selectQuestion(row.id)
+  selectedId.value = row.id; void bank.selectQuestion(row.id)
+}
+function setFilter(kind: TodoFilter) {
+  filter.value = kind; itemLimit.value = 20
+  if (!rows.value.some(row => row.id === selectedId.value)) {
+    const first = rows.value[0]; selectedId.value = first?.id ?? null; void bank.selectQuestion(selectedId.value)
+  }
 }
 watch(selectedRow, row => { if (row) lastRow.value = row })
 watch(rows, list => {
-  if (selectedId.value !== null) {
-    if (list.some(row => row.id === selectedId.value) || lastRow.value?.id === selectedId.value) return
-    const first = list[0] ?? null
-    selectedId.value = first?.id ?? null
-    void bank.selectQuestion(first?.id ?? null)
-    return
-  }
-  const first = list[0] ?? null
-  if (first) { selectedId.value = first.id; void bank.selectQuestion(first.id) }
+  if (selectedId.value !== null && (list.some(row => row.id === selectedId.value) || lastRow.value?.id === selectedId.value)) return
+  const first = list[0]; selectedId.value = first?.id ?? null
+  if (first && mode.value === 'manual') void bank.selectQuestion(first.id)
 })
 watch(() => bank.selectedQuestionId, id => {
   if (id && id !== selectedId.value && lanes.value.rows.some(row => row.id === id)) selectedId.value = id
 })
+watch(mode, value => { if (value === 'manual' && selectedId.value && bank.detail?.id !== selectedId.value) void bank.selectQuestion(selectedId.value) })
+const dialogOpen = ref(false)
+const dialogField = ref<ClassificationField>('types')
+const dialogLabel = ref('题型')
+const reviewJobId = ref<number | null>(null)
+const typeDialogOpen = ref(false)
+const typeReviewId = ref<number | null>(null)
+const typePreview = computed(() => repairPreview.value ? { ...repairPreview.value, pool_review_job_id: typeReviewId.value } : null)
+function organizeField() {
+  if (!reserveField.value) return
+  dialogField.value = reserveField.value.key; dialogLabel.value = reserveField.value.label
+  reviewJobId.value = null; dialogOpen.value = true
+}
+function openReview(job: ClassificationReviewJob | TypeReviewJob, kind: string) {
+  if (kind === 'type') { typeReviewId.value = job.job_id; typeDialogOpen.value = true; return }
+  const value = job as ClassificationReviewJob
+  dialogField.value = value.field; dialogLabel.value = value.label; reviewJobId.value = value.job_id; dialogOpen.value = true
+}
+let sequence = 0
+let initialized = false
+async function loadPreview() {
+  const seq = ++sequence
+  previewLoading.value = true; previewFailed.value = false; reserveFailed.value = false
+  const outcomes = await Promise.allSettled([bank.loadRepairPreview('all'), classificationApi.overview()])
+  if (seq !== sequence) return
+  previewFailed.value = outcomes[0].status === 'rejected'
+  if (outcomes[1].status === 'fulfilled') overview.value = outcomes[1].value
+  else reserveFailed.value = true
+  previewLoading.value = false
+  if (!initialized && repairPreview.value) {
+    mode.value = manualCount.value || reviewCount.value ? 'manual' : aiCount.value ? 'ai' : reserveCount.value ? 'reserve' : 'manual'
+    if (reviewCount.value && !manualCount.value) manualMode.value = 'classifications'
+    initialized = true
+  }
+}
 async function afterSaved() {
   const current = rows.value
-  const savedId = selectedRow.value?.id ?? null
-  const index = current.findIndex(row => row.id === savedId)
-  const followId = (index >= 0 ? current[index + 1] : undefined)?.id ?? current[0]?.id ?? null
-  bank.invalidateRepairPreviews()
-  bank.invalidateReadSnapshots()
+  const saved = selectedRow.value?.id
+  const idx = current.findIndex(row => row.id === saved)
+  const follow = current[idx + 1]?.id ?? current[0]?.id
+  bank.invalidateRepairPreviews(); bank.invalidateReadSnapshots()
   await loadPreview()
-  if (!repairPreview.value && !previewFailed.value) await loadPreview()
-  const target = rows.value.find(row => row.id === savedId) ?? rows.value.find(row => row.id === followId) ?? rows.value[0] ?? null
-  selectedId.value = target?.id ?? null
-  await bank.selectQuestion(target?.id ?? null)
+  const target = rows.value.find(row => row.id === saved) ?? rows.value.find(row => row.id === follow) ?? rows.value[0]
+  selectedId.value = target?.id ?? null; await bank.selectQuestion(selectedId.value)
 }
-
-let previewSequence = 0
+function afterChanged() { bank.invalidateRepairPreviews(); bank.invalidateReadSnapshots(); void loadPreview() }
 watch(() => bank.readRevision, () => { void loadPreview() })
-async function loadPreview() {
-  const sequence = ++previewSequence
-  previewLoading.value = true
-  previewFailed.value = false
-  try { await bank.loadRepairPreview('all') }
-  catch { if (sequence === previewSequence) previewFailed.value = true }
-  finally { if (sequence === previewSequence) previewLoading.value = false }
-}
-function afterCandidateChange() { void summaryRef.value?.refresh(); void loadPreview() }
-function openMaintenance(event: Event) {
-  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open) maintenanceLoaded.value = true
-}
-const underused = computed(() => [...new Map(props.index?.chapters.flatMap(chapter => [...chapter.cross_section_skills, ...chapter.sections.flatMap(section => section.skills)]).filter(skill => skill.question_count < 5).map(skill => [skill.stable_key, skill])).values()])
-const underusedLimit = ref(20)
-// 切换学期只重置跟随学期的「辅助维护」；全部试卷清单与当前选中的题保持不变。
-watch(() => scope.selectedVolumeId, () => {
-  maintenanceLoaded.value = false
-  candidateSummary.value = null
-  runDialogOpen.value = false
-  reviewOpen.value = false
-})
 void loadPreview()
-onBeforeUnmount(() => { previewSequence++ })
+onBeforeUnmount(() => { sequence++ })
 </script>
 
 <template>
-  <section class="qb-todo qb-workflow">
-      <header class="qb-todo-heading">
-        <div>
-          <h2>题目处理 · 全部试卷 · 待处理 {{ aiCount + manualCount }} 题</h2>
-          <p class="qb-todo-sub">可交给 AI {{ aiCount }} 题，需要你处理 {{ manualCount }} 题；新题型储备 {{ poolCount }} 题另计。待处理表示资料待补或结论待确认，不等于题目有错。</p>
-        </div>
-      </header>
-      <div class="qb-todo-list">
-        <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
-        <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" description="请重试，不会因此重新分析题目。" retry-label="重试" @retry="loadPreview" />
-        <template v-if="repairPreview">
-          <p v-if="previewFailed" class="qb-workflow-read-error" role="alert">最新清单读取失败，当前保留上次结果。<AppButton variant="ghost" size="small" @click="loadPreview">重试</AppButton></p>
-          <div class="qb-todo-lanes">
-            <section class="qb-todo-lane qb-todo-lane--ai">
-              <header class="qb-todo-lane__head"><h3>可交给 AI · {{ aiCount }} 题</h3></header>
-              <div class="qb-todo-lane__body">
-                <p v-if="!aiCount" class="qb-todo-lane__empty">当前没有可交给 AI 的题</p>
-                <template v-else>
-                  <div class="qb-todo-lane__rows">
-                    <div v-for="step in aiSteps" :key="step.key" class="qb-todo-lane__row">
-                      <strong>{{ step.meta.title }} · {{ step.count }} 题</strong>
-                      <span>{{ step.meta.do }}</span>
-                      <span v-if="step.key === 'types' && legacyTypeCount">其中 {{ legacyTypeCount }} 题保留旧的“未归类”标记，未记录无匹配理由，需重新确认题型。</span>
-                      <span v-if="step.key === 'knowledge_points'">已有题型或小节标签，也可能缺少具体知识点关联；选择、填空按作答结果关联，解答题按判定点关联。</span>
-                    </div>
-                  </div>
-                  <div class="qb-todo-lane__foot">
-                    <span class="qb-todo-lane__note">已有内容不改</span>
-                    <AppButton variant="primary" @click="emit('repair', 'all')">交给 AI 补齐 · {{ aiCount }} 题</AppButton>
-                  </div>
-                </template>
-              </div>
-            </section>
-            <section class="qb-todo-lane qb-todo-lane--pool">
-              <header class="qb-todo-lane__head"><h3>新题型储备 · {{ poolCount }} 题</h3></header>
-              <div class="qb-todo-lane__body">
-                <p class="qb-todo-lane__desc">全初中都没有合适题型的题先放这里，攒够后让 AI 整理新题型，你勾选后发布。</p>
-                <template v-if="poolCount">
-                  <div class="qb-pool-progress">
-                    <progress :value="Math.min(poolEligibleCount, 15)" max="15" />
-                    <span class="qb-todo-lane__note">已攒 {{ poolEligibleCount }} 题，建议攒到约 15 题再整理</span>
-                  </div>
-                  <p v-if="poolReviewJobId" class="qb-pool-review-line">AI 已整理出新题型，等你勾选发布</p>
-                  <p v-if="typePendingCount > 0" class="qb-todo-lane__note">另有 {{ typePendingCount }} 题所在章尚无候选题型，按章整理时处理</p>
-                </template>
-                <div class="qb-todo-lane__foot">
-                  <button v-if="poolCount" type="button" class="qb-link" @click="setFilter('pool')">查看这些题</button>
-                  <AppButton v-if="poolReviewJobId" variant="primary" @click="poolDialogOpen = true">查看并发布</AppButton>
-                  <AppButton v-else-if="poolEligibleCount" :variant="poolEligibleCount >= 15 ? 'primary' : 'secondary'" @click="poolDialogOpen = true">整理新题型 · {{ poolEligibleCount }} 题</AppButton>
-                </div>
-              </div>
-            </section>
-            <section class="qb-todo-lane qb-todo-lane--manual">
-              <header class="qb-todo-lane__head"><h3>需要你处理 · {{ manualCount }} 题</h3><span class="qb-todo-lane__note">需要你核对或确认</span></header>
-              <div class="qb-todo-lane__body">
-                <p v-if="!manualCount" class="qb-todo-lane__empty">需要你处理的题已全部处理完</p>
-                <div v-else class="qb-todo-lane__rows">
-                  <button v-for="kind in todoManualKinds.filter(k => lanes.counts[k] > 0)" :key="kind" type="button" class="qb-todo-lane__row" :class="{ 'is-active': filter === kind }" @click="setFilter(kind)">
-                    <strong>{{ todoKindLabels[kind] }} · {{ lanes.counts[kind] }} 题</strong>
-                    <span>{{ manualLaneNotes[kind] }}</span>
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-          <PoolTypeDialog :open="poolDialogOpen" :preview="repairPreview" @close="poolDialogOpen = false" @refreshed="afterPoolRefresh" />
-          <nav class="qb-todo-filters" aria-label="按处理状态筛选">
-            <button v-for="entry in chips" :key="entry.key" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === entry.key, 'is-pool': entry.pool }" :aria-pressed="filter === entry.key" @click="setFilter(entry.key)">{{ entry.label }}</button>
-          </nav>
-          <StatePanel v-if="!rows.length" kind="empty" :title="filter === 'pool' ? '新题型储备为空' : '需要你处理的题已全部处理完'" />
-          <div v-else class="qb-todo-columns">
-            <div class="qb-todo-rows" aria-label="待处理题目">
-              <button v-for="row in displayRows" :key="row.id" type="button" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :data-kind="row.kind" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ todoKindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button>
-              <div class="qb-workflow-list-footer"><span>显示 {{ displayRows.length }} / {{ rows.length }} 题</span><AppButton v-if="displayRows.length < rows.length" variant="ghost" size="small" @click="itemLimit += 20">查看更多</AppButton></div>
-            </div>
-            <div class="qb-todo-pane">
-              <template v-if="selectedRow">
-                <div class="qb-todo-pane__tools"><span class="qb-todo-pane__paper">{{ selectedRow.paper_title }}</span><button type="button" class="qb-link" @click="emit('openQuestion', { questionId: selectedRow.id, paperId: null })">在试卷中查看</button></div>
-                <p v-if="bank.detailState === 'loading'" role="status">正在打开题目详情…</p>
-                <div v-else-if="bank.detailState === 'error'" role="alert">{{ bank.detailError }} <AppButton variant="ghost" size="small" @click="bank.selectQuestion(selectedRow.id)">重新打开</AppButton></div>
-                <QuestionAnnotationPanel v-else-if="bank.detail" :key="selectedRow.id" :question="bank.detail" :task="panelTask" @saved="afterSaved" />
-              </template>
-            </div>
-          </div>
+  <section class="qb-workflow qb-todo-v3">
+    <header class="qb-workflow-heading"><div><h2>待处理 · 全部试卷</h2><p>先补资料，再确认分类。AI 找不到合适词条时，先留在分类储备。</p></div><span class="qb-focus-muted">{{ aiCount + manualCount }} 道题待处理<template v-if="reviewCount"> · {{ reviewCount }} 组建议待确认</template></span></header>
+    <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
+    <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
+    <template v-if="repairPreview">
+      <p v-if="previewFailed || reserveFailed" class="qb-workflow-read-error" role="alert">{{ reserveFailed ? '分类储备暂时无法更新。' : '题目清单暂时无法更新。' }}当前保留上次结果。<AppButton variant="ghost" size="small" @click="loadPreview">重试</AppButton></p>
+      <nav class="qb-workflow-modes" aria-label="选择处理类别">
+        <button :class="{ 'is-active': mode === 'manual' }" :aria-pressed="mode === 'manual'" @click="mode = 'manual'"><ClipboardCheck :size="19" /><span>需要你处理</span><b>{{ manualCount }} 题<template v-if="reviewCount"> · {{ reviewCount }} 组</template></b></button>
+        <button :class="{ 'is-active': mode === 'ai' }" :aria-pressed="mode === 'ai'" @click="mode = 'ai'"><Sparkles :size="19" /><span>可交给 AI</span><b>{{ aiCount }} 题</b></button>
+        <button :class="{ 'is-active': mode === 'reserve' }" :aria-pressed="mode === 'reserve'" @click="mode = 'reserve'"><Layers :size="19" /><span>分类储备</span><b>{{ reserveCount }} 题</b></button>
+      </nav>
+      <template v-if="mode === 'manual'">
+        <nav class="qb-todo-filters" aria-label="人工处理类别"><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'questions' }" @click="manualMode = 'questions'">核对题目 {{ manualCount }} 题</button><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'classifications' }" @click="manualMode = 'classifications'">确认分类建议 {{ reviewCount }} 组</button></nav>
+        <template v-if="manualMode === 'classifications'">
+          <div v-if="overview?.legacy_skill_reviews?.length" class="qb-legacy-reviews"><span>历史关键步骤建议</span><button v-for="entry in overview.legacy_skill_reviews" :key="entry.volume_id" class="qb-link" @click="legacyVolume = entry.volume_id">查看 {{ entry.proposal_count }} 组已保存建议</button></div>
+          <StatePanel v-if="!reviewJobs.length && !overview?.legacy_skill_reviews?.length" kind="empty" title="暂无需要确认的分类建议" description="分类储备经过 AI 批量整理后，建议会出现在这里。" />
+          <div v-if="reviewJobs.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="待确认的整理批次"><button v-for="entry in reviewJobs" :key="entry.job_id" :class="{ 'is-active': currentReview?.job_id === entry.job_id }" @click="activeReviewId = entry.job_id"><span>{{ entry.label }}</span><small>{{ entry.proposal_count }} 组建议 · 整理批次 {{ entry.job_id }}</small></button></nav><section v-if="currentReview" class="qb-focus-detail"><h3>确认{{ currentReview.label }}建议</h3><p>逐组核对归并理由和题目依据。只有你勾选的建议会发布，其他内容继续储备。</p><AppButton variant="primary" @click="openReview(currentReview, currentReview.kind)">查看并确认 {{ currentReview.proposal_count }} 组</AppButton></section></div>
         </template>
-        <p v-if="!scope.selectedVolumeId" class="qb-todo-lane__note">辅助维护按学期进行，请先在左侧栏选择教学学期。</p>
-        <details v-else :key="scope.selectedVolumeId" class="qb-todo-group qb-todo-fold" @toggle="openMaintenance">
-          <summary><ChevronDown class="qb-caret" aria-hidden="true" /><strong>辅助维护</strong><span>当前学期：{{ scope.selectedVolume?.label }} · {{ skillsRequired ? '关键步骤缺口、标准与新词' : '标准与新词' }}</span></summary>
-          <template v-if="maintenanceLoaded">
-            <template v-if="skillsRequired">
-              <p>关键步骤缺口按涉及题数展示。一道题可有多个缺口判定点，此处题数不与待补齐题数相加。</p>
-              <section class="qb-todo-maintenance">
-                <header><h2>关键步骤缺口</h2><span v-if="candidateSummary" class="qb-todo-count">{{ candidateSummary.gap_question_count }} 题</span></header>
-                <p v-if="candidateSummary">涉及 {{ candidateSummary.gap_question_count }} 题、{{ candidateSummary.counts.ready + candidateSummary.counts.pending_review }} 个判定点。AI 补挂后仍无法归入关键步骤，需要整理并审核。</p>
-                <div class="qb-todo-maintenance-actions"><button v-if="candidateSummary" class="qb-link" :disabled="gapActive || !candidateSummary.counts.ready" @click="runDialogOpen = true">{{ gapActive ? '正在整理…' : '整理成关键步骤候选' }}</button><button v-if="candidateSummary" class="qb-link" :disabled="reviewDisabled" @click="reviewOpen = true">审核关键步骤候选 · {{ candidateSummary.pending_suggestion_count }} 项</button></div>
-              </section>
-            </template>
-            <QuestionBankStandardSummary ref="summaryRef" :volume-id="scope.selectedVolumeId" :skills-required="skillsRequired" @candidate="candidateSummary = $event" />
-            <section class="qb-todo-maintenance"><header><h2>新词例外</h2><span>{{ pendingCount }} 条</span><button class="qb-link" @click="emit('taxonomy')">去处理 →</button></header><p>分析中遇到的未收录表述，确认后归入知识点或细条目。</p></section>
-            <details v-if="skillsRequired" class="qb-todo-maintenance"><summary>题量少的关键步骤 · {{ underused.length }} 项</summary><p>当前题量少于 5 道的关键步骤。</p><article v-for="skill in underused.slice(0, underusedLimit)" :key="skill.stable_key"><span>{{ skill.display_name }} · {{ skill.question_count }} 题</span><AppButton variant="secondary" @click="emit('skill', skill.stable_key)">查看题目 →</AppButton></article><button v-if="underusedLimit < underused.length" class="qb-link" @click="underusedLimit += 20">查看更多</button></details>
-          </template>
-        </details>
-      </div>
-      <p class="qb-todo-note">查看清单和人工审核不产生模型费用。交给 AI 补齐前会先列出题目和缺失部分，确认后才开始。</p>
-      <template v-if="scope.selectedVolumeId">
-        <SkillCandidateRunDialog :open="runDialogOpen" :volume-id="scope.selectedVolumeId" :active-run-id="candidateSummary?.active_run?.run_id ?? null" @close="runDialogOpen = false" @changed="afterCandidateChange" @review="runDialogOpen = false; reviewOpen = true" />
-        <SkillCandidateReview :open="reviewOpen" :volume-id="scope.selectedVolumeId" :index="index" @close="reviewOpen = false" @changed="afterCandidateChange" @open-question="emit('openQuestion', $event)" />
+        <template v-else>
+          <nav v-if="manualCount" class="qb-todo-filters" aria-label="按问题筛选"><button class="qb-filter-chip" :class="{ 'is-active': filter === 'all' }" @click="setFilter('all')">全部 {{ manualCount }}</button><button v-for="kind in todoManualKinds.filter(k => lanes.counts[k])" :key="kind" class="qb-filter-chip" :class="{ 'is-active': filter === kind }" @click="setFilter(kind)">{{ todoKindLabels[kind] }} {{ lanes.counts[kind] }}</button></nav>
+          <StatePanel v-if="!rows.length" kind="empty" title="当前没有需要核对的题目" :description="reviewCount ? '还有分类建议等待确认，可切换到“确认分类建议”。' : '资料待核对或判定点退回的题目会出现在这里。'" />
+          <div v-else class="qb-todo-columns"><div class="qb-todo-rows" aria-label="待核对题目"><button v-for="row in displayRows" :key="row.id" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ todoKindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button><div class="qb-workflow-list-footer"><span>显示 {{ displayRows.length }} / {{ rows.length }} 题</span><AppButton v-if="displayRows.length < rows.length" variant="ghost" size="small" @click="itemLimit += 20">查看更多</AppButton></div></div><div class="qb-todo-pane"><template v-if="selectedRow"><div class="qb-todo-pane__tools"><span>{{ selectedRow.paper_title }}</span><button class="qb-link" @click="emit('openQuestion', { questionId: selectedRow.id, paperId: null })">在试卷中查看</button></div><p v-if="bank.detailState === 'loading'" role="status">正在打开题目详情…</p><p v-else-if="bank.detailState === 'error'" role="alert">{{ bank.detailError }}<AppButton variant="ghost" size="small" @click="bank.selectQuestion(selectedRow.id)">重试</AppButton></p><QuestionAnnotationPanel v-else-if="bank.detail" :key="selectedRow.id" :question="bank.detail" :task="panelTask" @saved="afterSaved" /></template></div></div>
+        </template>
       </template>
+      <template v-else-if="mode === 'ai'">
+        <StatePanel v-if="!aiCount" kind="empty" title="当前没有可交给 AI 补齐的题目" />
+        <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.items.length }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题</span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
+      </template>
+      <template v-else>
+        <p class="qb-reserve-intro">没有合适分类的题先积累在这里。题型、知识点和关键步骤都采用同一流程：批量归并，教师确认，再发布。</p>
+        <StatePanel v-if="overview && !reserveFields.length" kind="empty" title="当前没有分类储备" description="AI 没有找到合适词条的题目会先积累在这里。" />
+        <div v-if="reserveFields.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="分类字段"><button v-for="field in reserveFields" :key="field.key" :class="{ 'is-active': field.key === reserveField?.key }" @click="activeField = field.key"><span>{{ field.label }}</span><small>{{ field.question_count }} 题</small></button></nav><section v-if="reserveField" class="qb-focus-detail"><h3>{{ reserveField.label }}储备</h3><p class="qb-focus-muted">{{ reserveField.question_count }} 道不同题目 · {{ reserveField.item_count }} 项记录</p><p v-if="!reserveField.question_count">当前没有待归并的{{ reserveField.label }}。</p><template v-else><p>AI 会先寻找已有分类，再将含义相同的内容归并。新增分类至少需要 3 道不同题目的依据，证据不足的内容继续储备。</p><AppButton variant="primary" :disabled="reserveFailed || reserveField.question_count < 3" @click="organizeField">{{ reserveField.question_count < 3 ? '积累到 3 题后整理' : '查看范围并整理' }}</AppButton><p v-if="reserveField.question_count > 60" class="qb-focus-muted">本批先整理前 60 道题目，其余保留。</p><ul class="qb-evidence-list"><li v-for="item in reserveField.items.slice(0, 12)" :key="item.key"><div><b>{{ item.proposed_name || ('第 '+item.question_number+' 题') }}</b><small>{{ item.paper_title || ('涉及 '+item.question_ids.length+' 道题目') }}</small></div><span>{{ item.reason }}</span></li></ul></template></section></div>
+      </template>
+      <p v-if="lanes.standardNotices.length" class="qb-workflow-local-notice" role="status">{{ lanes.standardNotices[0] }}。相关 AI 操作暂不可用。</p>
+    </template>
+    <p class="qb-workflow-footnote"><CircleHelp :size="15" />查看清单、核对题目和确认建议不调用模型。AI 整理会先列出范围，确认后开始。</p>
+    <ClassificationReserveDialog :open="dialogOpen" :field="dialogField" :label="dialogLabel" :review-job-id="reviewJobId" :model-name="repairPreview?.model_name" :question-meta="overview?.question_meta" @open-question="id => { dialogOpen = false; emit('openQuestion', { questionId: id, paperId: null }) }" @close="dialogOpen = false" @refreshed="afterChanged" />
+    <SkillCandidateReview v-if="legacyVolume" :open="!!legacyVolume" :volume-id="legacyVolume" :index="index" @close="legacyVolume = null" @changed="afterChanged" @open-question="emit('openQuestion', $event)" />
+    <PoolTypeDialog :open="typeDialogOpen" :preview="typePreview" @close="typeDialogOpen = false" @refreshed="afterChanged" />
   </section>
 </template>

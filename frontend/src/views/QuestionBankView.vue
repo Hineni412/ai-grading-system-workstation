@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Tabs, TabPanel, Tag } from 'tdesign-vue-next'
-import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags } from '@lucide/vue'
+import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags, Sparkles } from '@lucide/vue'
 import AppDialog from '../components/design-system/AppDialog.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import AppButton from '../components/design-system/AppButton.vue'
@@ -81,9 +81,10 @@ const repairPreview = computed(() => bank.repairPreviews.get('all') ?? null)
 const todoGroups = computed(() => groupTodoItems(repairPreview.value))
 const manualTodoCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + todoGroups.value.counts[kind], 0))
 const todoCount = computed(() => repairPreview.value ? todoGroups.value.ai.length + manualTodoCount.value : null)
+const todoReviewCount = computed(() => repairPreview.value?.classification_review_count ?? 0)
 const todoHint = computed(() => {
   if (todoCount.value === null) return bank.repairPreviewLoading.has('all') ? '正在读取全部试卷的待处理数量' : '待处理数量暂未读到，点击查看清单'
-  return `全部试卷：待处理 ${todoCount.value} 题，其中可交给 AI ${todoGroups.value.ai.length} 题，需要你处理 ${manualTodoCount.value} 题；新题型储备 ${todoGroups.value.counts.pool} 题另计`
+  return `全部试卷：待处理 ${todoCount.value} 题，其中可交给 AI ${todoGroups.value.ai.length} 题，需要你处理 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议待确认，分类储备题数另计`
 })
 function prefetchRepairPreview() {
   void bank.loadRepairPreview('all').catch(() => {})
@@ -212,11 +213,8 @@ function questionState(question: QuestionBankListItem) {
   return covered ? '完整' : '缺知识点'
 }
 function openTaxonomyReview(): void {
-  captureReviewFocus()
   showImport.value = false
-  showCriteriaReview.value = false
-  showTaxonomyReview.value = true
-  void taxonomyReview.load()
+  setTab('todo')
 }
 
 function openCriteriaReview(): void {
@@ -259,13 +257,14 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
               <button type="button" class="qb-view-tab" :aria-current="tab === item.key ? 'page' : undefined" :title="item.key === 'todo' ? todoHint : undefined" @click.stop="setTab(item.key)">
                 <component :is="item.icon" :size="15" :stroke-width="2" aria-hidden="true" />
                 <span>{{ item.label }}</span>
-                <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 }" :aria-label="todoHint">{{ todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
+                <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 && todoReviewCount === 0, 'has-review': todoCount === 0 && todoReviewCount > 0 }" :aria-label="todoHint">{{ todoCount === 0 && todoReviewCount ? '待确认' : todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
               </button>
             </template>
           </TabPanel>
         </Tabs>
       </template>
       <template #actions>
+        <AppButton variant="secondary" @click="openRepair('all')"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 整理</AppButton>
         <div id="qb-library-actions" />
       </template>
     </PageHeader>
@@ -276,7 +275,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
       :description="bank.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'" />
     <QuestionTagBrowser v-if="tab === 'tag'" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
-      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary ref="library" :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="openTaxonomyReview" @review-criteria="openCriteriaReview" /></aside>
+      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary ref="library" :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>
       <main class="qb-paper-detail qb-browse-pane"><template v-if="activePaper"><header class="qb-paper-heading"><div><h2>{{ activePaper.title }}</h2><p class="qb-paper-heading__meta"><PaperTags :paper="activePaper" /><span v-if="activePaper.grade || activePaper.semester">{{ [activePaper.grade, activePaper.semester].filter(Boolean).join(' · ') }}</span><span>{{ activePaper.question_count }} 题</span><span v-if="activePaper.is_exam_reference" class="qb-paper-heading__reference">★ 深圳中考参照</span></p></div><AppButton :disabled="bank.listState !== 'ready'" variant="secondary" @click="addPaper">整卷加入试卷篮</AppButton><details class="qb-card-menu"><summary aria-label="试卷更多操作">⋯</summary><div><AppButton variant="ghost" size="small" @click="bank.selectCurrentPage(true)">选择整卷题目</AppButton><AppButton variant="ghost" size="small" @click="library?.editPaper(activePaper)">编辑信息</AppButton><AppButton variant="ghost" size="small" @click="library?.continuePaper(activePaper)">继续分析</AppButton><AppButton variant="ghost" size="small" @click="library?.retagPaper(activePaper)">重新打标签</AppButton><AppButton variant="ghost" size="small" @click="library?.answerPaper(activePaper)">生成答案草稿</AppButton></div></details></header><nav class="qb-number-nav" aria-label="试卷题号"><button v-for="question in bank.questions" :key="`${question.id}:${question.question_number}`" :title="`第 ${question.question_number} 题 · ${questionState(question)}`" :aria-label="`第 ${question.question_number} 题 · ${questionState(question)}`" :class="{ 'is-active': bank.selectedQuestionId === question.id, 'is-warning': questionState(question) === '判定点待审核', 'is-unlinked': ['缺题型', '缺知识点'].includes(questionState(question)), 'is-incomplete': questionState(question) === '分析未完成' }" @click="navigateQuestion(question.id)">{{ question.question_number }} <small>{{ questionState(question) === '完整' ? '✓' : questionState(question) === '判定点待审核' ? '!' : ['缺题型', '缺知识点'].includes(questionState(question)) ? '◇' : '…' }}</small></button></nav><div class="qb-number-legend"><span>□ 完整</span><span>▣ 待审</span><span>◇ 缺标签</span><span>▧ 未完成</span></div><FeedbackBanner v-if="assembly.message" role="status" tone="info" :description="assembly.message" /><QuestionLedger paper-mode /></template><StatePanel v-else kind="empty" title="在左侧选择一份试卷" /></main>
     </div>
     <ChapterExamProfile v-if="tab === 'exam'" />

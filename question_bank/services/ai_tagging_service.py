@@ -534,6 +534,27 @@ class AITaggingService:
             raise TaxonomySuggestionModelResponseError("新题型整理返回不是对象")
         return dict(parsed)
 
+    def organize_classifications(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if self.mock_mode:
+            raise RuntimeError("未配置可用于分类储备整理的大模型")
+        from question_bank.services.classification_reserve import CLASSIFICATION_PROMPT, classification_response_format
+        messages = [{"role": "system", "content": CLASSIFICATION_PROMPT},
+                    {"role": "user", "content": json.dumps(dict(payload), ensure_ascii=False)}]
+        response_format = classification_response_format()
+        if self.llm_client is not None and not (self.api_key or self.client or self._protocol_adapter_instance is not None):
+            parsed = _json_from_text_once_compat(self.llm_client,
+                "\n\n".join(item["content"] for item in messages),
+                model=_model_for_llm_client(self.llm_client, self.model),
+                response_format=_chat_response_format(response_format))
+        else:
+            response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
+                model=self.model, allow_retry=False,
+                kwargs={"text": {"format": response_format}, "input": messages})
+            parsed = parse_json_object_locally(str(getattr(response, "output_text", "") or "")).payload
+        if not isinstance(parsed, Mapping):
+            raise TaxonomySuggestionModelResponseError("分类储备整理返回不是对象")
+        return dict(parsed)
+
     def analyze_entrance_trends(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         if self.mock_mode:
             raise RuntimeError("未配置可用于趋势分析的大模型")
@@ -968,15 +989,13 @@ def _system_prompt(
       （如“计算”“画图”“证明”），special_type_tags 必须重判并给出最准确
       的一个子类；依据是本题要求学生产出的形式，不要因为题干出现
       “求证”等字样就标“证明”。
-    - Only when no approved knowledge term accurately fits may you add one
-      knowledge item to proposed_tags. Method, thought, model, ability,
-      curriculum and special-type fields are closed vocabularies: leave an
-      optional field empty instead of inventing a label. Each knowledge
-      proposal must state dimension (knowledge),
-      name, definition, reason, nearest_id, and why_not_reuse. Also leave that
-      unapproved value out of every normal field.
-    - proposed_tags is always present, contains at most 1 item per question,
-      and uses [] when every value is approved.
+    - Only when no approved term fits a field may proposed_tags contain a draft
+      for knowledge, ability, method, thought, model or special_type. Curriculum
+      stays closed. Each draft must state dimension, name, definition, reason,
+      nearest_id and why_not_reuse. 每个字段每题最多 1 个草稿，总数最多 6 个。
+      无合适词时保留字段为空，草稿不得写入正常标签。草稿仅进入分类储备，
+      积累后统一归并，教师确认前不能成为正式词条。
+    - proposed_tags is always present; use [] when every value is approved.
 
     predicted_error_patterns：选择题逐一分析题干真实出现的每个错误选项，
     每个错误选项各写一条 option 触发，正确选项不写；非选择题保留 0–3
@@ -1087,7 +1106,7 @@ def _proposal_response_schema() -> dict[str, object]:
     }
     return {
         "type": "array",
-        "maxItems": 1,
+        "maxItems": 6,
         "items": {
             "type": "object",
             "properties": properties,

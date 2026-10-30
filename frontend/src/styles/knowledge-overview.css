@@ -1,7 +1,7 @@
 .knowledge-overview-view {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--page-inset-top);
   min-width: 0;
   padding: 0 0 var(--page-inset-bottom);
 }
@@ -27,7 +27,7 @@
   font-size: var(--font-size-caption);
 }
 
-.knowledge-overview-scope-bar button {
+.knowledge-overview-scope-bar > button {
   min-height: var(--control-height-default);
   padding-inline: var(--space-3);
   border: 0;
@@ -38,13 +38,13 @@
   cursor: pointer;
 }
 
-.knowledge-overview-scope-bar button.is-active {
+.knowledge-overview-scope-bar > button.is-active {
   background: var(--color-accent-subtle);
   color: var(--color-accent-active);
   font-weight: var(--font-weight-semibold);
 }
 
-.knowledge-overview-scope-bar button:focus-visible {
+.knowledge-overview-scope-bar > button:focus-visible {
   outline: var(--border-width) solid var(--color-accent);
   outline-offset: var(--focus-offset);
 }
@@ -212,44 +212,39 @@
 /* ---- 看学生：位次表 ---- */
 .standing-view { display: flex; flex-direction: column; gap: var(--space-3); }
 .standing-table tr > :is(th, td) + :is(th, td) { border-inline-start:1px solid var(--color-border-default); }
-.standing-filters { padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
-.frow { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.frow .flabel { color: var(--color-text-muted); font-size: var(--font-size-caption); min-width: 56px; }
-.chip {
-  border: 1px solid var(--color-border-default); background: var(--color-bg-surface);
-  border-radius: 999px; padding: 4px 12px; font-size: var(--font-size-caption);
-  color: var(--color-text-secondary); cursor: pointer;
-}
-.chip:hover { border-color: var(--color-accent); }
-.chip.is-active { background: var(--color-accent-subtle); border-color: var(--color-accent); color: var(--color-accent-active); font-weight: var(--font-weight-semibold); }
-.chip-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
-.chip-count { color: var(--color-text-muted); font-weight: 400; margin-left: 2px; }
-.chip.is-active .chip-count { color: var(--color-accent); }
-.fnote { font-size: 12px; color: var(--color-text-muted); }
-.standing-search { width: 200px; }
+.standing-filters { padding: var(--space-2) 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.standing-filter-field { display: flex; align-items: center; gap: var(--space-2); }
+.standing-filter-label { display: inline-flex; align-items: center; gap: var(--space-1); white-space: nowrap; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.standing-window-select { width: 184px; }
+.standing-tier-select { width: 152px; }
+.standing-condition-select { width: 200px; }
+.standing-result-count { white-space: nowrap; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.fnote { font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.standing-search { width: 200px; height: var(--space-7); margin-inline-start: auto; font-size: var(--font-size-dense); }
 .standing-table-card { padding: 0; overflow: hidden; }
 .standing-table { width: 100%; border-collapse: collapse; }
 .standing-table th {
   text-align: left; font-size: var(--font-size-caption); color: var(--color-text-muted);
-  font-weight: var(--font-weight-medium); padding: 10px 12px;
+  font-weight: var(--font-weight-medium); padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--color-border-default); white-space: nowrap;
 }
 .standing-table th.is-sortable { cursor: pointer; user-select: none; }
 .standing-table th.is-sortable:hover { color: var(--color-accent); }
-.standing-table td { padding: 9px 12px; border-bottom: 1px solid var(--color-border-subtle); vertical-align: middle; font-size: var(--font-size-dense); }
-.standing-row { cursor: pointer; }
+.standing-table td { padding: var(--space-1) var(--space-3); border-bottom: 1px solid var(--color-border-subtle); vertical-align: middle; font-size: var(--font-size-dense); }
+.standing-row { height: var(--space-9); cursor: pointer; }
+.standing-sparkline { display: flex; align-items: center; }
 .standing-row:hover td { background: var(--color-bg-subtle); }
 .standing-row.is-open td { background: var(--color-accent-subtle); }
 .standing-row.is-checked td { background: var(--color-accent-subtle); }
 .standing-divider td {
-  padding: 5px 12px; font-size: 12px; font-weight: var(--font-weight-semibold);
+  padding: calc(var(--space-1) / 2) var(--space-3); font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold);
   color: var(--color-text-muted); background: var(--color-bg-subtle);
   border-bottom: 1px solid var(--color-border-default);
 }
-.standing-name small { font-size: 12px; color: var(--color-text-muted); }
+.standing-name small { font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .standing-tier {
   display: inline-block; padding: 2px 10px; border-radius: 999px;
-  font-size: 12px; font-weight: var(--font-weight-semibold); white-space: nowrap;
+  font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); white-space: nowrap;
 }
 .standing-tier.is-top { background: var(--color-success-subtle); color: var(--color-success); }
 .standing-tier.is-upper { background: var(--color-info-subtle); color: var(--color-info); }
@@ -259,22 +254,25 @@
 .standing-muted { color: var(--color-text-muted); }
 .standing-pos { white-space: nowrap; }
 .pos-track {
-  display: inline-block; position: relative; width: 110px; height: 10px;
+  display: inline-block; position: relative; width: 110px; height: 12px;
   border-radius: 999px; vertical-align: middle;
   background: linear-gradient(to right,
-    var(--color-danger-subtle) 0 20%, var(--color-warning-subtle) 20% 50%, var(--color-info-subtle) 50% 80%, var(--color-success-subtle) 80% 100%);
+    color-mix(in srgb, var(--color-danger) 52%, var(--color-bg-surface)) 0 20%,
+    color-mix(in srgb, var(--color-warning) 52%, var(--color-bg-surface)) 20% 50%,
+    color-mix(in srgb, var(--color-info) 52%, var(--color-bg-surface)) 50% 80%,
+    color-mix(in srgb, var(--color-success) 52%, var(--color-bg-surface)) 80% 100%);
 }
 .pos-dot {
-  position: absolute; top: 1px; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--color-accent); transform: translateX(-50%);
-  box-shadow: 0 0 0 1.5px #fff;
+  position: absolute; top: -2px; width: 5px; height: 16px; border-radius: 2px;
+  background: var(--color-text-primary); transform: translateX(-50%);
+  box-shadow: 0 0 0 2px var(--color-bg-surface);
 }
-.pos-rank { font-size: 12px; color: var(--color-text-muted); margin-left: 8px; }
+.pos-rank { font-size: var(--font-size-caption); color: var(--color-text-primary); font-weight: var(--font-weight-medium); margin-left: 8px; font-variant-numeric: tabular-nums; }
 .trend-up { color: var(--color-success); font-weight: var(--font-weight-semibold); }
 .trend-down { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 .warn-badge {
   display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px;
-  font-size: 11px; font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold);
   background: var(--color-danger-subtle); color: var(--color-danger);
 }
 .weak-bar-wrap { display: inline-flex; align-items: center; }
@@ -310,11 +308,10 @@
   background: var(--sidebar-bg); color: var(--sidebar-ink-1);
   box-shadow: var(--shadow-overlay); font-size: var(--font-size-dense);
 }
-.standing-select-bar .link-btn { color: var(--sidebar-active-ink); }
 
 /* ---- 看题型：视图切换、先讲这几个、章节卡片 ---- */
-.overview-view-switch { display: flex; }
-.app-segmented--big button { padding: 7px 22px; font-size: var(--font-size-body); }
+.overview-view-switch { display: flex; margin-inline-start: auto; }
+.overview-view-switch + .overview-scope-definition { margin-left: 0; }
 .overview-types-legend {
   display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap;
   margin: 0; padding: 8px 16px; font-size: 12px; color: var(--color-text-muted);

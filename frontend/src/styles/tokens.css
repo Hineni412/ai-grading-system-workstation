@@ -103,8 +103,8 @@
   --control-height-default: 36px;
   --control-height-large: 40px;
   --content-max-width: 1180px;
-  --page-inset-x: var(--space-7);
-  --page-inset-top: var(--space-6);
+  --page-inset-x: var(--space-4);
+  --page-inset-top: var(--space-3);
   --page-inset-bottom: var(--space-8);
 
   /* 桌面顶栏已在 shell 重构中移除，保留 0 供存量粘性定位计算 */
@@ -140,17 +140,6 @@
   --fx-shadow-primary-rest: none;
   --fx-shadow-primary-hover: none;
   --fx-shadow-card-hover: 0 3px 12px rgba(32, 42, 48, 0.055);
-}
-
-@media (max-width: 1100px) {
-  :root { --page-inset-x: var(--space-6); }
-}
-
-@media (max-width: 600px) {
-  :root {
-    --page-inset-x: var(--space-4);
-    --page-inset-top: var(--space-4);
-  }
 }
 
 @media (pointer: coarse) {

@@ -7,7 +7,7 @@ import { questionBankApi, type QuestionRepairPreview } from '../../api/question-
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
-import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
+import { TERMINAL_JOB_STATUSES, jobApi } from '../../api/jobs'
 
 interface PoolTypeProposal {
   type_id: string; name: string; definition: string; include_scope: string; exclude_scope: string
@@ -31,6 +31,8 @@ const state = ref<'confirm' | 'ambiguous' | 'running' | 'review' | 'publishing' 
 const message = ref('')
 const submitting = ref(false)
 const checked = ref<Set<string>>(new Set())
+const activeTypeId = ref('')
+const activeType = computed(() => proposalTypes.value.find(t => t.type_id === activeTypeId.value) ?? proposalTypes.value[0])
 const publishJobId = ref<number | null>(null)
 const activeJobId = ref<number | null>(null)
 const job = computed(() => activeJobId.value ? jobs.jobs[activeJobId.value] : undefined)
@@ -74,7 +76,7 @@ watch(() => props.open, (open, previous) => {
   // 恢复：本册已就绪的整理结果直接进入待发布状态。
   const reviewId = props.preview?.pool_review_job_id
   if (typeof reviewId === 'number' && reviewId > 0) {
-    activeJobId.value = reviewId; void jobs.refresh(reviewId); state.value = 'review'; return
+    activeJobId.value = reviewId; void restoreReviewJob(reviewId); state.value = 'review'; return
   }
   const restored = Object.values(jobs.jobs).filter(j => j.job_type === 'question_type_pool')
     .sort((a, b) => b.id - a.id)[0]
@@ -92,6 +94,13 @@ watch(() => props.open, (open, previous) => {
   }
 }, { immediate: true })
 
+async function restoreReviewJob(id: number) {
+  try {
+    const value = await jobApi.getJob(id)
+    if (props.open && activeJobId.value === id) jobs.track(value, { announce: false })
+  } catch { state.value = 'error'; message.value = '已保存的题型建议暂时无法读取，请重新打开。' }
+}
+
 async function start() {
   const ids = state.value === 'ambiguous' && ambiguousIds.value ? ambiguousIds.value : poolIds.value
   if (!props.preview?.pool_fingerprint || !ids.length || submitting.value) return
@@ -108,13 +117,13 @@ async function start() {
       localStorage.removeItem(storageKey.value)
       emit('refreshed')
       const rid = props.preview?.pool_review_job_id
-      if (typeof rid === 'number' && rid > 0) { activeJobId.value = rid; void jobs.refresh(rid); state.value = 'review' }
+      if (typeof rid === 'number' && rid > 0) { activeJobId.value = rid; void restoreReviewJob(rid); state.value = 'review' }
       else state.value = 'confirm'
       return
     }
     localStorage.removeItem(storageKey.value)
     state.value = 'error'
-    message.value = error instanceof ApiError && error.status === 409 ? '新题型储备已变化，请重新查看后确认。' : '整理任务未能提交，请重试。'
+    message.value = error instanceof ApiError && error.status === 409 ? '分类储备已变化，请重新查看后确认。' : '整理任务未能提交，请重试。'
   } finally { submitting.value = false }
 }
 
@@ -135,12 +144,12 @@ watch(() => job.value?.id, () => { checkedInitDone.value = false })
 // 恢复待发布提案时也要补齐默认全选，否则发布按钮停在 0。
 watch(proposalTypes, list => {
   if (!checkedInitDone.value && state.value === 'review' && list.length) {
-    checked.value = new Set(list.map(t => t.type_id)); checkedInitDone.value = true
+    checked.value = new Set(); checkedInitDone.value = true
   }
 })
 watch(() => job.value?.status, status => {
   if (status === 'succeeded' && jobResult.value.outcome === 'ready_for_review' && state.value === 'running') {
-    checked.value = new Set(proposalTypes.value.map(t => t.type_id)); checkedInitDone.value = true; state.value = 'review'
+    checked.value = new Set(); checkedInitDone.value = true; state.value = 'review'
   } else if (status && TERMINAL_JOB_STATUSES.has(status) && status !== 'succeeded' && state.value === 'running') {
     state.value = 'error'; message.value = job.value?.error || jobResult.value.reason || '整理任务失败。'
   }
@@ -149,7 +158,7 @@ watch(() => props.preview?.pool_review_job_id, reviewId => {
   // 预演刷新带出待发布提案时直接进入勾选态（如提交被 409 拦下后的恢复）。
   if (props.open && typeof reviewId === 'number' && reviewId > 0
       && (state.value === 'confirm' || state.value === 'error')) {
-    activeJobId.value = reviewId; void jobs.refresh(reviewId); state.value = 'review'
+    activeJobId.value = reviewId; void restoreReviewJob(reviewId); state.value = 'review'
   }
 })
 async function dismiss() {
@@ -171,7 +180,7 @@ watch(() => publishJob.value?.status, status => {
 </script>
 
 <template>
-  <AppDialog :open="open" :title="`整理新题型 · ${state === 'review' || state === 'done' ? '' : poolItems.length + ' 题'}储备`" width="wide" @close="emit('close')">
+  <AppDialog :open="open" :title="`整理新题型 · ${state === 'review' || state === 'done' ? '' : poolItems.length + ' 题'}储备`" width="wide" @update:open="value => { if (!value) emit('close') }">
     <template v-if="state === 'confirm' || state === 'ambiguous'">
       <p class="qb-repair-sub">全部试卷 · {{ poolItems.length }} 题（最多取 60 题）</p>
       <div class="qb-repair-summary"><strong>{{ poolItems.length }}</strong><span>道题交给 AI 整理新题型</span><span class="qb-repair-summary__meta">整理后先给你看，勾选后再发布。</span></div>
@@ -196,18 +205,7 @@ watch(() => publishJob.value?.status, status => {
 
     <template v-else-if="state === 'review'">
       <p class="qb-repair-sub">AI 提出 {{ proposalTypes.length }} 个新题型；勾选要发布的，其余留在储备。{{ unassignedCount ? `${unassignedCount} 题 AI 未归入，留在储备。` : '' }}</p>
-      <div class="qb-pool-types">
-        <TCheckbox v-for="t in proposalTypes" :key="t.type_id" class="qb-pool-type" :class="{ 'is-checked': checked.has(t.type_id) }" :checked="checked.has(t.type_id)" @change="checked.has(t.type_id) ? checked.delete(t.type_id) : checked.add(t.type_id); checked = new Set(checked)">
-
-          <span class="qb-pool-type__body">
-            <strong>{{ t.name }} · {{ t.question_count }} 题</strong>
-            <span class="qb-pool-type__section">{{ t.section_label }}</span>
-            <span>{{ t.definition }}</span>
-            <span class="qb-pool-type__scope">包含：{{ t.include_scope }}；不包含：{{ t.exclude_scope }}</span>
-            <span class="qb-pool-type__anchors">代表题：{{ t.anchors.map(stemOf).join('；') }}</span>
-          </span>
-        </TCheckbox>
-      </div>
+      <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本批题型建议"><button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" @click="activeTypeId = entry.type_id"><span>{{ entry.name }}</span><small>{{ entry.question_count }} 题{{ checked.has(entry.type_id) ? ' · 已勾选' : '' }}</small></button></nav><section v-if="activeType" class="qb-focus-detail"><h3>{{ activeType.name }}</h3><p class="qb-focus-muted">{{ activeType.section_label }}</p><dl class="qb-classification-definition"><dt>定义</dt><dd>{{ activeType.definition }}</dd><dt>纳入</dt><dd>{{ activeType.include_scope }}</dd><dt>排除</dt><dd>{{ activeType.exclude_scope }}</dd></dl><p>代表题：{{ activeType.anchors.map(stemOf).join('；') }}</p><TCheckbox :checked="checked.has(activeType.type_id)" @change="checked.has(activeType.type_id) ? checked.delete(activeType.type_id) : checked.add(activeType.type_id); checked = new Set(checked)">确认发布这个题型</TCheckbox></section></div>
     </template>
 
     <template v-else-if="state === 'publishing'">
@@ -222,7 +220,7 @@ watch(() => publishJob.value?.status, status => {
         <li v-for="d in publishResult.dropped_types ?? []" :key="d.type_id">{{ d.name }} 未发布：{{ d.reason }}</li>
         <li v-for="e in publishResult.excluded ?? []" :key="e.id">第 {{ e.id }} 题跳过：{{ e.reason }}</li>
       </ul>
-      <p v-if="publishResult.remaining_pool_ids?.length" class="qb-repair-detail">其余 {{ publishResult.remaining_pool_ids.length }} 题留在新题型储备。</p>
+      <p v-if="publishResult.remaining_pool_ids?.length" class="qb-repair-detail">其余 {{ publishResult.remaining_pool_ids.length }} 题留在分类储备。</p>
     </template>
 
     <template v-else>

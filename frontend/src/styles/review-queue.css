@@ -70,7 +70,6 @@
 .review-batch-progress progress::-moz-progress-bar { border-radius: 2px; background: var(--color-teacher); }
 .review-batch-body { display: flex; align-items: stretch; min-width: 0; }
 .review-batch-grid-wrap { flex: 1; min-width: 0; }
-.review-batch-body > .review-answer-panel { position: sticky; top: 0; align-self: start; flex: 0 0 min(var(--review-answer-panel-width, 420px), 50%); height: calc(100vh - 200px); border-left: 1px solid var(--color-border-default); }
 .review-contact-sheet { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; padding: var(--page-inset-top) var(--page-inset-x) var(--page-inset-bottom); }
 .review-contact-sheet[data-question-layout="compact"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); }
 .review-answer-sheet { display: grid; min-width: 0; align-content: start; gap: 10px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); box-shadow: var(--shadow-raised); }
@@ -134,8 +133,6 @@
 .review-shortcut-guide__list dd { margin: 0; color: var(--color-text-secondary); }
 .review-shortcut-guide__swatch { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--color-danger); border-radius: 3px; background: var(--color-danger-subtle); }
 @media (min-width: 720px) { .review-contact-sheet[data-question-layout="expanded"] { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.review-batch-body--answers .review-contact-sheet[data-question-layout="compact"][data-image-layout="standard"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); }
-.review-batch-body--answers .review-contact-sheet[data-question-layout="expanded"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); }
 .review-batch-body .review-contact-sheet[data-image-layout="wide"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); }
 @media (max-width: 1100px) { .review-batch-toolbar, .review-contact-sheet, .review-batch-actions { padding-inline: 16px; } }
-@media (max-width: 720px) { .review-batch-actions { grid-template-columns: 1fr auto; } .review-batch-pagination { grid-row: 2; grid-column: 1 / -1; } .review-batch-body { flex-direction: column; } .review-batch-body > .review-answer-panel { width: 100%; position: static; } }
+@media (max-width: 720px) { .review-batch-actions { grid-template-columns: 1fr auto; } .review-batch-pagination { grid-row: 2; grid-column: 1 / -1; } .review-batch-body { flex-direction: column; } }

@@ -22,7 +22,7 @@ const configStore = useConfigWorkspaceStore()
 const curriculumScope = useCurriculumScopeStore()
 const jobs = useJobStore()
 const scanGradingStore = useScanGradingStore()
-const SIDEBAR_COLLAPSED_KEY = 'zhiheng.sidebar.collapsed'
+const SIDEBAR_PINNED_KEY = 'zhiheng.sidebar.pinned'
 const hydratingWorkspace = ref(true)
 let hydratedConfigSession: number | null = null
 const configHydration = shallowRef<Promise<void> | null>(null)
@@ -45,13 +45,14 @@ async function hydrateConfigWorkspace(): Promise<void> {
 const navigationOpen = ref(false)
 const narrowNavigation = ref(false)
 const paletteOpen = ref(false)
-/* 桌面窗口记住手动收起状态，窄窗口仍使用抽屉导航。 */
-const sidebarCollapsed = ref(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1')
+/* 桌面默认自动收起，悬停展开不挤动正文；仅固定状态保存在浏览器。 */
+const sidebarPinned = ref(localStorage.getItem(SIDEBAR_PINNED_KEY) === '1')
+const sidebarPreview = ref(false)
 let navigationMediaQuery: MediaQueryList | null = null
 const sidebarOpen = computed(() => !narrowNavigation.value || navigationOpen.value)
 const sidebarMode = computed<'expanded' | 'rail' | 'drawer'>(() => {
   if (narrowNavigation.value) return 'drawer'
-  return sidebarCollapsed.value ? 'rail' : 'expanded'
+  return sidebarPinned.value || sidebarPreview.value ? 'expanded' : 'rail'
 })
 
 function syncNavigationMode(
@@ -62,8 +63,8 @@ function syncNavigationMode(
 }
 
 function toggleSidebarCollapse(): void {
-  sidebarCollapsed.value = !sidebarCollapsed.value
-  localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed.value ? '1' : '0')
+  sidebarPinned.value = !sidebarPinned.value
+  localStorage.setItem(SIDEBAR_PINNED_KEY, sidebarPinned.value ? '1' : '0')
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
@@ -181,14 +182,16 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="app-shell"
-    :class="[`app-shell--${sidebarMode}`, { 'is-navigation-open': navigationOpen, 'app-shell--question-workspace': questionWorkspace }]"
+    :class="[`app-shell--${sidebarMode}`, { 'app-shell--peek': !narrowNavigation && !sidebarPinned && sidebarPreview, 'is-navigation-open': navigationOpen, 'app-shell--question-workspace': questionWorkspace }]"
     data-testid="app-shell"
   >
     <AppSidebar
       :open="sidebarOpen"
       :mode="sidebarMode"
+      :pinned="sidebarPinned"
       :collapsible="!narrowNavigation"
-      @navigate="navigationOpen = false"
+      @navigate="navigationOpen = false; sidebarPreview = false"
+      @preview-change="sidebarPreview = $event"
       @toggle-collapse="toggleSidebarCollapse"
       @open-palette="paletteOpen = true"
     />

@@ -52,9 +52,15 @@ def run_pool_type_job(*, context, question_bank_db_path: Path, data_root: Path,
         raise PoolTypeInvalid('当前没有已发布的知识标准，无法整理新题型')
     rows = load_pool_question_rows(question_bank_db_path, data_root, question_ids)
     request_payload = pool_model_payload(base, rows)
+    if 'question_snapshots' not in state:
+        state['question_snapshots'] = {str(qid): snapshot for qid, snapshot in
+            pool_question_snapshot(question_bank_db_path, data_root, question_ids).items()}
+        write_json_atomic(path, state)
     record = next((item for item in state['requests'] if item.get('question_ids') == question_ids), None)
-    if record and record.get('status') == 'validated':
-        response = record['response']
+    if record and record.get('status') in {'validated', 'received'}:
+        response = validate_pool_result(record['response'], request_payload)
+        record['status'] = 'validated'
+        write_json_atomic(path, state)
         model_calls = len(state['requests'])
     else:
         gateway = ai_service_factory()
@@ -83,7 +89,9 @@ def run_pool_type_job(*, context, question_bank_db_path: Path, data_root: Path,
         record['status'] = 'validated'
         write_json_atomic(path, state)
         model_calls = len(state['requests'])
-    snapshots = pool_question_snapshot(question_bank_db_path, data_root, question_ids)
+    snapshots = {int(qid): snapshot for qid, snapshot in state.get('question_snapshots', {}).items()}
+    if not snapshots:
+        snapshots = pool_question_snapshot(question_bank_db_path, data_root, question_ids)
     section_lookup = {row['section_id']: row for row in request_payload['sections']}
     proposal_types = [{
         'type_id': row['type_id'], 'name': row['name'], 'definition': row['definition'],
@@ -119,6 +127,8 @@ def run_pool_type_publish_job(*, context, question_bank_db_path: Path, data_root
         raise PoolTypeInvalid('整理任务不存在或已清理')
     state = json.loads(source_path.read_text(encoding='utf-8'))
     if state.get('status') == 'published':
+        if callable(getattr(getattr(context, 'store', None), 'complete_classification_review', None)):
+            context.store.complete_classification_review(source_job_id, 'published')
         return dict(state.get('publish_summary') or state['result'])
     result = state['result']
     snapshots = {int(k): v for k, v in result['question_snapshots'].items()}
@@ -138,7 +148,7 @@ def run_pool_type_publish_job(*, context, question_bank_db_path: Path, data_root
                     and conn.execute(
                         "SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
                         "AND tag_value=?", (ref_to_qid_r[ref], key)).fetchone())
-            if not state.get('unassigned_reviews_saved'):
+            if not state.get('unassigned_reviews_saved') and result.get('candidate_scope') != 'chapter':
                 _save_unassigned_reviews(
                     question_bank_db_path, data_root, source_job_id, volume_id,
                     [qid for qid in snapshots if qid not in set(assigned)], snapshots)
@@ -152,6 +162,8 @@ def run_pool_type_publish_job(*, context, question_bank_db_path: Path, data_root
                        'remaining_pool_ids': [qid for qid in snapshots if qid not in set(assigned)]}
             state.update(status='published', publish_summary=summary)
             write_json_atomic(source_path, state)
+            if callable(getattr(getattr(context, 'store', None), 'complete_classification_review', None)):
+                context.store.complete_classification_review(source_job_id, 'published')
             context.report(1.0, '新题型已发布', f"发布 {len(summary['published_types'])} 个题型。")
             return summary
         if active is not None and active.release_id == str(result['base_release_id']):
@@ -183,10 +195,11 @@ def run_pool_type_publish_job(*, context, question_bank_db_path: Path, data_root
             selected=selected, assignments=assignments,
             snapshots=snapshots, ref_to_qid=ref_to_qid, on_candidate=_persist_publishing)
         # 未归入已发布题型的题：写入 junior 范围复核，避免候选集变大后被重复送检。
-        _save_unassigned_reviews(
-            question_bank_db_path, data_root, source_job_id, volume_id,
-            [qid for qid in snapshots if qid not in set(outcome['assigned'])],
-            snapshots)
+        if result.get('candidate_scope') != 'chapter':
+            _save_unassigned_reviews(
+                question_bank_db_path, data_root, source_job_id, volume_id,
+                [qid for qid in snapshots if qid not in set(outcome['assigned'])],
+                snapshots)
         state['unassigned_reviews_saved'] = True
         summary = {'outcome': 'published', 'volume_id': volume_id,
                    'source_job_id': source_job_id, 'release_id': outcome['release_id'],
@@ -197,6 +210,8 @@ def run_pool_type_publish_job(*, context, question_bank_db_path: Path, data_root
                                           if qid not in set(outcome['assigned'])]}
         state.update(status='published', publish_summary=summary)
         write_json_atomic(source_path, state)
+        if callable(getattr(getattr(context, 'store', None), 'complete_classification_review', None)):
+            context.store.complete_classification_review(source_job_id, 'published')
         context.report(1.0, '新题型已发布', f"发布 {len(summary['published_types'])} 个题型。")
         return summary
 
