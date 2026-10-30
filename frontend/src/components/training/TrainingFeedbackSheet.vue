@@ -25,6 +25,18 @@ const skillChanges = computed(() => {
   return skills.length ? skills : changes
 })
 const aggregateChanges = computed(() => props.feedback.mastery_changes.filter(item => !skillChanges.value.includes(item)))
+const VOLUME_TOKEN = /^(?:kp|sk|ki)_([a-z0-9]+_[a-z]+_g\d+_(?:upper|lower))_/
+const volumeTokenOf = (key: string) => VOLUME_TOKEN.exec(key)?.[1] ?? null
+const otherChanges = computed(() => {
+  const tokens = new Set((questionKeys.value ?? []).map(volumeTokenOf).filter((t): t is string => Boolean(t)))
+  let hidden = 0
+  const items = aggregateChanges.value.filter(item => {
+    const token = volumeTokenOf(String(item.stable_key))
+    if (token && tokens.size && !tokens.has(token)) { hidden += 1; return false }
+    return true
+  })
+  return { items, hidden }
+})
 function masteryTitle(item: Record<string, unknown>): string { return knowledgeLeafLabel(String(item.display_name || item.stable_key || '训练目标')) }
 function masteryValue(item: Record<string, unknown>, key: 'mastery_before' | 'mastery_after'): string {
   const snapshot = item[key] ?? item[key === 'mastery_before' ? 'v2_before' : 'v2_after']
@@ -39,7 +51,8 @@ function masteryValue(item: Record<string, unknown>, key: 'mastery_before' | 'ma
     <p v-if="feedback.status !== 'complete'">{{ feedback.summary.message }}</p>
     <AppButton v-if="feedback.status === 'publication_pending'" variant="secondary" :disabled="busy" @click="emit('replay')">安全补发未完成证据</AppButton>
     <table v-if="skillChanges.length" class="app-table"><thead><tr><th>训练目标</th><th class="is-num">训练前</th><th class="is-num">训练后</th></tr></thead><tbody><tr v-for="item in skillChanges" :key="String(item.stable_key)"><td><details><summary>{{ masteryTitle(item) }}</summary><p>{{ String(item.display_name || '') }}</p><p>{{ String(item.reason || '') }}</p></details></td><td class="is-num">{{ masteryValue(item, 'mastery_before') }}</td><td class="is-num">{{ masteryValue(item, 'mastery_after') }}</td></tr></tbody></table>
-    <details v-if="aggregateChanges.length" class="aggregate-feedback"><summary>其他相关变化（{{ aggregateChanges.length }} 项）</summary><table class="app-table"><tbody><tr v-for="item in aggregateChanges" :key="String(item.stable_key)"><td>{{ masteryTitle(item) }}</td><td class="is-num">{{ masteryValue(item, 'mastery_before') }} → {{ masteryValue(item, 'mastery_after') }}</td></tr></tbody></table></details>
+    <details v-if="otherChanges.items.length" class="aggregate-feedback"><summary>其他相关变化（{{ otherChanges.items.length }} 项）</summary><table class="app-table"><tbody><tr v-for="item in otherChanges.items" :key="String(item.stable_key)"><td>{{ masteryTitle(item) }}</td><td class="is-num">{{ masteryValue(item, 'mastery_before') }} → {{ masteryValue(item, 'mastery_after') }}</td></tr></tbody></table></details>
+    <p v-if="otherChanges.hidden" class="other-volume-note">另有 {{ otherChanges.hidden }} 项其他册的前置知识变化，未列出</p>
     <div class="return-next-round"><p>下一轮补练：{{ feedback.next_round.message }}</p><AppButton v-if="feedback.next_round.draft_id" variant="secondary" @click="emit('openDraft', feedback.next_round.draft_id)">打开下一轮草稿</AppButton></div>
     <details v-if="feedback.status !== 'withdrawn'" class="feedback-maintenance"><summary>更正</summary><AppButton variant="danger" :disabled="busy" @click="emit('withdraw')">撤回本次证据</AppButton></details>
   </section>

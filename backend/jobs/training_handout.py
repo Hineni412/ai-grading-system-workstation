@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 from backend.jobs.manager import JobContext
+from question_bank.database.schema import connect
 from question_bank.exporters.paper_docx_exporter import SectionSpec, export_question_paper_docx
 from question_bank.exporters.paper_pdf_exporter import export_question_paper_pdf
 from question_bank.personalized_papers.latex_render import LatexRenderError
@@ -98,6 +99,13 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
         context.raise_if_cancelled()
         published = output_root / filename
         os.replace(staged, published)
+    with connect(question_bank_db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "UPDATE personalized_recommendation_drafts SET handout_exported_at = datetime('now','localtime'), handout_export_format = ? WHERE draft_id = ?",
+            (fmt, draft_id),
+        )
+        connection.commit()
     return {"file_path": str(published), "filename": filename,
             "format": "zip", "paper_count": len(students),
             "skipped_student_count": skipped,

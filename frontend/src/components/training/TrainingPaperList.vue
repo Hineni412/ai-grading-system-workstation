@@ -1,0 +1,130 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/training'
+import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
+
+const props = defineProps<{ items: TrainingPaperSummary[]; selectedId: string; olderTotal?: number }>()
+const emit = defineEmits<{ select: [id: string]; loadMoreOlder: [] }>()
+
+const FILTERS = [
+  { id: 'todo', label: '待我处理' }, { id: 'active', label: '进行中' },
+  { id: 'done', label: '已完成' }, { id: 'all', label: '全部' },
+] as const
+const fState = ref<(typeof FILTERS)[number]['id']>('active')
+const kState = ref<'all' | 'training' | 'handout'>('all')
+const GROUP_ORDER: TrainingPaperGroup[] = ['needs_you', 'waiting', 'done', 'older']
+const GROUP_TITLES: Record<TrainingPaperGroup, string> = {
+  needs_you: '需要你处理', waiting: '等学生交卷', done: '已完成', older: '更早的训练卷',
+}
+const inScope = (g: TrainingPaperGroup) =>
+  fState.value === 'all' ? true
+  : fState.value === 'done' ? g === 'done' || g === 'older'
+  : fState.value === 'active' ? g === 'needs_you' || g === 'waiting'
+  : g === 'needs_you'
+const visible = (p: TrainingPaperSummary) =>
+  inScope(p.group) && (kState.value === 'all' || p.kind === kState.value)
+const olderLoaded = computed(() => props.items.filter(p => p.group === 'older').length)
+const olderMore = computed(() => Math.max(0, (props.olderTotal ?? 0) - olderLoaded.value))
+watch([() => props.selectedId, () => props.items], () => {
+  const sel = props.items.find(p => p.draft_id === props.selectedId)
+  if (sel && !visible(sel)) { fState.value = 'all'; kState.value = 'all' }
+})
+const groups = computed(() => GROUP_ORDER.map(g => ({
+  key: g, title: GROUP_TITLES[g], items: props.items.filter(p => p.group === g && visible(p)),
+})))
+const KIND_LABEL = { training: '训练卷', handout: '讲义' } as const
+const dotStates = (p: TrainingPaperSummary) => {
+  const idx = paperStepIndex(p.stage, p.kind)
+  const total = p.kind === 'handout' ? 2 : 5
+  return Array.from({ length: total }, (_, i) =>
+    i < idx ? 'done' : i === idx ? (p.stage === 'done' || p.stage === 'exported' ? 'done' : 'in_progress') : 'todo')
+}
+const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at).slice(5, 10).replace('-', '月') + '日'
+</script>
+
+<template>
+  <aside class="tpl" aria-label="训练卷列表">
+    <div class="tpl__filters">
+      <div class="app-segmented" role="group" aria-label="状态筛选">
+        <button v-for="f in FILTERS" :key="f.id" type="button"
+          :class="{ 'is-on': fState === f.id }" @click="fState = f.id">{{ f.label }}</button>
+      </div>
+      <select v-model="kState" class="app-input tpl__kind" aria-label="用途筛选">
+        <option value="all">用途 全部</option>
+        <option value="training">训练卷</option>
+        <option value="handout">讲义</option>
+      </select>
+    </div>
+    <div class="tpl__scroll">
+      <template v-for="g in groups" :key="g.key">
+        <section v-if="g.key !== 'older' && g.items.length" class="tpl__group">
+          <h3 class="tpl__groupTitle">{{ g.title }}（{{ g.items.length }}）</h3>
+          <div v-for="p in g.items" :key="p.draft_id" class="tpl__item"
+            :class="{ 'is-selected': p.draft_id === selectedId }" @click="emit('select', p.draft_id)">
+            <div class="tpl__l1">
+              <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
+              <span class="tpl__who">{{ p.title }}</span>
+              <span class="tpl__date">{{ dateOf(p) }}</span>
+            </div>
+            <div class="tpl__l2">
+              <span class="tpl__dots"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
+              <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
+            </div>
+          </div>
+        </section>
+        <details v-else-if="g.items.length" class="tpl__older">
+          <summary>{{ g.title }}（{{ g.items.length }}）</summary>
+          <div v-for="p in g.items" :key="p.draft_id" class="tpl__item"
+            :class="{ 'is-selected': p.draft_id === selectedId }" @click="emit('select', p.draft_id)">
+            <div class="tpl__l1">
+              <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
+              <span class="tpl__who">{{ p.title }}</span>
+              <span class="tpl__date">{{ dateOf(p) }}</span>
+            </div>
+            <div class="tpl__l2">
+              <span class="tpl__dots"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
+              <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
+            </div>
+          </div>
+          <button v-if="olderMore > 0" type="button" class="tpl__more" @click="emit('loadMoreOlder')">显示更多（还有 {{ olderMore }} 份）</button>
+        </details>
+      </template>
+      <p v-if="!groups.some(g => g.items.length)" class="tpl__empty">没有符合条件的训练卷。</p>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.tpl { width: 440px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--color-border-subtle); border-radius: 12px; background: var(--color-bg-surface); overflow: hidden; }
+.tpl__filters { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--color-border-subtle); }
+.tpl__filters .app-segmented { display: inline-flex; border: 1px solid var(--color-border-default); border-radius: 7px; overflow: hidden; }
+.tpl__filters .app-segmented button { border: 0; border-right: 1px solid var(--color-border-subtle); background: var(--color-bg-surface); padding: 5px 10px; font-size: 12px; color: var(--color-text-secondary); cursor: pointer; }
+.tpl__filters .app-segmented button:last-child { border-right: 0; }
+.tpl__filters .app-segmented button.is-on { background: var(--color-bg-selected); color: var(--color-accent); font-weight: 600; }
+.tpl__kind { margin-left: auto; min-width: 110px; font-size: 12px; }
+.tpl__scroll { overflow: auto; flex: 1; padding: 8px; }
+.tpl__group { margin-bottom: 10px; }
+.tpl__groupTitle { font-size: 12px; font-weight: 600; color: var(--color-text-muted); margin: 6px 4px; }
+.tpl__older { margin-top: 4px; }
+.tpl__older summary { font-size: 12px; color: var(--color-text-muted); cursor: pointer; padding: 4px; }
+.tpl__more { display: block; width: 100%; margin-top: 4px; padding: 6px; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--color-accent); cursor: pointer; text-align: center; }
+.tpl__item { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
+.tpl__item:hover { background: var(--color-bg-subtle); }
+.tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }
+.tpl__l1 { display: flex; align-items: center; gap: 8px; }
+.tpl__tag { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 5px; background: var(--color-accent-subtle); color: var(--color-accent); }
+.tpl__tag--handout { background: var(--color-warning-subtle); color: var(--color-warning); }
+.tpl__who { font-size: 13px; font-weight: 600; color: var(--color-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl__date { margin-left: auto; flex: none; font-size: 11px; color: var(--color-text-muted); }
+.tpl__l2 { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.tpl__dots { display: inline-flex; gap: 4px; }
+.tpl__dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-border-strong); }
+.tpl__dots i.dot--done { background: var(--color-success); }
+.tpl__dots i.dot--in_progress { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-accent-subtle); }
+.tpl__status { font-size: 12px; color: var(--color-text-secondary); }
+.tpl__status.is-warning { color: var(--color-warning); }
+.tpl__status.is-danger { color: var(--color-danger); }
+.tpl__status.is-success { color: var(--color-success); }
+.tpl__status.is-info { color: var(--color-info); }
+.tpl__empty { font-size: 13px; color: var(--color-text-muted); text-align: center; padding: 24px 0; }
+</style>

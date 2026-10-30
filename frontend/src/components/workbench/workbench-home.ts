@@ -1,7 +1,8 @@
 import type { WorkbenchOverview } from '../../api/workbench'
 import type { RegionReadiness } from '../../api/template-regions'
 import type { SessionQuestionBankAnalysisStatus } from '../../api/session-question-bank-sync'
-import type { TrainingPendingSummary } from '../../api/training'
+import type { TrainingPaperListResponse } from '../../api/training'
+import { PAPER_STAGES, paperWorkItem } from '../../features/training/training-papers'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import type { StatusTone } from '../design-system/StatusBadge.vue'
@@ -12,10 +13,12 @@ export interface HomeInputs {
   readiness: RegionReadiness | null
   analysis: SessionQuestionBankAnalysisStatus | null
   jobs: JobResponse[]
-  training?: TrainingPendingSummary | null
+  training?: TrainingPaperListResponse | null
 }
 export interface TodoRow {
   id: string; module: string; tone: StatusTone; title: string; fact: string; action: string; path: string
+  group?: 'exam' | 'training'
+  progress?: { now: number; total: number; label: string }
 }
 export function setupHint(readiness: RegionReadiness): string {
   return [!readiness.scoring_configured && '评分依据未完成', !readiness.template_ready && '样卷题框未确认']
@@ -33,18 +36,26 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   const row = (id: string, title: string, fact: string, action: string, path: string,
     module = '考试', tone: StatusTone = 'info'): TodoRow => ({ id, title, fact, action, path, module, tone })
   const trainingRows: TodoRow[] = []
-  for (const item of training?.items ?? []) {
-    const path = `/training?mode=paper&draft=${encodeURIComponent(item.draft_id)}`
-    if (item.scan_page_count > 0) trainingRows.push(row(`scan-${item.draft_id}`,
-      `核对 ${item.scan_page_count} 页训练卷扫描`, item.draft_name, '去核对', `${path}&from=workbench&focus=scan`, '训练', 'success'))
-    if (item.review_submission_count > 0) trainingRows.push(row(`review-${item.draft_id}`,
-      `复核 ${item.draft_name} 判定 ${item.review_submission_count} 份`,
-      '不确定、无法辨认、缺失判定点或判定失败，仍需教师处理', '去复核', `${path}&from=workbench&focus=review`, '训练', 'success'))
-    if (item.publish_submission_count > 0) trainingRows.push(row(`publish-${item.draft_id}`,
-      `发布 ${item.draft_name} 证据 ${item.publish_submission_count} 份`,
-      '判定已完成，当前修订的训练证据尚未全部发布', '去发布', `${path}&from=workbench&focus=publish`, '训练', 'success'))
+  const waitingRows: TodoRow[] = []
+  for (const paper of training?.items ?? []) {
+    if (paper.group !== 'needs_you' && paper.group !== 'waiting') continue
+    const info = PAPER_STAGES[paper.stage]
+    const item = paperWorkItem(paper)
+    const focus = info.focus ? `&focus=${info.focus}` : ''
+    const path = `/training?mode=paper&draft=${encodeURIComponent(paper.draft_id)}&from=workbench${focus}`
+    const target = paper.group === 'waiting' ? waitingRows : trainingRows
+    target.push({ id: `paper-${paper.draft_id}`, module: info.label, tone: info.tone,
+      title: item.title, fact: item.fact, action: item.action, path,
+      group: 'training', progress: item.progress })
   }
-  if (sessionId === null || overview?.current_session?.id !== sessionId) return { need: trainingRows, suggestions, reports }
+  const STAGE_ORDER = ['to_review', 'scan_issue', 'to_judge', 'to_publish', 'print_failed', 'to_export', 'to_print', 'draft']
+  trainingRows.sort((a, b) =>
+    STAGE_ORDER.indexOf((training?.items ?? []).find(p => `paper-${p.draft_id}` === a.id)?.stage ?? 'draft')
+    - STAGE_ORDER.indexOf((training?.items ?? []).find(p => `paper-${p.draft_id}` === b.id)?.stage ?? 'draft'))
+  const overflow = Math.max(0, trainingRows.length - 4)
+  if (sessionId === null || overview?.current_session?.id !== sessionId) {
+    return { need: trainingRows.slice(0, 4), waiting: waitingRows, overflow, suggestions, reports }
+  }
   const p = overview.progress, r = overview.review, a = overview.anomalies
   const isImport = overview.current_session.kind === 'zhixue_import'
   const gradingPath = `/sessions/${sessionId}/grading-run`
@@ -78,7 +89,8 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     need.push(row('bank', `补齐本场 ${analysis.incomplete_question_ids.length} 道题的题库资料`,
       '难度、标签、解题证据或判定点未完成', '去补齐', '/question-bank?tab=todo', '题库', 'ai'))
   }
-  need.push(...trainingRows)
+  need.forEach(entry => { entry.group = 'exam' })
+  need.push(...trainingRows.slice(0, 4))
   const personalReports = overview.personal_reports
   if (!isImport && personalReports && personalReports.stale > 0) {
     reports = row('reports', `个人报告：${personalReports.stale} 人需重新生成`,
@@ -88,7 +100,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     suggestions.push(row('assembly', '按失分题组讲义', '班级组卷默认依据最近两场考试，列出得分率低于 70% 的题',
       '去组卷', '/question-assembly?mode=assistant', '组卷', 'ai'))
   }
-  return { need, suggestions, reports }
+  return { need, waiting: waitingRows, overflow, suggestions, reports }
 }
 
 export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): StepProgressStep[] {

@@ -2235,14 +2235,24 @@ class PersonalizedRecommendationModule:
                         "recommendation request token was reused"
                     )
                 return load_stored_json(row["draft_json"])
+            students_json = _json([
+                {
+                    "student_id": str(student.get("student_id") or ""),
+                    "student_name": str(student.get("student_name") or ""),
+                    "class_id": str(student.get("class_id") or ""),
+                    "item_count": len(student.get("items") or []),
+                }
+                for student in stored.get("students", [])
+            ])
             write_connection.execute(
                 """
                 INSERT INTO personalized_recommendation_drafts (
                     draft_id, request_token, input_fingerprint,
                     result_version, engine_version, source_version,
                     request_json, assembly_revision, assembly_class_ids,
-                    status, revision, created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?)
+                    status, revision, created_by,
+                    purpose, paper_mode, question_count, students_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?)
                 """,
                 (
                     draft_id,
@@ -2263,6 +2273,10 @@ class PersonalizedRecommendationModule:
                         else _json(assembly_snapshot["class_ids"])
                     ),
                     actor,
+                    "handout" if getattr(config, "purpose", "") == "handout" else "training",
+                    getattr(config, "paper_mode", None),
+                    getattr(config, "question_count", None),
+                    students_json,
                 ),
             )
             write_connection.execute(
@@ -2430,12 +2444,22 @@ class PersonalizedRecommendationModule:
                 UPDATE personalized_recommendation_drafts
                 SET result_version = ?,
                     revision = ?,
-                    updated_at = datetime('now','localtime')
+                    updated_at = datetime('now','localtime'),
+                    students_json = ?
                 WHERE draft_id = ? AND revision = ?
                 """,
                 (
                     clean_id,
                     next_revision,
+                    _json([
+                        {
+                            "student_id": str(s.get("student_id") or ""),
+                            "student_name": str(s.get("student_name") or ""),
+                            "class_id": str(s.get("class_id") or ""),
+                            "item_count": len(s.get("items") or []),
+                        }
+                        for s in draft.get("students", [])
+                    ]),
                     clean_id,
                     current_revision,
                 ),
@@ -3229,13 +3253,33 @@ class PersonalizedRecommendationModule:
                        if _is_core(member) and member.get("practice_purpose") == "remediation" and member["student_id"] == sid}
             missing_targets = [target for target in targets_by_student[sid]
                                if _loss_refs(target) and not any(need[1] == target["stable_key"] for need in covered)]
-            if missing_targets:
-                names = "、".join(str(target.get("display_name") or target["stable_key"]) for target in missing_targets)
-                missing_label = "失分题型" if any(is_type_key(t.get("stable_key")) for t in missing_targets) else "失分知识点"
-                warnings.append(f"以下{missing_label}尚未获得直接练习或任务匹配练习：{names}。补充练习不计作这些目标的覆盖。")
+            uncovered = []
+            capacity_names = []
+            no_candidate_names = []
+            for target in missing_targets:
+                key = str(target["stable_key"])
+                display = str(target.get("display_name") or key)
+                had_candidate = any(
+                    entry.get("key") == key and _is_core(entry)
+                    and entry.get("practice_purpose") == "remediation"
+                    for entry in pools[sid]
+                )
+                uncovered.append({"stable_key": key, "display_name": display,
+                                  "reason": "capacity" if had_candidate else "no_candidate"})
+                (capacity_names if had_candidate else no_candidate_names).append(display)
+            missing_label = "失分题型" if any(is_type_key(t.get("stable_key")) for t in missing_targets) else "失分知识点"
+            if capacity_names:
+                warnings.append(f"受本卷题量和整卷限制，以下{missing_label}这次没放进：{'、'.join(capacity_names)}（题库里有合适的题，可加大题量或下一轮再练）。")
+            if no_candidate_names:
+                warnings.append(f"以下{missing_label}在题库里暂时没有符合范围、难度和近期原题排除的题：{'、'.join(no_candidate_names)}。")
+            loss_target_count = sum(1 for target in targets_by_student[sid] if _loss_refs(target))
+            coverage = {"loss_target_count": loss_target_count,
+                        "covered_count": loss_target_count - len(missing_targets),
+                        "uncovered": uncovered}
             students.append({"student_id": sid, "student_code": str(profile.get("student_code") or ""),
                              "student_name": str(profile.get("student_name") or ""), "class_id": str(profile.get("class_id") or ""),
                              "selection_mode": "mastery_targeted", "targets": deepcopy(targets_by_student[sid]), "items": items,
+                             "coverage": coverage,
                              "selection_adjustments": adjustments,
                              "shortages": ([{"stage": "direct", "requested_count": config.question_count,
                                              "selected_count": len(items), "missing_count": missing,

@@ -42,7 +42,7 @@
     "CREATE TABLE \"personalized_paper_instances\" (\n    paper_instance_id TEXT PRIMARY KEY,\n    operation_token TEXT NOT NULL UNIQUE,\n    operation_fingerprint TEXT NOT NULL,\n    draft_id TEXT NOT NULL,\n    draft_revision INTEGER NOT NULL CHECK (draft_revision >= 1),\n    draft_result_version TEXT NOT NULL,\n    paper_batch_id TEXT NOT NULL,\n    series_version INTEGER NOT NULL CHECK (series_version >= 1),\n    student_id TEXT NOT NULL,\n    student_code_snapshot TEXT,\n    student_name_snapshot TEXT,\n    class_id_snapshot TEXT,\n    status TEXT NOT NULL DEFAULT 'creating'\n        CHECK (status IN ('creating', 'review_pending', 'failed', 'frozen')),\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    layout_version TEXT NOT NULL,\n    budget_version TEXT NOT NULL,\n    budget_json TEXT NOT NULL,\n    snapshot_json TEXT NOT NULL,\n    signing_secret TEXT NOT NULL,\n    review_docx_path TEXT,\n    review_docx_sha256 TEXT,\n    reviewed_docx_path TEXT,\n    reviewed_docx_sha256 TEXT,\n    frozen_pdf_path TEXT,\n    frozen_pdf_sha256 TEXT,\n    page_count INTEGER,\n    error_code TEXT,\n    created_by TEXT NOT NULL,\n    frozen_by TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    frozen_at TEXT,\n    CHECK (length(paper_instance_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(operation_fingerprint) = 64),\n    CHECK (length(draft_id) = 64),\n    CHECK (length(draft_result_version) = 64),\n    CHECK (length(paper_batch_id) = 64),\n    CHECK (length(signing_secret) = 64),\n    CHECK (json_valid(budget_json)),\n    CHECK (\n        (typeof(snapshot_json) = 'blob' AND substr(snapshot_json, 1, 2) = x'1f8b')\n        OR json_valid(snapshot_json)\n    ),\n    CHECK (\n        (status = 'frozen'\n         AND reviewed_docx_path IS NOT NULL\n         AND reviewed_docx_sha256 IS NOT NULL\n         AND frozen_pdf_path IS NOT NULL\n         AND frozen_pdf_sha256 IS NOT NULL\n         AND page_count IS NOT NULL\n         AND page_count > 0)\n        OR status <> 'frozen'\n    ),\n    UNIQUE(draft_id, student_id, series_version),\n    FOREIGN KEY(draft_id)\n        REFERENCES personalized_recommendation_drafts(draft_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE \"personalized_paper_items\" (\n    item_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    paper_instance_id TEXT NOT NULL,\n    task_item_code TEXT NOT NULL UNIQUE,\n    item_order INTEGER NOT NULL CHECK (item_order >= 1),\n    bank_question_id INTEGER,\n    question_content_hash TEXT NOT NULL,\n    question_snapshot_json TEXT NOT NULL,\n    criterion_version_id TEXT NOT NULL,\n    criterion_hash TEXT NOT NULL,\n    criterion_snapshot_json TEXT NOT NULL,\n    recommendation_snapshot_json TEXT NOT NULL,\n    CHECK (length(question_content_hash) = 64),\n    CHECK (length(criterion_version_id) = 64),\n    CHECK (length(criterion_hash) = 64),\n    CHECK (\n        (typeof(question_snapshot_json) = 'blob' AND substr(question_snapshot_json, 1, 2) = x'1f8b')\n        OR json_valid(question_snapshot_json)\n    ),\n    CHECK (\n        (typeof(criterion_snapshot_json) = 'blob' AND substr(criterion_snapshot_json, 1, 2) = x'1f8b')\n        OR json_valid(criterion_snapshot_json)\n    ),\n    CHECK (\n        (typeof(recommendation_snapshot_json) = 'blob' AND substr(recommendation_snapshot_json, 1, 2) = x'1f8b')\n        OR json_valid(recommendation_snapshot_json)\n    ),\n    UNIQUE(paper_instance_id, item_order),\n    FOREIGN KEY(paper_instance_id)\n        REFERENCES personalized_paper_instances(paper_instance_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE personalized_paper_pages (\n    page_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    paper_instance_id TEXT NOT NULL,\n    page_number INTEGER NOT NULL CHECK (page_number >= 1),\n    total_pages INTEGER NOT NULL CHECK (total_pages >= 1),\n    page_identity TEXT NOT NULL UNIQUE,\n    page_signature TEXT NOT NULL,\n    page_content_hash TEXT NOT NULL,\n    layout_version TEXT NOT NULL,\n    pdf_sha256 TEXT NOT NULL,\n    width_points REAL NOT NULL CHECK (width_points > 0),\n    height_points REAL NOT NULL CHECK (height_points > 0),\n    CHECK (page_number <= total_pages),\n    CHECK (length(page_signature) = 32),\n    CHECK (length(page_content_hash) = 64),\n    CHECK (length(pdf_sha256) = 64),\n    UNIQUE(paper_instance_id, page_number),\n    FOREIGN KEY(paper_instance_id)\n        REFERENCES personalized_paper_instances(paper_instance_id)\n        ON DELETE CASCADE\n)",
-    "CREATE TABLE \"personalized_recommendation_drafts\" (\n    draft_id TEXT PRIMARY KEY,\n    request_token TEXT NOT NULL UNIQUE,\n    input_fingerprint TEXT NOT NULL,\n    result_version TEXT NOT NULL,\n    engine_version TEXT NOT NULL,\n    source_version TEXT NOT NULL,\n    request_json TEXT NOT NULL,\n    assembly_revision TEXT,\n    assembly_class_ids TEXT,\n    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'reviewed')),\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_by TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(draft_id) = 64),\n    CHECK (length(request_token) = 32),\n    CHECK (length(input_fingerprint) = 64),\n    CHECK (length(result_version) = 64),\n    CHECK (length(source_version) = 64),\n    CHECK (\n        (typeof(request_json) = 'blob' AND substr(request_json, 1, 2) = x'1f8b')\n        OR json_valid(request_json)\n    ),\n    FOREIGN KEY (draft_id, revision)\n        REFERENCES personalized_recommendation_revisions(draft_id, revision)\n        DEFERRABLE INITIALLY DEFERRED\n)",
+    "CREATE TABLE \"personalized_recommendation_drafts\" (\n    draft_id TEXT PRIMARY KEY,\n    request_token TEXT NOT NULL UNIQUE,\n    input_fingerprint TEXT NOT NULL,\n    result_version TEXT NOT NULL,\n    engine_version TEXT NOT NULL,\n    source_version TEXT NOT NULL,\n    request_json TEXT NOT NULL,\n    assembly_revision TEXT,\n    assembly_class_ids TEXT,\n    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'reviewed')),\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_by TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), purpose TEXT\n    CHECK (purpose IS NULL OR purpose IN ('training', 'handout')), paper_mode TEXT, question_count INTEGER, students_json TEXT\n    CHECK (students_json IS NULL OR json_valid(students_json)), dismissed_at TEXT, handout_exported_at TEXT, handout_export_format TEXT\n    CHECK (handout_export_format IS NULL OR handout_export_format IN ('pdf', 'docx')),\n    CHECK (length(draft_id) = 64),\n    CHECK (length(request_token) = 32),\n    CHECK (length(input_fingerprint) = 64),\n    CHECK (length(result_version) = 64),\n    CHECK (length(source_version) = 64),\n    CHECK (\n        (typeof(request_json) = 'blob' AND substr(request_json, 1, 2) = x'1f8b')\n        OR json_valid(request_json)\n    ),\n    FOREIGN KEY (draft_id, revision)\n        REFERENCES personalized_recommendation_revisions(draft_id, revision)\n        DEFERRABLE INITIALLY DEFERRED\n)",
     "CREATE TABLE \"personalized_recommendation_events\" (\n    event_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    draft_id TEXT NOT NULL,\n    request_token TEXT NOT NULL,\n    command_hash TEXT NOT NULL,\n    action TEXT NOT NULL CHECK (action IN ('created', 'locked', 'unlocked', 'excluded', 'replaced')),\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),\n    before_json TEXT NOT NULL,\n    after_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(request_token) = 32),\n    CHECK (length(command_hash) = 64),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    CHECK (json_valid(before_json)),\n    CHECK (json_valid(after_json)),\n    UNIQUE (draft_id, request_token),\n    FOREIGN KEY (draft_id) REFERENCES personalized_recommendation_drafts(draft_id)\n        ON DELETE CASCADE,\n    FOREIGN KEY (draft_id, resulting_revision)\n        REFERENCES personalized_recommendation_revisions(draft_id, revision)\n)",
     "CREATE TABLE \"personalized_recommendation_revisions\" (\n    draft_id TEXT NOT NULL,\n    revision INTEGER NOT NULL CHECK (revision >= 1),\n    draft_json TEXT NOT NULL CHECK (\n        (typeof(draft_json) = 'blob' AND substr(draft_json, 1, 2) = x'1f8b')\n        OR json_valid(draft_json)\n    ),\n    PRIMARY KEY (draft_id, revision),\n    FOREIGN KEY (draft_id) REFERENCES personalized_recommendation_drafts(draft_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE \"question_analysis_items\" (\n    operation_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL,\n    source_content_hash TEXT NOT NULL,\n    tag_status TEXT NOT NULL\n        CHECK (\n            tag_status IN (\n                'pending', 'succeeded', 'failed', 'cancelled', 'not_requested'\n            )\n        ),\n    criteria_status TEXT NOT NULL\n        CHECK (\n            criteria_status IN (\n                'pending', 'succeeded', 'failed', 'cancelled', 'not_requested'\n            )\n        ),\n    tag_payload_hash TEXT,\n    criteria_payload_json TEXT,\n    tag_error_category TEXT NOT NULL DEFAULT '',\n    criteria_error_category TEXT NOT NULL DEFAULT '',\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(operation_id, question_id),\n    CHECK (length(source_content_hash) = 64),\n    CHECK (\n        tag_payload_hash IS NULL OR length(tag_payload_hash) = 64\n    ),\n    CHECK (\n        criteria_payload_json IS NULL\n        OR (typeof(criteria_payload_json) = 'blob' AND substr(criteria_payload_json, 1, 2) = x'1f8b')\n        OR json_valid(criteria_payload_json)\n    ),\n    FOREIGN KEY(operation_id)\n        REFERENCES question_analysis_operations(operation_id)\n        ON DELETE CASCADE,\n    FOREIGN KEY(question_id)\n        REFERENCES questions(id)\n)",
@@ -75,7 +75,7 @@
     "CREATE TABLE semester_mastery_values (\n    volume_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    observation_count INTEGER NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, student_id, stable_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE taxonomy_review_applications (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    operation_id TEXT NOT NULL,\n    proposal_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL,\n    question_tag_id INTEGER,\n    tag_type TEXT NOT NULL,\n    tag_value TEXT NOT NULL,\n    preexisting INTEGER NOT NULL DEFAULT 0 CHECK (preexisting IN (0, 1)),\n    before_revision TEXT,\n    after_revision TEXT,\n    write_status TEXT NOT NULL,\n    undo_status TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(operation_id, proposal_id, question_id, tag_type, tag_value),\n    FOREIGN KEY(question_id) REFERENCES questions(id),\n    FOREIGN KEY(question_tag_id) REFERENCES question_tags(id) ON DELETE SET NULL\n)",
     "CREATE TABLE training_assessment_attempts (\n    attempt_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    status TEXT NOT NULL\n        CHECK (status IN ('pending', 'running', 'succeeded', 'failed',\n                          'cancelled')),\n    request_count INTEGER NOT NULL DEFAULT 0\n        CHECK (request_count IN (0, 1)),\n    error_code TEXT,\n    model_name TEXT,\n    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),\n    completion_tokens INTEGER NOT NULL DEFAULT 0\n        CHECK (completion_tokens >= 0),\n    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),\n    latency_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),\n    started_at TEXT,\n    finished_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(attempt_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    UNIQUE(run_id, attempt_number),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
-    "CREATE TABLE training_assessment_events (\n    event_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('review_point', 'retry', 'pause', 'resume',\n                              'cancel', 'recover')),\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    from_review_revision INTEGER NOT NULL\n        CHECK (from_review_revision >= 1),\n    to_review_revision INTEGER NOT NULL\n        CHECK (to_review_revision >= from_review_revision),\n    detail_json TEXT NOT NULL DEFAULT '{}',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(event_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    CHECK (json_valid(detail_json)),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
+    "CREATE TABLE \"training_assessment_events\" (\n    event_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('review_point', 'retry', 'pause', 'resume',\n                              'cancel', 'recover', 'manual_start')),\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    from_review_revision INTEGER NOT NULL\n        CHECK (from_review_revision >= 1),\n    to_review_revision INTEGER NOT NULL\n        CHECK (to_review_revision >= from_review_revision),\n    detail_json TEXT NOT NULL DEFAULT '{}',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(event_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    CHECK (json_valid(detail_json)),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE training_assessment_runs (\n    run_id TEXT PRIMARY KEY,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    status TEXT NOT NULL\n        CHECK (status IN ('running', 'succeeded', 'manual_review',\n                          'failed', 'cancelled')),\n    request_count INTEGER NOT NULL DEFAULT 0\n        CHECK (request_count IN (0, 1)),\n    expected_question_count INTEGER NOT NULL\n        CHECK (expected_question_count >= 1),\n    expected_point_count INTEGER NOT NULL\n        CHECK (expected_point_count >= 1),\n    model_name TEXT,\n    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),\n    completion_tokens INTEGER NOT NULL DEFAULT 0\n        CHECK (completion_tokens >= 0),\n    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),\n    latency_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),\n    issue_codes_json TEXT NOT NULL DEFAULT '[]',\n    error_code TEXT,\n    started_at TEXT,\n    finished_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), review_revision INTEGER NOT NULL DEFAULT 1\n    CHECK (review_revision >= 1), control_state TEXT NOT NULL DEFAULT 'active'\n    CHECK (control_state IN ('active', 'paused', 'cancelled')),\n    CHECK (length(run_id) = 64),\n    CHECK (json_valid(issue_codes_json)),\n    UNIQUE(submission_id, submission_revision),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE training_attempts (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            task_item_code TEXT NOT NULL,\n            student_id TEXT NOT NULL,\n            grading_session_id TEXT,\n            grading_question_id TEXT,\n            score_awarded REAL,\n            full_score REAL,\n            evidence_json TEXT NOT NULL DEFAULT '{}',\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            UNIQUE(task_item_code, student_id, grading_session_id, grading_question_id),\n            FOREIGN KEY(task_item_code) REFERENCES training_task_items(task_item_code)\n        )",
     "CREATE TABLE training_criterion_backfill_items (\n    run_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n        CHECK (\n            status IN (\n                'pending',\n                'running',\n                'succeeded',\n                'failed',\n                'cancelled',\n                'skipped'\n            )\n        ),\n    version_id TEXT,\n    error_category TEXT NOT NULL DEFAULT '',\n    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(run_id, question_id),\n    FOREIGN KEY(run_id)\n        REFERENCES training_criterion_backfill_runs(run_id)\n        ON DELETE CASCADE,\n    FOREIGN KEY(question_id) REFERENCES questions(id),\n    FOREIGN KEY(version_id)\n        REFERENCES training_criterion_versions(version_id)\n)",
@@ -858,6 +858,10 @@
     [
       "060_compress_training_snapshot_rows",
       "f151b787631239da7913553645cadc8d"
+    ],
+    [
+      "061_training_paper_list",
+      "8f6ac320d45b9532f2207e78ac84313b"
     ]
   ],
   "schema": {
@@ -7910,13 +7914,16 @@
       "personalized_recommendation_drafts": {
         "checks": [
           "(typeof(request_json) = 'blob' and substr(request_json, 1, 2) = x'1f8b') or json_valid(request_json)",
+          "handout_export_format is null or handout_export_format in ('pdf', 'docx')",
           "length(draft_id) = 64",
           "length(input_fingerprint) = 64",
           "length(request_token) = 32",
           "length(result_version) = 64",
           "length(source_version) = 64",
+          "purpose is null or purpose in ('training', 'handout')",
           "revision >= 1",
-          "status in ('draft', 'reviewed')"
+          "status in ('draft', 'reviewed')",
+          "students_json is null or json_valid(students_json)"
         ],
         "columns": {
           "assembly_class_ids": [
@@ -7947,6 +7954,13 @@
             0,
             0
           ],
+          "dismissed_at": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
           "draft_id": [
             "text",
             0,
@@ -7961,9 +7975,44 @@
             0,
             0
           ],
+          "handout_export_format": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "handout_exported_at": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
           "input_fingerprint": [
             "text",
             1,
+            "none",
+            0,
+            0
+          ],
+          "paper_mode": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "purpose": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_count": [
+            "integer",
+            0,
             "none",
             0,
             0
@@ -8007,6 +8056,13 @@
             "text",
             1,
             "'draft'",
+            0,
+            0
+          ],
+          "students_json": [
+            "text",
+            0,
+            "none",
             0,
             0
           ],
@@ -10781,7 +10837,7 @@
       },
       "training_assessment_events": {
         "checks": [
-          "event_type in ('review_point', 'retry', 'pause', 'resume', 'cancel', 'recover')",
+          "event_type in ('review_point', 'retry', 'pause', 'resume', 'cancel', 'recover', 'manual_start')",
           "from_review_revision >= 1",
           "json_valid(detail_json)",
           "length(event_id) = 64",

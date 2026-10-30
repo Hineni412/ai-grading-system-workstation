@@ -1133,6 +1133,9 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         db_path=db_path, data_root=data_root, gateway=gateway, clock=lambda: NOW
     )
     submission_id = str(batch["submissions"][0]["submission_id"])
+    stage = next(p for p in assessment.paper_summaries()["items"]
+                 if p["draft_id"] == str(draft["draft_id"]))["stage"]
+    assert stage == "to_judge"
     outcome = assessment.assess(submission_id, 1)
     assert gateway.calls == 1
     # Candidate results do not count until the teacher confirms publication.
@@ -1149,10 +1152,44 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         actor_ref="teacher-1",
         reason="确认归卷批改结果并更新掌握度",
     )
+    papers = assessment.paper_summaries()
+    paper_row = next(p for p in papers["items"] if p["draft_id"] == str(draft["draft_id"]))
+    assert paper_row["stage"] in ("to_review", "to_publish")
+
     feedback = assessment.sync_evidence(submission_id, 1, command)
     assert feedback["summary"]["published_question_count"] == len(outcome.questions)
     assert feedback["summary"]["published_question_count"] > 0
     assert assessment.sync_evidence(submission_id, 1, command) == feedback
+    papers = assessment.paper_summaries()
+    paper_row = next(p for p in papers["items"] if p["draft_id"] == str(draft["draft_id"]))
+    assert paper_row["stage"] == "done"
+    detail = assessment.paper_detail(str(draft["draft_id"]))
+    assert detail is not None and len(detail["students"]) == 1
+    assert detail["students"][0]["print"] == "printed"
+    assert detail["students"][0]["returned"] in ("returned", "missing_pages")
+    assert detail["students"][0]["mastery"] == "published"
+
+    with connect(db_path) as conn:
+        ghost_id = "e" * 64
+        result_version, source_version = conn.execute(
+            "SELECT result_version, source_version FROM personalized_recommendation_drafts WHERE draft_id = ?",
+            (str(draft["draft_id"]),),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO personalized_recommendation_drafts (draft_id, request_token, input_fingerprint,"
+            " result_version, engine_version, source_version, request_json, status, revision, created_by,"
+            " purpose, students_json) VALUES (?, 'ffffffffffffffffffffffffffffffff', ?, ?, '', ?, '{}', 'draft', 1, 'teacher-1',"
+            " 'training', ?)",
+            (ghost_id, ghost_id, result_version, source_version, '[{"student_id":"SYN-S01","student_name":"测试生","class_id":"1","item_count":1}]'),
+        )
+        conn.execute(
+            "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, 1, '{}')",
+            (ghost_id,),
+        )
+        conn.commit()
+    assert any(p["draft_id"] == ghost_id for p in assessment.paper_summaries()["items"])
+    assessment.dismiss_draft(ghost_id)
+    assert not any(p["draft_id"] == ghost_id for p in assessment.paper_summaries()["items"])
     change = next(
         item
         for item in feedback["mastery_changes"]
@@ -1250,6 +1287,10 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     assert manual_feedback["summary"]["published_question_count"] > 0
     assert assessment.assess(manual_submission, 1).run_id == manual.run_id
     assert gateway.calls == 1
+    with connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM training_assessment_events WHERE event_type = 'manual_start'"
+        ).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("semester_scope", [False, True])

@@ -12,7 +12,7 @@ import WorkbenchRecentExams from '../components/workbench/WorkbenchRecentExams.v
 import { activeJobs, buildTodoRows, buildExamSteps, setupPath } from '../components/workbench/workbench-home'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
 import { getSessionQuestionBankAnalysisStatus, type SessionQuestionBankAnalysisStatus } from '../api/session-question-bank-sync'
-import { trainingApi, type TrainingPendingSummary } from '../api/training'
+import { trainingApi, type TrainingPaperListResponse } from '../api/training'
 import { useSessionSwitch } from '../composables/useSessionSwitch'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useSessionStore } from '../stores/session'
@@ -30,7 +30,7 @@ const jobStore = useJobStore()
 const { switchSession } = useSessionSwitch()
 const readiness = ref<RegionReadiness | null>(null)
 const analysis = ref<SessionQuestionBankAnalysisStatus | null>(null)
-const training = ref<TrainingPendingSummary | null>(null)
+const training = ref<TrainingPaperListResponse | null>(null)
 const trainingState = ref('idle')
 const readinessState = ref('idle')
 const analysisState = ref('idle')
@@ -49,6 +49,8 @@ const inputs = computed(() => ({ sessionId: sessionStore.selectedSessionId, over
   readiness: readiness.value, analysis: analysis.value, jobs: jobs.value, training: training.value }))
 const todo = computed(() => buildTodoRows(inputs.value))
 const need = computed(() => todo.value.need)
+const waiting = computed(() => todo.value.waiting ?? [])
+const overflow = computed(() => todo.value.overflow ?? 0)
 const suggestions = computed(() => todo.value.suggestions)
 const reports = computed(() => todo.value.reports)
 const isLatest = computed(() => sessionStore.selectedSessionId !== null
@@ -60,7 +62,7 @@ const steps = computed(() => buildExamSteps(inputs.value))
 const currentStep = computed(() => steps.value.find(step => step.status !== 'done')?.id ?? 'results')
 const failures = computed(() => [workbenchStore.overviewState === 'error' && '考试概况',
   readinessState.value === 'error' && '考试配置状态', analysisState.value === 'error' && '题库资料状态',
-  trainingState.value === 'error' && '训练回收待办',
+  trainingState.value === 'error' && '训练卷状态',
   workbenchStore.overview?.current_session && workbenchStore.overview.personal_reports === null && '个人报告状态']
   .filter((source): source is string => !!source))
 const todoLoading = computed(() => (workbenchStore.overviewState === 'loading' && !workbenchStore.overview)
@@ -73,7 +75,7 @@ async function loadTraining() {
   trainingState.value = 'loading'
   training.value = null
   try {
-    const result = await trainingApi.getPendingSummary(controller.signal)
+    const result = await trainingApi.listTrainingPapers(0, controller.signal)
     if (controller.signal.aborted) return
     training.value = result; trainingState.value = 'ready'
   } catch {
@@ -140,7 +142,7 @@ function openPath(path: string) { void router.push(path) }
 function startExistingExam() { sessionStore.clearSelection(); openPath('/sessions?kind=zhixue_import') }
 function retry(source: string) {
   const id = sessionStore.selectedSessionId
-  if (source === '训练回收待办') void loadTraining()
+  if (source === '训练卷状态') void loadTraining()
   else if (source === '题库资料状态' && id !== null) void loadAnalysis(id)
   else if (source === '考试配置状态' && id !== null) void loadReadiness(id)
   else void loadExam()
@@ -172,7 +174,9 @@ async function selectExam(id: number, results: boolean) {
       <FeedbackBanner v-if="workbenchStore.overviewState === 'stale-error'" tone="warning" title="考试数据可能不是最新" :description="`上次更新 ${workbenchStore.overviewUpdatedAt?.replace('T', ' ').replace('Z', '') ?? '时间暂不可用'}`" action-label="重新加载" @action="loadExam" />
       <FeedbackBanner v-else-if="workbenchStore.overviewState === 'error'" tone="warning" title="考试概况暂时无法读取，其他入口仍可使用。" action-label="重新加载" @action="loadExam" />
       <div class="workbench-grid fx-stagger">
-        <WorkbenchTodoList :need="need" :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
+        <WorkbenchTodoList :need="need" :waiting="waiting" :overflow="overflow"
+          :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
+          :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
         <aside class="workbench-sidebar fx-stagger">
           <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState" :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions" :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" @open="openPath" @select="selectStep" @retry="loadExam" />
           <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState" :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection" @open="openPath" @retry="mastery.load(curriculumScope.selectedVolumeId, true, false)" />

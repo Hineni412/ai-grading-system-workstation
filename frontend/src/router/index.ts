@@ -102,6 +102,16 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/training/papers',
+    name: 'training-papers',
+    component: () => import('../views/TrainingPapersView.vue'),
+    meta: {
+      title: '训练卷',
+      description: '按训练卷查看打印、回收、判定与掌握度更新进度',
+      breadcrumb: '知识与训练 / 训练卷',
+    },
+  },
+  {
     path: templateRegionRouteDefinition.path,
     name: templateRegionRouteDefinition.id,
     component: () => import('../views/TemplateRegionView.vue'),

@@ -1,6 +1,6 @@
 import { apiClient, refreshHeaderHandler } from './client'
 import { decodeJobResponse, type JobResponse } from './jobs'
-import { isExamAssessment, type ExamAssessment } from './question-bank'
+import { isExamAssessment, type ExamAssessment, type QuestionBankRichBlock } from './question-bank'
 import {
   isFiniteNumber,
   isInteger,
@@ -194,6 +194,11 @@ export interface PersonalizedRecommendationStudent {
   shortages: Array<Record<string, unknown>>
   warnings: string[]
   estimated_minutes?: number
+  coverage?: {
+    loss_target_count: number
+    covered_count: number
+    uncovered: Array<{ stable_key: string; display_name: string; reason: 'capacity' | 'no_candidate' | string }>
+  }
 }
 
 export interface PersonalizedRecommendationDraft {
@@ -1867,14 +1872,44 @@ function decodeTrainingEvidenceReplay(value: unknown): {
   }
 }
 
-export interface TrainingPendingItem {
-  draft_id: string
-  draft_name: string
-  scan_page_count: number
-  review_submission_count: number
-  publish_submission_count: number
+export type TrainingPaperStage = 'draft' | 'to_print' | 'print_failed' | 'scan_issue'
+  | 'waiting' | 'to_judge' | 'to_review' | 'to_publish' | 'done' | 'to_export' | 'exported'
+export type TrainingPaperGroup = 'needs_you' | 'waiting' | 'done' | 'older'
+
+export interface TrainingPaperCounts {
+  printed: number; returned: number; missing: number; scan_issue_pages: number
+  to_judge: number; to_review: number; review_points: number
+  to_publish: number; published: number; failed_print: number
 }
-export interface TrainingPendingSummary { items: TrainingPendingItem[] }
+export interface TrainingPaperSummary {
+  draft_id: string; kind: 'training' | 'handout'; title: string; class_label: string
+  student_count: number; question_count: number | null; paper_mode: string | null
+  created_at: string; printed_at: string | null; last_activity_at: string
+  stage: TrainingPaperStage; group: TrainingPaperGroup
+  counts: TrainingPaperCounts; missing_student_names: string[]
+}
+export interface TrainingPaperListResponse {
+  items: TrainingPaperSummary[]; older_total: number; older_offset: number
+}
+export interface TrainingPaperStudentRow {
+  student_id: string; student_name: string; class_label: string; item_count: number
+  paper_instance_id: string | null; submission_id: string | null
+  print: 'printed' | 'failed' | 'not_printed' | null
+  returned: 'returned' | 'missing_pages' | 'not_returned' | null
+  judged: 'to_judge' | 'to_review' | 'judged' | 'failed' | null
+  met_count: number | null; total_count: number | null
+  review_points: number | null; mastery: 'published' | 'to_publish' | null
+}
+export interface TrainingPaperDetail {
+  summary: TrainingPaperSummary
+  students: TrainingPaperStudentRow[]
+  handout: { exported_at: string; format: string } | null
+}
+export interface TrainingPaperItemBlocks {
+  task_item_code: string; item_order: number
+  question_blocks: QuestionBankRichBlock[]; answer_blocks: QuestionBankRichBlock[]
+}
+export interface TrainingPaperItemPosition { item_order: number; page_number: number; y_ratio: number }
 
 export interface KeyStepRepeatedStudent {
   student_id: string
@@ -1953,19 +1988,83 @@ function decodeTrainingDraftKeyStepMatches(value: unknown): TrainingDraftKeyStep
   return value as unknown as TrainingDraftKeyStepMatchesResponse
 }
 
+const PAPER_STAGES = new Set(['draft', 'to_print', 'print_failed', 'scan_issue', 'waiting',
+  'to_judge', 'to_review', 'to_publish', 'done', 'to_export', 'exported'])
+const PAPER_GROUPS = new Set(['needs_you', 'waiting', 'done', 'older'])
+
+function isPaperSummary(value: unknown): value is TrainingPaperSummary {
+  if (!isRecord(value) || typeof value.draft_id !== 'string' || !value.draft_id
+    || (value.kind !== 'training' && value.kind !== 'handout')
+    || typeof value.title !== 'string' || !PAPER_STAGES.has(String(value.stage))
+    || !PAPER_GROUPS.has(String(value.group)) || !isRecord(value.counts)) return false
+  return Object.values(value.counts)
+    .every(count => Number.isSafeInteger(count) && Number(count) >= 0)
+    && Array.isArray(value.missing_student_names)
+    && value.missing_student_names.every(name => typeof name === 'string')
+}
+
+function decodeTrainingPaperList(value: unknown): TrainingPaperListResponse {
+  if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isPaperSummary)
+    || !Number.isSafeInteger(value.older_total) || !Number.isSafeInteger(value.older_offset)) {
+    throw new Error('Invalid training paper list')
+  }
+  return value as unknown as TrainingPaperListResponse
+}
+
+function decodeTrainingPaperDetail(value: unknown): TrainingPaperDetail {
+  if (!isRecord(value) || !isPaperSummary(value.summary) || !Array.isArray(value.students)
+    || !value.students.every((student: unknown) => isRecord(student)
+      && typeof student.student_id === 'string' && typeof student.student_name === 'string')) {
+    throw new Error('Invalid training paper detail')
+  }
+  return value as unknown as TrainingPaperDetail
+}
+
 export const trainingApi = {
-  async getPendingSummary(signal?: AbortSignal): Promise<TrainingPendingSummary> {
-    return apiClient.request('/api/training/pending-summary', { signal, decode(value) {
-      if (!isRecord(value) || Object.keys(value).length !== 1 || !Array.isArray(value.items)
-        || !value.items.every(item => isRecord(item) && Object.keys(item).length === 5
-          && typeof item.draft_id === 'string' && /^[0-9a-f]{64}$/.test(item.draft_id)
-          && typeof item.draft_name === 'string' && item.draft_name.length > 0
-          && [item.scan_page_count, item.review_submission_count, item.publish_submission_count]
-            .every(count => Number.isSafeInteger(count) && Number(count) >= 0))) {
-        throw new Error('Invalid training pending summary')
-      }
-      return value as unknown as TrainingPendingSummary
-    } })
+  async listTrainingPapers(olderOffset = 0, signal?: AbortSignal): Promise<TrainingPaperListResponse> {
+    return apiClient.request(`/api/training/papers?older_offset=${olderOffset}`, {
+      signal, decode: decodeTrainingPaperList,
+    })
+  },
+  async getTrainingPaper(draftId: string, signal?: AbortSignal): Promise<TrainingPaperDetail> {
+    return apiClient.request(`/api/training/papers/${draftId}`, {
+      signal, decode: decodeTrainingPaperDetail,
+    })
+  },
+  dismissPersonalizedDraft(draftId: string): Promise<{ dismissed: boolean }> {
+    return apiClient.request(`/api/training/personalized-drafts/${draftId}/dismiss`, {
+      method: 'POST', decode(value) {
+        if (!isRecord(value) || value.dismissed !== true) throw new Error('Invalid dismiss response')
+        return value as unknown as { dismissed: boolean }
+      },
+    })
+  },
+  async paperInstanceItems(paperInstanceId: string, signal?: AbortSignal): Promise<{ items: TrainingPaperItemBlocks[] }> {
+    return apiClient.request(`/api/training/paper-instances/${paperInstanceId}/items`, {
+      signal, decode(value) {
+        if (!isRecord(value) || !Array.isArray(value.items)
+          || !value.items.every(item => isRecord(item)
+            && typeof item.task_item_code === 'string'
+            && Number.isSafeInteger(item.item_order)
+            && Array.isArray(item.question_blocks) && Array.isArray(item.answer_blocks))) {
+          throw new Error('Invalid paper instance items')
+        }
+        return value as unknown as { items: TrainingPaperItemBlocks[] }
+      },
+    })
+  },
+  async paperInstanceItemPositions(paperInstanceId: string, signal?: AbortSignal): Promise<{ items: TrainingPaperItemPosition[] }> {
+    return apiClient.request(`/api/training/paper-instances/${paperInstanceId}/item-positions`, {
+      signal, decode(value) {
+        if (!isRecord(value) || !Array.isArray(value.items)
+          || !value.items.every(item => isRecord(item)
+            && Number.isSafeInteger(item.item_order) && Number.isSafeInteger(item.page_number)
+            && typeof item.y_ratio === 'number' && item.y_ratio >= 0 && item.y_ratio <= 1)) {
+          throw new Error('Invalid item positions')
+        }
+        return value as unknown as { items: TrainingPaperItemPosition[] }
+      },
+    })
   },
   exportHandout(draftId: string, body: { expected_revision: number; format: 'docx' | 'pdf' }): Promise<JobResponse> {
     return apiClient.request(`/api/training/personalized-drafts/${draftId}/handout-exports`, {

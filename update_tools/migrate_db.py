@@ -139,6 +139,9 @@ _APPROVED_TABLE_REBUILDS = {
     "060_compress_training_snapshot_rows": frozenset(
         {"personalized_recommendation_revisions"}
     ),
+    "061_training_paper_list": frozenset(
+        {"training_assessment_events"}
+    ),
 }
 _APPROVED_TABLE_DROPS = {
     "008_drop_legacy_cli_tables": frozenset(

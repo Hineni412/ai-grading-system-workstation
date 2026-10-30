@@ -10,16 +10,68 @@ class _TrainingModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class TrainingPendingItem(_TrainingModel):
+class TrainingPaperCounts(_TrainingModel):
+    printed: int = 0
+    returned: int = 0
+    missing: int = 0
+    scan_issue_pages: int = 0
+    to_judge: int = 0
+    to_review: int = 0
+    review_points: int = 0
+    to_publish: int = 0
+    published: int = 0
+    failed_print: int = 0
+
+
+class TrainingPaperSummary(_TrainingModel):
     draft_id: str
-    draft_name: str
-    scan_page_count: int = Field(ge=0)
-    review_submission_count: int = Field(ge=0)
-    publish_submission_count: int = Field(ge=0)
+    kind: Literal["training", "handout"]
+    title: str
+    class_label: str = ""
+    student_count: int = 0
+    question_count: int | None = None
+    paper_mode: str | None = None
+    created_at: str
+    printed_at: str | None = None
+    last_activity_at: str
+    stage: Literal["draft", "to_print", "print_failed", "scan_issue", "waiting",
+                   "to_judge", "to_review", "to_publish", "done", "to_export", "exported"]
+    group: Literal["needs_you", "waiting", "done", "older"]
+    counts: TrainingPaperCounts
+    missing_student_names: list[str] = Field(default_factory=list)
 
 
-class TrainingPendingSummary(_TrainingModel):
-    items: list[TrainingPendingItem]
+class TrainingPaperListResponse(_TrainingModel):
+    items: list[TrainingPaperSummary]
+    older_total: int = 0
+    older_offset: int = 0
+
+
+class TrainingPaperStudentRow(_TrainingModel):
+    student_id: str
+    student_name: str
+    class_label: str = ""
+    item_count: int = 0
+    paper_instance_id: str | None = None
+    submission_id: str | None = None
+    print: Literal["printed", "failed", "not_printed"] | None = None
+    returned: Literal["returned", "missing_pages", "not_returned"] | None = None
+    judged: Literal["to_judge", "to_review", "judged", "failed"] | None = None
+    met_count: int | None = None
+    total_count: int | None = None
+    review_points: int | None = None
+    mastery: Literal["published", "to_publish"] | None = None
+
+
+class TrainingPaperHandoutInfo(_TrainingModel):
+    exported_at: str
+    format: str = ""
+
+
+class TrainingPaperDetailResponse(_TrainingModel):
+    summary: TrainingPaperSummary
+    students: list[TrainingPaperStudentRow]
+    handout: TrainingPaperHandoutInfo | None = None
 
 
 class TrainingScopeRequest(_TrainingModel):

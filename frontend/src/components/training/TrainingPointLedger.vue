@@ -1,20 +1,33 @@
 <script setup lang="ts">
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
-import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPointState, TrainingScanBatch } from '../../api/training'
+import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPaperItemBlocks, TrainingPointState, TrainingScanBatch } from '../../api/training'
+import { trainingApi } from '../../api/training'
 import { issueLabel, needsReview, pointKey, resultTotals, stateLabel, type ReturnRow } from '../../features/training/training-return'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
+import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import TrainingFeedbackSheet from './TrainingFeedbackSheet.vue'
 import TrainingScanIssueForm from './TrainingScanIssueForm.vue'
 const props = defineProps<{ row: ReturnRow; batch: TrainingScanBatch; paper?: PersonalizedPaperInstance; busy: boolean; notes: Record<string, string> }>()
 const emit = defineEmits<{
+  viewInSheet: [order: number]
   lock: [q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint, state: TrainingPointState]
   note: [key: string, value: string]; onlyPending: [value: boolean]; view: [value: 'points' | 'feedback']
   assess: [kind: 'assess' | 'retry' | 'manual']; recover: []; query: []; publish: []; cancel: []; next: []; replay: []; withdraw: []
   resolve: [action: 'match' | 'replace' | 'dismiss', paperId: string, pageNumber: number]; openDraft: [id: string]
 }>()
 const body = ref<HTMLElement | null>(null)
+const frozenItems = ref<TrainingPaperItemBlocks[]>([])
+watch(() => props.paper?.paper_instance_id, async id => {
+  frozenItems.value = []
+  if (!id) return
+  try {
+    frozenItems.value = (await trainingApi.paperInstanceItems(id)).items
+  } catch { /* frozen stem unavailable; points still work */ }
+}, { immediate: true })
+const itemBlocks = (q: TrainingAssessmentQuestion) =>
+  frozenItems.value.find(item => item.task_item_code === q.task_item_code || item.item_order === q.item_order)
 const assessment = computed(() => props.row.record?.assessment)
 const feedback = computed(() => props.row.record?.feedback)
 const totals = computed(() => resultTotals(assessment.value))
@@ -73,7 +86,9 @@ defineExpose({ focusPending })
         <p v-else-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
         <AppButton v-if="['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
         <TrainingFeedbackSheet v-if="feedback && row.record?.view === 'feedback'" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
-        <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span></header>
+        <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span><AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton></header>
+          <QuestionContentRenderer v-if="itemBlocks(q)?.question_blocks?.length" :blocks="itemBlocks(q)!.question_blocks" compact dense class="ledger-stem" />
+          <details v-if="itemBlocks(q)?.answer_blocks?.length" class="ledger-answer"><summary>参考答案</summary><QuestionContentRenderer :blocks="itemBlocks(q)!.answer_blocks" compact dense /></details>
           <article v-for="p in q.review_points" :key="p.point_id" class="ledger-point" :class="{ 'is-pending': needsReview(p) }" :data-point-key="key(q, p)" :data-pending="needsReview(p)" tabindex="-1" :aria-label="`第 ${q.item_order} 题 · ${p.content}`">
             <div class="point-text"><button type="button" class="point-content" :class="{ expanded: expanded[key(q, p)] }" :aria-expanded="Boolean(expanded[key(q, p)])" @click="expanded[key(q, p)] = !expanded[key(q, p)]">{{ p.content }}</button><small v-if="p.evidence">{{ p.teacher_locked ? '依据：' : 'AI：' }}{{ p.evidence }}</small><small v-if="p.teacher_locked && p.teacher_reason">教师：{{ p.teacher_reason }}</small><span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span></div>
             <div class="point-controls"><div class="app-segmented point-segments"><button v-for="state in states" :key="state" type="button" :data-final-state="state" :aria-label="`${p.content}：${stateLabel(state)}`" :aria-pressed="!needsReview(p) && p.state === state" :disabled="editingDisabled" @click="emit('lock', q, p, state)">{{ stateLabel(state) }}</button></div><small>{{ p.teacher_locked ? '教师已锁定' : 'AI' }}</small><details class="point-menu"><summary aria-label="判定点更多操作">⋯</summary><div><AppButton variant="ghost" :disabled="editingDisabled" @click="emit('lock', q, p, 'uncertain')">标为不确定</AppButton><label>加备注<input class="app-input" :value="notes[key(q, p)] || ''" maxlength="500" :disabled="editingDisabled" @input="emit('note', key(q, p), ($event.target as HTMLInputElement).value)"></label></div></details></div>
@@ -91,6 +106,7 @@ defineExpose({ focusPending })
   </section>
 </template>
 <style scoped>
+.ledger-stem{margin-top:var(--space-2);font-size:var(--font-size-caption)}.ledger-answer{margin-top:var(--space-1);font-size:var(--font-size-caption);color:var(--color-text-secondary)}.ledger-sheet-link{flex:none;font-size:var(--font-size-caption)}
 .return-ledger{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--color-border-default);border-radius:var(--radius-panel);background:var(--color-bg-surface);font-size:var(--font-size-dense)}
 .return-ledger__header{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);flex:none;padding:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}.return-ledger__header>strong{font-size:var(--font-size-dense)}.only-pending{margin-left:auto;display:flex;gap:var(--space-1);align-items:center;font-size:var(--font-size-caption)}.request-record{flex-basis:100%;color:var(--color-text-muted);font-size:var(--font-size-caption)}summary{cursor:pointer}.request-record p{margin:var(--space-2) 0}.ledger-view-tabs{display:flex;gap:var(--space-4);width:100%}.ledger-view-tabs button{padding:var(--space-2) 0;border:0;border-bottom:2px solid transparent;background:transparent;font:inherit;color:var(--color-text-secondary);cursor:pointer}.ledger-view-tabs button[aria-pressed=true]{border-color:var(--color-accent);color:var(--color-accent)}
 .return-ledger__body{flex:1;min-height:0;overflow-y:auto;padding:var(--space-3)}.return-ledger__body>div>p{line-height:var(--line-height-body);color:var(--color-text-secondary)}.stale-feedback{padding:var(--space-2);border:1px solid var(--color-warning);background:var(--color-warning-subtle);color:var(--color-warning);border-radius:var(--radius-control);font-size:var(--font-size-caption)}.ledger-action{color:var(--color-text-secondary);line-height:var(--line-height-body)}

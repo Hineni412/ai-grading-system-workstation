@@ -261,8 +261,21 @@ async function restoreDraft(): Promise<void> {
   }
 }
 
-function discardDraft(): void {
+function uncoveredNames(student: { coverage?: { uncovered?: Array<{ display_name: string; reason: string }> } }, reason: string): string {
+  return (student.coverage?.uncovered ?? [])
+    .filter(item => item.reason === reason)
+    .map(item => knowledgeLeafLabel(item.display_name))
+    .join('、')
+}
+
+async function discardDraft(): Promise<void> {
   if (!canDiscardDraft.value) return
+  const draftId = draft.value?.draft_id
+  if (draftId) {
+    try {
+      await trainingApi.dismissPersonalizedDraft(draftId)
+    } catch { /* draft stays discarded locally either way */ }
+  }
   draft.value = null
   selectedDraftStudentId.value = ''
   confirmDiscard.value = false
@@ -864,6 +877,7 @@ async function editItem(
           <template v-for="student in draft.students" :key="student.student_id"><article v-if="selectedDraftStudent?.student_id === student.student_id" class="personalized-student">
             <header><div><strong>{{ effectivePaperMode === 'shared' ? '共同试题' : student.student_name || student.student_code || student.student_id }}</strong><span>{{ student.items.length }} 题<span v-if="student.items.length"> · {{ difficultySummary(student.items) }}</span></span></div><StatusBadge :tone="student.selection_mode === 'maintenance_fallback' ? 'warning' : 'info'" :label="student.selection_mode === 'teacher_fixed_class' ? '教师固定选题' : student.selection_mode === 'maintenance_fallback' ? '保守复习' : '按掌握证据推荐'" /></header>
             <p v-if="effectivePaperMode === 'individual'" class="personalized-composition">{{ compositionSummary(student.items) }}</p>
+            <div v-if="student.coverage" class="draft-coverage"><strong>覆盖 {{ student.coverage.covered_count }}/{{ student.coverage.loss_target_count }} 个失分{{ targetLabel }}</strong><details v-if="student.coverage.uncovered.length"><summary>{{ student.coverage.uncovered.length }} 个没放进</summary><p v-if="uncoveredNames(student, 'capacity')">这次没放进：{{ uncoveredNames(student, 'capacity') }}</p><p v-if="uncoveredNames(student, 'no_candidate')">题库暂无合适的题：{{ uncoveredNames(student, 'no_candidate') }}</p></details></div>
             <p v-if="draft.config.assembly_source" class="personalized-shared-note">班级组卷 · 全班：{{ (draft.config.assembly_source as {title?:string}).title }}。换题请返回班级组卷调整后重新生成。</p>
             <p v-else-if="effectivePaperMode === 'shared'" class="personalized-shared-note">换题需调整设置后重新生成。</p>
             <ol class="personalized-match-list">

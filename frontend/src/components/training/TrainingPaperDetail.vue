@@ -1,0 +1,137 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import AppButton from '../design-system/AppButton.vue'
+import StepProgress from '../design-system/StepProgress.vue'
+import type { TrainingPaperDetail, TrainingPaperStudentRow } from '../../api/training'
+import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
+
+const props = defineProps<{ detail: TrainingPaperDetail; busy?: boolean }>()
+const emit = defineEmits<{ action: []; viewQuestions: []; dismiss: [] }>()
+const pendingOnly = ref(false)
+
+const summary = computed(() => props.detail.summary)
+const info = computed(() => PAPER_STAGES[summary.value.stage])
+const isHandout = computed(() => summary.value.kind === 'handout')
+const isDraftLike = computed(() => summary.value.stage === 'draft' || summary.value.stage === 'to_export')
+const steps = computed(() => {
+  const labels = isHandout.value ? ['审核题目', '导出讲义'] : ['审核题目', '打印试卷', '回收批改', '判定复核', '更新掌握度']
+  const index = paperStepIndex(summary.value.stage, summary.value.kind)
+  return {
+    steps: labels.map((label, i) => ({
+      id: `step-${i}`, label, available: true,
+      status: (i < index ? 'done' : i === index ? 'in_progress' : 'todo') as 'done' | 'in_progress' | 'todo',
+    })),
+    current: `step-${index}`,
+  }
+})
+const meta = computed(() => {
+  const bits = [`${summary.value.created_at.slice(5, 10).replace('-', '月')}日生成`]
+  if (summary.value.question_count != null) bits.push(`每人 ${summary.value.question_count} 题`)
+  if (summary.value.paper_mode) bits.push(summary.value.paper_mode === 'shared' ? '共一卷' : '一人一卷')
+  return bits.join(' · ')
+})
+const stats = computed(() => {
+  const c = summary.value.counts
+  if (isHandout.value) {
+    return props.detail.handout
+      ? [`已导出 ${props.detail.handout.exported_at.slice(0, 16).replace('T', ' ')}`, `格式 ${props.detail.handout.format.toUpperCase()}`]
+      : [`${summary.value.student_count} 名学生`, '还没有导出']
+  }
+  if (summary.value.stage === 'draft' || summary.value.stage === 'to_print') {
+    return [`${summary.value.student_count} 名学生的草稿`,
+      c.failed_print ? `${c.failed_print} 人打印失败` : '等待打印']
+  }
+  const bits = [`已打印 ${c.printed}`, `已回收 ${c.returned}`]
+  if (c.missing) bits.push(`未交 ${c.missing}`)
+  if (c.scan_issue_pages) bits.push(`核对 ${c.scan_issue_pages} 页`)
+  if (c.to_judge) bits.push(`待判定 ${c.to_judge}`)
+  if (c.to_review) bits.push(`待复核 ${c.to_review} 份（${c.review_points} 点）`)
+  if (c.to_publish) bits.push(`待确认 ${c.to_publish}`)
+  if (c.published) bits.push(`已更新 ${c.published}`)
+  return bits
+})
+const returnedText = (r: TrainingPaperStudentRow) =>
+  r.returned === 'returned' ? '已交' : r.returned === 'missing_pages' ? '缺页' : '未交'
+const judgedText = (r: TrainingPaperStudentRow) => {
+  if (r.judged === 'judged') return `达成 ${r.met_count ?? 0}/${r.total_count ?? 0} 点`
+  if (r.judged === 'to_review') return `待复核 ${r.review_points ?? 0} 点`
+  if (r.judged === 'to_judge') return '待判定'
+  if (r.judged === 'failed') return '判定失败'
+  return '—'
+}
+const masteryText = (r: TrainingPaperStudentRow) =>
+  r.mastery === 'published' ? '已更新' : r.mastery === 'to_publish' ? '待确认' : '—'
+const shownRows = computed(() => props.detail.students.filter(r =>
+  !pendingOnly.value || r.returned !== 'returned'
+  || (r.judged != null && r.judged !== 'judged') || r.mastery === 'to_publish'))
+const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
+</script>
+
+<template>
+  <article class="tpd">
+    <header class="tpd__head">
+      <div class="tpd__titlebox">
+        <h2 class="tpd__title">{{ summary.title }}</h2>
+        <p class="tpd__meta">{{ meta }}</p>
+      </div>
+      <div class="tpd__actions">
+        <AppButton v-if="info.action" :loading="busy" @click="emit('action')">{{ info.action }}</AppButton>
+        <AppButton variant="ghost" @click="emit('viewQuestions')">查看题目</AppButton>
+      </div>
+    </header>
+
+    <StepProgress :steps="steps.steps" :current="steps.current" aria-label="训练卷步骤" />
+
+    <div class="tpd__stats"><span v-for="s in stats" :key="s" class="tpd__stat">{{ s }}</span></div>
+
+    <label v-if="!isHandout && !isDraftLike" class="tpd__filter">
+      <input type="checkbox" v-model="pendingOnly" class="app-input" /> 只看待处理
+    </label>
+
+    <div class="tpd__tablewrap">
+      <table class="app-table tpd__table">
+        <thead>
+          <tr v-if="isHandout || isDraftLike"><th>学生</th><th>班级</th><th>题数</th></tr>
+          <tr v-else><th>学生</th><th>班级</th><th>回收</th><th>判定</th><th>掌握度</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in shownRows" :key="r.student_id">
+            <td>{{ r.student_name }}</td>
+            <td>{{ r.class_label }}</td>
+            <td v-if="isHandout || isDraftLike">{{ r.item_count }} 题</td>
+            <template v-else>
+              <td :class="{ 'is-attn': r.returned !== 'returned' }">{{ returnedText(r) }}</td>
+              <td :class="{ 'is-attn': r.judged != null && r.judged !== 'judged' }">{{ judgedText(r) }}</td>
+              <td :class="{ 'is-attn': r.mastery === 'to_publish' }">{{ masteryText(r) }}</td>
+            </template>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p v-if="isHandout && detail.handout" class="tpd__history">
+      导出记录：{{ detail.handout.exported_at.slice(0, 16).replace('T', ' ') }} · {{ detail.handout.format.toUpperCase() }}
+    </p>
+
+    <footer v-if="canDismiss" class="tpd__foot">
+      <AppButton variant="ghost" :loading="busy" @click="emit('dismiss')">{{ summary.stage === 'exported' ? '从列表移除' : '放弃草稿' }}</AppButton>
+    </footer>
+  </article>
+</template>
+
+<style scoped>
+.tpd { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow: auto; min-width: 0; height: 100%; }
+.tpd__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.tpd__title { font-size: 17px; font-weight: 600; margin: 0; color: var(--color-text-primary); }
+.tpd__meta { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
+.tpd__actions { display: flex; gap: 8px; flex: none; }
+.tpd__stats { display: flex; flex-wrap: wrap; gap: 18px; padding: 10px 14px; background: var(--color-bg-subtle); border-radius: 8px; }
+.tpd__stat { font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
+.tpd__filter { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--color-text-secondary); width: fit-content; }
+.tpd__filter .app-input { width: 14px; height: 14px; margin: 0; }
+.tpd__tablewrap { overflow: auto; border: 1px solid var(--color-border-subtle); border-radius: 8px; }
+.tpd__table :is(th, td) { font-size: 13px; }
+.is-attn { color: var(--color-warning); }
+.tpd__history { margin: 0; font-size: 12px; color: var(--color-text-muted); }
+.tpd__foot { margin-top: auto; }
+</style>

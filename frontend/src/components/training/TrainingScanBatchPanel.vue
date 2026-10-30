@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
-import type { PersonalizedPaperInstance, TrainingPointState } from '../../api/training'
+import type { PersonalizedPaperInstance, TrainingPaperItemPosition, TrainingPointState } from '../../api/training'
+import { trainingApi } from '../../api/training'
 import { useTrainingReturn } from '../../features/training/use-training-return'
 import { actionable, batchLabel, nextPending, type InitialFocus, type ReturnRow } from '../../features/training/training-return'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -33,6 +34,21 @@ async function confirmManual() {
   manualConfirm.value = false
   const s = selected.value?.submission
   if (s) await controller.assess(s, 'manual')
+}
+const positionCache = new Map<string, TrainingPaperItemPosition[]>()
+const sheetJump = ref<{ page: number; y: number; seq: number } | null>(null)
+async function viewInSheet(order: number) {
+  const instanceId = selected.value?.submission?.paper_instance_id
+  if (!instanceId) return
+  if (!positionCache.has(instanceId)) {
+    try {
+      positionCache.set(instanceId, (await trainingApi.paperInstanceItemPositions(instanceId)).items)
+    } catch { positionCache.set(instanceId, []) }
+  }
+  const position = (positionCache.get(instanceId) ?? []).find(item => item.item_order === order)
+  if (!position) return
+  if (selected.value?.record) selected.value.record.page = position.page_number
+  sheetJump.value = { page: position.page_number, y: position.y_ratio, seq: (sheetJump.value?.seq ?? 0) + 1 }
 }
 watch(batch, () => { countFilter.value = ''; queueFilter.value = 'all'; supplement.value = false; confirmation.value = null })
 watch([batch, records], () => {
@@ -111,10 +127,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
       <TrainingReturnStart v-if="supplement" :instances="instances" :busy="busy" supplement @import="controller.importFiles" />
       <div class="return-workspace">
         <TrainingReturnQueue :rows="filteredRows" :selected-id="selectedId" :count="batch.submissions.length" :filter="queueFilter" :has-next="Boolean(nextPending(rows, selectedId))" @select="selectRow" @filter="filterQueue" @next="controller.next" />
-        <TrainingAnswerSheet v-if="selected" :submission="selected.submission" :issue="selected.page" :pages="batch.pages" :current-page="selected.record?.page ?? 1" @page="n => { if (selected?.record) selected.record.page = n }" />
+        <TrainingAnswerSheet v-if="selected" :submission="selected.submission" :issue="selected.page" :pages="batch.pages" :current-page="selected.record?.page ?? 1" :jump="sheetJump" @page="n => { if (selected?.record) selected.record.page = n }" />
         <TrainingPointLedger v-if="selected" ref="ledger" :row="selected" :batch="batch" :paper="instances.find(p => p.paper_instance_id === selected?.submission?.paper_instance_id)" :busy="busy || Boolean(bulk)" :notes="notes"
           @lock="(q, p, state) => selected?.submission && controller.lockPoint(selected.submission, q, p, state)" @note="(key, value) => notes[key] = value"
           @only-pending="value => { if (selected?.record) selected.record.onlyPending = value }" @view="value => { if (selected?.record) selected.record.view = value }"
+          @view-in-sheet="viewInSheet"
           @assess="kind => kind === 'manual' ? askManual() : askAssessment(false, kind === 'retry')" @recover="selected.submission && controller.assess(selected.submission, 'recover')" @query="query"
           @publish="selected.submission && controller.syncEvidence(selected.submission)" @cancel="selected.submission && controller.cancelSubmission(selected.submission)" @next="controller.next"
           @replay="selected.submission && controller.replayEvidence(selected.submission)" @withdraw="selected.submission && controller.syncEvidence(selected.submission, 'withdraw')"

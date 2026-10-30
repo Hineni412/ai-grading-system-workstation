@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import uuid
 from collections.abc import Mapping
@@ -75,7 +76,8 @@ from backend.api.schemas.training import (
     TrainingFeedbackResponse,
     TrainingOverviewRequest,
     TrainingOverviewResponse,
-    TrainingPendingSummary,
+    TrainingPaperDetailResponse,
+    TrainingPaperListResponse,
     TrainingScanBatchCreateRequest,
     TrainingScanBatchListResponse,
     TrainingScanBatchResponse,
@@ -1483,6 +1485,199 @@ def get_personalized_paper_instance(
     return _paper_instance_response(instance)
 
 
+def _paper_item_rows(module: PersonalizedPaperModule, paper_instance_id: str):
+    from contextlib import closing
+    with closing(sqlite3.connect(
+        module.db_path.resolve().as_uri() + "?mode=ro", uri=True
+    )) as connection:
+        connection.row_factory = sqlite3.Row
+        return connection.execute(
+            """
+            SELECT task_item_code, item_order, question_snapshot_json
+            FROM personalized_paper_items
+            WHERE paper_instance_id = ? ORDER BY item_order
+            """,
+            (paper_instance_id,),
+        ).fetchall()
+
+
+def _block_asset_indexes(blocks: list[dict[str, Any]],
+                         asset_indexes: dict[str, int]) -> set[int]:
+    from question_bank.services.question_read_service import _question_asset_paths
+    used: set[int] = set()
+    for block in blocks:
+        for path in _question_asset_paths(None, str(block.get("text") or "")):
+            if path in asset_indexes:
+                used.add(asset_indexes[path])
+        for path in (block.get("image_relationships") or {}).values():
+            if path in asset_indexes:
+                used.add(asset_indexes[path])
+    return used
+
+
+def _project_snapshot_blocks(paper_instance_id: str, item_order: int,
+                             blocks: list[dict[str, Any]], asset_indexes: dict[str, int],
+                             tail_indexes: list[int], *,
+                             question: bool, question_number: str | None) -> list[dict[str, Any]]:
+    from question_bank.services.preview_html import block_preview_html
+    from question_bank.services.question_read_service import (
+        _question_asset_paths, _strip_image_markers, _structured_rich_text)
+    from question_bank.services.rich_content_service import strip_question_source_score_blocks
+    prefix = f"/api/training/paper-instances/{paper_instance_id}/items/{item_order}/assets"
+    if question:
+        blocks = strip_question_source_score_blocks(
+            [{**block, "xml": block.get("xml") or ""} for block in blocks],
+            question_number=question_number,
+        )
+    projected = []
+    for position, block in enumerate(blocks):
+        raw = str(block.get("text") or "")
+        rels = block.get("image_relationships") or {}
+        paths = [
+            *_question_asset_paths(None, raw),
+            *[str(p).strip() for p in rels.values() if str(p).strip()],
+        ]
+        indexes = list(dict.fromkeys(
+            asset_indexes[path] for path in paths if path in asset_indexes
+        ))
+        if tail_indexes and position == len(blocks) - 1:
+            indexes += tail_indexes
+        rel_urls = {
+            rel_id: f"{prefix}/{asset_indexes[path]}"
+            for rel_id, path in rels.items()
+            if path in asset_indexes
+        }
+        text = _strip_image_markers(raw)
+        if position == 0 and question_number:
+            num = re.escape(str(question_number))
+            text = re.sub(rf"^\s*{num}\s*[.。、．]\s*", "", text, count=1)
+        structured = _structured_rich_text(text)
+        html = block_preview_html(str(block.get("xml") or ""), rel_urls, expected_text=text) or ""
+        if position == 0 and question_number:
+            html = re.sub(num + r"\s*[.。、．]\s*", "", html, count=1)
+        projected.append({
+            "kind": structured["kind"], "text": text,
+            "segments": structured["segments"], "rows": structured["rows"],
+            "html": html, "asset_indexes": indexes,
+            "asset_urls": [f"{prefix}/{index}" for index in indexes],
+        })
+    return projected
+
+
+@router.get("/paper-instances/{paper_instance_id}/items",
+            responses=TRAINING_DATABASE_RESPONSES)
+def paper_instance_items(
+    paper_instance_id: str,
+    module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
+):
+    try:
+        module.get(paper_instance_id)
+        rows = _paper_item_rows(module, paper_instance_id)
+    except (PersonalizedPaperError, OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        _raise_paper_api_error(exc)
+    from question_bank.stored_json import load_stored_json
+    items = []
+    for row in rows:
+        snapshot = load_stored_json(row["question_snapshot_json"]) or {}
+        images = snapshot.get("images") or []
+        asset_paths = [str(image.get("asset_path") or "") for image in images]
+        asset_indexes = {path: index for index, path in enumerate(asset_paths)}
+        question_blocks = snapshot.get("rich_question_blocks") or []
+        answer_blocks = snapshot.get("rich_answer_blocks") or []
+        used = (_block_asset_indexes(question_blocks, asset_indexes)
+                | _block_asset_indexes(answer_blocks, asset_indexes))
+        question_tail = [i for i, image in enumerate(images)
+                         if str(image.get("role") or "") == "question" and i not in used]
+        answer_tail = [i for i, image in enumerate(images)
+                       if str(image.get("role") or "") != "question" and i not in used]
+        context = snapshot.get("tagging_context") or {}
+        items.append({
+            "task_item_code": str(row["task_item_code"]),
+            "item_order": int(row["item_order"]),
+            "question_blocks": _project_snapshot_blocks(
+                paper_instance_id, int(row["item_order"]),
+                question_blocks, asset_indexes, question_tail, question=True,
+                question_number=str(context.get("question_number") or "")),
+            "answer_blocks": _project_snapshot_blocks(
+                paper_instance_id, int(row["item_order"]),
+                answer_blocks, asset_indexes, answer_tail, question=False,
+                question_number=str(context.get("question_number") or "")),
+        })
+    return {"items": items}
+
+
+@router.get("/paper-instances/{paper_instance_id}/items/{item_order}/assets/{index}",
+            response_class=FileResponse, responses=TRAINING_DATABASE_RESPONSES)
+def paper_instance_item_asset(
+    paper_instance_id: str,
+    item_order: int,
+    index: int,
+    module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
+) -> FileResponse:
+    from question_bank.personalized_papers.rendering import _controlled_asset_path
+    from question_bank.stored_json import load_stored_json
+    try:
+        rows = _paper_item_rows(module, paper_instance_id)
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        _raise_paper_api_error(exc)
+    for row in rows:
+        if int(row["item_order"]) == int(item_order):
+            snapshot = load_stored_json(row["question_snapshot_json"]) or {}
+            images = snapshot.get("images") or []
+            if 0 <= int(index) < len(images):
+                asset = _controlled_asset_path(module.data_root, str(images[int(index)].get("asset_path") or ""))
+                if asset is not None and asset.exists():
+                    return FileResponse(asset)
+            break
+    raise ApiError(404, "training_paper_asset_not_found", "这份卷子的图片不存在。")
+
+
+@router.get("/paper-instances/{paper_instance_id}/item-positions",
+            responses=TRAINING_DATABASE_RESPONSES)
+def paper_instance_item_positions(
+    paper_instance_id: str,
+    module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
+):
+    import fitz
+    try:
+        module.get(paper_instance_id)
+        from contextlib import closing
+        with closing(sqlite3.connect(
+            module.db_path.resolve().as_uri() + "?mode=ro", uri=True
+        )) as connection:
+            connection.row_factory = sqlite3.Row
+            instance_row = connection.execute(
+                "SELECT frozen_pdf_path, status FROM personalized_paper_instances"
+                " WHERE paper_instance_id = ?",
+                (paper_instance_id,),
+            ).fetchone()
+    except (PersonalizedPaperError, OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        _raise_paper_api_error(exc)
+    pdf_path = str(instance_row["frozen_pdf_path"]) if instance_row else None
+    if not pdf_path:
+        raise ApiError(404, "training_paper_pdf_missing", "这份卷子还没有冻结 PDF。")
+    path = Path(module.data_root) / str(pdf_path)
+    if not path.exists():
+        raise ApiError(404, "training_paper_pdf_missing", "这份卷子还没有冻结 PDF。")
+    count = len(_paper_item_rows(module, paper_instance_id))
+    positions: dict[int, dict[str, Any]] = {}
+    with fitz.open(path) as document:
+        expected = 1
+        for page_index, page in enumerate(document, start=1):
+            for block in page.get_text("dict").get("blocks", []):
+                for line in block.get("lines", []):
+                    text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+                    if expected <= count and (
+                        text.startswith(f"{expected}.") or text.startswith(f"{expected}．")
+                    ):
+                        positions[expected] = {
+                            "item_order": expected, "page_number": page_index,
+                            "y_ratio": line["bbox"][1] / page.rect.height,
+                        }
+                        expected += 1
+    return {"items": [positions[order] for order in sorted(positions)]}
+
+
 @router.post(
     "/paper-instances/{paper_instance_id}/freeze",
     response_model=PersonalizedPaperInstanceResponse,
@@ -1679,16 +1874,48 @@ def download_personalized_paper_batch(
     )
 
 
-@router.get("/pending-summary", response_model=TrainingPendingSummary,
+@router.get("/papers", response_model=TrainingPaperListResponse,
             responses=TRAINING_DATABASE_RESPONSES)
-def training_pending_summary(
+def training_paper_list(
+    older_offset: int = Query(default=0, ge=0),
     module: TrainingAssessmentModule = Depends(get_training_assessment_module),
-) -> TrainingPendingSummary:
+) -> TrainingPaperListResponse:
     try:
-        summary = module.pending_summary()
+        result = module.paper_summaries(older_offset)
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
         _raise_assessment_api_error(exc)
-    return TrainingPendingSummary.model_validate(summary)
+    return TrainingPaperListResponse.model_validate(result)
+
+
+@router.get("/papers/{draft_id}", response_model=TrainingPaperDetailResponse,
+            responses=TRAINING_DATABASE_RESPONSES)
+def training_paper_detail(
+    draft_id: str,
+    module: TrainingAssessmentModule = Depends(get_training_assessment_module),
+) -> TrainingPaperDetailResponse:
+    try:
+        detail = module.paper_detail(draft_id)
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        _raise_assessment_api_error(exc)
+    if detail is None:
+        raise ApiError(404, "training_paper_not_found", "这份训练卷不存在或已被移除。")
+    return TrainingPaperDetailResponse.model_validate(detail)
+
+
+@router.post("/personalized-drafts/{draft_id}/dismiss",
+             responses=TRAINING_DATABASE_RESPONSES)
+def dismiss_personalized_draft(
+    draft_id: str,
+    module: TrainingAssessmentModule = Depends(get_training_assessment_module),
+):
+    try:
+        module.dismiss_draft(draft_id)
+    except AssessmentRevisionConflict as exc:
+        raise ApiError(409, "training_paper_already_printed",
+                       "这份训练卷已经打印，不能再移除。") from exc
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        _raise_assessment_api_error(exc)
+    return {"dismissed": True}
 
 
 @router.get(

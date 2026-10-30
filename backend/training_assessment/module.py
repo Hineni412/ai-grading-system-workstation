@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from backend.training_assessment.adapters import AssessmentContextExceeded
 from backend.training_assessment.contracts import (
@@ -256,41 +257,168 @@ class TrainingAssessmentModule:
             _positive_revision(submission_revision),
         )
 
-    def pending_summary(self) -> dict[str, Any]:
-        """Read pending scans, reviews and publication without initializing or writing data."""
-        groups: dict[str, dict[str, Any]] = {}
-        with closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA query_only = ON")
-            connection.execute("BEGIN DEFERRED")
-            drafts = connection.execute("""
-                SELECT DISTINCT d.draft_id, d.created_at
-                FROM personalized_recommendation_drafts d
-                JOIN personalized_paper_instances p ON p.draft_id = d.draft_id
-                JOIN training_scan_batches b ON b.paper_batch_id = p.paper_batch_id
-                WHERE b.status <> 'cancelled'
-                ORDER BY d.created_at DESC, d.draft_id
-            """).fetchall()
-            for draft in drafts:
-                draft_id = str(draft["draft_id"])
-                groups[draft_id] = dict(draft_id=draft_id,
-                    draft_name=f"{str(draft['created_at'])[:19].replace('T', ' ')} 训练卷",
-                    scan_page_count=0, review_submission_count=0, publish_submission_count=0)
-            for row in connection.execute("""
-                SELECT p.draft_id, COUNT(*) AS total
-                FROM training_submission_pages page
+    @staticmethod
+    def _paper_group(row: dict[str, Any]) -> str:
+        cutoff = datetime.now().timestamp() - 30 * 86400
+        try:
+            stamp = datetime.fromisoformat(str(row["last_activity_at"]).replace(" ", "T")).timestamp()
+        except ValueError:
+            stamp = 0
+        if stamp < cutoff:
+            return "older"
+        if row["stage"] == "waiting":
+            return "waiting"
+        if row["stage"] in ("done", "exported"):
+            return "done"
+        return "needs_you"
+
+    @staticmethod
+    def _paper_ts(value) -> float | None:
+        if value is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(value).replace(" ", "T"))
+        except ValueError:
+            return None
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt.timestamp()
+
+    @staticmethod
+    def _class_label(raw) -> str:
+        raw = str(raw or "")
+        if not raw or raw.endswith("班"):
+            return raw
+        return f"{raw}班"
+
+    @staticmethod
+    def _paper_title(names: list[str], class_label: str) -> str:
+        if len(names) <= 3:
+            return "、".join(names) if names else "未命名草稿"
+        if class_label:
+            return f"{class_label} {len(names)} 人"
+        return "、".join(names[:3]) + f" 等 {len(names)} 人"
+
+    @staticmethod
+    def _needs_review(point: dict[str, Any]) -> bool:
+        state = point.get("state")
+        return not state or (not point.get("teacher_locked")
+                             and state in ("uncertain", "unreadable"))
+
+    @staticmethod
+    def _latest_instances(instances) -> dict[str, Any]:
+        latest: dict[str, Any] = {}
+        for inst in instances:
+            sid = str(inst["student_id"])
+            current = latest.get(sid)
+            if current is None or int(inst["series_version"]) >= int(current["series_version"]):
+                latest[sid] = inst
+        return latest
+
+    def _paper_rows(self, connection, draft_id: str | None = None) -> list[dict[str, Any]]:
+        where = """
+            WHERE dismissed_at IS NULL
+              AND (students_json IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM personalized_paper_instances p
+                              WHERE p.draft_id = personalized_recommendation_drafts.draft_id))
+        """
+        params: list[Any] = []
+        if draft_id is not None:
+            where += " AND draft_id = ?"
+            params.append(draft_id)
+        drafts = connection.execute(
+            f"""
+            SELECT draft_id, status, created_at, updated_at, purpose, paper_mode,
+                   question_count, students_json, handout_exported_at,
+                   handout_export_format
+            FROM personalized_recommendation_drafts
+            {where}
+            ORDER BY created_at DESC, draft_id
+            """,
+            params,
+        ).fetchall()
+        rows: list[dict[str, Any]] = []
+        for draft in drafts:
+            draft_id = str(draft["draft_id"])
+            students_json = json.loads(draft["students_json"] or "[]")
+            instances = connection.execute(
+                """
+                SELECT paper_instance_id, student_id, student_name_snapshot,
+                       class_id_snapshot, status, revision, series_version,
+                       created_at, updated_at
+                FROM personalized_paper_instances WHERE draft_id = ?
+                """,
+                (draft_id,),
+            ).fetchall()
+            latest = self._latest_instances(instances)
+            roster: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for s in students_json:
+                sid = str(s.get("student_id") or "")
+                roster.append({"sid": sid, "name": str(s.get("student_name") or ""),
+                               "class_id": str(s.get("class_id") or "")})
+                seen.add(sid)
+            for sid, inst in latest.items():
+                if sid not in seen:
+                    roster.append({"sid": sid,
+                                   "name": str(inst["student_name_snapshot"] or ""),
+                                   "class_id": str(inst["class_id_snapshot"] or "")})
+                    seen.add(sid)
+            printed_sids = {sid for sid, i in latest.items() if str(i["status"]) == "frozen"}
+            names = ([r["name"] for r in roster if r["sid"] in printed_sids]
+                     if printed_sids else [r["name"] for r in roster])
+            classes = ({r["class_id"] for r in roster if r["sid"] in printed_sids}
+                       if printed_sids else {r["class_id"] for r in roster})
+            classes.discard("")
+            class_label = (self._class_label(next(iter(classes)))
+                           if len(classes) == 1 else "")
+            batch_items = connection.execute(
+                """
+                SELECT bi.status AS item_status, COUNT(*) AS total
+                FROM personalized_paper_batch_items bi
+                JOIN personalized_paper_batches b ON b.batch_run_id = bi.batch_run_id
+                WHERE b.draft_id = ? GROUP BY bi.status
+                """,
+                (draft_id,),
+            ).fetchall()
+            item_counts = {str(r["item_status"]): int(r["total"]) for r in batch_items}
+            latest_batch = connection.execute(
+                """
+                SELECT status, succeeded_count, updated_at, created_at
+                FROM personalized_paper_batches WHERE draft_id = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (draft_id,),
+            ).fetchone()
+            subs = connection.execute(
+                """
+                SELECT s.submission_id, s.paper_instance_id, s.student_id, s.status,
+                       s.revision, s.created_at, s.updated_at, s.expected_total_pages
+                FROM training_submissions s
+                JOIN personalized_paper_instances p ON p.paper_instance_id = s.paper_instance_id
+                WHERE p.draft_id = ? AND s.status <> 'cancelled'
+                """,
+                (draft_id,),
+            ).fetchall()
+            scan_issue_pages = int(connection.execute(
+                """
+                SELECT COUNT(*) FROM training_submission_pages page
                 JOIN training_scan_batches b ON b.batch_id = page.batch_id
                 JOIN (SELECT DISTINCT paper_batch_id, draft_id FROM personalized_paper_instances) p
                   ON p.paper_batch_id = b.paper_batch_id
                 LEFT JOIN training_submissions s ON s.submission_id = page.submission_id
-                WHERE b.status <> 'cancelled' AND COALESCE(s.status, '') <> 'cancelled'
+                WHERE p.draft_id = ? AND b.status <> 'cancelled'
+                  AND COALESCE(s.status, '') <> 'cancelled'
                   AND page.issue_code IS NOT NULL AND page.issue_code <> ''
                   AND page.state NOT IN ('replaced', 'dismissed')
-                GROUP BY p.draft_id
-            """):
-                groups[str(row["draft_id"])]["scan_page_count"] = int(row["total"])
-            runs = connection.execute("""
-                SELECT p.draft_id, r.run_id, f.feedback_json
+                """,
+                (draft_id,),
+            ).fetchone()[0])
+            returned_sids = {str(s["student_id"]) for s in subs}
+            runs = connection.execute(
+                """
+                SELECT r.run_id, r.status, r.updated_at, r.submission_id,
+                       f.feedback_json
                 FROM training_submissions s
                 JOIN personalized_paper_instances p ON p.paper_instance_id = s.paper_instance_id
                 JOIN training_scan_batches b ON b.batch_id = s.batch_id
@@ -298,22 +426,274 @@ class TrainingAssessmentModule:
                   ON r.submission_id = s.submission_id AND r.submission_revision = s.revision
                 LEFT JOIN training_feedback_snapshots f
                   ON f.submission_id = s.submission_id AND f.submission_revision = s.revision
-                WHERE s.status = 'ready' AND b.status <> 'cancelled' AND r.status <> 'running'
-            """).fetchall()
+                WHERE p.draft_id = ? AND s.status <> 'cancelled'
+                  AND b.status <> 'cancelled' AND r.status <> 'running'
+                """,
+                (draft_id,),
+            ).fetchall()
+            to_review = to_publish = published = 0
+            review_points = 0
             for row in runs:
-                group = groups.get(str(row["draft_id"]))
-                outcome = self._outcome(str(row["run_id"]), connection=connection)
-                if group is None or outcome is None or not outcome.questions:
+                if str(row["status"]) == "failed":
                     continue
-                if any(question["review_status"] != "completed" for question in outcome.questions):
-                    group["review_submission_count"] += 1
+                outcome = self._outcome(str(row["run_id"]), connection=connection)
+                if outcome is None or not outcome.questions:
+                    continue
+                review_points += sum(
+                    1 for q in outcome.questions for pt in q["review_points"]
+                    if self._needs_review(pt)
+                )
+                if any(q["review_status"] != "completed" for q in outcome.questions):
+                    to_review += 1
                 else:
                     feedback = json.loads(row["feedback_json"]) if row["feedback_json"] else {}
-                    if not (feedback.get("status") == "complete"
+                    if (feedback.get("status") == "complete"
                             and feedback.get("source_review_revision") == outcome.review_revision):
-                        group["publish_submission_count"] += 1
-        return {"items": [group for group in groups.values() if any(group[key] for key in
-            ("scan_page_count", "review_submission_count", "publish_submission_count"))]}
+                        published += 1
+                    else:
+                        to_publish += 1
+            judged_sub_ids = {str(r["submission_id"]) for r in runs}
+            to_judge = sum(
+                1 for s in subs
+                if str(s["status"]) == "ready" and str(s["submission_id"]) not in judged_sub_ids
+            ) + sum(1 for r in runs if str(r["status"]) == "failed")
+            missing = len([sid for sid in printed_sids if sid not in returned_sids])
+            missing_names = [
+                r["name"] for r in roster
+                if r["sid"] in printed_sids and r["sid"] not in returned_sids
+            ][:3]
+            stamps = [
+                self._paper_ts(value)
+                for value in [draft["updated_at"], draft["created_at"]]
+                + [i["updated_at"] for i in instances]
+                + [i["created_at"] for i in instances]
+                + [s["updated_at"] for s in subs] + [s["created_at"] for s in subs]
+                + [r["updated_at"] for r in runs]
+                + ([latest_batch["updated_at"], latest_batch["created_at"]]
+                   if latest_batch is not None else [])
+            ]
+            stamps = [v for v in stamps if v is not None]
+            last_activity = (
+                datetime.fromtimestamp(max(stamps)).strftime("%Y-%m-%d %H:%M:%S")
+                if stamps else str(draft["created_at"])
+            )
+            purpose = str(draft["purpose"] or "training")
+            counts = {
+                "printed": len(printed_sids), "returned": len(returned_sids & printed_sids),
+                "missing": missing, "scan_issue_pages": scan_issue_pages,
+                "to_judge": to_judge, "to_review": to_review,
+                "review_points": review_points, "to_publish": to_publish,
+                "published": published, "failed_print": item_counts.get("failed", 0),
+            }
+            if purpose == "handout":
+                stage = "to_export" if not draft["handout_exported_at"] else "exported"
+            elif not printed_sids:
+                if latest_batch is not None and int(latest_batch["succeeded_count"] or 0) == 0 and str(latest_batch["status"]) != "creating":
+                    stage = "print_failed"
+                else:
+                    stage = "draft" if str(draft["status"]) == "draft" else "to_print"
+            elif scan_issue_pages:
+                stage = "scan_issue"
+            elif to_review:
+                stage = "to_review"
+            elif to_judge:
+                stage = "to_judge"
+            elif to_publish:
+                stage = "to_publish"
+            elif missing:
+                stage = "waiting"
+            else:
+                stage = "done"
+            rows.append({
+                "draft_id": draft_id, "kind": "handout" if purpose == "handout" else "training",
+                "title": self._paper_title(names, class_label),
+                "class_label": class_label,
+                "student_count": len(printed_sids) or len(roster),
+                "question_count": draft["question_count"],
+                "paper_mode": draft["paper_mode"], "created_at": str(draft["created_at"]),
+                "printed_at": str(latest_batch["created_at"]) if latest_batch is not None and printed_sids else None,
+                "last_activity_at": last_activity, "stage": stage,
+                "counts": counts, "missing_student_names": missing_names,
+                "_students_json": students_json,
+                "_handout_exported_at": draft["handout_exported_at"],
+            })
+        return rows
+
+    def paper_summaries(self, older_offset: int = 0) -> dict[str, Any]:
+        with closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN DEFERRED")
+            rows = self._paper_rows(connection)
+        items: list[dict[str, Any]] = []
+        older: list[dict[str, Any]] = []
+        for row in sorted(rows, key=lambda r: str(r["last_activity_at"]), reverse=True):
+            row["group"] = self._paper_group(row)
+            if row["group"] == "older":
+                older.append(row)
+            else:
+                items.append(row)
+        items += older[int(older_offset):int(older_offset) + 20]
+        for row in items:
+            row.pop("_students_json", None)
+            row.pop("_handout_exported_at", None)
+        return {"items": items, "older_total": len(older), "older_offset": int(older_offset)}
+
+    def paper_detail(self, draft_id: str) -> dict[str, Any] | None:
+        clean_id = _identifier(draft_id)
+        with closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN DEFERRED")
+            draft = connection.execute(
+                """
+                SELECT draft_id, status, created_at, updated_at, purpose, paper_mode,
+                       question_count, students_json, handout_exported_at, handout_export_format
+                FROM personalized_recommendation_drafts
+                WHERE draft_id = ? AND dismissed_at IS NULL
+                """,
+                (clean_id,),
+            ).fetchone()
+            if draft is None:
+                return None
+            summary = self._paper_rows(connection, clean_id)
+            if not summary:
+                return None
+            summary[0]["group"] = self._paper_group(summary[0])
+            summary[0].pop("_students_json", None)
+            summary[0].pop("_handout_exported_at", None)
+            instances = connection.execute(
+                """
+                SELECT paper_instance_id, student_id, student_name_snapshot,
+                       class_id_snapshot, status, revision, series_version
+                FROM personalized_paper_instances WHERE draft_id = ?
+                """,
+                (clean_id,),
+            ).fetchall()
+            inst_by_student = self._latest_instances(instances)
+            subs = connection.execute(
+                """
+                SELECT s.submission_id, s.paper_instance_id, s.status, s.revision
+                FROM training_submissions s
+                JOIN personalized_paper_instances p ON p.paper_instance_id = s.paper_instance_id
+                WHERE p.draft_id = ? AND s.status <> 'cancelled'
+                """,
+                (clean_id,),
+            ).fetchall()
+            pages_missing = {
+                str(r["paper_instance_id"])
+                for r in connection.execute(
+                    """
+                    SELECT DISTINCT page.paper_instance_id
+                    FROM training_submission_pages page
+                    JOIN personalized_paper_instances p
+                      ON p.paper_instance_id = page.paper_instance_id
+                    WHERE p.draft_id = ? AND page.issue_code IS NOT NULL
+                      AND page.issue_code <> ''
+                      AND page.state NOT IN ('replaced', 'dismissed')
+                    """,
+                    (clean_id,),
+                ).fetchall()
+            }
+            runs = connection.execute(
+                """
+                SELECT r.run_id, r.status, r.submission_id, f.feedback_json
+                FROM training_submissions s
+                JOIN personalized_paper_instances p ON p.paper_instance_id = s.paper_instance_id
+                JOIN training_scan_batches b ON b.batch_id = s.batch_id
+                JOIN training_assessment_runs r
+                  ON r.submission_id = s.submission_id AND r.submission_revision = s.revision
+                LEFT JOIN training_feedback_snapshots f
+                  ON f.submission_id = s.submission_id AND f.submission_revision = s.revision
+                WHERE p.draft_id = ? AND s.status <> 'cancelled' AND b.status <> 'cancelled'
+                  AND r.status <> 'running'
+                """,
+                (clean_id,),
+            ).fetchall()
+            run_by_sub: dict[str, dict[str, Any]] = {}
+            for row in runs:
+                outcome = self._outcome(str(row["run_id"]), connection=connection)
+                if outcome is not None:
+                    run_by_sub[str(row["submission_id"])] = {"outcome": outcome, "row": row}
+            students_json = json.loads(draft["students_json"] or "[]")
+            if not students_json:
+                students_json = [
+                    {"student_id": i["student_id"],
+                     "student_name": i["student_name_snapshot"],
+                     "class_id": i["class_id_snapshot"], "item_count": None}
+                    for i in instances
+                ]
+            students: list[dict[str, Any]] = []
+            for s in students_json:
+                sid = str(s.get("student_id") or "")
+                inst = inst_by_student.get(sid)
+                inst_ids = {str(i["paper_instance_id"]) for i in instances
+                            if str(i["student_id"]) == sid}
+                sub = next((x for x in subs if str(x["paper_instance_id"]) in inst_ids), None)
+                if inst is None:
+                    print_state = "not_printed"
+                elif str(inst["status"]) == "frozen":
+                    print_state = "printed"
+                elif str(inst["status"]) == "failed":
+                    print_state = "failed"
+                else:
+                    print_state = "not_printed"
+                returned = None
+                judged = None
+                met = total = points = None
+                mastery = None
+                if sub is not None:
+                    returned = ("missing_pages" if str(sub["paper_instance_id"]) in pages_missing else "returned")
+                    hit = run_by_sub.get(str(sub["submission_id"]))
+                    if hit is None:
+                        judged = "to_judge" if str(sub["status"]) == "ready" else None
+                    else:
+                        outcome = hit["outcome"]
+                        total = sum(len(q["review_points"]) for q in outcome.questions)
+                        met = sum(1 for q in outcome.questions for pt in q["review_points"] if pt.get("state") == "met")
+                        points = sum(1 for q in outcome.questions for pt in q["review_points"] if self._needs_review(pt))
+                        if str(hit["row"]["status"]) == "failed":
+                            judged = "failed"
+                        elif any(q["review_status"] != "completed" for q in outcome.questions):
+                            judged = "to_review"
+                        else:
+                            judged = "judged"
+                            feedback = json.loads(hit["row"]["feedback_json"]) if hit["row"]["feedback_json"] else {}
+                            mastery = ("published" if feedback.get("status") == "complete"
+                                       and feedback.get("source_review_revision") == outcome.review_revision
+                                       else "to_publish")
+                students.append({
+                    "student_id": sid, "student_name": str(s.get("student_name") or ""),
+                    "class_label": self._class_label(s.get("class_id")),
+                    "item_count": int(s.get("item_count") or 0),
+                    "paper_instance_id": str(inst["paper_instance_id"]) if inst is not None else None,
+                    "submission_id": str(sub["submission_id"]) if sub is not None else None,
+                    "print": print_state, "returned": returned, "judged": judged,
+                    "met_count": met, "total_count": total,
+                    "review_points": points, "mastery": mastery,
+                })
+            handout = None
+            if str(draft["purpose"] or "") == "handout" and draft["handout_exported_at"]:
+                handout = {"exported_at": str(draft["handout_exported_at"]),
+                           "format": str(draft["handout_export_format"] or "")}
+            return {"summary": summary[0], "students": students, "handout": handout}
+
+    def dismiss_draft(self, draft_id: str) -> None:
+        clean_id = _identifier(draft_id)
+        initialize_database(self.db_path)
+        with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            frozen = connection.execute(
+                "SELECT COUNT(*) FROM personalized_paper_instances WHERE draft_id = ? AND status = 'frozen'",
+                (clean_id,),
+            ).fetchone()[0]
+            if int(frozen) > 0:
+                raise AssessmentRevisionConflict(clean_id, 1)
+            connection.execute(
+                "UPDATE personalized_recommendation_drafts SET dismissed_at = datetime('now','localtime') WHERE draft_id = ?",
+                (clean_id,),
+            )
+            connection.commit()
 
     def sync_evidence(
         self,
@@ -1234,6 +1614,20 @@ class TrainingAssessmentModule:
                 WHERE submission_id = ?
                 """,
                 (now, now, request.submission_id),
+            )
+            self._insert_event(
+                connection,
+                run_id=run_id,
+                token=uuid4().hex,
+                fingerprint=stable_hash(
+                    {"kind": "training-assessment-manual-start", "run_id": run_id}
+                ),
+                event_type="manual_start",
+                actor_ref="teacher",
+                from_revision=1,
+                to_revision=1,
+                detail={"request_count": 0},
+                now=now,
             )
             connection.commit()
         return True

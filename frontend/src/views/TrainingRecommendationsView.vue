@@ -112,7 +112,9 @@ async function consumeReturnFocus() {
 }
 const draftBack = computed(() => route.query.from === 'workbench'
   ? { to: '/workbench', label: '工作台' }
-  : { to: paperBackTarget.value, label: '出训练' })
+  : route.query.from === 'papers'
+    ? { to: { path: '/training/papers', query: { item: route.query.draft } }, label: '训练卷' }
+    : { to: paperBackTarget.value, label: '出训练' })
 let studentsController: AbortController | null = null
 
 const trainingMode = computed<TrainingMode>(() => route.query.mode === 'paper' ? 'paper' : 'setup')

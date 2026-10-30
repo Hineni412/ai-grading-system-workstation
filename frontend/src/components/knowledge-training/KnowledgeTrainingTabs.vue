@@ -5,9 +5,10 @@ import { ChartNoAxesCombined, ClipboardList, FileOutput } from '@lucide/vue'
 
 const route = useRoute()
 
-const current = computed<'overview' | 'setup' | 'paper'>(() => {
+const current = computed<'overview' | 'setup' | 'paper' | 'none'>(() => {
+  if (route.name === 'training-papers') return 'paper'
   if (route.name !== 'training') return 'overview'
-  if (route.query.mode === 'paper') return 'paper'
+  if (route.query.mode === 'paper') return 'none'
   return 'setup'
 })
 
@@ -26,9 +27,9 @@ const tabs = [
   },
   {
     id: 'paper',
-    label: '生成试卷',
+    label: '训练卷',
     icon: FileOutput,
-    to: { name: 'training', query: { mode: 'paper' } },
+    to: { name: 'training-papers' },
   },
 ] as const
 </script>
