@@ -2321,6 +2321,21 @@ export const trainingApi = {
     )
   },
 
+  startManualAssessment(
+    submissionId: string,
+    expectedRevision: number,
+  ): Promise<TrainingAssessmentOutcome> {
+    return apiClient.request(
+      `/api/training/submissions/${submissionId}/assessment/manual`,
+      {
+        method: 'POST',
+        body: { expected_revision: expectedRevision },
+        decode: decodeTrainingAssessment,
+        timeoutMs: 60_000,
+      },
+    )
+  },
+
   getTrainingAssessment(
     submissionId: string,
     submissionRevision: number,

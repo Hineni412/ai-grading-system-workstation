@@ -1101,7 +1101,7 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
 
     # Continue the actual recovered scan through assessment and publication.
     # Only the model is replaced; persistence and mastery use the real modules.
-    from backend.training_assessment import EvidenceSyncCommand, FakeTrainingAssessmentGateway, TrainingAssessmentModule
+    from backend.training_assessment import EvidenceSyncCommand, FakeTrainingAssessmentGateway, ReviewPointCommand, TrainingAssessmentModule
     from question_bank.mastery.current import CurrentMasteryCalculator
     from question_bank.current_knowledge import CurrentKnowledgeResolver
 
@@ -1188,6 +1188,66 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         another["batch_id"],
         batch["batch_id"],
     ]
+
+    # Manual judging: same submission data, no model call, points locked by hand.
+    for index, content in enumerate(shuffled, start=1):
+        another = restarted.ingest(
+            str(another["batch_id"]),
+            training_submissions__upload(
+                token=f"{index + 9:x}",
+                revision=int(another["revision"]),
+            ),
+            BytesIO(content),
+        )
+    assert another["status"] == "ready"
+    manual_submission = str(another["submissions"][0]["submission_id"])
+    manual = assessment.start_manual(manual_submission, 1)
+    assert gateway.calls == 1
+    assert manual.status == "manual_review"
+    assert manual.request_count == 0
+    assert all(
+        point["state"] is None
+        for question in manual.questions
+        for point in question["review_points"]
+    )
+    for index, (question, point) in enumerate(
+        (question, point)
+        for question in manual.questions
+        for point in question["review_points"]
+    ):
+        manual = assessment.review_point(
+            manual_submission,
+            1,
+            ReviewPointCommand(
+                operation_token=f"{index + 0x40:032x}",
+                expected_review_revision=manual.review_revision,
+                task_item_code=question["task_item_code"],
+                point_id=point["point_id"],
+                final_state="met",
+                teacher_evidence="人工对照答卷判定",
+                teacher_reason="教师查看原始训练答卷后判定",
+                actor_ref="teacher-1",
+            ),
+        )
+    assert all(
+        question["review_status"] == "completed"
+        for question in manual.questions
+    )
+    manual_feedback = assessment.sync_evidence(
+        manual_submission,
+        1,
+        EvidenceSyncCommand(
+            operation_token="9" * 32,
+            expected_review_revision=manual.review_revision,
+            action="publish",
+            actor_ref="teacher-1",
+            reason="人工判定完成后确认更新掌握度",
+        ),
+    )
+    assert manual_feedback["summary"]["published_question_count"] == len(manual.questions)
+    assert manual_feedback["summary"]["published_question_count"] > 0
+    assert assessment.assess(manual_submission, 1).run_id == manual.run_id
+    assert gateway.calls == 1
 
 
 @pytest.mark.parametrize("semester_scope", [False, True])

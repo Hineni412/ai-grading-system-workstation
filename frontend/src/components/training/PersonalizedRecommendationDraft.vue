@@ -22,6 +22,7 @@ import {
   type TrainingStudentScopeRequest,
 } from '../../api/training'
 import { knowledgeLeafLabel } from '../../api/question-bank'
+import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { difficultyLevel } from '../../lib/utils'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -40,6 +41,7 @@ import {
 const props = defineProps<{
   initialDraftId?: string
   initialFocus?: InitialFocus
+  skipRestore?: boolean
   diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis | null
   scope: TrainingStudentScopeRequest
   examScope: TrainingExamScopeRequest
@@ -232,7 +234,7 @@ watch(() => props.initialDraftId, id => {
   }
 })
 async function restoreDraft(): Promise<void> {
-  if (restoring || draft.value || state.value !== 'idle') return
+  if (props.skipRestore || restoring || draft.value || state.value !== 'idle') return
   const stored = props.initialDraftId ? { draftId: props.initialDraftId } : loadPaperDraftSession()
   if (!stored) return
   restoring = true
@@ -667,9 +669,11 @@ async function createPaperBatch(): Promise<void> {
     viewStep.value = 'print'
     actionMessage.value = paperBatch.value.status === 'cancelled'
       ? `批次已停止；已保留 ${paperBatch.value.succeeded_count} 份完成卷，未开始学生可另行重试。`
-      : paperBatch.value.failed_count
-        ? `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，${paperBatch.value.failed_count} 人失败，可保留成功卷后单独重试。`
-        : `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，下载 ZIP 后即可打印。`
+      : !paperBatch.value.succeeded_count
+        ? `${paperBatch.value.failed_count} 名学生都没有生成成功，原因见下方。`
+        : paperBatch.value.failed_count
+          ? `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，${paperBatch.value.failed_count} 人失败，可保留成功卷后单独重试。`
+          : `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，下载 ZIP 后即可打印。`
   } catch (error) {
     errorMessage.value = safeError(error, '批量 PDF 试卷暂时无法生成；已有卷和推荐草稿均未改变。')
   } finally {
@@ -722,13 +726,29 @@ async function retryFailedPaperBatch(): Promise<void> {
       )),
     ]
     actionMessage.value = paperBatch.value.failed_count
-      ? `已保留成功卷；仍有 ${paperBatch.value.failed_count} 名学生需要处理。`
+      ? !paperBatch.value.succeeded_count
+        ? `重试后仍有 ${paperBatch.value.failed_count} 名学生没有生成成功，原因见下方。`
+        : `已保留成功卷；仍有 ${paperBatch.value.failed_count} 名学生需要处理。`
       : '失败学生已补齐，成功卷没有重复生成。'
   } catch (error) {
     errorMessage.value = safeError(error, '失败学生暂时无法重试；已完成卷保持不变。')
   } finally {
     paperBusy.value = ''
   }
+}
+
+const PAPER_FAILURE_REASONS: Record<string, string> = {
+  PaperSourceChanged: '题目或判定点已更新，和草稿记录对不上。请回到“审核题目”换掉相关题目，或重新生成草稿。',
+  PaperBudgetExceeded: '题量、判定点、图片或页数超过一次判定的上限。请减少题目后重试。',
+  PaperRenderUnavailable: '本机排版没有成功（可能缺少排版资源或题目内容不支持）。',
+  PaperRevisionConflict: '草稿在生成过程中被修改。请刷新页面后重试。',
+  PaperInvalid: '试卷内容不完整，无法出卷。',
+  PaperInstanceNotFound: '草稿或试卷记录找不到了。请刷新页面。',
+  student_not_in_draft: '这名学生不在当前草稿里。',
+}
+function paperFailureReason(errorCode: string | null | undefined): string {
+  if (errorCode && PAPER_FAILURE_REASONS[errorCode]) return PAPER_FAILURE_REASONS[errorCode]!
+  return `未能生成（错误代码：${errorCode || '未知'}）。可重试；仍失败请把错误代码告诉维护者。`
 }
 
 async function downloadBatch(kind: 'bundle' | 'manifest' | 'frozen_bundle'): Promise<void> {
@@ -852,7 +872,7 @@ async function editItem(
                 <p v-if="isHandout && item.primary_skill_name" class="personalized-skill-note">{{ targetLabel }}：{{ item.primary_skill_name }}</p>
                 <div class="personalized-match__head"><strong>第 {{ item.item_order }} 题</strong><span class="personalized-stage-badge" :class="`is-${item.stage}`">{{ itemLabel(item) }}</span><span>{{ knowledgeLeafLabel(item.matched_name) }}</span><span v-if="keyStepTagFor(student.student_id, item.question_id)" class="key-step-match-tag" title="只作说明，不改变选题和排序">对应卡点：{{ keyStepTagFor(student.student_id, item.question_id) }}</span><span class="personalized-match__difficulty">难度 {{ item.difficulty }} · {{ item.criterion_point_count }} 个判定点</span></div>
                 <ExamReferenceBadge :assessment="item.exam_reference" />
-                <p class="personalized-match__stem">{{ item.question_text || '旧草稿未包含题干，请预览原题。' }}</p>
+                <div class="personalized-match__stem"><QuestionContentRenderer :fallback="item.question_text || '旧草稿未包含题干，请预览原题。'" /></div>
                 <div class="personalized-item-actions">
                   <AppButton variant="ghost" @click="openPreview(item.question_id, '推荐题预览')">预览</AppButton>
                   <template v-if="effectivePaperMode !== 'shared'"><AppButton variant="ghost" :disabled="state === 'editing'" @click="editItem(student.student_id, item, item.locked ? 'unlock' : 'lock')">{{ item.locked ? '解锁' : '锁定' }}</AppButton><AppButton variant="ghost" :disabled="item.locked || state === 'editing'" @click="editItem(student.student_id, item, 'replace')">替换</AppButton><AppButton variant="ghost" :disabled="item.locked || state === 'editing'" @click="editItem(student.student_id, item, 'exclude')">排除</AppButton></template>
@@ -877,7 +897,7 @@ async function editItem(
           <AppButton v-if="paperBatch?.downloads.frozen_bundle" variant="primary" :disabled="Boolean(paperBusy)" @click="downloadBatch('frozen_bundle')">下载试卷 PDF ZIP</AppButton>
           <AppButton v-if="hasPrintablePapers" variant="secondary" @click="viewStep = 'scan'">回收答卷并批改</AppButton>
           <AppButton v-if="paperBatch?.status === 'creating'" variant="secondary" :disabled="paperCancelBusy" @click="cancelPaperBatch">{{ paperCancelBusy ? '正在停止…' : '停止未开始学生' }}</AppButton>
-          <div v-if="paperBatch" class="personalized-batch-result"><span>成功 {{ paperBatch.succeeded_count }} / {{ paperBatch.requested_count }} 人</span><AppButton v-if="paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)" @click="retryFailedPaperBatch">{{ paperBusy === 'batch-retry' ? '正在重试失败学生…' : `只重试失败的 ${paperBatch.failures.length} 人` }}</AppButton><ul v-if="paperBatch.failures.length"><li v-for="failure in paperBatch.failures" :key="failure.student_id">{{ draft.students.find(student => student.student_id === failure.student_id)?.student_name || failure.student_id }}：生成失败</li></ul></div>
+          <div v-if="paperBatch" class="personalized-batch-result"><span>成功 {{ paperBatch.succeeded_count }} / {{ paperBatch.requested_count }} 人</span><AppButton v-if="paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)" @click="retryFailedPaperBatch">{{ paperBusy === 'batch-retry' ? '正在重试失败学生…' : `只重试失败的 ${paperBatch.failures.length} 人` }}</AppButton><ul v-if="paperBatch.failures.length"><li v-for="failure in paperBatch.failures" :key="failure.student_id">{{ draft.students.find(student => student.student_id === failure.student_id)?.student_name || failure.student_id }}：{{ paperFailureReason(failure.error_code) }}</li></ul></div>
           <details v-if="hasPrintablePapers" class="print-more"><summary>其他导出与重新出卷</summary><AppButton v-if="paperBatch?.downloads.bundle" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadBatch('bundle')">下载 DOCX 版 ZIP</AppButton><AppButton variant="secondary" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '重新生成全部 PDF' }}</AppButton></details>
         </section>
         <div v-if="!isHandout && paperInstances.length" class="paper-download-list"><header><strong>学生试卷</strong><span>已生成的试卷可分别查看和下载</span></header><template v-for="student in draft.students" :key="student.student_id"><article v-for="instance in instancesForStudent(student.student_id)" :key="instance.paper_instance_id"><div><strong>{{ student.student_name || student.student_code || student.student_id }}</strong><span>{{ instance.created_at?.slice(0, 10) || '已保存' }} · {{ instance.question_count }} 题 · {{ instance.pages.length }} 页</span></div><StatusBadge :tone="instance.status === 'frozen' ? 'success' : 'warning'" :label="instance.status === 'frozen' ? '可打印' : '待生成 PDF'" /><AppButton v-if="instance.downloads.frozen_pdf" variant="ghost" :disabled="Boolean(paperBusy)" @click="downloadPaper(instance, 'frozen_pdf')">下载 PDF 试卷</AppButton><AppButton v-if="instance.downloads.review_docx" variant="ghost" :disabled="Boolean(paperBusy)" @click="downloadPaper(instance, 'review_docx')">下载 DOCX</AppButton><p v-if="instance.formula_fallbacks?.length" class="formula-note">{{ instance.formula_fallbacks.length }} 处公式已保留原式或题图，打印前请预览核对。</p></article></template></div>

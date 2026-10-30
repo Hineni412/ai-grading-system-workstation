@@ -11,6 +11,7 @@ import TrainingReturnQueue from './TrainingReturnQueue.vue'
 import TrainingAnswerSheet from './TrainingAnswerSheet.vue'
 import TrainingPointLedger from './TrainingPointLedger.vue'
 import TrainingCostConfirmDialog from './TrainingCostConfirmDialog.vue'
+import AppDialog from '../design-system/AppDialog.vue'
 const props = defineProps<{ instances: PersonalizedPaperInstance[]; initialFocus?: InitialFocus }>()
 const emit = defineEmits<{ openDraft: [id: string]; progressChange: [value: { received: number; total: number; completed: boolean }]; focusConsumed: [] }>()
 const controller = useTrainingReturn(toRef(props, 'instances'), toRef(props, 'initialFocus'))
@@ -22,6 +23,17 @@ defineExpose({ focusPending })
 const queueFilter = ref('all'), countFilter = ref(''), supplement = ref(false)
 const filteredRows = computed(() => rows.value.filter(r => countFilter.value ? r.stage === countFilter.value : queueFilter.value === 'pending' ? actionable(r) : queueFilter.value === 'done' ? r.stage === 'done' : true))
 const confirmation = ref<{ batch: boolean; retry: boolean; list: Array<{ submission_id: string; revision: number }>; names: string[] } | null>(null)
+const manualConfirm = ref(false)
+function askManual() {
+  const s = selected.value?.submission
+  if (busy.value || bulk.value || !s || s.revision < 1) return
+  manualConfirm.value = true
+}
+async function confirmManual() {
+  manualConfirm.value = false
+  const s = selected.value?.submission
+  if (s) await controller.assess(s, 'manual')
+}
 watch(batch, () => { countFilter.value = ''; queueFilter.value = 'all'; supplement.value = false; confirmation.value = null })
 watch([batch, records], () => {
   const submissions = batch.value?.submissions.filter(s => s.status !== 'cancelled') ?? []
@@ -103,13 +115,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
         <TrainingPointLedger v-if="selected" ref="ledger" :row="selected" :batch="batch" :paper="instances.find(p => p.paper_instance_id === selected?.submission?.paper_instance_id)" :busy="busy || Boolean(bulk)" :notes="notes"
           @lock="(q, p, state) => selected?.submission && controller.lockPoint(selected.submission, q, p, state)" @note="(key, value) => notes[key] = value"
           @only-pending="value => { if (selected?.record) selected.record.onlyPending = value }" @view="value => { if (selected?.record) selected.record.view = value }"
-          @assess="retry => askAssessment(false, retry)" @recover="selected.submission && controller.assess(selected.submission, 'recover')" @query="query"
+          @assess="kind => kind === 'manual' ? askManual() : askAssessment(false, kind === 'retry')" @recover="selected.submission && controller.assess(selected.submission, 'recover')" @query="query"
           @publish="selected.submission && controller.syncEvidence(selected.submission)" @cancel="selected.submission && controller.cancelSubmission(selected.submission)" @next="controller.next"
           @replay="selected.submission && controller.replayEvidence(selected.submission)" @withdraw="selected.submission && controller.syncEvidence(selected.submission, 'withdraw')"
           @resolve="(action, id, n) => selected?.page && controller.resolve(selected.page, action, id, n)" @open-draft="emit('openDraft', $event)" />
       </div>
     </template>
     <TrainingCostConfirmDialog v-if="confirmation" :names="confirmation.names" :retry="confirmation.retry" :batch="confirmation.batch" @close="confirmation = null" @confirm="confirmAssessment" />
+    <AppDialog :open="manualConfirm" title="改为人工判定" @update:open="(value: boolean) => { if (!value) manualConfirm = false }">
+      <p>不调用模型、不产生费用。开始后，这一份答卷不能再请求模型判定；请对照原卷逐点点选。</p>
+      <template #footer>
+        <AppButton variant="secondary" @click="manualConfirm = false">取消</AppButton>
+        <AppButton variant="primary" @click="confirmManual">开始人工判定</AppButton>
+      </template>
+    </AppDialog>
   </section>
 </template>
 <style scoped>

@@ -137,6 +137,48 @@ class TrainingAssessmentModule:
                 return repeated
             return self._execute_attempt(run_id, run_id, request)
 
+    def start_manual(
+        self,
+        submission_id: str,
+        expected_revision: int,
+    ) -> TrainingPaperOutcome:
+        clean_id = _identifier(submission_id)
+        clean_revision = int(expected_revision)
+        if clean_revision < 1:
+            raise ValueError("expected_revision must be positive")
+        initialize_database(self.db_path)
+        existing = self._outcome_by_submission(clean_id, clean_revision)
+        if existing is not None and existing.status != "running":
+            return existing
+        lock = _submission_lock(clean_id)
+        with lock:
+            existing = self._outcome_by_submission(
+                clean_id,
+                clean_revision,
+            )
+            if existing is not None:
+                return existing
+            request = self._load_request(clean_id, clean_revision)
+            run_id = stable_hash(
+                {
+                    "kind": "training-assessment-v1",
+                    "submission_id": clean_id,
+                    "submission_revision": clean_revision,
+                }
+            )
+            reserved = self._reserve_manual_run(run_id, request)
+            if not reserved:
+                repeated = self._outcome_by_submission(
+                    clean_id,
+                    clean_revision,
+                )
+                if repeated is None:
+                    raise TrainingAssessmentError(
+                        "assessment run reservation did not converge"
+                    )
+                return repeated
+            return self._require_outcome(run_id)
+
     def _execute_attempt(
         self,
         run_id: str,
@@ -1104,6 +1146,80 @@ class TrainingAssessmentModule:
                     run_id,
                     run_id[:32],
                     run_id,
+                    now,
+                    now,
+                ),
+            )
+            connection.execute(
+                """
+                UPDATE training_submissions
+                SET assessment_started_at = COALESCE(
+                        assessment_started_at, ?
+                    ),
+                    updated_at = ?
+                WHERE submission_id = ?
+                """,
+                (now, now, request.submission_id),
+            )
+            connection.commit()
+        return True
+
+    def _reserve_manual_run(
+        self,
+        run_id: str,
+        request: TrainingAssessmentRequest,
+    ) -> bool:
+        now = self._now()
+        with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                """
+                SELECT status, revision
+                FROM training_submissions
+                WHERE submission_id = ?
+                """,
+                (request.submission_id,),
+            ).fetchone()
+            if current is None:
+                raise SubmissionAssessmentNotFound(request.submission_id)
+            revision = int(current["revision"])
+            if revision != request.submission_revision:
+                raise AssessmentRevisionConflict(
+                    request.submission_revision,
+                    revision,
+                )
+            if str(current["status"]) != "ready":
+                raise AssessmentInputInvalid(
+                    "submission changed before assessment"
+                )
+            existing = connection.execute(
+                """
+                SELECT run_id FROM training_assessment_runs
+                WHERE submission_id = ? AND submission_revision = ?
+                """,
+                (request.submission_id, request.submission_revision),
+            ).fetchone()
+            if existing is not None:
+                connection.commit()
+                return False
+            connection.execute(
+                """
+                INSERT INTO training_assessment_runs (
+                    run_id, submission_id, submission_revision, status,
+                    request_count, expected_question_count,
+                    expected_point_count, issue_codes_json,
+                    started_at, finished_at, created_at, updated_at
+                ) VALUES (?, ?, ?, 'manual_review', 0, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    request.submission_id,
+                    request.submission_revision,
+                    len(request.items),
+                    request.expected_point_count,
+                    '["teacher_manual"]',
+                    now,
+                    now,
                     now,
                     now,
                 ),

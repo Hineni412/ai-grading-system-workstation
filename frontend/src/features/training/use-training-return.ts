@@ -219,12 +219,13 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       } else r.error = safeError(error)
     } finally { if (valid(v)) r.busy = '' }
   }
-  async function assess(s: TrainingSubmission, action: 'assess' | 'retry' | 'recover' = 'assess') {
+  async function assess(s: TrainingSubmission, action: 'assess' | 'retry' | 'recover' | 'manual' = 'assess') {
     const r = records.value[submissionKey(s)]
     if (!r || r.busy || (action !== 'recover' && r.waiting)) return false
     const v = version; r.busy = action; r.error = ''; r.message = ''
     try {
       const a = action === 'assess' ? await trainingApi.startTrainingAssessment(s.submission_id, s.revision)
+        : action === 'manual' ? await trainingApi.startManualAssessment(s.submission_id, s.revision)
         : r.assessment ? await trainingApi.controlTrainingAssessment(r.assessment, {
           operation_token: requestToken(), action,
           reason: action === 'retry' ? '教师确认失败后显式重试一次' : '教师确认接管中断的判定运行',

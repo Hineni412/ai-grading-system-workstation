@@ -11,7 +11,7 @@ const props = defineProps<{ row: ReturnRow; batch: TrainingScanBatch; paper?: Pe
 const emit = defineEmits<{
   lock: [q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint, state: TrainingPointState]
   note: [key: string, value: string]; onlyPending: [value: boolean]; view: [value: 'points' | 'feedback']
-  assess: [retry: boolean]; recover: []; query: []; publish: []; cancel: []; next: []; replay: []; withdraw: []
+  assess: [kind: 'assess' | 'retry' | 'manual']; recover: []; query: []; publish: []; cancel: []; next: []; replay: []; withdraw: []
   resolve: [action: 'match' | 'replace' | 'dismiss', paperId: string, pageNumber: number]; openDraft: [id: string]
 }>()
 const body = ref<HTMLElement | null>(null)
@@ -24,8 +24,21 @@ const canPublish = computed(() => assessment.value && assessment.value.status !=
 const staleFeedback = computed(() => feedback.value && feedback.value.status !== 'withdrawn' && feedback.value.source_review_revision !== assessment.value?.review_revision)
 const questions = computed(() => (assessment.value?.questions ?? []).map(q => ({ ...q, review_points: q.review_points.filter(p => !props.row.record?.onlyPending || needsReview(p)) })).filter(q => q.review_points.length || !props.row.record?.onlyPending))
 const states: TrainingPointState[] = ['met', 'not_met', 'unreadable']
+const manualRun = computed(() => Boolean(assessment.value?.issue_codes?.includes('teacher_manual')))
+const FAILURE_REASONS: Record<string, string> = {
+  model_failure: '模型服务调用失败（可能未配置模型、密钥无效或网络中断）。',
+  timeout: '模型长时间没有返回。',
+  context_limit: '整卷内容超过模型一次能接收的长度。',
+  invalid_response: '模型返回的内容无法识别。',
+  storage_failure: '判定结果保存失败。',
+}
+const failureReason = computed(() => {
+  const code = assessment.value?.error_code
+  if (!code || assessment.value?.status !== 'failed') return ''
+  return `${FAILURE_REASONS[code] ?? `判定没有完成（错误代码：${code}）。`}可以直接在下方逐点人工判定，不再调用模型；也可以确认后重试一次模型判定。`
+})
 function key(q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint) { return props.row.submission ? pointKey(props.row.submission, q, p) : '' }
-function pendingLabel(p: TrainingAssessmentPoint) { return p.candidate_state === 'unreadable' ? 'AI 无法辨认' : !p.candidate_state ? 'AI 未判定' : 'AI 拿不准' }
+function pendingLabel(p: TrainingAssessmentPoint) { return manualRun.value ? '待判定' : p.candidate_state === 'unreadable' ? 'AI 无法辨认' : !p.candidate_state ? 'AI 未判定' : 'AI 拿不准' }
 function focusPending() {
   const point = body.value?.querySelector<HTMLElement>('[data-pending="true"]')
   if (!point || !body.value) return
@@ -46,7 +59,7 @@ defineExpose({ focusPending })
       <strong v-else-if="assessment && ['review', 'update', 'done'].includes(row.stage)">{{ row.stage === 'done' ? `${row.submission?.student_name || ''} · ` : '' }}达成 {{ totals.met }}/{{ totals.total }} 点 · {{ row.stage === 'done' ? '已完成' : totals.pending ? `待复核 ${totals.pending} 点` : '已全部确定' }}</strong>
       <strong v-else>{{ row.label }}</strong>
       <TCheckbox v-if="['review', 'update'].includes(row.stage)" class="only-pending" :checked="row.record?.onlyPending" @change="checked => emit('onlyPending', checked)">只看待复核</TCheckbox>
-      <details v-if="assessment" class="request-record"><summary>请求记录 · {{ assessment.expected_question_count }} 题 · 已请求 {{ assessment.request_count }} 次 · {{ (assessment.usage.total_tokens ?? 0).toLocaleString() }} tokens</summary><p>{{ assessment.model_name || '模型判定' }} · {{ assessment.action_message }}</p></details>
+      <details v-if="assessment" class="request-record"><summary>请求记录 · {{ assessment.expected_question_count }} 题 · 已请求 {{ assessment.request_count }} 次 · {{ (assessment.usage.total_tokens ?? 0).toLocaleString() }} tokens</summary><p>{{ manualRun ? '人工判定 · 未调用模型' : (assessment.model_name || '模型判定') }} · {{ assessment.action_message }}</p></details>
       <nav v-if="feedback && ['review', 'update', 'done'].includes(row.stage)" class="ledger-view-tabs" aria-label="台账内容"><button type="button" :aria-pressed="row.record?.view === 'feedback'" @click="emit('view', 'feedback')">掌握度变化</button><button type="button" :aria-pressed="row.record?.view === 'points'" @click="emit('view', 'points')">逐点结果</button></nav>
     </header>
     <div ref="body" class="return-ledger__body"><FeedbackBanner v-if="staleFeedback" tone="warning" description="判定已修改，需重新确认并更新掌握度" />
@@ -56,12 +69,13 @@ defineExpose({ focusPending })
       <p v-else-if="row.stage === 'cancelled'">这一份没有计入本次回收</p>
       <AppButton v-else-if="row.stage === 'unknown'" variant="secondary" :disabled="busy || row.record?.loading" @click="emit('query')">{{ row.record?.loading ? '正在读取…' : '重新读取' }}</AppButton>
       <template v-else-if="assessment">
-        <p v-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
-        <AppButton v-if="['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', true)">教师确认后重试一次（1 次请求）</AppButton>
+        <p v-if="row.stage === 'failed' && failureReason" class="ledger-action">{{ failureReason }}</p>
+        <p v-else-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
+        <AppButton v-if="['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
         <TrainingFeedbackSheet v-if="feedback && row.record?.view === 'feedback'" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
-        <ol v-else-if="['review', 'update', 'done'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span></header>
+        <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span></header>
           <article v-for="p in q.review_points" :key="p.point_id" class="ledger-point" :class="{ 'is-pending': needsReview(p) }" :data-point-key="key(q, p)" :data-pending="needsReview(p)" tabindex="-1" :aria-label="`第 ${q.item_order} 题 · ${p.content}`">
-            <div class="point-text"><button type="button" class="point-content" :class="{ expanded: expanded[key(q, p)] }" :aria-expanded="Boolean(expanded[key(q, p)])" @click="expanded[key(q, p)] = !expanded[key(q, p)]">{{ p.content }}</button><small v-if="p.evidence">AI：{{ p.evidence }}</small><small v-if="p.teacher_locked && p.teacher_reason">教师：{{ p.teacher_reason }}</small><span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span></div>
+            <div class="point-text"><button type="button" class="point-content" :class="{ expanded: expanded[key(q, p)] }" :aria-expanded="Boolean(expanded[key(q, p)])" @click="expanded[key(q, p)] = !expanded[key(q, p)]">{{ p.content }}</button><small v-if="p.evidence">{{ p.teacher_locked ? '依据：' : 'AI：' }}{{ p.evidence }}</small><small v-if="p.teacher_locked && p.teacher_reason">教师：{{ p.teacher_reason }}</small><span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span></div>
             <div class="point-controls"><div class="app-segmented point-segments"><button v-for="state in states" :key="state" type="button" :data-final-state="state" :aria-label="`${p.content}：${stateLabel(state)}`" :aria-pressed="!needsReview(p) && p.state === state" :disabled="editingDisabled" @click="emit('lock', q, p, state)">{{ stateLabel(state) }}</button></div><small>{{ p.teacher_locked ? '教师已锁定' : 'AI' }}</small><details class="point-menu"><summary aria-label="判定点更多操作">⋯</summary><div><AppButton variant="ghost" :disabled="editingDisabled" @click="emit('lock', q, p, 'uncertain')">标为不确定</AppButton><label>加备注<input class="app-input" :value="notes[key(q, p)] || ''" maxlength="500" :disabled="editingDisabled" @input="emit('note', key(q, p), ($event.target as HTMLInputElement).value)"></label></div></details></div>
             <span v-if="row.record?.busy === key(q, p)" class="point-saving">正在保存…</span>
           </article><p v-if="!q.review_points.length && q.review_status !== 'completed'" class="point-warning">本题缺少判定点，仍需教师处理。</p>
@@ -70,8 +84,8 @@ defineExpose({ focusPending })
       <p v-if="row.record?.message" role="status" class="ledger-notice">{{ row.record.message }}</p><p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
     </div>
     <footer v-if="['unjudged', 'failed', 'review', 'update'].includes(row.stage)" class="return-ledger__footer">
-      <AppButton v-if="row.stage === 'unjudged'" variant="primary" :disabled="editingDisabled" @click="emit('assess', false)">判定这一份（1 次模型请求）</AppButton>
-      <AppButton v-else-if="row.stage === 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', true)">教师确认后重试一次（1 次请求）</AppButton>
+      <div v-if="row.stage === 'unjudged'"><AppButton variant="primary" :disabled="editingDisabled" @click="emit('assess', 'assess')">判定这一份（1 次模型请求）</AppButton><AppButton variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'manual')">人工判定（不调用模型）</AppButton></div>
+      <AppButton v-else-if="row.stage === 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
       <template v-else><span>{{ totals.pending ? `本份待复核 ${totals.pending} 点` : '本份已全部确定' }}</span><div><AppButton variant="primary" :disabled="editingDisabled || !canPublish" @click="emit('publish')">{{ totals.pending ? `确认已完成的 ${totals.completed} 题并更新` : '确认并更新掌握度' }}</AppButton><AppButton variant="ghost" @click="emit('next')">下一份 ›</AppButton></div><small>J/K 切换学生 · Tab 下一个待复核点 · 1/2/3 达成/未达成/无法辨认</small></template>
     </footer>
   </section>

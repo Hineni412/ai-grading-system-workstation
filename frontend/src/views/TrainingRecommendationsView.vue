@@ -360,8 +360,23 @@ function goPaper(mode: 'individual' | 'shared'): void {
   if (purpose.value === 'wrong_book' || !panelValid.value) return
   paperMode.value = mode
   groupMessage.value = ''
-  void router.push({ name: 'training', query: { mode: 'paper' } })
+  void router.push({ name: 'training', query: { mode: 'paper', fresh: '1' } })
 }
+
+const freshDraftRequested = computed(() => route.query.fresh === '1')
+let freshDraftTriggered = false
+watch([freshDraftRequested, paperDiagnosis, paperSettingsValid, draftRequestState, paperDraft, groupChecking, () => training.refreshing], () => {
+  if (!freshDraftRequested.value || freshDraftTriggered || !paperDraft.value || !paperDiagnosis.value || !paperSettingsValid.value || draftRequestState.value === 'loading' || groupChecking.value || training.refreshing) return
+  freshDraftTriggered = true
+  void (async () => {
+    await nextTick()
+    await generatePaperDraft()
+    const query = { ...route.query }
+    delete query.fresh
+    await router.replace({ query })
+    freshDraftTriggered = false
+  })()
+}, { immediate: true, flush: 'post' })
 
 const paperBackTarget = computed(() => ({ name: 'training', query: { mode: 'setup' } }))
 
@@ -634,6 +649,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               ref="paperDraft"
               :initial-draft-id="typeof route.query.draft === 'string' ? route.query.draft : undefined"
               :initial-focus="returnFocus"
+              :skip-restore="freshDraftRequested"
               external-setup
               :diagnosis="paperDiagnosis"
               :scope="personalizedScope"

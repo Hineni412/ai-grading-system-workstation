@@ -1995,6 +1995,39 @@ def start_training_assessment(
     )
 
 
+@router.post(
+    "/submissions/{submission_id}/assessment/manual",
+    response_model=TrainingAssessmentOutcomeResponse,
+    responses={
+        409: {"model": ErrorResponse, "description": "Assessment changed"},
+        422: {"model": ErrorResponse, "description": "Assessment is invalid"},
+        **TRAINING_DATABASE_RESPONSES,
+    },
+)
+def start_manual_training_assessment(
+    submission_id: str,
+    body: TrainingAssessmentStartRequest,
+    response: Response,
+    module: TrainingAssessmentModule = Depends(
+        get_training_assessment_module
+    ),
+) -> TrainingAssessmentOutcomeResponse:
+    try:
+        outcome = module.start_manual(submission_id, body.expected_revision)
+    except (
+        TrainingAssessmentError,
+        OSError,
+        sqlite3.Error,
+        TypeError,
+        ValueError,
+    ) as exc:
+        _raise_assessment_api_error(exc)
+    response.headers.update(NO_STORE_HEADERS)
+    return TrainingAssessmentOutcomeResponse.model_validate(
+        _public_training_mapping(outcome.to_dict())
+    )
+
+
 @router.get(
     "/submissions/{submission_id}/assessment",
     response_model=TrainingAssessmentOutcomeResponse,

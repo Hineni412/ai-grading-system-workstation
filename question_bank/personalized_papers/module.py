@@ -675,6 +675,7 @@ class PersonalizedPaperModule:
                 "requested_student_ids": list(requested),
                 "context_window_tokens": int(context_window_tokens),
                 "actor_ref": actor_ref,
+                "direct_freeze": bool(direct_freeze),
             }),
         )
         with connect(self.db_path) as connection:
@@ -940,6 +941,7 @@ class PersonalizedPaperModule:
                 original_requested = tuple(request.get("requested_student_ids") or ())
                 context_window_tokens = int(request.get("context_window_tokens") or 32768)
                 actor_ref = str(request.get("actor_ref") or "local_teacher")
+                direct_freeze = bool(request.get("direct_freeze", False))
                 operation_token = str(batch["operation_token"])
                 draft_id = str(batch["draft_id"])
                 draft_revision = int(batch["draft_revision"])
@@ -952,6 +954,7 @@ class PersonalizedPaperModule:
             student_ids=original_requested,
             actor_ref=actor_ref,
             context_window_tokens=context_window_tokens,
+            direct_freeze=direct_freeze,
         )
 
     def _fail_missing_batch_artifacts(self, batch_run_id: str) -> None:
@@ -1590,18 +1593,39 @@ class PersonalizedPaperModule:
                 raise PaperSourceChanged(
                     "a recommended criterion version is unavailable"
                 ) from exc
-            approved = usable_training_criterion(workspace)
-            version = approved
+            compatible = {
+                str(question.criterion_source_content_hash or ""),
+                *(
+                    str(value)
+                    for value in workspace.get(
+                        "compatible_source_hashes", ()
+                    )
+                ),
+            }
+            recorded = next(
+                (
+                    item
+                    for item in workspace.get("versions", ())
+                    if isinstance(item, dict)
+                    and str(item.get("version_id"))
+                    == expected_version
+                    and str(item.get("status") or "")
+                    in {"proposed", "approved"}
+                    and str(item.get("quality_status") or "")
+                    == "passed"
+                    and str(item.get("source_content_hash") or "")
+                    in compatible
+                ),
+                None,
+            )
+            version = recorded or usable_training_criterion(workspace)
             if (
-                approved is None
-                or str(approved["version_id"]) != expected_version
-                or str(approved["source_content_hash"]) not in {
-                    question.criterion_source_content_hash,
-                    *workspace.get("compatible_source_hashes", ()),
-                }
+                version is None
+                or str(version["source_content_hash"]) not in compatible
             ):
                 raise PaperSourceChanged(
-                    "a recommended criterion version changed"
+                    "a recommended criterion version changed "
+                    f"for question {order}"
                 )
             question_snapshot = self._question_snapshot(
                 question,
@@ -1615,7 +1639,7 @@ class PersonalizedPaperModule:
                         question.criterion_source_content_hash
                     ),
                     "question_snapshot": question_snapshot,
-                    "criterion_version_id": expected_version,
+                    "criterion_version_id": str(version["version_id"]),
                     "criterion_hash": str(version["criteria_hash"]),
                     "criterion_snapshot": dict(version),
                     "recommendation_snapshot": dict(recommendation),

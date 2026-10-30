@@ -628,14 +628,18 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
         minimum, starter = planned(TOO_EASY_SUCCESS), planned(STARTER_SUCCESS)
         aim = consolidation = planned(TARGET_SUCCESS)
         maximum = planned(TOO_HARD_SUCCESS)
+        raw_maximum = maximum
         if maximum < 2.0 and not failed:
             minimum = starter = aim = consolidation = 1.
             maximum = min(float(cap), 2.)
+            raw_maximum = 2.
             basis += "，预计最基础的题做对把握也不高，先安排最基础题"
         elif failed:
             failed_top = max(failed)
             upper = min(float(cap), failed_top + 1)
             low_top = min(upper, max(min(float(cap), 2.0), failed_top - 1))
+            raw_upper = failed_top + 1
+            raw_maximum = min(raw_upper, max(min(raw_upper, max(2.0, failed_top - 1)), raw_maximum))
             maximum = min(upper, max(low_top, maximum))
             aim = consolidation = min(maximum, max(1.0, aim, maximum - 1.5))
             starter = max(1.0, aim - 1.0)
@@ -656,7 +660,8 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
                 "baseline_aim": aim, "model_based": True,
                 "logit_mean": float(logit_mean), "difficulty_slope": float(slope),
                 "minimum": minimum, "starter": starter,
-                "consolidation": consolidation, "maximum": maximum, "aim": aim}
+                "consolidation": consolidation, "maximum": maximum,
+                "uncapped_maximum": raw_maximum, "aim": aim}
     if rows:
         levels = [d if rate >= .75 else max(1., d-1) if rate >= .4 else max(1., d*.5) for d, rate in rows]
         aim = median(levels)
@@ -667,6 +672,7 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
         readiness = rate
         if rate is None:
             basis = "暂无难度作答依据，仅提供范围内基础新练习"
+    raw_aim = aim
     aim = min(float(cap), max(1., aim))
     maximum = min(float(cap), aim + 1)
     return {"level": "foundation" if aim < 3 else "developing" if aim < 6 else "secure",
@@ -674,7 +680,8 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
             "confidence": confidence,
             "baseline_aim": aim,
             "minimum": max(1., aim-2), "starter": max(1., aim-1),
-            "consolidation": aim, "maximum": maximum, "aim": aim}
+            "consolidation": aim, "maximum": maximum,
+            "uncapped_maximum": raw_aim + 1, "aim": aim}
 
 
 def _loss_difficulty(ref: Mapping[str, Any], score_rate: object, cap: int) -> float | None:
@@ -1279,6 +1286,7 @@ def _type_reference_plan(ref, target, cap, radius):
             "reference_class_rate": stats.get("reference_class_rate"), "reference_radius": radius,
             "class_baseline_scope": stats.get("class_baseline_scope", "selected_group"),
             "minimum": max(1.0, difficulty - radius), "maximum": min(float(cap), difficulty + radius),
+            "uncapped_maximum": difficulty + radius,
             "starter": max(1.0, difficulty - 1), "consolidation": difficulty,
             "baseline_aim": difficulty, "aim": difficulty}
 
@@ -4600,8 +4608,10 @@ def _draft_item(
     if match_details and match_details.get("match_level"):
         reason = f"第{match_details['match_level']}级·{match_details['match_label']}。" + reason
     if original is not None and aim is not None:
-        score_basis = (target.get("difficulty_plan") or {}).get("basis") or ("结合整体成绩与该题失分" if target.get("overall_score_rate") is not None else "整体成绩缺失，仅依据该题作答")
-        reason += f" {basis}难度 {float(original):g} 级，{score_basis}，目标 {float(aim):.1f} 级；本题 {candidate['difficulty']} 级（受难度上限约束）。"
+        plan = target.get("difficulty_plan") or {}
+        score_basis = plan.get("basis") or ("结合整体成绩与该题失分" if target.get("overall_score_rate") is not None else "整体成绩缺失，仅依据该题作答")
+        capped = plan.get("uncapped_maximum") is not None and float(plan["uncapped_maximum"]) > float(plan.get("maximum") or 0)
+        reason += f" {basis}难度 {float(original):g} 级，{score_basis}，目标 {float(aim):.1f} 级；本题 {candidate['difficulty']} 级{'（受难度上限约束）' if capped else ''}。"
     elif aim is not None:
         reason += f" {(target.get('difficulty_plan') or {}).get('basis', '')}，目标难度 {float(aim):g} 级，本题 {candidate['difficulty']} 级。"
     tasks = [task for task in (practice_tasks if practice_tasks is not None else target.get("training_tasks") or [])
