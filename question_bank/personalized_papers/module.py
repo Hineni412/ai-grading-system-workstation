@@ -54,6 +54,7 @@ from .rendering import (
     append_scratch_page,
     decode_page_identity,
     inspect_docx,
+    lone_tail_question,
     pdf_page_count,
     prepare_identity_font,
     render_review_docx,
@@ -467,6 +468,26 @@ class PersonalizedPaperModule:
                         data_root=self.data_root,
                     )
                     self.latex_compiler.compile(tex_source, converted)
+                    item_count = len(snapshot.get("items") or ())
+                    if lone_tail_question(converted, item_count):
+                        # 末页只剩一道题：作答区每题少 1 行、再少 2 行重排，
+                        # 取第一份末页不再只有一道题或页数更少的结果。
+                        original_pages = pdf_page_count(converted)
+                        for reduction in (1, 2):
+                            retry = temporary_path / f"tail-{reduction}.pdf"
+                            self.latex_compiler.compile(
+                                render_training_tex(
+                                    snapshot,
+                                    data_root=self.data_root,
+                                    answer_line_reduction=reduction,
+                                ),
+                                retry,
+                            )
+                            if (not lone_tail_question(retry, item_count)
+                                    or pdf_page_count(retry) < original_pages):
+                                converted = retry
+                                render_info["tail_compaction"] = reduction
+                                break
                     render_info["renderer"] = "latex"
                 except (
                     LatexRenderError,

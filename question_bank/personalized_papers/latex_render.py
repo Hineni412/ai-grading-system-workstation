@@ -731,6 +731,7 @@ _HEADER = r"""\documentclass[11pt]{article}
 \fancyfoot[C]{\small 第~\thepage~页}
 \fancypagestyle{titlepage}{\fancyhf{}\fancyhead[C]{\begin{tabular}[c]{@{}c@{}}{\large\bfseries __TITLE__}\\[1.5mm]{\small __HEADER_LINE__}\end{tabular}}\fancyfoot[C]{\small 第~\thepage~页}}
 \renewcommand{\headrulewidth}{0pt}
+\newsavebox{\qbox}
 \begin{document}
 \thispagestyle{titlepage}
 """
@@ -742,8 +743,15 @@ def render_training_tex(
     snapshot: Mapping[str, Any],
     *,
     data_root: Path,
+    answer_line_reduction: int = 0,
 ) -> str:
-    """Build the full LaTeX source for one frozen paper snapshot."""
+    """Build the full LaTeX source for one frozen paper snapshot.
+
+    Each question is typeset in a box first; a box shorter than 0.8 of the
+    text height is placed whole so no part or answer space crosses a page.
+    answer_line_reduction trims written answer space (never below 3 lines)
+    when the caller retries to avoid a one-question last page.
+    """
     student = _mapping(snapshot.get("student"))
     items = _mappings(snapshot.get("items"))
     if not items:
@@ -775,6 +783,8 @@ def render_training_tex(
         if not blocks:
             raise LatexRenderError("question has no frozen rich blocks")
         lines = training_answer_lines(item, question_type, question_text)
+        if lines:
+            lines = max(3, lines - answer_line_reduction)
         question_number = str(context.get("question_number") or "")
         content = _question_blocks_latex(
             strip_question_source_score_blocks(
@@ -785,7 +795,14 @@ def render_training_tex(
             number=index,
             answer_lines=lines,
         )
-        body.append(content)
+        body.append(
+            "\\par\\noindent\\sbox{\\qbox}{\\begin{minipage}{\\linewidth}"
+            "\\setlength{\\parskip}{4pt}%\n"
+            f"{content}\n\\par\\nointerlineskip\\null\\end{{minipage}}}}%\n"
+            "\\ifdim\\dimexpr\\ht\\qbox+\\dp\\qbox\\relax<0.8\\textheight\n"
+            "\\usebox{\\qbox}\\par\n"
+            f"\\else\n{content}\n\\fi\n"
+        )
     return (
         _HEADER
         .replace("__TITLE__", title)

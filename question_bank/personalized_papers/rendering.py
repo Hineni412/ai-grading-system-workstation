@@ -996,6 +996,27 @@ def _assert_ordered_text(
         cursor = position + len(marker)
 
 
+def question_positions(pdf_path: Path, count: int) -> dict[int, tuple[int, float]]:
+    """题号 1..count 依次所在的页码与行顶位置（占页高比例）；找不到的题不返回。"""
+    positions: dict[int, tuple[int, float]] = {}
+    expected = 1
+    with fitz.open(pdf_path) as document:
+        for page_index, page in enumerate(document, start=1):
+            for block in page.get_text("dict").get("blocks", []):
+                for line in block.get("lines", []):
+                    text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+                    if expected <= count and text.startswith((f"{expected}.", f"{expected}．")):
+                        positions[expected] = (page_index, line["bbox"][1] / page.rect.height)
+                        expected += 1
+    return positions
+
+
+def lone_tail_question(pdf_path: Path, count: int) -> bool:
+    """正文至少两页且最后一页只有一道题开头。"""
+    pages = [page for page, _y in question_positions(pdf_path, count).values()]
+    return len(pages) == count and pages[-1] >= 2 and pages.count(pages[-1]) == 1
+
+
 def training_answer_lines(
     item: Mapping[str, Any], question_type: str, question_text: str
 ) -> int:

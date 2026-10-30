@@ -1643,7 +1643,6 @@ def paper_instance_item_positions(
     paper_instance_id: str,
     module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
 ):
-    import fitz
     try:
         module.get(paper_instance_id)
         from contextlib import closing
@@ -1664,23 +1663,11 @@ def paper_instance_item_positions(
     path = Path(module.data_root) / str(pdf_path)
     if not path.exists():
         raise ApiError(404, "training_paper_pdf_missing", "这份卷子还没有冻结 PDF。")
+    from question_bank.personalized_papers.rendering import question_positions
     count = len(_paper_item_rows(module, paper_instance_id))
-    positions: dict[int, dict[str, Any]] = {}
-    with fitz.open(path) as document:
-        expected = 1
-        for page_index, page in enumerate(document, start=1):
-            for block in page.get_text("dict").get("blocks", []):
-                for line in block.get("lines", []):
-                    text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
-                    if expected <= count and (
-                        text.startswith(f"{expected}.") or text.startswith(f"{expected}．")
-                    ):
-                        positions[expected] = {
-                            "item_order": expected, "page_number": page_index,
-                            "y_ratio": line["bbox"][1] / page.rect.height,
-                        }
-                        expected += 1
-    return {"items": [positions[order] for order in sorted(positions)]}
+    positions = question_positions(path, count)
+    return {"items": [{"item_order": order, "page_number": page, "y_ratio": y}
+                      for order, (page, y) in sorted(positions.items())]}
 
 
 @router.post(
