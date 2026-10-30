@@ -2442,7 +2442,7 @@ class QuestionBankReadService:
                     _SIMILAR_INDEX_CACHE.popitem(last=False)
             return index
 
-    def exam_references(self):
+    def exam_references(self, *, reference_only: bool = False):
         """One saved-evidence rule set for the entrance-exam report paths.
 
         Per-question assessments live in the projection file and are read
@@ -2451,6 +2451,11 @@ class QuestionBankReadService:
         """
         from question_bank.services.exam_reference import (
             ExamReferences, RULE_VERSION, load_reference_state)
+        if reference_only:
+            with _read_connection(self.db_path) as conn:
+                state = load_reference_state(conn, reference_only=True)
+            return ExamReferences(state["papers"], state["members"], state["rows"], None,
+                                  aliases=state["aliases"], numbers=state["numbers"])
         generation = _source_generation_token(self.db_path)
         assets = self._asset_generation()[0]
         key = ("exam_references", generation, self._cache_data_root, _taxonomy_generation_token(), assets, RULE_VERSION)
@@ -2516,48 +2521,53 @@ class QuestionBankReadService:
         items.sort(key=lambda item: (item["paper_title"], item["question_id"]))
         return {"items": items}
 
-    def entrance_same_type(self, question_id: int) -> dict:
-        """题库中与一道参考题主题型相同的题（已保存的深圳同型标注）。"""
-        from contextlib import closing
+    def _entrance_same_type_rows(self, conn, refs, type_keys):
+        """Read matching canonical questions through the stored type index."""
         from question_bank.services.exam_reference import is_entrance_paper
-        from question_bank.services.question_projection import (
-            projection_path, refresh_exam_references)
-        refs = self.exam_references()
+        excluded = {qid for group in refs.used_groups for qid in group["question_ids"]}
+        for row in conn.execute(
+                "SELECT t.type_key,q.id,q.paper_id,q.question_number,q.difficulty,p.title,p.year "
+                "FROM proj.question_projection_type t JOIN questions q ON q.id=t.question_id "
+                "JOIN papers p ON p.id=q.paper_id "
+                "WHERE t.type_key IN (SELECT value FROM json_each(?)) "
+                "AND q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted' "
+                "AND NOT EXISTS (SELECT 1 FROM proj.question_projection_type other "
+                "WHERE other.question_id=t.question_id AND other.type_key<t.type_key)",
+                (json.dumps(sorted(set(type_keys))),)):
+            qid = int(row["id"])
+            if qid in excluded or refs.aliases.get(qid) != qid:
+                continue
+            yield {**dict(row), "kind": ("entrance" if any(
+                is_entrance_paper(refs.papers[pid]) for pid in refs.sources.get(qid, ()))
+                else "ordinary")}
+
+    def entrance_same_type(self, question_id: int) -> dict:
+        """题库中与一道参考题主题型相同的题，按已保存主题型索引读取。"""
+        from question_bank.services.question_projection import attach_projection
+        refs = self.exam_references(reference_only=True)
         qid = refs.aliases.get(int(question_id), int(question_id))
-        with _read_connection(self.db_path) as conn:
-            refresh_exam_references(conn, self.db_path, self.data_root)
-            with closing(sqlite3.connect(
-                    projection_path(self.db_path, self.data_root))) as store:
-                rows = store.execute(
-                    "SELECT question_id, alias_root, assessment "
-                    "FROM question_exam_reference "
-                    "WHERE json_extract(assessment,'$.same_type') IS NOT NULL").fetchall()
-        found: dict[int, dict] = {}
-        for row_qid, root, text in rows:
-            root = int(root)
-            if root in found:
-                continue
-            assessment = json.loads(text)
-            match = next((m for m in (assessment.get("same_type") or {}).get("matches", ())
-                          if int(m.get("question_id") or 0) == qid), None)
-            if match is None:
-                continue
-            found[root] = match
+        used_ids = {rid for group in refs.used_groups for rid in group["question_ids"]}
+        if qid not in used_ids:
+            return {"items": []}
         items = []
-        for root, match in found.items():
-            row = refs.rows.get(root) or {}
-            paper = refs.papers.get(row.get("paper_id")) or {}
-            items.append({
-                "question_id": root,
-                "kind": ("entrance" if any(
-                    is_entrance_paper(refs.papers[p])
-                    for p in refs.sources.get(root, ())) else "ordinary"),
-                "paper_title": str(paper.get("title") or ""),
-                "question_number": str(row.get("question_number") or ""),
-                "year": paper.get("year"),
-                "difficulty": row.get("difficulty"),
-                "difficulty_gap": match.get("difficulty_gap"),
-                "relation": match.get("relation")})
+        with _read_connection(self.db_path) as conn:
+            attach_projection(conn, self.db_path, self.data_root)
+            refs.primary_types = {int(r[0]): str(r[1]) for r in conn.execute(
+                "SELECT question_id,MIN(type_key) FROM proj.question_projection_type "
+                "WHERE question_id IN (SELECT value FROM json_each(?)) GROUP BY question_id",
+                (json.dumps(sorted(used_ids)),))}
+            type_key = refs.primary_types.get(qid)
+            for row in self._entrance_same_type_rows(conn, refs, [type_key] if type_key else []):
+                root = int(row["id"])
+                refs.rows[root] = row
+                refs.primary_types[root] = row["type_key"]
+                match = next(m for m in refs._same_type(root)["matches"] if m["question_id"] == qid)
+                items.append({
+                    "question_id": root, "kind": row["kind"],
+                    "paper_title": str(row["title"] or ""),
+                    "question_number": str(row["question_number"] or ""),
+                    "year": row["year"], "difficulty": row["difficulty"],
+                    "difficulty_gap": match["difficulty_gap"], "relation": match["relation"]})
         items.sort(key=lambda item: (
             item["kind"] != "ordinary",
             abs(item["difficulty_gap"]) if item["difficulty_gap"] is not None else float("inf"),
@@ -2568,13 +2578,13 @@ class QuestionBankReadService:
         """中考考情 report: used reference set, structure, positions, types."""
         import re
         from collections import defaultdict
-        from contextlib import closing
-        from question_bank.services.exam_reference import YEAR_DECAY, is_entrance_paper
-        from question_bank.services.question_skill_index import short_node_name
-        refs = self.exam_references()
+        from question_bank.services.exam_reference import YEAR_DECAY, build_tier_data
+        from question_bank.services.question_projection import attach_projection
+        from question_bank.services.question_skill_index import _skill_nodes, short_node_name
         volume = curriculum_volume(volume_id=curriculum_volume_id)
         if volume is None:
             raise ValueError("学期知识目录尚未就绪")
+        refs = self.exam_references(reference_only=True)
         catalog = load_curriculum_catalog()
         selected_order = int(volume["order"])
         scope = sorted(
@@ -2584,15 +2594,32 @@ class QuestionBankReadService:
             key=lambda v: -v["order"])
         used = refs.used_groups
         labels = refs._position_labels()
-        tier_data = refs.tier_data
         qids = sorted({q for g in used for q in g["question_ids"]})
-        snapshot = self._skill_snapshot(question_ids=tuple(qids)) if qids else {
-            "knowledge_by_question": {}, "primary_types": {}, "nodes": {}}
-        nodes = snapshot["nodes"]
+        snapshot = {"knowledge_by_question": defaultdict(set), "primary_types": {}, "nodes": {}}
+        same_type_by_key: dict[str, dict[str, int]] = {}
         with _read_connection(self.db_path) as conn:
+            if qids:
+                attach_projection(conn, self.db_path, self.data_root)
+                selected = (json.dumps(qids),)
+                snapshot["primary_types"] = {int(r[0]): str(r[1]) for r in conn.execute(
+                    "SELECT question_id,MIN(type_key) FROM proj.question_projection_type "
+                    "WHERE question_id IN (SELECT value FROM json_each(?)) GROUP BY question_id", selected)}
+                for qid, key in conn.execute(
+                        "SELECT question_id,knowledge_key FROM proj.question_projection_knowledge "
+                        "WHERE question_id IN (SELECT value FROM json_each(?))", selected):
+                    snapshot["knowledge_by_question"][int(qid)].add(str(key))
+                release = conn.execute(
+                    "SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
+                snapshot["nodes"] = _skill_nodes(
+                    conn, str(release[0]) if release else None,
+                    set(snapshot["primary_types"].values()))
+                for row in self._entrance_same_type_rows(conn, refs, snapshot["primary_types"].values()):
+                    same_type_by_key.setdefault(row["type_key"], {"ordinary": 0, "entrance": 0})[row["kind"]] += 1
             primary_sections = {int(r[0]): str(r[1] or "") for r in conn.execute(
                 "SELECT question_id,primary_section_id FROM question_scope_summary "
                 f"WHERE question_id IN ({','.join('?' for _ in qids) or "''"})", qids)}
+        nodes = snapshot["nodes"]
+        tier_data = build_tier_data(refs.rows, qids, snapshot["knowledge_by_question"])
 
         def points_of(qid) -> float | None:
             text = str((refs.rows.get(qid) or {}).get("question_text") or "")
@@ -2723,32 +2750,6 @@ class QuestionBankReadService:
                                   "label": next(iter(per_paper.values()))["position"],
                                   "cells": {str(pid): cell for pid, cell in per_paper.items()}})
         positions_out.sort(key=lambda p: pos_order(p["key"]))
-
-        # 深圳同型投影：按参考题主题型统计题库里主题型相同的题，普通卷与
-        # 中考卷分开计；只读已保存的标注，不影响任何推荐规则。
-        same_type_by_key: dict[str, dict[str, int]] = {}
-        try:
-            from question_bank.services.question_projection import (
-                projection_path, refresh_exam_references)
-            with _read_connection(self.db_path) as conn:
-                refresh_exam_references(conn, self.db_path, self.data_root)
-                with closing(sqlite3.connect(projection_path(self.db_path, self.data_root))) as store:
-                    rows = store.execute(
-                        "SELECT alias_root, json_extract(assessment,'$.same_type.type_key') "
-                        "FROM question_exam_reference "
-                        "WHERE json_extract(assessment,'$.same_type') IS NOT NULL").fetchall()
-            seen_roots: set[int] = set()
-            for root, type_key in rows:
-                root, type_key = int(root), str(type_key or "")
-                if not type_key or root in seen_roots:
-                    continue
-                seen_roots.add(root)
-                kind = ("entrance" if any(is_entrance_paper(refs.papers[p])
-                                        for p in refs.sources.get(root, ()))
-                        else "ordinary")
-                same_type_by_key.setdefault(type_key, {"ordinary": 0, "entrance": 0})[kind] += 1
-        except (OSError, sqlite3.Error):
-            same_type_by_key = {}
 
         year_count = len(used_years)
         newest_year = used_years[-1] if used_years else None

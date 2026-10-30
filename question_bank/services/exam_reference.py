@@ -422,7 +422,7 @@ class ExamReferences:
                 "reason": "参考资料待补齐" if pending else "未达到参考要求：" + next((r for r in reasons if "资料" not in r), reasons[0])}
 
 
-def load_reference_state(conn) -> dict:
+def load_reference_state(conn, *, reference_only: bool = False) -> dict:
     """Shared papers/rows/aliases/members/numbers input for reference rules.
 
     Identical loading for the request-time report and the stored projection
@@ -431,12 +431,20 @@ def load_reference_state(conn) -> dict:
     """
     papers = {int(row["id"]): dict(row) for row in conn.execute(
         "SELECT * FROM papers WHERE COALESCE(import_status,'')<>'deleted'")}
-    rows = {int(row["id"]): dict(row) for row in conn.execute(
-        "SELECT q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty,q.question_type "
-        "FROM questions q JOIN papers p ON p.id=q.paper_id "
-        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
+    columns = ("q.id" if reference_only else
+               "q.id,q.paper_id,q.question_number,NULL AS question_text,q.difficulty,q.question_type")
+    question_rows = conn.execute(
+        f"SELECT {columns} FROM questions q JOIN papers p ON p.id=q.paper_id "
+        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")
+    if reference_only:
+        # Global identities still connect a starred occurrence to its canonical
+        # root. Only reference roots need question fields or stems for a report.
+        parents = {int(row[0]): int(row[0]) for row in question_rows}
+        rows = {}
+    else:
+        rows = {int(row["id"]): dict(row) for row in question_rows}
+        parents = {qid: qid for qid in rows}
     # Reuse persisted duplicate identities. No file hashing or writes.
-    parents = {qid: qid for qid in rows}
 
     def root(qid):
         while parents[qid] != qid:
@@ -452,9 +460,9 @@ def load_reference_state(conn) -> dict:
         merge(int(a), int(b))
     identities = {}
     for qid, identity in conn.execute("SELECT question_id,content_key FROM question_content_index"):
-        if qid in rows and identity:
+        if qid in parents and identity:
             merge(qid, identities.setdefault(identity, qid))
-    aliases = {qid: root(qid) for qid in rows}
+    aliases = {qid: root(qid) for qid in parents}
     members, numbers = {}, {}
     for pid, qid, number in conn.execute(
             "SELECT paper_id,id,question_number FROM questions UNION ALL "
@@ -467,14 +475,20 @@ def load_reference_state(conn) -> dict:
     relevant = set()
     if starred:
         relevant = set().union(*(members.get(pid, set()) for pid, p in papers.items()
-                                 if is_entrance_paper(p)))
+                                 if is_entrance_paper(p) and (not reference_only or
+                                     (p.get("is_exam_reference") and is_shenzhen_paper(p)))))
         relevant_ids = sorted(relevant)
         for start in range(0, len(relevant_ids), 500):
             batch = relevant_ids[start:start + 500]
             marks = ",".join("?" for _ in batch)
-            for qid, text in conn.execute(
-                    f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
-                rows[int(qid)]["question_text"] = text
+            if reference_only:
+                rows.update((int(row["id"]), dict(row)) for row in conn.execute(
+                    "SELECT id,paper_id,question_number,question_text,difficulty,question_type "
+                    f"FROM questions WHERE id IN ({marks})", batch))
+            else:
+                for qid, text in conn.execute(
+                        f"SELECT id,question_text FROM questions WHERE id IN ({marks})", batch):
+                    rows[int(qid)]["question_text"] = text
     return {"papers": papers, "rows": rows, "aliases": aliases, "members": members,
             "numbers": numbers, "starred": starred, "relevant": relevant}
 
