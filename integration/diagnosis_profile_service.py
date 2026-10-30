@@ -335,10 +335,25 @@ class DiagnosisProfileService:
 
     def semester_mastery_means(self, profile, *, as_of, evidence_until, allowed_student_ids, target_keys):
         """Exact historical probabilities for aggregate-only paper evaluation."""
-        calculator, calculation_profile = self._semester_mastery_calculation(
-            profile, as_of, CURRENT_MASTERY_PARAMETERS, evidence_until=evidence_until)
+        from integration.semester_mastery_store import SemesterMasteryStore, source_revision
+
+        exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
+        volume = str(exam_scope.get("curriculum_volume_id") or "")
+        observations = (SemesterMasteryStore(self.question_bank_db_path).read_model_observations(
+            volume, source_revision(self, volume)) if exam_scope.get("mode") == "semester" and volume else None)
+        if observations is None:
+            calculator, calculation_profile = self._semester_mastery_calculation(
+                profile, as_of, CURRENT_MASTERY_PARAMETERS, evidence_until=evidence_until)
+        else:
+            resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
+                        if self.question_bank_connection is not None else
+                        CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
+            calculator = CurrentMasteryCalculator(self.question_bank_db_path, resolver,
+                parameters=CURRENT_MASTERY_PARAMETERS, clock=lambda: as_of, data_root=self.data_root)
+            calculation_profile = {"exam_scope": exam_scope}
         return calculator.mean_values(calculation_profile, evidence_until=evidence_until,
-            allowed_student_ids=allowed_student_ids, target_keys=target_keys)
+            allowed_student_ids=allowed_student_ids, target_keys=target_keys,
+            prepared_observations=observations)
 
     def published_mastery_for(self, profile):
         """Values read for this exact profile earlier in the request, else None."""

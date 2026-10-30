@@ -240,13 +240,14 @@ class CurrentMasteryCalculator:
                 recent_trend=trend, **calculated)
         return result
 
-    def mean_values(self, profile, *, evidence_until, allowed_student_ids, target_keys):
+    def mean_values(self, profile, *, evidence_until, allowed_student_ids, target_keys,
+                    prepared_observations=None):
         """Observed probabilities only; retain the full population and exact fit.
 
         Group means exclude unobserved identities. Covariance, intervals and
         trends do not affect the fitted probabilities and are not needed here.
         """
-        observations = self._calculation_observations(profile, frozenset(), evidence_until, None)
+        observations = self._calculation_observations(profile, frozenset(), evidence_until, prepared_observations)
         if not observations:
             return {}
         parent, model = self._fit_model(observations, laplace=False)
@@ -261,7 +262,7 @@ class CurrentMasteryCalculator:
                     paths[key] = set(lineage(key, parent)) & target_keys
                 identities.update((student, target) for target in paths[key])
         week = week_of(self.clock())
-        return {identity: model.result(*identity, week)["value"] for identity in sorted(identities)}
+        return {identity: model.probability(*identity, week) for identity in sorted(identities)}
 
     def _calculation_observations(self, profile, excluded, until, prepared):
         observations = (prepared if prepared is not None else
@@ -272,11 +273,14 @@ class CurrentMasteryCalculator:
         return observations
 
     def _fit_model(self, observations, *, laplace=True):
-        from question_bank.recommendation.target_matching import target_index
+        from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
         parent = {r.source_key: r.target_key for r in self.resolver.relations if r.relation_type == "parent"}
-        kinds = target_index(self.resolver)
+        dynamic_nodes = {str(leaf["id"]) for volume in load_curriculum_catalog()["volumes"]
+                         for chapter in volume["chapters"] for section in chapter["sections"]
+                         for leaf in section["knowledge_points"]}
+        dynamic_nodes.update(node.stable_key for node in self.resolver.nodes if node.stable_key.startswith("sk_"))
         model = MasteryModel(parent, self.parameters,
-            dynamic_nodes={key for key, item in kinds.items() if item.get("kind") in {"topic", "skill"}})
+            dynamic_nodes=dynamic_nodes)
         return parent, model.fit(observations, laplace=laplace)
 
     def model_observations(self, profile, *, exclude_training_evidence_ids=frozenset()):

@@ -796,13 +796,23 @@ def _build_paper_review(db, session_id, reports_dir):
     )
     from backend.error_patterns import session_bank_map
     from backend.repositories.access import as_grading_repositories
-    from backend.session_analysis import parent_question_id, question_bank_db_path, infer_data_root, student_cell_status
+    from backend.session_analysis import (
+        assemble_session_analysis, enrich_personal_questions,
+        parent_question_id, question_bank_db_path, infer_data_root, student_cell_status,
+    )
     from question_bank.services.question_read_service import QuestionBankReadService
     from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
-    data = assemble_cause_data(db, session_id, include_markup=False)
+    saved_causes = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
+    has_saved_causes = any(isinstance((saved or {}).get("result"), dict) for saved in saved_causes.values())
+    if has_saved_causes:
+        data = assemble_cause_data(db, session_id, include_markup=False)
+    else:
+        data = assemble_session_analysis(db, session_id, page_only=True)
+        enrich_personal_questions(as_grading_repositories(db), data, None,
+                                  include_images=False, include_markup=False)
     questions = [q for q in data.questions if q.attempts and q.max_score > 0]
     result = {"status": "no_data", "session_id": session_id, "title": data.session_name,
         "graded_at": data.graded_at or None, "full_score": sum(q.max_score for q in questions),
@@ -816,11 +826,13 @@ def _build_paper_review(db, session_id, reports_dir):
     bank_map = session_bank_map(bank_path, session_id)
     from backend.score_import.context import is_import_session_data_root
     option_only = is_import_session_data_root(infer_data_root(db.db_path), session_id)
-    sources = build_cause_inputs(data)
-    page = {'questions': [{'question_id': question.question_id} for question in data.questions]}
-    apply_cause_results(page, data, sources, state, session_id=session_id,
-                        question_bank_path=bank_path, option_only=option_only)
-    causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
+    causes = {}
+    if has_saved_causes:
+        sources = build_cause_inputs(data)
+        page = {'questions': [{'question_id': question.question_id} for question in data.questions]}
+        apply_cause_results(page, data, sources, state, session_id=session_id,
+                            question_bank_path=bank_path, option_only=option_only)
+        causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
     materials = _bank_materials(bank_path, bank_map.values())
     data_root = infer_data_root(db.db_path)
     snapshot = load_snapshot(data_root / "config" / "uploaded", session_id) if data_root else None

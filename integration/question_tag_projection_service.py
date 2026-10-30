@@ -119,7 +119,14 @@ class QuestionTagProjectionService:
         )
         resolver = self._knowledge_resolver()
         types_active = type_keys_active(resolver)
-        current_profiles, current_links = self._current_target_links(bank_question_ids, resolver)
+        type_by_question = {}
+        if types_active:
+            for question_id in bank_question_ids:
+                key = question_type_key(tags_by_question.get(question_id, {}).get("knowledge_point", ()))
+                if key and is_training_target(key, resolver):
+                    type_by_question[question_id] = key
+        current_profiles, current_links = self._current_target_links(
+            bank_question_ids - type_by_question.keys(), resolver)
 
         projected: list[ProjectedQuestionTags] = []
         for item_ref, parent_ref, _question, _item in item_refs:
@@ -141,13 +148,7 @@ class QuestionTagProjectionService:
                 missing_reason = "missing_knowledge_point"
             else:
                 missing_reason = ""
-            type_key = (
-                question_type_key(tags.get("knowledge_point", ()))
-                if types_active
-                else ""
-            )
-            if type_key and not is_training_target(type_key, resolver):
-                type_key = ""
+            type_key = type_by_question.get(bank_question_id, "")
             snapshot_question = (
                 snapshot_questions.get(parent_ref)
                 if bank_question_id is not None

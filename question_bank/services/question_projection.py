@@ -30,6 +30,20 @@ _BATCH = 500
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
+_PROFILE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS volume_exam_profile (
+    volume_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    profile TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS question_exam_frequency (
+    question_id INTEGER PRIMARY KEY,
+    volume_id TEXT NOT NULL,
+    midterm REAL,
+    final REAL
+);
+"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS projection_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -106,17 +120,7 @@ CREATE TABLE IF NOT EXISTS volume_skill_index (
     source TEXT NOT NULL,
     payload TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS volume_exam_profile (
-    volume_id TEXT PRIMARY KEY,
-    source TEXT NOT NULL,
-    profile TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS question_exam_frequency (
-    question_id INTEGER PRIMARY KEY,
-    volume_id TEXT NOT NULL,
-    midterm REAL,
-    final REAL
-);
+""" + _PROFILE_SCHEMA + """
 CREATE VIRTUAL TABLE IF NOT EXISTS question_text_fts USING fts5(
     question_text, answer_text, tokenize='trigram'
 );
@@ -776,6 +780,11 @@ def write_volume_skill_index(db_path: Path, data_root: Path | None,
                           (volume_id, source, payload))
 
 
+def _volume_profile_source(bank: sqlite3.Connection, inventory: dict[str, Any], volume_id: str) -> tuple:
+    return (_identity(bank), _data_version(bank, "materials_global"),
+            _volume_source(bank, inventory, volume_id))
+
+
 def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
                         volume_id: str, inventory: dict[str, Any] | None = None
                         ) -> tuple[str, dict[int, tuple[float | None, float | None]] | None]:
@@ -785,28 +794,39 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
     keeps its earlier view of the attached projection file.
     """
     from question_bank.services.chapter_exam_profile import build_volume_exam_profile
-    from question_bank.services.question_skill_index import load_skill_inventory, _skill_nodes
+    from question_bank.services.question_skill_index import build_skill_snapshot, load_skill_inventory, _skill_nodes
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-    attach_projection(bank, db_path, data_root)
     inventory = inventory if inventory is not None else load_skill_inventory(bank)
-    source = _volume_source(bank, inventory, volume_id)
-    row = bank.execute("SELECT source, profile FROM proj.volume_exam_profile WHERE volume_id=?",
-                       (volume_id,)).fetchone()
-    if row is not None and row[0] == source:
-        return str(row[1]), None
-    if not inventory["nodes"]:
-        inventory["nodes"] = _skill_nodes(bank, inventory["release"])
-    volume = curriculum_volume(volume_id=volume_id)
-    snapshot = load_snapshot(bank, db_path, data_root,
-                             sorted(inventory["volumes"].get(volume_id, ())), inventory=inventory)
-    profile, frequency = build_volume_exam_profile(bank, snapshot, volume)
-    profile = json.dumps(profile, ensure_ascii=False)
+    identity, type_global, volume_source = _volume_profile_source(bank, inventory, volume_id)
+    source = json.dumps([identity, type_global, volume_source], ensure_ascii=False)
     path = projection_path(db_path, data_root)
-    with _lock(path), closing(sqlite3.connect(path)) as store, store:
-        store.execute("INSERT OR REPLACE INTO volume_exam_profile VALUES (?, ?, ?)", (volume_id, source, profile))
-        store.execute("DELETE FROM question_exam_frequency WHERE volume_id=?", (volume_id,))
-        store.executemany("INSERT OR REPLACE INTO question_exam_frequency VALUES (?, ?, ?, ?)",
-                          [(qid, volume_id, mid, final) for qid, (mid, final) in frequency.items()])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _lock(path), closing(sqlite3.connect(path)) as store:
+        # Chapter statistics do not depend on the recommendation/text projections.
+        # Keep their existing tables usable while those other projections are stale.
+        store.executescript(_PROFILE_SCHEMA)
+        row = store.execute("SELECT source, profile FROM volume_exam_profile WHERE volume_id=?",
+                            (volume_id,)).fetchone()
+        if row is not None and row[0] == source:
+            return str(row[1]), None
+        if row is not None and row[0] == volume_source:
+            # Compatibility input: old profiles shared the question-row marker.
+            state = store.execute(
+                "SELECT rules,release_id,release_hash,catalog,materials,type_global FROM projection_state").fetchone()
+            if (state is not None and state[:4] == identity
+                    and state[4] == _data_version(bank, "materials") and state[5] == type_global):
+                return str(row[1]), None
+        if not inventory["nodes"]:
+            inventory["nodes"] = _skill_nodes(bank, inventory["release"])
+        snapshot = build_skill_snapshot(bank, db_path, data_root, inventory=inventory,
+            question_ids=tuple(sorted(inventory["volumes"].get(volume_id, ()))))
+        profile, frequency = build_volume_exam_profile(bank, snapshot, curriculum_volume(volume_id=volume_id))
+        profile = json.dumps(profile, ensure_ascii=False)
+        with store:
+            store.execute("INSERT OR REPLACE INTO volume_exam_profile VALUES (?, ?, ?)", (volume_id, source, profile))
+            store.execute("DELETE FROM question_exam_frequency WHERE volume_id=?", (volume_id,))
+            store.executemany("INSERT OR REPLACE INTO question_exam_frequency VALUES (?, ?, ?, ?)",
+                              [(qid, volume_id, mid, final) for qid, (mid, final) in frequency.items()])
     return profile, frequency
 
 
@@ -821,8 +841,11 @@ def prepare_exam_frequency(bank: sqlite3.Connection, db_path: Path, data_root: P
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
     attach_projection(bank, db_path, data_root)
     sources = dict(bank.execute("SELECT volume_id, source FROM proj.volume_exam_profile"))
-    if all(sources.get(str(volume["id"])) == _volume_source(bank, inventory, str(volume["id"]))
-           for volume in load_curriculum_catalog()["volumes"]):
+    for volume in load_curriculum_catalog()["volumes"]:
+        version = _volume_profile_source(bank, inventory, str(volume["id"]))
+        if sources.get(str(volume["id"])) not in (version[2], json.dumps(version, ensure_ascii=False)):
+            break
+    else:
         return None
     # A just-rebuilt profile is not in this request's older attached snapshot.
     return exam_frequencies(bank, db_path, data_root, inventory)

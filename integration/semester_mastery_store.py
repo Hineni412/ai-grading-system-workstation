@@ -181,6 +181,18 @@ class SemesterMasteryStore:
                                        f"FROM semester_mastery_values WHERE {where} "
                                        "ORDER BY student_id,stable_key", args)}, stale
 
+    def read_model_observations(self, volume_id, revision):
+        """Reuse already published fitting inputs; never substitute a stale population."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT fit_inputs_blob FROM semester_mastery_publications "
+                "WHERE volume_id=? AND source_revision=? AND parameter_version=?",
+                (volume_id, revision, CURRENT_MASTERY_PARAMETERS.version)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        inputs = pickle.loads(stored_blob(row[0]))
+        return inputs[4] if inputs is not None else None
+
     def request(self, volumes, revision, as_of, *, observed_revision=None):
         """Return whether a semester target changed, excluding observation-only writes."""
         rows = []

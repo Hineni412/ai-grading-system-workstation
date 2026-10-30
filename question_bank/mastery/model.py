@@ -440,10 +440,14 @@ class MasteryModel:
         """Logit change per difficulty level; requires a completed fit."""
         return float(self.x[self.index[("beta1",)]]) / 4.5
 
+    def probability(self, student, node, week):
+        mean, _sd = self.mastery(student, node, week)
+        return float((1-self.parameters.slip)*sigmoid(mean))
+
     def result(self, student, node, week):
         mean, sd = self.mastery(student, node, week)
         scale = 1-self.parameters.slip
-        return {"value": float(scale*sigmoid(mean)), "interval_low": float(scale*sigmoid(mean-1.2816*sd)),
+        return {"value": self.probability(student, node, week), "interval_low": float(scale*sigmoid(mean-1.2816*sd)),
                 "interval_high": float(scale*sigmoid(mean+1.2816*sd)), "tier": classify(mean, sd, self.parameters)}
 
     def predict(self, observation):
