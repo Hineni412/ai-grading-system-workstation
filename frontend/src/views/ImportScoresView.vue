@@ -886,7 +886,6 @@ watch(sessionId, () => {
 .import-source-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .import-student-match { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .import-student-picker { min-width: 0; flex: 1; }
-.import-student-picker :deep(.student-match-select__menu) { max-height: 14rem; }
 .import-student-summaries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-4); align-items: start; }
 .import-student-details { font-size: var(--font-size-dense); min-width: 0; }
 .import-student-details summary { padding-block: var(--space-2); cursor: pointer; }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
 import {
   computed,
   nextTick,
@@ -1358,50 +1358,28 @@ async function confirmPermanentDelete(): Promise<void> {
             </label>
             <label>
               <span>试卷类型</span>
-              <input class="app-input"
-                v-model="paperDraft.exam_type"
-                name="paper-exam-type"
-                list="paper-exam-type-options"
-                maxlength="48"
+              <TAutoComplete v-select-input class="app-autocomplete"
+                v-model="paperDraft.exam_type" :options="['阶段练习', '单元测试', '期中', '期末', '模拟考试']" filterable
+                :input-props="{ name: 'paper-exam-type', maxlength: 48 }"
                 placeholder="如：阶段练习"
-              >
-              <datalist id="paper-exam-type-options">
-                <option value="阶段练习" />
-                <option value="单元测试" />
-                <option value="期中" />
-                <option value="期末" />
-                <option value="模拟考试" />
-              </datalist>
+              />
             </label>
 
             <label>
               <span>年级</span>
-              <input class="app-input"
-                v-model="paperDraft.grade"
-                name="paper-grade"
-                list="paper-grade-options"
-                maxlength="48"
+              <TAutoComplete v-select-input class="app-autocomplete"
+                v-model="paperDraft.grade" :options="['七年级', '八年级', '九年级']" filterable
+                :input-props="{ name: 'paper-grade', maxlength: 48 }"
                 placeholder="如：七年级"
-              >
-              <datalist id="paper-grade-options">
-                <option value="七年级" />
-                <option value="八年级" />
-                <option value="九年级" />
-              </datalist>
+              />
             </label>
             <label>
               <span>学期</span>
-              <input class="app-input"
-                v-model="paperDraft.semester"
-                name="paper-semester"
-                list="paper-semester-options"
-                maxlength="48"
+              <TAutoComplete v-select-input class="app-autocomplete"
+                v-model="paperDraft.semester" :options="['上学期', '下学期']" filterable
+                :input-props="{ name: 'paper-semester', maxlength: 48 }"
                 placeholder="如：下学期"
-              >
-              <datalist id="paper-semester-options">
-                <option value="上学期" />
-                <option value="下学期" />
-              </datalist>
+              />
             </label>
 
             <label class="is-wide">

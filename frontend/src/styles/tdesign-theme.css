@@ -73,23 +73,23 @@
 :where(input, textarea)::placeholder { color: var(--color-text-muted); opacity: 1; }
 :where(input[type='checkbox'], input[type='radio']) { accent-color: var(--color-accent); }
 
-/* 普通选择框的关闭态与展开态共用项目主题。 */
-.app-select {
+/* 选择框与自由输入候选的关闭态、展开态共用项目主题。 */
+.app-select, .app-autocomplete {
   min-width: 0;
   --td-comp-size-m: var(--app-control-height, var(--control-height-default));
   --td-comp-size-s: var(--app-control-height, var(--control-height-small));
   --td-font-size-body-medium: var(--app-control-font-size, var(--font-size-body));
 }
-.app-select .t-input {
+.app-select .t-input, .app-autocomplete .t-input {
   border-color: var(--color-border-strong);
   border-radius: var(--radius-control);
   font-size: var(--app-control-font-size, var(--font-size-body));
 }
-.app-select .t-input.t-is-focused {
+.app-select .t-input.t-is-focused, .app-autocomplete .t-input.t-is-focused {
   border-color: var(--color-accent);
   box-shadow: var(--focus-ring);
 }
-.app-select .t-input input.t-input__inner {
+.app-select .t-input input.t-input__inner, .app-autocomplete .t-input input.t-input__inner {
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -101,7 +101,7 @@
   font: inherit;
   box-shadow: none;
 }
-.app-select .t-input__inner:focus-visible { outline: none; box-shadow: none; }
+.app-select .t-input__inner:focus-visible, .app-autocomplete .t-input__inner:focus-visible { outline: none; box-shadow: none; }
 .t-select__dropdown .t-popup__content {
   border: var(--border-width) solid var(--color-border-default);
   border-radius: var(--radius-overlay);

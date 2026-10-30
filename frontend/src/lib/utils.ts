@@ -18,7 +18,7 @@ export function difficultyLevel(value: unknown): number | null {
 export function syncSelectInput(element: HTMLElement, attributes: Record<string, unknown>) {
   const input = element.querySelector('input')
   if (!input) return
-  for (const name of ['id', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-description', 'aria-invalid', 'aria-required', 'tabindex']) {
+  for (const name of ['id', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-description', 'aria-invalid', 'aria-required', 'tabindex', 'role', 'aria-haspopup', 'aria-expanded', 'aria-controls', 'aria-activedescendant']) {
     const value = attributes[name]
     if (value == null) input.removeAttribute(name)
     else input.setAttribute(name, String(value))

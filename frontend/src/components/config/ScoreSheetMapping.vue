@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
-import { computed, ref, useId } from 'vue'
+import { Select as TSelect, Option as TOption, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
+import { computed, ref } from 'vue'
 import type { ScoreImportSheetInfo, ScoreSheetMapping } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'
 const props = defineProps<{ sheet: ScoreImportSheetInfo; modelValue: ScoreSheetMapping }>()
 const emit = defineEmits<{ 'update:modelValue': [value: ScoreSheetMapping]; cancel: [] }>()
 const draft = ref<ScoreSheetMapping>({ ...props.modelValue, header_row: props.modelValue.header_row ?? props.sheet.header_row ?? 1, columns: { ...props.modelValue.columns }, filters: { ...props.modelValue.filters } })
-const choicesId = useId()
+const columnChoices = ['姓名', '学号', '班级', '总分', '题号', '得分', '科目', '卷别', '忽略']
 const headerRow = computed(() => draft.value.header_row ?? props.sheet.header_row ?? 1)
 const headers = computed(() => props.sheet.preview_rows?.find(r => r.row === headerRow.value)?.cells ?? [])
 function mappedHeader(index: number, original: string) {
@@ -30,10 +30,9 @@ function apply() { emit('update:modelValue', { ...draft.value }) }
     </div>
     <details class="mapping-source"><summary>查看原表前几行，确认表头位置</summary><div class="mapping-scroll"><table class="app-table"><thead><tr><th>原表行号</th><th v-for="(_, i) in headers" :key="i">{{ i + 1 }}</th></tr></thead><tbody><tr v-for="row in (sheet.preview_rows ?? []).slice(0, 6)" :key="row.row"><th>{{ row.row }}</th><td v-for="(_, i) in headers" :key="i">{{ row.cells[i] || '—' }}</td></tr></tbody></table></div></details>
     <p class="mapping-guide">“导入为”可选姓名、学号、班级，或输入题号，如 14(1)、9-13。不需要的列选“忽略”。</p>
-    <datalist :id="choicesId"><option v-for="label in ['姓名', '学号', '班级', '总分', '题号', '得分', '科目', '卷别', '忽略']" :key="label" :value="label" /></datalist>
     <div class="mapping-columns"><table class="app-table"><thead><tr><th>原表列</th><th>数据示例</th><th>导入为</th><th>只保留此值 <small>可选</small></th></tr></thead><tbody>
       <tr v-for="(header, i) in headers" :key="i"><th scope="row"><small>第 {{ i + 1 }} 列</small>{{ header || '空表头' }}</th><td class="mapping-example">{{ examples.map(r => r.cells[i] || '—').join('、') }}</td>
-        <td><input class="app-input" :list="choicesId" :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="mappedHeader(i, header)" @change="column(i, ($event.target as HTMLInputElement).value)"></td>
+        <td><TAutoComplete v-select-input class="app-autocomplete" :options="columnChoices" filterable :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="mappedHeader(i, header)" @change="column(i, $event)" /></td>
         <td><input class="app-input" :aria-label="`${sheet.name} 第 ${i + 1} 列筛选`" placeholder="不筛选" :value="draft.filters?.[i] ?? ''" @change="filter(i, ($event.target as HTMLInputElement).value)"></td>
       </tr>
     </tbody></table></div>
@@ -57,7 +56,7 @@ function apply() { emit('update:modelValue', { ...draft.value }) }
 .mapping-columns .app-table { min-width: 560px; table-layout: fixed; }
 .mapping-columns thead th { position: sticky; top: 0; background: var(--color-bg-subtle); }
 .mapping-columns th small { display: block; font-weight: normal; color: var(--color-text-secondary); }
-.mapping-columns .app-input { width: 100%; min-width: 0; }
+.mapping-columns .app-input, .mapping-columns .app-autocomplete { width: 100%; min-width: 0; }
 .mapping-example { font-size: var(--font-size-caption); color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .mapping-footer { margin-block-start: var(--space-3); }
 @media (max-width: 720px) { .mapping-heading, .mapping-footer { flex-wrap: wrap; } }

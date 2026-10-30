@@ -339,7 +339,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
       </div>
       <fieldset class="import-card-owner" :disabled="busy">
         <legend>这张图片的学生</legend>
-        <StudentMatchSelect :model-value="selected.student_id ?? undefined" :students="roster" aria-label="这张图片的学生" placeholder="搜索姓名、学号或班级"
+        <StudentMatchSelect :disabled="busy" :model-value="selected.student_id ?? undefined" :students="roster" aria-label="这张图片的学生" placeholder="搜索姓名、学号或班级"
           @update:model-value="selected.student_id = $event ?? null" />
         <AppButton :disabled="busy" @click="propose">重新识别题框</AppButton>
       </fieldset>

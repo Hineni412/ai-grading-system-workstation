@@ -86,45 +86,11 @@
   width: 100%;
 }
 
-/* 四重类选择器压过 base.css 的 .app-input.app-input.app-input（0,3,0）内边距 */
-.review-deep-workspace .review-deep-workspace__student-search .student-match-select__input.app-input {
-  min-height: var(--control-height-small);
-  padding-inline-start: 26px;
-  padding-inline-end: 30px;
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-secondary);
+.review-deep-workspace__student-search .app-select {
+  --app-control-height: var(--control-height-small);
+  --app-control-font-size: var(--font-size-dense);
 }
-
-.review-deep-workspace__student-search .student-match-select__input:focus {
-  color: var(--color-text-primary);
-  outline: var(--border-width) solid var(--color-accent);
-  outline-offset: var(--focus-offset);
-  box-shadow: var(--focus-ring);
-}
-
-/* StudentMatchSelect 的清除按钮未带自身定位类，在深查头部按图标按钮叠进输入框右端 */
-.review-deep-workspace .review-deep-workspace__student-search .app-icon-button.app-icon-button {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: 4px;
-  width: 22px;
-  height: 22px;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-circle);
-  background: transparent;
-  color: var(--color-text-muted);
-  transform: translateY(-50%);
-}
-
-.review-deep-workspace .review-deep-workspace__student-search .app-icon-button.app-icon-button:hover {
-  background: var(--color-bg-subtle);
-  color: var(--color-text-primary);
-}
+.review-deep-workspace__student-search .t-input { padding-inline-start: 26px; }
 
 .review-deep-workspace__search-icon {
   position: absolute;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import AppIconButton from '../design-system/AppIconButton.vue'
+import { Select as TSelect, Option as TOption, type SelectOption, type SelectValue } from 'tdesign-vue-next'
 import { computed, nextTick, ref, useId, watch } from 'vue'
-
+import AppIconButton from '../design-system/AppIconButton.vue'
+import { vSelectInput } from '../../lib/utils'
 import type { ScanStudentMatchOption } from '../../api/scan-grading'
 
 type StudentMatchOption = Omit<ScanStudentMatchOption, 'pinyin_initials' | 'pinyin_full'>
@@ -12,266 +13,124 @@ const props = defineProps<{
   students: StudentMatchOption[]
   placeholder?: string
   ariaLabel?: string
-  // student_id -> labels of papers that already belong to the student.
+  disabled?: boolean
   assigned?: Record<number, string>
 }>()
-
-const emit = defineEmits<{
-  'update:modelValue': [value: number | undefined]
-}>()
-
+const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
+const host = ref<HTMLElement | null>(null)
 const listId = useId()
-const input = ref<HTMLInputElement | null>(null)
+const popupClass = 'student-match-select-popup-' + listId
 const query = ref('')
 const isOpen = ref(false)
-const activeIndex = ref(-1)
-
-const selectedStudent = computed(() => (
-  props.students.find((student) => student.id === props.modelValue)
-))
+const activeOptionId = ref<string>()
+const selectedStudent = computed(() => props.students.find(student => student.id === props.modelValue))
 
 function optionLabel(student: StudentMatchOption): string {
-  return [
-    student.name,
-    student.student_code,
-    student.class_name,
-  ].filter(Boolean).join(' · ')
+  return [student.name, student.student_code, student.class_name].filter(Boolean).join(' · ')
 }
-
+const selectedLabel = computed(() => selectedStudent.value ? optionLabel(selectedStudent.value) : '')
 function normalized(value: unknown): string {
   return String(value ?? '').trim().toLocaleLowerCase('zh-CN')
 }
-
-const filteredStudents = computed(() => {
+const orderedStudents = computed(() => props.students
+  .map((student, index) => ({ student, index }))
+  .sort((a, b) => Number(Boolean(props.assigned?.[a.student.id]))
+    - Number(Boolean(props.assigned?.[b.student.id])) || a.index - b.index)
+  .map(entry => entry.student))
+const visibleStudents = computed(() => {
   const term = normalized(query.value)
-  const selectedLabel = selectedStudent.value ? optionLabel(selectedStudent.value) : ''
-  const filtered = (!term || query.value === selectedLabel)
-    ? props.students
-    : props.students.filter((student) => [
-      student.name,
-      student.student_code,
-      student.class_name,
-      student.pinyin_initials,
-      student.pinyin_full,
-    ].some((value) => normalized(value).includes(term)))
-  // Already-assigned students stay selectable but sink to the bottom group.
-  return filtered
-    .map((student, index) => ({ student, index }))
-    .sort((a, b) => (
-      Number(Boolean(props.assigned?.[a.student.id]))
-      - Number(Boolean(props.assigned?.[b.student.id]))
-      || a.index - b.index
-    ))
-    .map((entry) => entry.student)
-    .slice(0, 80)
+  const matches = !term || query.value === selectedLabel.value ? orderedStudents.value
+    : orderedStudents.value.filter(student => [student.name, student.student_code, student.class_name,
+      student.pinyin_initials, student.pinyin_full].some(value => normalized(value).includes(term)))
+  return matches.slice(0, 80)
 })
-
-watch(
-  () => [props.modelValue, props.students] as const,
-  () => {
-    if (!isOpen.value) query.value = selectedStudent.value ? optionLabel(selectedStudent.value) : ''
-  },
-  { immediate: true, deep: true },
-)
-
+const visibleStudentIds = computed(() => new Set(visibleStudents.value.map(student => student.id)))
+function filterStudent(_words: string, option: SelectOption): boolean {
+  return 'value' in option && visibleStudentIds.value.has(Number(option.value))
+}
+function syncHighlight(): void {
+  void nextTick(() => {
+    const popup = document.getElementsByClassName(popupClass)[0]
+    const list = popup?.querySelector('.t-select__list')
+    list?.setAttribute('id', listId)
+    list?.setAttribute('role', 'listbox')
+    activeOptionId.value = popup?.querySelector('.t-select-option__hover, .t-select-option--hover')?.id || undefined
+  })
+}
+function onKeydown(event: KeyboardEvent): void {
+  // TDesign 1.20.10 的 Input 将 Enter 单独上报，Select 的方向键逻辑收不到 Enter。
+  if (event.key === 'Enter' && !event.isComposing && isOpen.value && !props.disabled) {
+    const popup = document.getElementsByClassName(popupClass)[0]
+    const option = popup?.querySelector<HTMLElement>('.t-select-option__hover, .t-select-option--hover')
+      ?? popup?.querySelector<HTMLElement>('.t-select-option')
+    if (visibleStudents.value.some(student => option?.id === listId + '-' + student.id)) {
+      event.preventDefault()
+      option?.click()
+    }
+  }
+  syncHighlight()
+}
+function blurList(): void {
+  window.setTimeout(() => { if (!host.value?.contains(document.activeElement)) closeList() }, 100)
+}
 function openList(): void {
+  if (isOpen.value || props.disabled) return
   isOpen.value = true
-  const selectedIndex = filteredStudents.value.findIndex(
-    (student) => student.id === props.modelValue,
-  )
-  activeIndex.value = selectedIndex >= 0 ? selectedIndex : 0
-  void nextTick(() => input.value?.select())
+  query.value = selectedLabel.value
+  void nextTick(() => host.value?.querySelector<HTMLInputElement>('input')?.select())
+  syncHighlight()
 }
-
-function onInput(event: Event): void {
-  query.value = (event.target as HTMLInputElement).value
-  isOpen.value = true
-  activeIndex.value = filteredStudents.value.length ? 0 : -1
-}
-
-function choose(student: StudentMatchOption): void {
-  emit('update:modelValue', student.id)
-  query.value = optionLabel(student)
+function closeList(): void {
   isOpen.value = false
-  activeIndex.value = -1
-  input.value?.focus()
+  activeOptionId.value = undefined
+  query.value = selectedLabel.value
 }
-
+function popupChanged(visible: boolean): void { if (visible) openList(); else closeList() }
+function inputChanged(value: string): void { query.value = value; activeOptionId.value = undefined }
+function choose(value: SelectValue): void { emit('update:modelValue', typeof value === 'number' ? value : undefined) }
 function clearSelection(): void {
   emit('update:modelValue', undefined)
   query.value = ''
   isOpen.value = true
-  activeIndex.value = filteredStudents.value.length ? 0 : -1
-  input.value?.focus()
+  void nextTick(() => host.value?.querySelector<HTMLInputElement>('input')?.focus())
+  syncHighlight()
 }
-
-function closeList(): void {
-  window.setTimeout(() => {
-    isOpen.value = false
-    activeIndex.value = -1
-    query.value = selectedStudent.value ? optionLabel(selectedStudent.value) : ''
-  }, 100)
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    isOpen.value = false
-    activeIndex.value = -1
-    query.value = selectedStudent.value ? optionLabel(selectedStudent.value) : ''
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault()
-    if (!isOpen.value) openList()
-    if (!filteredStudents.value.length) return
-    const delta = event.key === 'ArrowDown' ? 1 : -1
-    activeIndex.value = (
-      activeIndex.value + delta + filteredStudents.value.length
-    ) % filteredStudents.value.length
-    return
-  }
-  if (event.key === 'Enter' && isOpen.value && activeIndex.value >= 0) {
-    event.preventDefault()
-    const student = filteredStudents.value[activeIndex.value]
-    if (student) choose(student)
-  }
-}
+watch(() => [props.modelValue, props.students] as const, () => {
+  if (!isOpen.value) query.value = selectedLabel.value
+}, { immediate: true, deep: true })
+watch(() => props.disabled, disabled => { if (disabled) closeList() })
 </script>
 
 <template>
-  <div class="student-match-select">
-    <input
-      ref="input"
-      class="student-match-select__input app-input"
-      type="text"
-      role="combobox"
-      autocomplete="off"
-      :aria-label="ariaLabel ?? placeholder ?? '选择学生'"
-      :aria-expanded="isOpen"
-      :aria-controls="listId"
-      :aria-activedescendant="activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined"
-      :placeholder="placeholder ?? '姓名、学号或拼音首字母'"
-      :value="query"
-      @focus="openList"
-      @input="onInput"
-      @blur="closeList"
-      @keydown="onKeydown"
-    >
-    <AppIconButton
-      v-if="modelValue"
-      class="student-match-select__clear"
-      label="清除已选学生"
-      icon="close"
-      @mousedown.prevent
-      @click="clearSelection"
-    />
-    <div
-      v-if="isOpen"
-      :id="listId"
-      class="student-match-select__menu"
-      role="listbox"
-    >
-      <button
-        v-for="(student, index) in filteredStudents"
-        :id="`${listId}-${index}`"
-        :key="student.id"
-        type="button"
-        role="option"
-        :aria-selected="student.id === modelValue"
-        :data-active="index === activeIndex"
-        @mousedown.prevent="choose(student)"
-        @mousemove="activeIndex = index"
-      >
-        <strong>{{ student.name }}</strong>
-        <span>{{ student.student_code }}<template v-if="student.class_name"> · {{ student.class_name }}</template></span>
-        <span v-if="assigned?.[student.id]" class="student-match-select__assigned">已归属：{{ assigned[student.id] }}</span>
-      </button>
-      <p v-if="!filteredStudents.length">没有匹配的学生</p>
-    </div>
+  <div ref="host" class="student-match-select">
+    <TSelect v-select-input class="app-select" :value="modelValue" :input-value="query"
+      :input-props="{ value: isOpen ? query : selectedLabel }"
+      :disabled="disabled" filterable :filter="filterStudent" :popup-visible="isOpen && !disabled"
+      :placeholder="placeholder ?? '姓名、学号或拼音首字母'" empty="没有匹配的学生"
+      :aria-label="ariaLabel ?? placeholder ?? '选择学生'" role="combobox" aria-haspopup="listbox"
+      :aria-expanded="isOpen && !disabled" :aria-controls="listId" :aria-activedescendant="activeOptionId"
+      :popup-props="{ overlayClassName: popupClass }" @focus="openList" @change="choose"
+      @input-change="inputChanged" @popup-visible-change="popupChanged" @keydown="onKeydown" @blur="blurList">
+      <TOption v-for="student in visibleStudents" :id="listId + '-' + student.id" :key="student.id"
+        :value="student.id" :label="optionLabel(student)" role="option" :aria-selected="student.id === modelValue">
+        <div class="student-match-select__option">
+          <strong>{{ student.name }}</strong>
+          <span>{{ student.student_code }}<template v-if="student.class_name"> · {{ student.class_name }}</template></span>
+          <span v-if="assigned?.[student.id]" class="student-match-select__assigned">已归属：{{ assigned[student.id] }}</span>
+        </div>
+      </TOption>
+      <template #suffix>
+        <AppIconButton v-if="modelValue" label="清除已选学生" icon="close" :disabled="disabled"
+          class="student-match-select__clear" @mousedown.prevent @click.stop="clearSelection" />
+      </template>
+    </TSelect>
   </div>
 </template>
 
 <style scoped>
-.student-match-select {
-  position: relative;
-  flex: 0 1 18rem;
-  min-width: 13rem;
-}
-
-.student-match-select__input {
-  width: 100%;
-  min-height: var(--control-height-default);
-  padding-inline-end: var(--space-7);
-}
-
-.student-match-select__clear {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: var(--space-2);
-  width: var(--space-6);
-  min-width: 0;
-  height: var(--space-6);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-circle);
-  background: transparent;
-  color: var(--color-text-muted);
-  transform: translateY(-50%);
-}
-
-.student-match-select__clear:hover {
-  background: var(--color-bg-subtle);
-  color: var(--color-text-primary);
-}
-
-.student-match-select__menu {
-  position: absolute;
-  z-index: 20;
-  inset-block-start: calc(100% + var(--space-1));
-  inset-inline: 0;
-  max-height: 18rem;
-  overflow-y: auto;
-  border: var(--border-width) solid var(--color-border-strong);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  box-shadow: var(--shadow-overlay);
-}
-
-.student-match-select__menu button {
-  display: grid;
-  width: 100%;
-  min-height: auto;
-  gap: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  border-bottom: var(--border-width) solid var(--color-border-default);
-  border-radius: 0;
-  background: transparent;
-  color: var(--color-text-primary);
-  text-align: left;
-}
-
-.student-match-select__menu button:last-of-type {
-  border-bottom: 0;
-}
-
-.student-match-select__menu button[data-active="true"],
-.student-match-select__menu button[aria-selected="true"] {
-  background: var(--color-accent-subtle);
-}
-
-.student-match-select__menu button span {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-}
-
-.student-match-select__menu button span.student-match-select__assigned {
-  color: var(--color-warning);
-}
-
-.student-match-select__menu p {
-  margin: 0;
-  padding: var(--space-3);
-  color: var(--color-text-muted);
-}
+.student-match-select { flex: 0 1 18rem; min-width: 13rem; }
+.student-match-select__clear { --app-control-height: var(--space-6); width: var(--space-6); min-width: 0; }
+.student-match-select__option { display: grid; gap: 0; min-width: 0; }
+.student-match-select__option > span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.student-match-select__option > .student-match-select__assigned { color: var(--color-warning); }
 </style>
