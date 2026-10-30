@@ -23,8 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from question_bank.document_pipeline.word_renderer import answer_space_lines
-from question_bank.personalized_papers.rendering import PaperRenderError
+from question_bank.personalized_papers.rendering import PaperRenderError, training_answer_lines
 from question_bank.services.rich_content_service import (
     strip_leading_question_number,
     strip_question_source_score_blocks,
@@ -775,7 +774,7 @@ def render_training_tex(
         blocks = _mappings(question.get("rich_question_blocks"))
         if not blocks:
             raise LatexRenderError("question has no frozen rich blocks")
-        lines = answer_space_lines(question_type, question_text)
+        lines = training_answer_lines(item, question_type, question_text)
         question_number = str(context.get("question_number") or "")
         content = _question_blocks_latex(
             strip_question_source_score_blocks(

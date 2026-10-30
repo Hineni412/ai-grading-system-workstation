@@ -353,7 +353,7 @@ def render_review_docx(
             image_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             image_paragraph.paragraph_format.keep_together = True
         question_paragraphs = document.paragraphs[question_paragraph_start:]
-        minimum_lines = answer_space_lines(question_type, question_text)
+        minimum_lines = training_answer_lines(item, question_type, question_text)
         if minimum_lines:
             add_answer_space(
                 document,
@@ -994,6 +994,18 @@ def _assert_ordered_text(
                 "reviewed DOCX no longer matches the frozen question list"
             )
         cursor = position + len(marker)
+
+
+def training_answer_lines(
+    item: Mapping[str, Any], question_type: str, question_text: str
+) -> int:
+    """训练卷作答行数：解答题按判定点给 2 行加 1 行，限 3–12 行；客观题不留白。"""
+    lines = answer_space_lines(question_type, question_text)
+    if lines == 0:
+        return 0
+    criteria = _mapping(_mapping(item.get("criterion_snapshot")).get("criteria"))
+    points = len(_mappings(criteria.get("points")))
+    return min(12, max(3, 2 * points + 1)) if points else lines
 
 
 def _mapping(value: object) -> dict[str, Any]:
