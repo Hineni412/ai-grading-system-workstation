@@ -53,6 +53,8 @@ _LATEX_SPECIAL = {
     "}": r"\}",
     "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
+    # 宋体没有平行四边形符号，借用 Windows 自带的 Segoe UI Symbol。
+    "▱": r"{\fontspec{Segoe UI Symbol}▱}",
 }
 
 _OPTION_LETTER = re.compile(r"^\s*[A-DＡ-Ｄ][.、．]")
@@ -133,6 +135,7 @@ def _math_latex(node: ET.Element) -> str:
             "⋯": r"\cdots ", "⊙": r"\odot ", "□": r"\square ", "⌢": r"\frown ",
             "★": r"\text{\fontspec{SimSun}★}",
             "―": r"\text{\fontspec{SimSun}―}",
+            "▱": r"\text{\fontspec{Segoe UI Symbol}▱}",
             "，": r"\text{，}", "：": r"\text{：}", "．": r"\text{．}",
             "；": r"\text{；}", "？": r"\text{？}", "ㅤ": r"\quad ", " ": r"\;",
             **{char: r"\text{\fontspec{SimSun}" + char + "}" for char in "①②③④"},
