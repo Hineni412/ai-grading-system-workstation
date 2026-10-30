@@ -1291,6 +1291,15 @@ def _type_reference_plan(ref, target, cap, radius):
             "baseline_aim": difficulty, "aim": difficulty}
 
 
+def _type_reference_plans(ref, target, cap, profile):
+    """Mastery-model window for both candidate layers when available; else reference ± radius."""
+    plan = _difficulty_plan({}, profile.get("score_rate"), cap, target, profile)
+    if plan.get("model_based"):
+        plan = {**plan, "basis": str(plan["basis"]).replace("技能", "题型")}
+        return {1: plan, 2: plan}
+    return {radius: _type_reference_plan(ref, target, cap, radius) for radius in (1, 2)}
+
+
 def _entry_fit_rank(entry):
     if entry.get("reference_stem_similarity") is not None:
         return (entry.get("reference_radius", 1), -entry["reference_stem_similarity"], entry["distance"])
@@ -2730,8 +2739,7 @@ class PersonalizedRecommendationModule:
             type_reference = (_type_reference_loss(losses, enriched.get("need_stats") or {})
                               if is_type_key(key) and losses else None)
             if type_reference is not None:
-                reference_plans = {radius: _type_reference_plan(type_reference, enriched, config.difficulty_max, radius)
-                                   for radius in (1, 2)}
+                reference_plans = _type_reference_plans(type_reference, enriched, config.difficulty_max, profile)
                 plan = reference_plans[2]
                 if plan is None:
                     warning = "部分失分题型的参照题缺少可核对的原题难度，未用统一难度代替，已保留补弱缺口。"
@@ -4333,8 +4341,8 @@ def _group_needs(diagnosis: Mapping[str, Any], leaves: Sequence[str], *, cap: fl
             if is_type_key(key):
                 stats = _type_need_stats(point, class_totals[str(student.get("class_id") or "")],
                     comparison_scope="full_class" if "_type_class_question_totals" in diagnosis else "selected_group") or {}
-                reference_plan = _type_reference_plan(_type_reference_loss(losses, stats),
-                                                     {**point, "need_stats": stats}, cap, 2)
+                reference_plan = _type_reference_plans(_type_reference_loss(losses, stats),
+                                                       {**point, "need_stats": stats}, cap, student)[2]
             needs[key] = {"knowledge_key": key, "knowledge_point": str(point.get("knowledge_point") or key),
                           "target_kind": target_kind_for_key(key, resolver, volume_id),
                           "mastery": value, "score_rate": _rate(student.get("score_rate")), "evidence_count": count, "performance_kind": kind,
