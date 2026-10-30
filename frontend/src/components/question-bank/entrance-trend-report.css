@@ -1,7 +1,7 @@
 .entrance-trend-report { flex: 1; min-height: 0; min-width: 0; width: 100%; max-width: 1440px; margin-inline: auto; color: var(--color-text-primary); display: grid; align-content: start; gap: 22px; overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 32px; }
 .entrance-trend-report h2, .entrance-trend-report h3, .entrance-trend-report h4 { margin: 0; font-weight: 600; }
 .entrance-trend-report p { line-height: 1.75; }
-.entrance-trend-report :is(button, summary, select):focus-visible, .trend-text-button:focus-visible, .trend-citations button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.entrance-trend-report :is(button, summary, .app-select):focus-visible, .trend-text-button:focus-visible, .trend-citations button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 .trend-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .trend-intro h2 { font-size: 25px; line-height: 1.4; letter-spacing: -.025em; }
 .trend-source-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; color: var(--color-text-muted); font-size: 13px; }
@@ -43,7 +43,7 @@
 .trend-stable__item h4 { font-size: 15px; line-height: 1.6; }
 .trend-stable__item p { margin: 8px 0; color: var(--color-text-secondary); font-size: 13px; }
 .trend-teaching label { display: flex; align-items: center; gap: 8px; color: var(--color-text-muted); font-size: 12px; }
-.trend-teaching select { height: 32px; padding: 3px 26px 3px 10px; border: 1px solid var(--color-border-strong); border-radius: 5px; background: var(--color-bg-surface); color: var(--color-text-primary); font-size: 13px; max-width: 240px; }
+.trend-teaching .app-select { --app-control-height: var(--control-height-small); --app-control-font-size: 13px; max-width: 240px; }
 .trend-teaching__item { min-width: 0; border-top: 1px solid var(--color-border-default); }
 .trend-teaching__item summary { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px 0 12px; list-style: none; cursor: pointer; }
 .trend-teaching__item summary small { color: var(--color-text-muted); font-size: 12px; }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vSelectInput } from '../lib/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Select as TSelect } from 'tdesign-vue-next'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -989,9 +990,9 @@ function closeStudentDrawer(restoreFocus = true): void {
             </div>
 
             <div class="results-filter-bar" aria-label="学生成绩筛选">
-              <TSelect
+              <TSelect v-select-input
                 :value="selectedClass ?? false"
-                class="results-filter-bar__select"
+                class="app-select results-filter-bar__select"
                 aria-label="成绩明细班级"
                 :options="[{ value: false, label: '全部班级' }, ...classOptions.map(className => ({ value: className, label: className || '未填写班级' }))]"
                 @change="value => selectedClass = typeof value === 'string' ? value : null"

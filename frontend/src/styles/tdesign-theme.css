@@ -68,10 +68,59 @@
 .t-card { color: var(--color-text-primary); box-shadow: none; }
 .t-tag.status-badge { height: auto; min-height: 24px; padding: 2px 7px; font-size: var(--font-size-caption); line-height: 1.45; }
 
-/* 复用业务原生输入的事件与数据类型，外观与 TDesign 的控件保持一致。 */
-:where(input, select, textarea).app-input { border-radius: var(--radius-control); }
+/* 文本与数字输入保留原生绑定；选择框统一由 TDesign 绘制。 */
+:where(input, textarea).app-input { border-radius: var(--radius-control); }
 :where(input, textarea)::placeholder { color: var(--color-text-muted); opacity: 1; }
 :where(input[type='checkbox'], input[type='radio']) { accent-color: var(--color-accent); }
+
+/* 普通选择框的关闭态与展开态共用项目主题。 */
+.app-select {
+  min-width: 0;
+  --td-comp-size-m: var(--app-control-height, var(--control-height-default));
+  --td-comp-size-s: var(--app-control-height, var(--control-height-small));
+  --td-font-size-body-medium: var(--app-control-font-size, var(--font-size-body));
+}
+.app-select .t-input {
+  border-color: var(--color-border-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--app-control-font-size, var(--font-size-body));
+}
+.app-select .t-input.t-is-focused {
+  border-color: var(--color-accent);
+  box-shadow: var(--focus-ring);
+}
+.app-select .t-input input.t-input__inner {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  box-shadow: none;
+}
+.app-select .t-input__inner:focus-visible { outline: none; box-shadow: none; }
+.t-select__dropdown .t-popup__content {
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-overlay);
+  background: var(--color-bg-surface);
+  box-shadow: var(--shadow-overlay);
+}
+.t-select-option.t-size-m, .t-select-option.t-size-s {
+  height: auto;
+  min-height: var(--control-height-small);
+  padding-block: var(--space-1);
+  font-size: var(--font-size-dense);
+  line-height: var(--line-height-body);
+}
+.t-select-option > span { white-space: normal; overflow-wrap: anywhere; }
+.t-select-option.t-is-selected:not(.t-is-disabled),
+.t-select-option.t-is-selected:not(.t-is-disabled):hover {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
 
 .page-header { background: var(--color-bg-surface); }
 .page-tabs button { box-shadow: none; border-radius: 0; }

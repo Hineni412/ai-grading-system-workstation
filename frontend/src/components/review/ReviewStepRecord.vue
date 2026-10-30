@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
@@ -44,12 +45,10 @@ function toggleCarry(checked: boolean): void {
     <div v-if="step.scoreText === '0' && previous.length" class="review-step-record__carry">
       <TCheckbox tabindex="-1" :checked="Boolean(step.carriedFrom)" :disabled="disabled" @change="checked => toggleCarry(checked)">
         沿用前步错误（方法对，不单独记错）</TCheckbox>
-      <select v-if="step.carriedFrom" tabindex="-1" :value="step.carriedFrom" :disabled="disabled" aria-label="沿用的前序步骤"
-        @change="store.updateStep(draft.key, index, { carryExplicit: true, carriedFrom: ($event.target as HTMLSelectElement).value })">
-        <option v-for="entry in previous" :key="entry.stepId" :value="entry.stepId">
-          {{ stepNumber(draft.stepScores!.indexOf(entry)) }} {{ entry.stepId }}
-        </option>
-      </select>
+      <TSelect v-select-input class="app-select" v-if="step.carriedFrom" tabindex="-1" :value="step.carriedFrom" :disabled="disabled" aria-label="沿用的前序步骤"
+        @change="store.updateStep(draft.key, index, { carryExplicit: true, carriedFrom: $event as string })">
+        <TOption v-for="entry in previous" :key="entry.stepId" :value="entry.stepId" :label="(stepNumber(draft.stepScores!.indexOf(entry))) + ' ' + (entry.stepId)" />
+      </TSelect>
     </div>
   </div>
 </template>

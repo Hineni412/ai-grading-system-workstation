@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { ref } from 'vue'
 
 import { Input } from '@/components/ui/input'
@@ -118,10 +120,10 @@ const tones: Array<{ tone: StatusTone; label: string }> = [
         </AppField>
         <AppField id="example-scope" label="查看范围">
           <template #default="{ inputId }">
-            <select :id="inputId" v-model="exampleScope" class="app-input">
-              <option value="current">当前考试</option>
-              <option value="all">全部考试</option>
-            </select>
+            <TSelect v-select-input :id="inputId" v-model="exampleScope" class="app-select">
+              <TOption value="current" label="当前考试" />
+              <TOption value="all" label="全部考试" />
+            </TSelect>
           </template>
         </AppField>
         <AppField id="example-note" label="复核备注">

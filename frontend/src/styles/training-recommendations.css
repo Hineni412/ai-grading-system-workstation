@@ -254,14 +254,9 @@
   font-size: var(--font-size-dense);
 }
 
-.training-workspace select {
+.training-workspace .app-select {
   width: 100%;
-  min-height: var(--control-height-default);
-  padding: 0 var(--space-3);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-primary);
+  --app-control-height: var(--control-height-default);
 }
 
 .training-workspace input[type="number"] {
@@ -274,9 +269,8 @@
   color: var(--color-text-primary);
 }
 
-.training-workspace select[multiple] {
-  min-height: 112px;
-  padding: var(--space-2);
+.training-workspace .app-select[multiple] {
+  --app-control-height: 112px;
 }
 
 .training-action-row {

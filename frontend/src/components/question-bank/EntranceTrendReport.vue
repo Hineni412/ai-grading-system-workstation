@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import type { EntranceProfileReport } from '../../api/question-bank'
@@ -129,7 +131,7 @@ watch(() => report.value?.id, closeEvidence)
           <article v-for="(item, index) in stable" :key="index" class="trend-stable__item"><h4>{{ item.title }}</h4><p>{{ item.summary }}</p><p class="trend-note">适用边界：{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} ↗</button></div></article>
         </details>
         <section class="trend-teaching" aria-labelledby="trend-teaching-title">
-          <header class="trend-section-heading"><h3 id="trend-teaching-title">本学期怎么教</h3><label>教学学期 <select v-model="selectedVolume"><option v-for="v in volumes" :key="v.id" :value="v.id">{{ v.label }}</option></select></label></header>
+          <header class="trend-section-heading"><h3 id="trend-teaching-title">本学期怎么教</h3><label>教学学期 <TSelect v-select-input class="app-select" v-model="selectedVolume"><TOption v-for="v in volumes" :key="v.id" :value="v.id" :label="(v.label)" /></TSelect></label></header>
           <div class="trend-teaching-grid"><details v-for="(item, index) in teaching" :key="`${selectedVolume}:${index}`" class="trend-teaching__item">
             <summary><small>{{ chapterName(item.chapter_id) }}<template v-if="item.relation !== 'direct'"> · {{ RELATION[item.relation] }}</template></small><strong>{{ item.focus }}</strong><p>{{ firstSentence(item.action) }}</p><span class="trend-reveal">依据与边界 <ChevronDown :size="13" aria-hidden="true" /></span></summary>
             <div class="trend-teaching__body"><p><strong>完整任务：</strong>{{ item.action }}</p><p class="trend-note"><strong>适用边界：</strong>{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} ↗</button></div></div>

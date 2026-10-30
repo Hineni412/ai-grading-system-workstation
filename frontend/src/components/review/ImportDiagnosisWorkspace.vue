@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { importCards, type ImportDiagnosis, type ImportDiagnosisList, type ImportDiagnosisValue, type ImportCheck } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'
@@ -117,7 +118,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
           </div>
           <div class="diagnosis-columns">
             <div class="diagnosis-image">
-              <div class="diagnosis-toolbar"><label>原卷页 <select v-model="imagePage" class="app-input"><option v-for="(_, index) in selected.source" :key="index" :value="index">第 {{ index + 1 }} 页</option></select></label>
+              <div class="diagnosis-toolbar"><label>原卷页 <TSelect v-select-input v-model="imagePage" class="app-select"><TOption v-for="(_, index) in selected.source" :key="index" :value="index" :label="'第 ' + (index + 1) + ' 页'" /></TSelect></label>
                 <label>缩放 <input v-model="zoom" type="range" min="50" max="250" aria-label="原图缩放"></label></div>
               <div class="diagnosis-image-scroll"><div v-if="selected.source[imagePage]" class="diagnosis-image-canvas" :style="{ width: `${zoom}%` }">
                 <img :src="`/api/sessions/${sessionId}/score-import/cards/${selected.source[imagePage]!.id}/image`" alt="本题学生原卷，可用缩放检查笔迹">
@@ -131,12 +132,12 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
                 <p v-for="point in selected.candidate.points ?? []" :key="point.evidence_point_id">{{ pointNames[point.evidence_point_id] ?? point.evidence_point_id }}：{{ pointStates[point.state] }}。{{ point.evidence }}</p>
                 <p v-if="selected.candidate.is_correct !== undefined">原候选：{{ selected.candidate.is_correct === true ? '正确' : selected.candidate.is_correct === false ? '错误' : '未知' }}</p>
               </details>
-              <label v-if="!draft.points.length">作答判定 <select v-model="draft.is_correct" class="app-input" :disabled="busy || !canConfirm"><option :value="true">正确</option><option :value="false">错误</option><option :value="null">未知</option></select></label>
+              <label v-if="!draft.points.length">作答判定 <TSelect v-select-input :value="draft.is_correct ?? ''" @change="draft.is_correct = typeof $event === 'boolean' ? $event : null" class="app-select" :disabled="busy || !canConfirm"><TOption :value="true" label="正确" /><TOption :value="false" label="错误" /><TOption value="" label="未知" /></TSelect></label>
               <div v-for="point in draft.points" :key="point.evidence_point_id" class="diagnosis-point">
                 <strong>{{ pointNames[point.evidence_point_id] ?? point.evidence_point_id }}</strong>
-                <label>达成状态 <select v-model="point.state" class="app-input" :disabled="busy || !canConfirm"><option v-for="(label, value) in pointStates" :key="value" :value="value">{{ label }}</option></select></label>
-                <label>错误类型 <select v-model="point.error_kind" class="app-input" :disabled="busy || !canConfirm"><option value="none">无</option><option value="independent">独立错误</option><option value="carried">前面错误导致</option><option value="blank">空白</option></select></label>
-                <label v-if="point.error_kind === 'carried'">导致本步错误的前置点 <select v-model="point.depends_on" multiple class="app-input" :disabled="busy || !canConfirm"><option v-for="pid in criteriaPoints.find(p => p.evidence_point_id === point.evidence_point_id)?.depends_on ?? []" :key="pid" :value="pid">{{ pointNames[pid] ?? pid }}</option></select></label>
+                <label>达成状态 <TSelect v-select-input v-model="point.state" class="app-select" :disabled="busy || !canConfirm"><TOption v-for="(label, value) in pointStates" :key="value" :value="value" :label="(label)" /></TSelect></label>
+                <label>错误类型 <TSelect v-select-input v-model="point.error_kind" class="app-select" :disabled="busy || !canConfirm"><TOption value="none" label="无" /><TOption value="independent" label="独立错误" /><TOption value="carried" label="前面错误导致" /><TOption value="blank" label="空白" /></TSelect></label>
+                <label v-if="point.error_kind === 'carried'">导致本步错误的前置点 <TSelect v-select-input v-model="point.depends_on" multiple class="app-select" :disabled="busy || !canConfirm"><TOption v-for="pid in criteriaPoints.find(p => p.evidence_point_id === point.evidence_point_id)?.depends_on ?? []" :key="pid" :value="pid" :label="pointNames[pid] ?? pid" /></TSelect></label>
                 <label>原卷依据 <textarea v-model="point.evidence" class="app-input" rows="2" :disabled="busy || !canConfirm" /></label>
                 <button v-if="point.page" type="button" @click="imagePage = point.page - 1; activeBox = point.bbox ?? null">查看证据所在页</button>
               </div>

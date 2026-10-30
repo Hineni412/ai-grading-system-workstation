@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { Info } from '@lucide/vue'
 import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
@@ -132,7 +133,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
         <span v-if="rangeError" role="alert" class="picker-range-error">{{ rangeError }}</span>
         <span class="picker-filter-spacer" />
         <TCheckbox v-model="onlyWeak">只看明显薄弱</TCheckbox>
-        <label class="picker-sort">排序<select v-model="sort" class="app-input" aria-label="学生排序"><option value="class">班级学号</option><option value="scoreAsc">得分率升序</option><option value="scoreDesc">得分率降序</option><option value="weak">明显薄弱项数</option></select></label>
+        <label class="picker-sort">排序<TSelect v-select-input v-model="sort" class="app-select" aria-label="学生排序"><TOption value="class" label="班级学号" /><TOption value="scoreAsc" label="得分率升序" /><TOption value="scoreDesc" label="得分率降序" /><TOption value="weak" label="明显薄弱项数" /></TSelect></label>
       </div>
       <div class="picker-roster">
         <template v-for="group in rosterGroups" :key="group.cls || 'all'">
@@ -166,7 +167,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
 .picker-range-error{color:var(--color-warning);font-size:var(--font-size-caption)}
 .picker-filter-spacer{flex:1}
 .picker-sort{display:flex;align-items:center;gap:var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-caption);white-space:nowrap;flex-wrap:nowrap}
-.picker-sort select{height:28px;width:120px;min-width:0}
+.picker-sort .app-select{--app-control-height:var(--control-height-small);width:120px;min-width:0}
 .picker-roster{flex:1;min-height:0;overflow-y:auto;border-top:1px solid var(--color-border-subtle);padding:0 var(--space-2) var(--space-2);user-select:none}
 .picker-group{position:sticky;top:0;z-index:2;background:var(--color-bg-app);height:32px;display:flex;align-items:center;gap:var(--space-2);padding:0 var(--space-2);font-size:var(--font-size-caption);font-weight:var(--font-weight-semibold)}
 .picker-group .app-button{margin-left:auto}

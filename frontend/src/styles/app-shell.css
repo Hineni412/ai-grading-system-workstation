@@ -500,23 +500,11 @@
   font-weight: var(--font-weight-medium);
 }
 
-.exam-switcher-popover select {
+.exam-switcher-popover .app-select {
   width: 100%;
   min-width: 0;
-  min-height: var(--control-height-default);
-  padding: 0 30px 0 10px;
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-primary);
-  font: inherit;
-  font-size: var(--font-size-dense);
-  text-overflow: ellipsis;
-}
-
-.exam-switcher-popover select:disabled {
-  cursor: not-allowed;
-  opacity: var(--opacity-disabled);
+  --app-control-height: var(--control-height-default);
+  --app-control-font-size: var(--font-size-dense);
 }
 
 .exam-switcher-popover__search {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import {
@@ -725,12 +726,10 @@ watch(
       >
         <label class="config-generation__console-volume">
           <span id="config-generation-volume-title">选择教材册别</span>
-          <select class="app-input" v-model="selectedVolumeId" :disabled="curriculumLoading" @change="requestError = ''; volumeManuallyChanged = true">
-            <option value="">请选择</option>
-            <option v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id">
-              {{ volume.label }} · {{ volume.textbook_version }}
-            </option>
-          </select>
+          <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading" @change="requestError = ''; volumeManuallyChanged = true">
+            <TOption value="" label="请选择" />
+            <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="(volume.label) + ' · ' + (volume.textbook_version)" />
+          </TSelect>
         </label>
         <span v-if="curriculumError" role="alert">
           {{ curriculumError }}
@@ -985,7 +984,7 @@ watch(
 .config-generation__volume-ready { align-self: end; padding-block: var(--space-2); color: var(--color-success); font-weight: var(--font-weight-medium); }
 .config-generation__metadata p { margin: var(--space-1) 0 0; color: var(--color-text-secondary); }
 .config-generation__metadata label { display: grid; gap: var(--space-1); }
-.config-generation__metadata select { min-height: var(--control-height-default); padding-inline: var(--space-2); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--card); color: var(--color-text-primary); }
+.config-generation__metadata .app-select { --app-control-height: var(--control-height-default); }
 .config-generation__link { min-height: auto; padding: 0; border: 0; background: transparent; color: var(--color-accent); }
 .config-generation__candidate-note { margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__failure-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
@@ -1003,7 +1002,7 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__success .config-generation__primary { flex-shrink: 0; margin-inline-start: auto; }
 .config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-start: var(--space-3); padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
 .config-generation__console-volume { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
-.config-generation__console-volume select { min-height: var(--control-height-default); max-width: 180px; }
+.config-generation__console-volume .app-select { --app-control-height: var(--control-height-default); max-width: 180px; }
 .config-generation__console-count { margin-inline-start: auto; color: var(--color-text-secondary); font-size: var(--font-size-caption); white-space: nowrap; }
 .config-generation__console-reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }

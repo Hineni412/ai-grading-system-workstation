@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import {
   computed,
   nextTick,
@@ -1129,28 +1130,28 @@ async function confirmPermanentDelete(): Promise<void> {
       <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues">只看有问题</TCheckbox><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
-        <select class="app-input" v-model="year">
-          <option value="">全部年份</option>
-          <option v-for="item in years" :key="item" :value="item">{{ item }}</option>
-        </select>
+        <TSelect v-select-input class="app-select" v-model="year">
+          <TOption value="" label="全部年份" />
+          <TOption v-for="item in years" :key="item" :value="item" :label="(item)" />
+        </TSelect>
       </label>
       <label>
         <span>文件</span>
-        <select class="app-input" v-model="sourceType">
-          <option value="">全部文件</option>
-          <option value="docx">Word</option>
-          <option value="pdf">PDF</option>
-          <option value="other">其他</option>
-        </select>
+        <TSelect v-select-input class="app-select" v-model="sourceType">
+          <TOption value="" label="全部文件" />
+          <TOption value="docx" label="Word" />
+          <TOption value="pdf" label="PDF" />
+          <TOption value="other" label="其他" />
+        </TSelect>
       </label>
       <label>
         <span>标注</span>
-        <select class="app-input" v-model="progressStatus">
-          <option value="">全部进度</option>
-          <option value="complete">已完成</option>
-          <option value="pending">待完善</option>
-          <option value="review">判定点待审核</option>
-        </select>
+        <TSelect v-select-input class="app-select" v-model="progressStatus">
+          <TOption value="" label="全部进度" />
+          <TOption value="complete" label="已完成" />
+          <TOption value="pending" label="待完善" />
+          <TOption value="review" label="判定点待审核" />
+        </TSelect>
       </label>
       <AppButton variant="ghost" @click="resetFilters">清除</AppButton>
     </div></details></div></div>
@@ -1607,8 +1608,7 @@ async function confirmPermanentDelete(): Promise<void> {
   gap: 5px;
 }
 
-.paper-library__filters input,
-.paper-library__filters select {
+.paper-library__filters input {
   background: var(--card);
   border: 1px solid var(--color-border-strong);
   border-radius: 8px;
@@ -1620,8 +1620,13 @@ async function confirmPermanentDelete(): Promise<void> {
   padding: 0 10px;
 }
 
-.paper-library__filters input:focus,
-.paper-library__filters select:focus {
+.paper-library__filters .app-select {
+  --app-control-font-size: var(--font-size-dense);
+  --app-control-height: var(--control-height-large);
+  min-width: 0;
+}
+
+.paper-library__filters input:focus {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 10%, transparent);
   outline: none;
@@ -2179,7 +2184,6 @@ async function confirmPermanentDelete(): Promise<void> {
 }
 
 .paper-trash-filters input,
-.paper-trash-filters select,
 .paper-permanent-confirmation input {
   background: var(--card);
   border: 1px solid var(--color-border-strong);
@@ -2189,6 +2193,11 @@ async function confirmPermanentDelete(): Promise<void> {
   height: var(--control-height-large);
   min-width: 0;
   padding: 0 9px;
+}
+
+.paper-trash-filters .app-select {
+  --app-control-height: var(--control-height-large);
+  min-width: 0;
 }
 
 .paper-trash-list {

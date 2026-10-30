@@ -374,12 +374,7 @@ output {
 
 .mapping-select {
   width: 100%;
-  min-height: 34px;
-  padding: 5px 8px;
-  color: var(--text);
-  background: #ffffff;
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  min-width: 0;
 }
 
 .region-row-actions {

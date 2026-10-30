@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -152,21 +154,16 @@ watch(() => sessionStore.selectedSessionId, (value) => {
 })
 
 /* 与原顶栏 selectCurriculumVolume 一致：待核对提交阻止、脏编辑确认丢弃、跨学期收起考试 */
-async function selectCurriculumVolume(event: Event): Promise<void> {
-  const selector = event.currentTarget as HTMLSelectElement
-  const nextVolumeId = selector.value || null
+async function selectCurriculumVolume(value: unknown): Promise<void> {
+  const nextVolumeId = typeof value === 'string' && value ? value : null
   const selectedSession = sessionStore.currentSession
   const changesCurrentExam = Boolean(
     nextVolumeId
     && selectedSession
     && selectedSession.curriculum_volume_id !== nextVolumeId,
   )
-  const restoreScopeSelection = () => {
-    selector.value = curriculumScope.selectedVolumeId ?? ''
-  }
   if (changesCurrentExam && configStore.hasPendingSubmission) {
     await alert({ title: '请先完成核对', message: '当前考试仍有上传或生成结果等待核对。请先完成核对，再切换教学学期。' })
-    restoreScopeSelection()
     return
   }
   if (changesCurrentExam && configStore.hasDirtyEditor) {
@@ -177,14 +174,12 @@ async function selectCurriculumVolume(event: Event): Promise<void> {
       danger: true,
     })
     if (!discard) {
-      restoreScopeSelection()
       return
     }
     configStore.discardEditorDraft()
   }
   if (changesCurrentExam) {
     if (!configStore.selectSession(null, true)) {
-      restoreScopeSelection()
       return
     }
     sessionStore.clearSelection()
@@ -311,17 +306,15 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
         >
           <div v-if="showCurriculumScope" class="exam-switcher-popover__section">
             <label class="exam-switcher-popover__field-label" for="current-curriculum-volume">教学学期</label>
-            <select class="app-input"
+            <TSelect v-select-input class="app-select"
               id="current-curriculum-volume"
               :value="curriculumScope.selectedVolumeId ?? ''"
               :disabled="curriculumScope.loadState === 'loading' || curriculumScope.loadState === 'error'"
               @change="selectCurriculumVolume"
             >
-              <option value="">{{ knowledgeTraining ? '请选择教学学期' : '未选择（显示全部）' }}</option>
-              <option v-for="volume in curriculumScope.volumes" :key="volume.id" :value="volume.id">
-                {{ volume.label }}
-              </option>
-            </select>
+              <TOption value="" :label="(knowledgeTraining ? '请选择教学学期' : '未选择（显示全部）')" />
+              <TOption v-for="volume in curriculumScope.volumes" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+            </TSelect>
             <FeedbackBanner
               v-if="curriculumScope.loadState === 'error'"
               role="alert"

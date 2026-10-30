@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
 import { Checkbox as TCheckbox, Select as TSelect, type SelectValue } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -238,21 +239,21 @@ watch(() => route.query.student, (id) => {
     <div class="card standing-filters" role="group" aria-label="学生筛选">
       <div v-if="sessions.length > 3" class="standing-filter-field">
         <span class="standing-filter-label">考试范围</span>
-        <TSelect :value="win" class="standing-window-select" aria-label="考试范围" placeholder="考试范围"
+        <TSelect v-select-input :value="win" class="app-select standing-window-select" aria-label="考试范围" placeholder="考试范围"
           :options="[{ value: 'semester', label: `本学期全部（${sessions.length} 场）` }, { value: 'recent', label: '最近 3 场' }]"
           @change="value => { if (value === 'semester' || value === 'recent') win = value }" />
       </div>
       <div class="standing-filter-field">
         <span class="standing-filter-label">档次<AppHelpTooltip label="档次计算说明"><p>档次按全部学生同卷位次计算，切换班级不改变档次。</p></AppHelpTooltip></span>
-        <TSelect :value="[...tierFilter]" :value-display="tierFilter.size ? tierSummary : undefined"
-          :options="tierOptions" multiple clearable class="standing-tier-select" aria-label="学生档次"
+        <TSelect v-select-input :value="[...tierFilter]" :value-display="tierFilter.size ? tierSummary : undefined"
+          :options="tierOptions" multiple clearable class="app-select standing-tier-select" aria-label="学生档次"
           placeholder="全部档次" panel-bottom-content="多选时满足任一档次。"
           @change="tierFilter = filterValues($event)" />
       </div>
       <div class="standing-filter-field">
         <span class="standing-filter-label">条件</span>
-        <TSelect :value="[...conds]" :value-display="conds.size ? conditionSummary : undefined"
-          :options="conditionOptions" multiple clearable class="standing-condition-select" aria-label="学生筛选条件"
+        <TSelect v-select-input :value="[...conds]" :value-display="conds.size ? conditionSummary : undefined"
+          :options="conditionOptions" multiple clearable class="app-select standing-condition-select" aria-label="学生筛选条件"
           :popup-props="{ overlayInnerStyle: { minWidth: '360px' } }"
           placeholder="全部条件" panel-bottom-content="多选时须同时满足。" @change="conds = filterValues($event)" />
       </div>

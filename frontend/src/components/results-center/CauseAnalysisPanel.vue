@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { Select as TSelect } from 'tdesign-vue-next'
@@ -133,7 +134,7 @@ async function saveThemeEdit(): Promise<void> {
   <div class="cause-overview">
     <div class="cause-overview__toolbar">
       <div class="cause-overview__scope"><label>查看范围
-        <TSelect v-model="scope" :options="[{ value: '', label: '全部班级' }, ...(overview?.class_names ?? []).map(c => ({ value: c, label: classLabel(c) }))]" />
+        <TSelect v-select-input class="app-select" v-model="scope" :options="[{ value: '', label: '全部班级' }, ...(overview?.class_names ?? []).map(c => ({ value: c, label: classLabel(c) }))]" />
         </label>
         <AppHelpTooltip label="错因人数与反复统计口径">
           <p>人数为去重学生数。同一学生同一主题在本场至少 2 题出现，或本学期以前考试也错过，计为反复。两项可重叠。</p>
@@ -233,7 +234,7 @@ async function saveThemeEdit(): Promise<void> {
     <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">
       <template v-if="themeEdit">
       <p class="cause-overview__note">具体表现：{{ themeEdit.reason }}</p>
-      <label class="cause-edit-field"><span>已有主题</span><TSelect v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '选择同一大类的已有主题…' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
+      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select" v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '选择同一大类的已有主题…' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
       <label class="cause-edit-field"><span>主题名称</span><input v-model="themeEdit.theme" class="app-input" maxlength="20" :disabled="themeEditLoading" placeholder="选择已有主题，或输入新名称（1–20 字）"></label>
       <p v-if="themeEditError" class="cause-overview__error" role="alert">{{ themeEditError }}</p>
       </template>

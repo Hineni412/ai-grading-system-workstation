@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
 
@@ -79,10 +80,10 @@ async function commit(): Promise<void> {
             <span>表格里哪一列是：</span>
             <label v-for="field in (['student_code', 'name', 'class_name'] as const)" :key="field">
               <span>{{ { student_code: '学号', name: '姓名', class_name: '班级' }[field] }}</span>
-              <select v-model="roster.importMapping[field]" class="app-input" :aria-label="`${{ student_code: '学号', name: '姓名', class_name: '班级' }[field]}列`" :disabled="roster.importState === 'committing'">
-                <option :value="null">{{ field === 'class_name' ? '不导入班级' : '请选择' }}</option>
-                <option v-for="column in roster.preview.columns" :key="column" :value="column">{{ column }}</option>
-              </select>
+              <TSelect v-select-input :value="roster.importMapping[field] ?? 0" @change="roster.importMapping[field] = typeof $event === 'string' ? $event : null" class="app-select" :aria-label="`${{ student_code: '学号', name: '姓名', class_name: '班级' }[field]}列`" :disabled="roster.importState === 'committing'">
+                <TOption :value="0" :label="(field === 'class_name' ? '不导入班级' : '请选择')" />
+                <TOption v-for="column in roster.preview.columns" :key="column" :value="column" :label="(column)" />
+              </TSelect>
             </label>
             <AppButton variant="ghost" :disabled="roster.importState === 'previewing' || roster.importState === 'committing'" @click="applyMapping">重新比对</AppButton>
           </div>

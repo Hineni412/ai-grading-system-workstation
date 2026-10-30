@@ -24,7 +24,7 @@
 .import-card-save { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-block: var(--space-4); }
 .import-card-save label { display: flex; align-items: start; gap: var(--space-2); max-width: 65ch; font-size: var(--font-size-dense); }
 .import-card-save input { accent-color: var(--color-accent); margin-block-start: var(--space-1); }
-.import-originals :is(summary, a, input, select):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.import-originals :is(summary, a, input, .app-select):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 
 .import-cards-intro, .import-card-editor-head span, .import-card-save p, .import-cards-hint, .import-cards-filename { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .import-cards-browser { display: grid; grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr); gap: var(--space-5); border-block-start: var(--border-width) solid var(--color-border-default); padding-block-start: var(--space-4); }

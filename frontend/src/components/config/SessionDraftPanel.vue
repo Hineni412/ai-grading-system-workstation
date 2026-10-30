@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
 import StatusBadge from '@/components/design-system/StatusBadge.vue'
@@ -114,10 +116,10 @@ async function renameDraft(): Promise<void> {
         <div><h2>考试信息</h2><p>填写本次考试的名称、教学学期和日期。</p></div>
         <label v-if="!sessionStore.currentSession" class="import-draft__kind">
           <span class="sr-only">考试方式</span>
-          <select v-model="kind" class="app-input" :disabled="busy">
-            <option value="scan">扫描批改（周测等）</option>
-            <option value="zhixue_import">导入已有考试成绩</option>
-          </select>
+          <TSelect v-select-input v-model="kind" class="app-select" :disabled="busy">
+            <TOption value="scan" label="扫描批改（周测等）" />
+            <TOption value="zhixue_import" label="导入已有考试成绩" />
+          </TSelect>
         </label>
         <StatusBadge v-else tone="neutral" label="已有成绩导入" />
       </header>
@@ -127,11 +129,11 @@ async function renameDraft(): Promise<void> {
             required maxlength="200" placeholder="例如：第七周月考" autocomplete="off">
         </label>
         <label>所属教学学期
-          <select id="session-draft-curriculum" v-model="curriculumVolumeId" class="app-input"
-            :disabled="busy || curriculumScope.loadState === 'loading'" @change="volumeManuallyChanged = true">
-            <option :value="null">暂不归类</option>
-            <option v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id">{{ volume.label }}</option>
-          </select>
+          <TSelect v-select-input id="session-draft-curriculum" :value="curriculumVolumeId ?? ''" class="app-select"
+            :disabled="busy || curriculumScope.loadState === 'loading'" @change="curriculumVolumeId = typeof $event === 'string' && $event ? $event : null; volumeManuallyChanged = true">
+            <TOption value="" label="暂不归类" />
+            <TOption v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+          </TSelect>
         </label>
         <label>考试日期
           <input id="session-draft-exam-date" v-model="examDate" type="date" class="app-input"
@@ -173,27 +175,25 @@ async function renameDraft(): Promise<void> {
         autocomplete="off"
       >
       <label class="sr-only" for="session-draft-curriculum">所属教学学期</label>
-      <select class="app-input"
+      <TSelect v-select-input class="app-select"
         id="session-draft-curriculum"
-        v-model="curriculumVolumeId"
+        :value="curriculumVolumeId ?? ''"
         :disabled="busy || curriculumScope.loadState === 'loading'"
-        @change="volumeManuallyChanged = true"
+        @change="curriculumVolumeId = typeof $event === 'string' && $event ? $event : null; volumeManuallyChanged = true"
       >
-        <option :value="null">暂不归类</option>
-        <option v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id">
-          {{ volume.label }}
-        </option>
-      </select>
+        <TOption value="" label="暂不归类" />
+        <TOption v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+      </TSelect>
       <template v-if="!sessionStore.currentSession">
         <label class="sr-only" for="session-draft-kind">考试方式</label>
-        <select class="app-input"
+        <TSelect v-select-input class="app-select"
           id="session-draft-kind"
           v-model="kind"
           :disabled="busy"
         >
-          <option value="scan">扫描批改（周测等）</option>
-          <option value="zhixue_import">导入已有考试成绩</option>
-        </select>
+          <TOption value="scan" label="扫描批改（周测等）" />
+          <TOption value="zhixue_import" label="导入已有考试成绩" />
+        </TSelect>
         <p v-if="kind === 'zhixue_import'" class="session-draft-panel__hint">
           上传本次试卷、参考答案和成绩表。答题卡可同时上传或稍后补传，用于作答诊断。
         </p>

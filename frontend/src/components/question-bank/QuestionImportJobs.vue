@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
 import StatePanel from '@/components/design-system/StatePanel.vue'
@@ -338,12 +340,10 @@ function downloadFailures(job: JobResponse): void {
 
     <label v-if="volumeOptions.length" class="qb-volume-picker">
       <span>教材册别</span>
-      <select class="app-input" v-model="importVolumeId" :disabled="busy" aria-label="选择导入试卷的教材册别">
-        <option value="">不指定（仅按文件名推断）</option>
-        <option v-for="volume in volumeOptions" :key="volume.id" :value="volume.id">
-          {{ volume.label }}
-        </option>
-      </select>
+      <TSelect v-select-input class="app-select" v-model="importVolumeId" :disabled="busy" aria-label="选择导入试卷的教材册别">
+        <TOption value="" label="不指定（仅按文件名推断）" />
+        <TOption v-for="volume in volumeOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+      </TSelect>
       
     </label>
 

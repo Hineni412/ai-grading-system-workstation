@@ -59,8 +59,7 @@
   min-width: 0;
 }
 
-.session-draft-panel input,
-.session-draft-panel select {
+.session-draft-panel input {
   min-height: var(--control-height-default);
   padding-inline: var(--space-2);
   border: var(--border-width) solid var(--color-border-default);
@@ -70,8 +69,13 @@
   font-size: var(--font-size-dense);
 }
 
+.session-draft-panel .app-select {
+  --app-control-height: var(--control-height-default);
+  --app-control-font-size: var(--font-size-dense);
+}
+
 .session-draft-panel input { width: min(260px, 42vw); }
-.session-draft-panel select { max-width: 200px; }
+.session-draft-panel .app-select { max-width: 200px; }
 
 .session-draft-panel__save {
   min-height: var(--control-height-default);
@@ -715,7 +719,7 @@
   cursor: pointer;
 }
 
-.rubric-unit-card__editor :is(input, select, button, a, [contenteditable]) {
+.rubric-unit-card__editor :is(input, .app-select, button, a, [contenteditable]) {
   cursor: auto;
 }
 
@@ -727,7 +731,7 @@
   cursor: auto;
 }
 
-.rubric-unit-card__editor:hover:not(:has(:is(input, textarea, select, button, a, [contenteditable], label:has(input[type="checkbox"], input[type="radio"])):hover)) {
+.rubric-unit-card__editor:hover:not(:has(:is(input, textarea, .app-select, button, a, [contenteditable], label:has(input[type="checkbox"], input[type="radio"])):hover)) {
   background: var(--color-bg-subtle);
 }
 
@@ -741,7 +745,7 @@
   transition: opacity var(--duration-base) ease;
 }
 
-.rubric-unit-card__editor:hover:not(:has(:is(input, textarea, select, button, a, [contenteditable], label:has(input[type="checkbox"], input[type="radio"])):hover)) .rubric-unit-card__collapse-hint {
+.rubric-unit-card__editor:hover:not(:has(:is(input, textarea, .app-select, button, a, [contenteditable], label:has(input[type="checkbox"], input[type="radio"])):hover)) .rubric-unit-card__collapse-hint {
   opacity: 1;
 }
 
@@ -867,14 +871,18 @@
 
 .rubric-ledger input,
 .rubric-ledger textarea,
-.scoring-unit-editor input,
-.config-editor__question-picker select {
+.scoring-unit-editor input {
   width: 100%;
   min-height: var(--control-height-default);
   border: var(--border-width) solid var(--color-border-default);
   border-radius: var(--radius-control);
   background: var(--color-bg-surface);
   color: var(--color-text-primary);
+}
+
+.config-editor__question-picker .app-select {
+  width: 100%;
+  --app-control-height: var(--control-height-default);
 }
 
 .rubric-ledger input[type="number"] {

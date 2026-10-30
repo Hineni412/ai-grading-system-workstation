@@ -525,7 +525,7 @@
 .review-step-record__carry { display: grid; gap: 3px; margin-top: 3px; }
 .review-step-record__carry label { display: flex; align-items: center; gap: 4px; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .review-step-record__carry input { margin: 0; }
-.review-step-record__carry select { width: 80px; min-height: 20px; border: 1px solid var(--color-border-strong); border-radius: 5px; font-size: var(--font-size-caption); background: var(--color-bg-surface); }
+.review-step-record__carry .app-select { width: 80px; --app-control-height: var(--control-height-small); --app-control-font-size: var(--font-size-caption); }
 
 /* 步骤框联动：与卷面步骤徽标同色的编号圆点与高亮行 */
 .step-mark-badge {

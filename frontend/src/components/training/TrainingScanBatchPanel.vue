@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingPaperItemPosition, TrainingPointState } from '../../api/training'
 import { trainingApi } from '../../api/training'
@@ -118,7 +120,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 <template>
   <section ref="root" class="training-scan-panel" aria-label="答卷回收与批改">
     <TrainingReturnSummary v-if="batch" :batch="batch" :batches="batches" :rows="rows" :busy="busy" :bulk="bulk" :filter="countFilter" @batch="controller.openBatch" @refresh="controller.openBatch(batch.batch_id)" @filter="filterCount" @supplement="supplement = !supplement" @assess="askAssessment(true)" @publish="publishBatch" @issue="selectedId = rows.find(r => r.stage === 'issue')?.id ?? selectedId" @stop="controller.stopRemaining" />
-    <div v-else-if="batches.length" class="return-history"><select class="app-input" aria-label="扫描批次" value="" :disabled="busy" @change="controller.openBatch(($event.target as HTMLSelectElement).value)"><option value="">新建批次…</option><option v-for="b in batches" :key="b.batch_id" :value="b.batch_id">{{ batchLabel(b) }}</option></select></div>
+    <div v-else-if="batches.length" class="return-history"><TSelect v-select-input class="app-select" aria-label="扫描批次" value="" :disabled="busy" @change="controller.openBatch($event as string)"><TOption value="" label="新建批次…" /><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b))" /></TSelect></div>
     <FeedbackBanner v-if="message" role="status" tone="info" :description="message" /><FeedbackBanner v-if="errorMessage" role="alert" tone="error" :description="errorMessage" />
     <div v-if="!historyLoaded && busy" class="return-loading" aria-label="正在恢复扫描批次"><div v-for="n in 3" :key="n" /></div>
     <AppButton v-else-if="!historyLoaded" variant="secondary" @click="controller.restoreBatches">重新读取批次</AppButton>
@@ -149,7 +151,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
   </section>
 </template>
 <style scoped>
-.training-scan-panel{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}.return-workspace{display:grid;grid-template-columns:240px minmax(0,1fr) 400px;gap:var(--space-3);height:max(460px,calc(100dvh - 240px));min-height:0}.return-notice,.return-error{margin:0;font-size:var(--font-size-caption);line-height:var(--line-height-body)}.return-error{color:var(--color-danger)}.return-notice{color:var(--color-text-secondary)}.return-history select{max-width:420px;width:100%}.return-loading{display:grid;gap:var(--space-3);max-width:760px}.return-loading div{height:65px;border-radius:var(--radius-control);background:var(--color-bg-subtle)}
+.training-scan-panel{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}.return-workspace{display:grid;grid-template-columns:240px minmax(0,1fr) 400px;gap:var(--space-3);height:max(460px,calc(100dvh - 240px));min-height:0}.return-notice,.return-error{margin:0;font-size:var(--font-size-caption);line-height:var(--line-height-body)}.return-error{color:var(--color-danger)}.return-notice{color:var(--color-text-secondary)}.return-history .app-select{max-width:420px;width:100%}.return-loading{display:grid;gap:var(--space-3);max-width:760px}.return-loading div{height:65px;border-radius:var(--radius-control);background:var(--color-bg-subtle)}
 @media(min-width:1024px) and (max-width:1279px){.return-workspace{grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,55%) minmax(0,45%);height:max(650px,calc(100dvh - 230px))}.return-workspace>:first-child{grid-row:1/3}.return-workspace>:nth-child(2){max-height:55vh}.return-workspace>:nth-child(3){grid-column:2}}
 @media(max-width:1023px){.return-workspace{display:flex;flex-direction:column;height:auto}.return-workspace>:nth-child(2){max-height:55vh;min-height:220px}.return-workspace>:nth-child(3){min-height:300px}}
 </style>

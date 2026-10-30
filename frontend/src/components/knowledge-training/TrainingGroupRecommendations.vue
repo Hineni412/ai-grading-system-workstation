@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { knowledgeLeafLabel } from '../../api/question-bank'
@@ -338,11 +339,11 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
     <template v-if="!editing">
       <div v-if="result?.groups.length" class="training-groups__sorting">
         <label>排序
-          <select class="app-input" v-model="sortMode" aria-label="小组卡片排序" :aria-description="sortExplanation">
-            <option value="size">人数多优先</option>
-            <option value="weakness">训练目标更薄弱优先</option>
-            <option value="similarity">组内水平更接近优先</option>
-          </select>
+          <TSelect v-select-input class="app-select" v-model="sortMode" aria-label="小组卡片排序" :aria-description="sortExplanation">
+            <TOption value="size" label="人数多优先" />
+            <TOption value="weakness" label="训练目标更薄弱优先" />
+            <TOption value="similarity" label="组内水平更接近优先" />
+          </TSelect>
         </label>
         <AppHelpTooltip class="training-groups__sort-note" label="排序依据"><p>{{ sortExplanation }}</p></AppHelpTooltip>
       </div>
@@ -412,7 +413,7 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
 .training-groups{display:grid;gap:1rem;min-width:0}
 .training-groups__sorting{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem 1rem}
 .training-groups__sorting label{display:flex;align-items:center;gap:.65rem;font-size:var(--font-size-caption);white-space:nowrap}
-.training-groups__sorting select{max-width:100%;min-height:var(--control-height-default);padding:.5rem .65rem;border:1px solid var(--color-border-default);border-radius:var(--radius-control);background:var(--color-bg-surface);color:var(--color-text-primary);font:inherit}
+.training-groups__sorting .app-select{max-width:100%;--app-control-height:var(--control-height-default)}
 .training-groups__sorting p{flex:1 1 260px;font-size:var(--font-size-caption);line-height:1.6;color:var(--color-text-secondary)}
 .training-groups__heading,.training-groups__editor>header,.training-groups__editor>footer{display:flex;align-items:center;justify-content:space-between;gap:1rem}
 .training-groups h2,.training-groups h3,.training-groups h4,.training-groups p,.training-groups dl,.training-groups dd{margin:0}

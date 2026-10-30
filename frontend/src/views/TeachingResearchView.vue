@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { ClipboardCheck } from '@lucide/vue'
 import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -55,7 +57,7 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
 <template>
   <main class="paper-review">
     <PageHeader title="教研提升"><template #navigation><nav class="page-tabs" aria-label="教研提升页面"><button type="button" class="is-active" aria-current="page"><ClipboardCheck :size="15" :stroke-width="2" aria-hidden="true" /><span>试卷评价</span></button></nav></template></PageHeader>
-    <div class="pr-toolbar"><label>考试 <select v-model="selected" :disabled="!sessions.length" aria-label="选择考试"><option v-for="s in sessions" :key="s.id" :value="s.id">{{ s.name }}</option></select></label>
+    <div class="pr-toolbar"><label>考试 <TSelect v-select-input class="app-select" :value="selected ?? undefined" @change="selected = typeof $event === 'number' ? $event : null" :disabled="!sessions.length" aria-label="选择考试"><TOption v-for="s in sessions" :key="s.id" :value="s.id" :label="(s.name)" /></TSelect></label>
       <nav v-if="review" class="pr-seg" aria-label="班级切换"><button :class="{on:!cls}" :aria-pressed="!cls" @click="cls=''">全部</button><button v-for="(n,name) in review.classes" :key="name" :class="{on:cls===name}" :aria-pressed="cls===name" @click="cls=name">{{ name }}</button></nav><span class="pr-hint">{{ cls ? '仅题卡和表格的得分率按本班，其余按全场' : '回看已批改试卷，评价命题效果' }}</span>
     </div>
     <div class="pr-content">

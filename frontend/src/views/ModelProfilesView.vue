@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Radio as TRadio } from 'tdesign-vue-next'
+import { vSelectInput } from '../lib/utils'
+import { Select as TSelect, Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { onBeforeRouteLeave } from 'vue-router'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
@@ -465,7 +466,7 @@ onBeforeUnmount(() => {
             <h3>{{ row.title }}</h3>
             <ul class="ai-task__features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul>
             <div class="ai-task__fields">
-              <label class="settings-field"><span>服务账号</span><select v-model="taskBindingsDraft[row.key].profile_name" class="app-input" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><option :value="null" disabled>选择服务账号</option><option v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name">{{ profile.name }}</option></select></label>
+              <label class="settings-field"><span>服务账号</span><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="taskBindingsDraft[row.key].profile_name = typeof $event === 'string' ? $event : null" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="(profile.name)" /></TSelect></label>
               <label class="settings-field"><span>模型</span><input v-model="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !profilesStore.profiles.length" placeholder="填写模型名称"></label>
             </div>
           </div>

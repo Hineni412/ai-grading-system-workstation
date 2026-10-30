@@ -6,6 +6,7 @@ const reviewNotesCache = new Map<number, AnalysisReviewNoteItem[]>()
 </script>
 
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Select as TSelect } from 'tdesign-vue-next'
 import { useRoute, useRouter } from 'vue-router'
@@ -980,7 +981,7 @@ onMounted(() => {
       </div>
       <label v-if="comparisonOptions.length" class="overview__compare">
         <span>对比：</span>
-        <TSelect :value="comparisonId ?? undefined" aria-label="对比考试" :popup-props="{ overlayClassName: 'overview-compare-popup' }" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />
+        <TSelect v-select-input class="app-select" :value="comparisonId ?? undefined" aria-label="对比考试" :popup-props="{ overlayClassName: 'overview-compare-popup' }" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />
       </label>
     </div>
 

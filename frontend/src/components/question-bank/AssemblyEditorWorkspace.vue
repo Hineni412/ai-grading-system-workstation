@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
 import { Download, History, RotateCw } from '@lucide/vue'
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -217,28 +218,28 @@ async function deleteRecord(recordId: string): Promise<void> {
           </label>
           <details class="assembly-more-settings"><summary>更多设置</summary>          <label>
             <span>预览版本</span>
-            <select class="app-input"
+            <TSelect v-select-input class="app-select"
               :value="assembly.draft.preview_mode"
               @change="assembly.updateSettings({
-                preview_mode: ($event.target as HTMLSelectElement).value as 'student' | 'teacher',
+                preview_mode: $event as string as 'student' | 'teacher',
               })"
             >
-              <option value="student">学生版</option>
-              <option value="teacher">教师版</option>
-            </select>
+              <TOption value="student" label="学生版" />
+              <TOption value="teacher" label="教师版" />
+            </TSelect>
           </label>
           <label>
             <span>试题排版</span>
-            <select class="app-input"
+            <TSelect v-select-input class="app-select"
               :value="assembly.draft.layout_mode"
               @change="assembly.updateSettings({
-                layout_mode: ($event.target as HTMLSelectElement).value as 'sequential' | 'grouped_by_type' | 'sections',
+                layout_mode: $event as string as 'sequential' | 'grouped_by_type' | 'sections',
               })"
             >
-              <option value="sequential">按当前顺序</option>
-              <option value="grouped_by_type">按题型归组</option>
-              <option value="sections">按手动分节</option>
-            </select>
+              <TOption value="sequential" label="按当前顺序" />
+              <TOption value="grouped_by_type" label="按题型归组" />
+              <TOption value="sections" label="按手动分节" />
+            </TSelect>
           </label>
           <TCheckbox class="assembly-check" :checked="assembly.draft.include_answer" @change="checked => assembly.updateSettings({
                 include_answer: checked,
@@ -258,7 +259,7 @@ async function deleteRecord(recordId: string): Promise<void> {
         >
           <summary>出卷设置 <span v-if="rulesChanged" class="assembly-badge">已改动</span><small>{{ rules.question_count }} 题 · 同{{ targetLabel }} ≤ {{ rules.max_questions_per_skill }} · 解答 ≤ {{ rules.max_written_questions }}</small></summary>
           <div class="assembly-rules-grid" @change="saveSettings">
-            <label>用途<select v-model="settings.purpose" class="app-input" aria-label="出卷用途"><option value="handout">讲义 · 只打印</option><option value="training">训练卷 · 回收批改</option></select></label>
+            <label>用途<TSelect v-select-input v-model="settings.purpose" class="app-select" aria-label="出卷用途"><TOption value="handout" label="讲义 · 只打印" /><TOption value="training" label="训练卷 · 回收批改" /></TSelect></label>
             <label>每卷题数<input v-model.number="settings.question_count" class="app-input" aria-label="每卷题数" type="number" :min="settings.purpose === 'training' ? 8 : 1" :max="settings.purpose === 'training' ? 12 : undefined"></label>
             <label>难度上限<input v-model.number="settings.difficulty_max" class="app-input" aria-label="难度上限" type="number" min="1" max="10"></label>
             <label>同一{{ targetLabel }}最多<input v-model.number="settings.max_questions_per_skill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="settings.question_count"></label>
@@ -333,10 +334,10 @@ async function deleteRecord(recordId: string): Promise<void> {
                 </AppButton>
               </SheetTrigger>
               <div class="assembly-export-controls">
-                <select v-model="exportFormat" class="app-input assembly-export-format" aria-label="导出格式" :disabled="assembly.submitting">
-                  <option value="docx">Word（方便修改）</option>
-                  <option value="pdf">PDF（适合打印）</option>
-                </select>
+                <TSelect v-select-input v-model="exportFormat" class="app-select assembly-export-format" aria-label="导出格式" :disabled="assembly.submitting">
+                  <TOption value="docx" label="Word（方便修改）" />
+                  <TOption value="pdf" label="PDF（适合打印）" />
+                </TSelect>
                 <AppButton
                   variant="primary"
                   size="small"

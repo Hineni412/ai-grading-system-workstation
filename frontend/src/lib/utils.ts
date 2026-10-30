@@ -1,3 +1,4 @@
+import type { FunctionDirective } from 'vue'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
@@ -11,4 +12,20 @@ export function difficultyLevel(value: unknown): number | null {
   const parsed = Number(value)
   if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10) return null
   return Math.floor(parsed + 0.5)
+}
+
+// 把选择框的字段属性交给实际输入，保留原有标签关联和键盘顺序。
+export function syncSelectInput(element: HTMLElement, attributes: Record<string, unknown>) {
+  const input = element.querySelector('input')
+  if (!input) return
+  for (const name of ['id', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-description', 'aria-invalid', 'aria-required', 'tabindex']) {
+    const value = attributes[name]
+    if (value == null) input.removeAttribute(name)
+    else input.setAttribute(name, String(value))
+    element.removeAttribute(name)
+  }
+}
+
+export const vSelectInput: FunctionDirective<HTMLElement> = (element, _binding, vnode) => {
+  syncSelectInput(element, vnode.props ?? {})
 }

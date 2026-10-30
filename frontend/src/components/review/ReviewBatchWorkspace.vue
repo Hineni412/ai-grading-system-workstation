@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
@@ -117,12 +119,12 @@ function onSearch(event: Event): void {
   emit('updateSearch', (event.currentTarget as HTMLInputElement).value)
 }
 
-function onScope(event: Event): void {
-  emit('updateScope', (event.currentTarget as HTMLSelectElement).value as ReviewScope)
+function onScope(value: unknown): void {
+  emit('updateScope', value as ReviewScope)
 }
 
-function onSort(event: Event): void {
-  emit('updateSort', (event.currentTarget as HTMLSelectElement).value as ReviewSort)
+function onSort(value: unknown): void {
+  emit('updateSort', value as ReviewSort)
 }
 
 function itemKey(item: ReviewItemLike): string {
@@ -281,21 +283,21 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
       </label>
       <label for="review-scope">
         <span class="sr-only">显示范围</span>
-        <select id="review-scope" :value="scope" @change="onScope">
-          <option value="all">全部答卷</option>
-          <option value="teacher_pending">教师待处理</option>
-          <option value="ungraded">仅未批</option>
-          <option value="ai_review">仅 AI 待复核</option>
-          <option value="teacher_final">仅教师已确认</option>
-        </select>
+        <TSelect v-select-input class="app-select" id="review-scope" :value="scope" @change="onScope">
+          <TOption value="all" label="全部答卷" />
+          <TOption value="teacher_pending" label="教师待处理" />
+          <TOption value="ungraded" label="仅未批" />
+          <TOption value="ai_review" label="仅 AI 待复核" />
+          <TOption value="teacher_final" label="仅教师已确认" />
+        </TSelect>
       </label>
       <label for="review-sort">
         <span class="sr-only">排序</span>
-        <select id="review-sort" :value="sort" @change="onSort">
-          <option value="risk">复核风险优先</option>
-          <option value="student_code">按学号</option>
-          <option value="student_name">按姓名</option>
-        </select>
+        <TSelect v-select-input class="app-select" id="review-sort" :value="sort" @change="onSort">
+          <TOption value="risk" label="复核风险优先" />
+          <TOption value="student_code" label="按学号" />
+          <TOption value="student_name" label="按姓名" />
+        </TSelect>
       </label>
       <div class="review-batch-toolbar__side">
         <div v-if="currentQuestion" class="review-batch-progress">

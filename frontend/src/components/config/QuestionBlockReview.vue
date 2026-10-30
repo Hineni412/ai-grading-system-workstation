@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
@@ -261,8 +263,8 @@ function decisionFor(questionId: string): QuestionDecision | undefined {
   return props.decisions.find((item) => item.question_id === questionId)
 }
 
-function confirmQuestionType(questionId: string, event: Event): void {
-  const questionType = (event.currentTarget as HTMLSelectElement).value as QuestionType | ''
+function confirmQuestionType(questionId: string, value: unknown): void {
+  const questionType = value as QuestionType | ''
   const current = decisionFor(questionId)
   const retained = props.decisions.filter((item) => item.question_id !== questionId)
   if (!questionType) {
@@ -799,10 +801,10 @@ function assetCountFor(question: ConfigQuestionPreview): number {
 
             <label v-if="question.question_type_review_required" class="question-review__type-check">
               <span><strong>题型建议（可选修改）</strong>{{ question.question_type_review_reason || '题面形式与解析内容存在冲突。' }} 不修改时将沿用系统建议，不会阻塞 AI 生成。</span>
-              <select class="app-input" :value="decisionFor(question.question_id)?.question_type ?? ''" @change="confirmQuestionType(question.question_id, $event)">
-                <option value="">沿用系统建议：{{ questionTypeLabels[question.question_type as QuestionType] ?? question.question_type }}</option>
-                <option v-for="type in QUESTION_TYPES" :key="type" :value="type">{{ questionTypeLabels[type] }}</option>
-              </select>
+              <TSelect v-select-input class="app-select" :value="decisionFor(question.question_id)?.question_type ?? ''" @change="confirmQuestionType(question.question_id, $event)">
+                <TOption value="" :label="'沿用系统建议：' + (questionTypeLabels[question.question_type as QuestionType] ?? question.question_type)" />
+                <TOption v-for="type in QUESTION_TYPES" :key="type" :value="type" :label="(questionTypeLabels[type])" />
+              </TSelect>
             </label>
 
             <div class="question-review__pair">
@@ -1296,7 +1298,7 @@ function assetCountFor(question: ConfigQuestionPreview): number {
 .question-review__type-check { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px); align-items: center; gap: var(--space-3); margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
 .question-review__type-check > span { display: grid; gap: 2px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .question-review__type-check strong { color: var(--color-warning); }
-.question-review__type-check select { width: 100%; }
+.question-review__type-check .app-select { width: 100%; }
 .question-review__pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1485,9 +1487,9 @@ function assetCountFor(question: ConfigQuestionPreview): number {
   .question-review__asset-between.is-ignored::after { animation: none; }
 }
 
-.question-review__placed-asset select {
+.question-review__placed-asset .app-select {
   width: 100%;
-  min-height: var(--control-height-default);
+  --app-control-height: var(--control-height-default);
 }
 
 .question-review__image-well > span {

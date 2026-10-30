@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { ChevronDown } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -261,10 +262,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="qb-filter-line qb-tag-bottom">
           <input v-model="filters.keyword" type="search" class="app-input qb-stem-search" aria-label="搜题干" placeholder="搜题干">
-          <label class="qb-progress-filter">教学进度<select v-model="filters.progress" class="app-input" aria-label="教学进度"><option value="">不限</option><option v-for="chapter in scope.selectedVolume?.chapters ?? []" :key="chapter.id" :value="chapter.id">已学到{{ chapter.label }}</option></select></label>
+          <label class="qb-progress-filter">教学进度<TSelect v-select-input v-model="filters.progress" class="app-select" aria-label="教学进度"><TOption value="" label="不限" /><TOption v-for="chapter in scope.selectedVolume?.chapters ?? []" :key="chapter.id" :value="chapter.id" :label="'已学到' + (chapter.label)" /></TSelect></label>
           <TCheckbox class="qb-duplicate-toggle" :class="{ 'is-active': filters.collapse }" v-model="filters.collapse">折叠重复题</TCheckbox>
           <details class="qb-label-popover qb-more-filter"><summary>更多 <ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
-            <label>标签完整度<select v-model="filters.tagStatus" class="app-input"><option value="all">全部</option><option value="tagged">完整</option><option value="untagged">待完善</option></select></label>
+            <label>标签完整度<TSelect v-select-input v-model="filters.tagStatus" class="app-select"><TOption value="all" label="全部" /><TOption value="tagged" label="完整" /><TOption value="untagged" label="待完善" /></TSelect></label>
             <TCheckbox v-model="filters.criteriaReview">判定点待审核</TCheckbox><TCheckbox :checked="filters.questionTypes.includes('多选题')" @change="checked => filters.questionTypes = checked ? [...filters.questionTypes, '多选题'] : filters.questionTypes.filter(value => value !== '多选题')" value="多选题">多选题</TCheckbox>
             <QuestionSortControl v-model="filters.questionSort" />
             <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>

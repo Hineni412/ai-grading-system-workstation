@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { Check, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 
@@ -132,12 +134,10 @@ onMounted(() => {
           aria-label="搜索考试"
         />
       </label>
-      <select class="app-input" v-model="volumeFilter" aria-label="按学期筛选">
-        <option value="">全部学期</option>
-        <option v-for="volume in curriculumScope.volumes" :key="volume.id" :value="volume.id">
-          {{ volume.label }}
-        </option>
-      </select>
+      <TSelect v-select-input class="app-select" v-model="volumeFilter" aria-label="按学期筛选">
+        <TOption value="" label="全部学期" />
+        <TOption v-for="volume in curriculumScope.volumes" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+      </TSelect>
       <RouterLink
         class="session-manager__new"
         :to="sessionRouteDefinition.path"
@@ -355,18 +355,11 @@ onMounted(() => {
   color: var(--color-text-muted);
 }
 
-.session-manager__toolbar select {
+.session-manager__toolbar .app-select {
   flex: none;
   max-width: 150px;
-  min-height: var(--control-height-default);
-  padding: 0 24px 0 8px;
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-primary);
-  font: inherit;
-  font-size: var(--font-size-dense);
-  text-overflow: ellipsis;
+  --app-control-height: var(--control-height-default);
+  --app-control-font-size: var(--font-size-dense);
 }
 
 .session-manager__new {

@@ -559,7 +559,7 @@ export default function answerRegionEditor(component) {
     zoomValue.textContent = `${Math.round(zoom * 100)}%`;
   }
 
-  function appendMappingOptions(select, region) {
+  function mappingOptions(region) {
     const options = manualOptions.map((option) => ({
       value: String(option?.value ?? ""),
       label: String(option?.label ?? option?.value ?? ""),
@@ -571,16 +571,22 @@ export default function answerRegionEditor(component) {
     if (current && !options.some((option) => option.value === current)) {
       options.push({ value: current, label: current });
     }
-    for (const item of options) {
-      const option = document.createElement("option");
-      option.value = item.value;
-      option.textContent = item.label || (item.value ? item.value : "未绑定");
-      select.append(option);
-    }
-    select.value = current;
+    return options.map((item) => ({
+      value: item.value,
+      label: item.label || item.value || "未绑定",
+    }));
   }
 
+  const mappingControls = new Map();
+
   function renderDrawer() {
+    const regionIds = new Set(regions.map((region) => region.region_uuid));
+    for (const [id, control] of mappingControls) {
+      if (!regionIds.has(id)) {
+        control.dispose();
+        mappingControls.delete(id);
+      }
+    }
     drawer.hidden = !drawerOpen;
     drawer.classList.toggle("is-open", drawerOpen);
     drawerSummary.textContent = `当前页 ${
@@ -622,12 +628,16 @@ export default function answerRegionEditor(component) {
             : "手动映射";
       top.append(title, stateText);
 
-      const select = document.createElement("select");
+      const select = mappingControls.get(region.region_uuid)?.element || document.createElement("div");
       select.className = "mapping-select";
-      select.dataset.regionUuid = region.region_uuid;
-      select.setAttribute("aria-label", `题框 ${region.region_order || ""} 映射`);
-      appendMappingOptions(select, region);
-      select.disabled = readOnly;
+      const dispose = component.renderMappingSelect(select, {
+        value: String(region.mapped_question_id || ""),
+        options: mappingOptions(region),
+        disabled: readOnly,
+        "aria-label": `题框 ${region.region_order || ""} 映射`,
+        onChange: (value) => handleMappingChange(region.region_uuid, value),
+      });
+      mappingControls.set(region.region_uuid, { element: select, dispose });
 
       const issueList = document.createElement("ul");
       issueList.className = "region-issues";
@@ -1079,22 +1089,17 @@ export default function answerRegionEditor(component) {
     renderAll();
   }
 
-  function handleMappingChange(event) {
+  function handleMappingChange(regionUuid, value) {
     if (readOnly) {
       return;
     }
-    const select = event.target.closest?.(".mapping-select");
-    if (!select) {
-      return;
-    }
-    const regionUuid = select.dataset.regionUuid;
     const target = regions.find((region) => region.region_uuid === regionUuid);
     if (!target) {
       return;
     }
     const previous = cloneValue(regions);
     const oldQuestionId = target.mapped_question_id || null;
-    const newQuestionId = select.value.trim() || null;
+    const newQuestionId = String(value).trim() || null;
     const affectedQuestions = new Set([oldQuestionId, newQuestionId].filter(Boolean));
     const next = regions.map((region) => {
       if (region.region_uuid === regionUuid) {
@@ -1250,7 +1255,6 @@ export default function answerRegionEditor(component) {
 
   listen(root.querySelector('[data-role="toolbar"]'), "click", handleToolbarClick);
   listen(drawer, "click", handleDrawerClick);
-  listen(drawer, "change", handleMappingChange);
   listen(svg, "pointerdown", handlePointerDown);
   listen(svg, "pointermove", handlePointerMove);
   listen(svg, "pointerup", handlePointerUp);
@@ -1286,6 +1290,8 @@ export default function answerRegionEditor(component) {
   return () => {
     disposed = true;
     cancelPendingMove();
+    for (const control of mappingControls.values()) control.dispose();
+    mappingControls.clear();
     resizeObserver?.disconnect();
     for (const removeListener of listeners.splice(0)) {
       removeListener();

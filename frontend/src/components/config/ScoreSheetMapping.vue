@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, ref, useId } from 'vue'
 import type { ScoreImportSheetInfo, ScoreSheetMapping } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'
@@ -23,8 +25,8 @@ function apply() { emit('update:modelValue', { ...draft.value }) }
     <header class="mapping-heading"><div><h3>校正「{{ sheet.name }}」</h3><p>先确认表头位置，再修改识别有误的列。正确的列保持原样。</p></div><AppButton variant="ghost" size="small" @click="emit('cancel')">取消</AppButton></header>
     <div class="mapping-options">
       <label>表头从第几行开始<input v-model.number="draft.header_row" class="app-input" type="number" min="1" :placeholder="String(headerRow)"></label>
-      <label>表头占几行<select v-model="draft.header_rows" class="app-input"><option :value="undefined">自动识别</option><option v-for="n in 4" :key="n" :value="n">{{ n }} 行</option></select></label>
-      <label>表格内容<select v-model="draft.kind" class="app-input"><option :value="undefined">自动识别</option><option value="scores">题目得分</option><option value="options">学生选项</option></select></label>
+      <label>表头占几行<TSelect v-select-input :value="draft.header_rows ?? ''" @change="draft.header_rows = typeof $event === 'number' ? $event : undefined" class="app-select"><TOption value="" label="自动识别" /><TOption v-for="n in 4" :key="n" :value="n" :label="(n) + ' 行'" /></TSelect></label>
+      <label>表格内容<TSelect v-select-input :value="draft.kind ?? ''" @change="draft.kind = $event === 'scores' || $event === 'options' ? $event : undefined" class="app-select"><TOption value="" label="自动识别" /><TOption value="scores" label="题目得分" /><TOption value="options" label="学生选项" /></TSelect></label>
     </div>
     <details class="mapping-source"><summary>查看原表前几行，确认表头位置</summary><div class="mapping-scroll"><table class="app-table"><thead><tr><th>原表行号</th><th v-for="(_, i) in headers" :key="i">{{ i + 1 }}</th></tr></thead><tbody><tr v-for="row in (sheet.preview_rows ?? []).slice(0, 6)" :key="row.row"><th>{{ row.row }}</th><td v-for="(_, i) in headers" :key="i">{{ row.cells[i] || '—' }}</td></tr></tbody></table></div></details>
     <p class="mapping-guide">“导入为”可选姓名、学号、班级，或输入题号，如 14(1)、9-13。不需要的列选“忽略”。</p>

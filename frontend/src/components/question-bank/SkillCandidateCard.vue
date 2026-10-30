@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import { computed, reactive, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import type {
@@ -124,23 +125,23 @@ function submit() {
     </ul>
     <fieldset class="sc-card__choices" :disabled="busy">
       <TRadio :checked="draft.choice === 'link_existing'" @change="draft.choice = 'link_existing'" value="link_existing" :disabled="suggestion.stale"> 归入已有关键步骤</TRadio>
-      <select v-if="draft.choice === 'link_existing'" v-model="draft.skillKey" class="app-input">
-        <option v-for="skill in skills" :key="skill.stable_key" :value="skill.stable_key">{{ skill.display_name }}</option>
-      </select>
+      <TSelect v-select-input v-if="draft.choice === 'link_existing'" v-model="draft.skillKey" class="app-select">
+        <TOption v-for="skill in skills" :key="skill.stable_key" :value="skill.stable_key" :label="(skill.display_name)" />
+      </TSelect>
       <TRadio :checked="draft.choice === 'new_skill'" @change="draft.choice = 'new_skill'" value="new_skill" :disabled="suggestion.stale"> 作为新关键步骤</TRadio>
       <div v-if="draft.choice === 'new_skill'" class="sc-card__fields">
         <label>名称 <input v-model="draft.name" class="app-input" maxlength="120"></label>
-        <label>所属小节 <select v-model="draft.sectionKey" class="app-input">
-          <option v-for="section in chapter?.sections ?? []" :key="section.id" :value="section.id">{{ section.label }}</option>
-        </select></label>
+        <label>所属小节 <TSelect v-select-input v-model="draft.sectionKey" class="app-select">
+          <TOption v-for="section in chapter?.sections ?? []" :key="section.id" :value="section.id" :label="(section.label)" />
+        </TSelect></label>
         <label>判定时看什么（纳入）<textarea v-model="draft.include" class="app-input" rows="2" /></label>
         <label>不包括（排除）<textarea v-model="draft.exclude" class="app-input" rows="2" /></label>
         <label>典型表现（每行一条，最多 3 条）<textarea v-model="draft.examplesText" class="app-input" rows="3" /></label>
       </div>
       <TRadio :checked="draft.choice === 'merge_into_approved'" @change="draft.choice = 'merge_into_approved'" value="merge_into_approved" :disabled="suggestion.stale || !approved.length"> 并入已批准的新关键步骤</TRadio>
-      <select v-if="draft.choice === 'merge_into_approved'" v-model="draft.approvedSkillId" class="app-input">
-        <option v-for="skill in approved" :key="skill.skill_id" :value="skill.skill_id">{{ skill.name }}</option>
-      </select>
+      <TSelect v-select-input v-if="draft.choice === 'merge_into_approved'" v-model="draft.approvedSkillId" class="app-select">
+        <TOption v-for="skill in approved" :key="skill.skill_id" :value="skill.skill_id" :label="(skill.name)" />
+      </TSelect>
       <TRadio :checked="draft.choice === 'keep_section'" @change="draft.choice = 'keep_section'" value="keep_section"> 保持只归小节</TRadio>
     </fieldset>
     <p v-if="explanation" class="sc-card__explain">{{ explanation }}</p>

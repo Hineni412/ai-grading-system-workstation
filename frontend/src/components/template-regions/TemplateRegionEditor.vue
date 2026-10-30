@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
+import { Select, type SelectProps } from 'tdesign-vue-next'
+import { syncSelectInput } from '../../lib/utils'
 
 // @ts-expect-error The established editor is a framework-neutral JavaScript module.
 import answerRegionEditor from '../../../../components/answer_region_editor/editor.js'
@@ -78,6 +80,11 @@ function initialize(): void {
       validation_issues: props.issues,
       read_only: props.readOnly,
       save_status: props.saveStatus,
+    },
+    renderMappingSelect(element: HTMLElement, { 'aria-label': label, ...selectProps }: SelectProps & { 'aria-label': string }) {
+      render(h(Select, { ...selectProps, class: 'app-select' }), element)
+      syncSelectInput(element, { 'aria-label': label })
+      return () => render(null, element)
     },
     setStateValue(name: string, value: EditorState) {
       if (name === 'editor_state') {

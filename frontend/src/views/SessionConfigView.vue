@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
@@ -841,11 +843,9 @@ watch(
             <summary>调整解答题小问与步骤点</summary>
             <label class="config-editor__question-picker">
               <span>选择题号</span>
-              <select class="app-input" v-model="selectedScoringQuestion" aria-label="评分单元题号">
-                <option v-for="questionId in scoringQuestions" :key="questionId" :value="questionId">
-                  {{ questionId }}
-                </option>
-              </select>
+              <TSelect v-select-input class="app-select" v-model="selectedScoringQuestion" aria-label="评分单元题号">
+                <TOption v-for="questionId in scoringQuestions" :key="questionId" :value="questionId" :label="(questionId)" />
+              </TSelect>
             </label>
             <ScoringUnitEditor
               v-if="activeScoringQuestion"

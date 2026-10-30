@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption, OptionGroup as TOptionGroup, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
@@ -578,7 +579,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
               <div v-if="!selectedSectionId" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
             </div>
             <div v-if="typeEditing" class="qb-type-editor">
-              <label>主题型<select v-model="primaryType" class="app-input" aria-label="主题型"><option value="">请选择题型</option><optgroup v-for="group in typeGroups" :key="group.id" :label="group.label"><option v-for="type in group.options" :key="type.value" :value="type.value">{{ type.label }}</option></optgroup></select></label>
+              <label>主题型<TSelect v-select-input v-model="primaryType" class="app-select" aria-label="主题型"><TOption value="" label="请选择题型" /><TOptionGroup v-for="group in typeGroups" :key="group.id" :label="group.label"><TOption v-for="type in group.options" :key="type.value" :value="type.value" :label="(type.label)" /></TOptionGroup></TSelect></label>
               <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><TCheckbox v-for="type in secondaryTypeOptions" :key="type.value" :checked="secondaryTypes.includes(type.value)" @change="checked => secondaryTypes = checked ? [...secondaryTypes, type.value] : secondaryTypes.filter(value => value !== type.value)" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</TCheckbox></fieldset>
               <p class="qb-help">保存时同时更新整题标签与当前判定点的题型副本。</p>
               <AppButton variant="primary" :disabled="!primaryType || typeSaving" @click="saveTypes">{{ typeSaving ? '正在保存…' : '保存题型' }}</AppButton><AppButton variant="ghost" :disabled="typeSaving" @click="typeEditing = false">取消</AppButton>
@@ -631,8 +632,8 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
             <div v-if="patternEdit" class="qb-patterns__editor">
               <h4>调整典型错法</h4>
               <label>错法名称<input class="app-input" v-model="patternName" maxlength="80"></label>
-              <label>错误大类<select class="app-input" v-model="patternCategory"><option value="">请选择</option><option v-for="category in availableCategories" :key="category" :value="category">{{ category }}</option></select></label>
-              <label>关联关键步骤<select class="app-input" v-model="patternSkill"><option value="">不关联</option><option v-for="skill in patternSkillOptions" :key="skill.key" :value="skill.key">{{ skill.label }}</option></select></label>
+              <label>错误大类<TSelect v-select-input class="app-select" v-model="patternCategory"><TOption value="" label="请选择" /><TOption v-for="category in availableCategories" :key="category" :value="category" :label="(category)" /></TSelect></label>
+              <label>关联关键步骤<TSelect v-select-input class="app-select" v-model="patternSkill"><TOption value="" label="不关联" /><TOption v-for="skill in patternSkillOptions" :key="skill.key" :value="skill.key" :label="(skill.label)" /></TSelect></label>
               <p v-if="patternEdit.skill_source === 'criterion' && (patternEdit.skill_labels?.length || patternEdit.skill_label)" class="qb-help">
                 当前关键步骤由判定点得出；选择其他关键步骤将作为教师设定保存。
               </p>
@@ -653,11 +654,9 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
                 <h3 id="qb-tags-title">标签核对</h3>
               </div>
               <div class="qb-tag-add">
-                <select class="app-input" v-model="newTagType" aria-label="要添加的标签类别">
-                  <option v-for="type in editableTagTypes" :key="type" :value="type">
-                    {{ tagLabels[type] || type }}
-                  </option>
-                </select>
+                <TSelect v-select-input class="app-select" v-model="newTagType" aria-label="要添加的标签类别">
+                  <TOption v-for="type in editableTagTypes" :key="type" :value="type" :label="(tagLabels[type] || type)" />
+                </TSelect>
                 <AppButton type="button" variant="ghost" size="small" @click="addSelectedTag">添加</AppButton>
               </div>
             </header>
@@ -678,25 +677,23 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
 
             <label v-if="curriculum" class="qb-section-picker">
               <span>精确标定教材小节</span>
-              <select class="app-input"
+              <TSelect v-select-input class="app-select"
                 :value="selectedSectionId"
-                @change="chooseCurriculumSection(($event.currentTarget as HTMLSelectElement).value)"
+                @change="chooseCurriculumSection($event as string)"
               >
-                <option value="">待标定（不猜测）</option>
-                <optgroup
+                <TOption value="" label="待标定（不猜测）" />
+                <TOptionGroup
                   v-for="group in curriculumGroups"
                   :key="group.id"
                   :label="group.label"
                 >
-                  <option
+                  <TOption
                     v-for="section in group.chapter.sections"
                     :key="section.id"
                     :value="section.id"
-                  >
-                    {{ section.label }}
-                  </option>
-                </optgroup>
-              </select>
+                   :label="(section.label)" />
+                </TOptionGroup>
+              </TSelect>
 
               <small v-if="hasLegacySection" class="qb-help">
                 当前教材小节来自旧版目录，目录中已找不到，请重新选择。

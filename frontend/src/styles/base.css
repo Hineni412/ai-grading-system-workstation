@@ -266,12 +266,7 @@ small {
   min-height: 0;
 }
 
-select.app-input.app-input.app-input:not([multiple]) {
-  padding-inline-end: 32px;
-}
-
-textarea.app-input.app-input.app-input,
-select.app-input.app-input.app-input[multiple] {
+textarea.app-input.app-input.app-input {
   padding-block: var(--space-2);
 }
 
@@ -292,38 +287,6 @@ select.app-input.app-input.app-input[multiple] {
 
 .app-input.app-input.app-input:disabled {
   background-color: var(--color-bg-subtle);
-  opacity: var(--opacity-disabled);
-}
-
-:where(select:not([multiple])) {
-  min-height: var(--control-height-default);
-  padding: 0 32px 0 10px;
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  appearance: none;
-  background-color: var(--color-bg-surface);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14' fill='none'%3E%3Cpath d='m3.5 5.25 3.5 3.5 3.5-3.5' stroke='%235c6672' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-position: right 10px center;
-  background-repeat: no-repeat;
-  color: var(--color-text-primary);
-  cursor: pointer;
-}
-
-:where(select[multiple]) {
-  min-height: calc(var(--control-height-default) * 2.5);
-  padding: var(--space-2);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-primary);
-}
-
-:where(select:hover:not(:disabled)) {
-  border-color: var(--color-border-strong);
-}
-
-:where(select:disabled) {
-  cursor: not-allowed;
   opacity: var(--opacity-disabled);
 }
 

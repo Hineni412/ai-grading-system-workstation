@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { vSelectInput } from '../../lib/utils'
+import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/training'
 import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
@@ -49,11 +51,11 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
         <button v-for="f in FILTERS" :key="f.id" type="button"
           :class="{ 'is-on': fState === f.id }" @click="fState = f.id">{{ f.label }}</button>
       </div>
-      <select v-model="kState" class="app-input tpl__kind" aria-label="用途筛选">
-        <option value="all">用途 全部</option>
-        <option value="training">训练卷</option>
-        <option value="handout">讲义</option>
-      </select>
+      <TSelect v-select-input v-model="kState" class="app-select tpl__kind" aria-label="用途筛选">
+        <TOption value="all" label="用途 全部" />
+        <TOption value="training" label="训练卷" />
+        <TOption value="handout" label="讲义" />
+      </TSelect>
     </div>
     <div class="tpl__scroll">
       <template v-for="g in groups" :key="g.key">

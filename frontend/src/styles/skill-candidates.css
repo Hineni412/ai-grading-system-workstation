@@ -62,8 +62,8 @@
 .sc-card__gaps label { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; }
 .sc-card__choices { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
 .sc-card__choices > label { display: flex; align-items: center; gap: 6px; color: var(--color-text-primary); }
-.sc-card__choices > select,
 .sc-card__fields { margin-left: 22px; }
+.sc-card__choices > .app-select { margin-left: 22px; }
 .sc-card__fields { display: grid; gap: 6px; }
 .sc-card__fields label { display: grid; gap: 3px; color: var(--color-text-secondary); }
 .sc-card__fields .app-input { font-size: var(--font-size-caption); }
