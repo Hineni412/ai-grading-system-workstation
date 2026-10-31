@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, reactive, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import type {

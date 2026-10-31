@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import type { ReturnRow } from '../../features/training/training-return'
 import { issueLabel, resultTotals } from '../../features/training/training-return'
 import StatusBadge from '../design-system/StatusBadge.vue'

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ArrowLeft } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { CauseTheme } from '../../api/cause-overview'
 import { fetchReviewItems, type ReviewItemLike } from '../../api/review'
@@ -107,7 +108,7 @@ function restoreFocus(event: Event): void {
       </SheetHeader>
       <div class="cause-drawer__body">
         <template v-if="evidence">
-          <AppButton variant="ghost" size="small" @click="evidence = null">← {{ target?.kind === 'question' ? '返回本题错因' : '返回学生主题' }}</AppButton>
+          <AppButton variant="ghost" size="small" @click="evidence = null"><template #leading><ArrowLeft :size="15" aria-hidden="true" /></template>{{ target?.kind === 'question' ? '返回本题错因' : '返回学生主题' }}</AppButton>
           <section class="cause-drawer__section" aria-label="学生作答证据">
             <h3>{{ evidence.studentName }} · {{ evidence.questionId }}</h3>
             <p class="cause-drawer__muted">{{ evidence.sessionName }}{{ evidence.sessionId === sessionId ? ' · 本场考试' : ' · 以前考试' }}</p>

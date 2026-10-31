@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/training'
 import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
@@ -49,7 +50,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
     <div class="tpl__filters">
       <div class="app-segmented" role="group" aria-label="状态筛选">
         <button v-for="f in FILTERS" :key="f.id" type="button"
-          :class="{ 'is-on': fState === f.id }" @click="fState = f.id">{{ f.label }}</button>
+          :aria-pressed="fState === f.id" @click="fState = f.id">{{ f.label }}</button>
       </div>
       <TSelect v-select-input v-model="kState" class="app-select tpl__kind" aria-label="用途筛选">
         <TOption value="all" label="用途 全部" />
@@ -99,31 +100,28 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
 <style scoped>
 .tpl { width: 440px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--color-border-subtle); border-radius: 12px; background: var(--color-bg-surface); overflow: hidden; }
 .tpl__filters { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--color-border-subtle); }
-.tpl__filters .app-segmented { display: inline-flex; border: 1px solid var(--color-border-default); border-radius: 7px; overflow: hidden; }
-.tpl__filters .app-segmented button { border: 0; border-right: 1px solid var(--color-border-subtle); background: var(--color-bg-surface); padding: 5px 10px; font-size: 12px; color: var(--color-text-secondary); cursor: pointer; }
-.tpl__filters .app-segmented button:last-child { border-right: 0; }
-.tpl__filters .app-segmented button.is-on { background: var(--color-bg-selected); color: var(--color-accent); font-weight: 600; }
-.tpl__kind { margin-left: auto; min-width: 110px; font-size: 12px; }
+.tpl__filters .app-segmented { flex: none; }
+.tpl__kind { margin-left: auto; min-width: 110px; --app-control-font-size: var(--font-size-caption); }
 .tpl__scroll { overflow: auto; flex: 1; padding: 8px; }
 .tpl__group { margin-bottom: 10px; }
-.tpl__groupTitle { font-size: 12px; font-weight: 600; color: var(--color-text-muted); margin: 6px 4px; }
+.tpl__groupTitle { font-size: var(--font-size-caption); font-weight: 600; color: var(--color-text-muted); margin: 6px 4px; }
 .tpl__older { margin-top: 4px; }
-.tpl__older summary { font-size: 12px; color: var(--color-text-muted); cursor: pointer; padding: 4px; }
-.tpl__more { display: block; width: 100%; margin-top: 4px; padding: 6px; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--color-accent); cursor: pointer; text-align: center; }
+.tpl__older summary { font-size: var(--font-size-caption); color: var(--color-text-muted); cursor: pointer; padding: 4px; }
+.tpl__more { display: block; width: 100%; margin-top: 4px; padding: 6px; border: 0; background: transparent; font: inherit; font-size: var(--font-size-caption); color: var(--color-accent); cursor: pointer; text-align: center; }
 .tpl__item { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
 .tpl__item:hover { background: var(--color-bg-subtle); }
 .tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }
 .tpl__l1 { display: flex; align-items: center; gap: 8px; }
-.tpl__tag { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 5px; background: var(--color-accent-subtle); color: var(--color-accent); }
+.tpl__tag { flex: none; font-size: var(--font-size-caption); padding: 1px 7px; border-radius: 5px; background: var(--color-accent-subtle); color: var(--color-accent); }
 .tpl__tag--handout { background: var(--color-warning-subtle); color: var(--color-warning); }
 .tpl__who { font-size: 13px; font-weight: 600; color: var(--color-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl__date { margin-left: auto; flex: none; font-size: 11px; color: var(--color-text-muted); }
+.tpl__date { margin-left: auto; flex: none; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpl__l2 { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
 .tpl__dots { display: inline-flex; gap: 4px; }
 .tpl__dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-border-strong); }
 .tpl__dots i.dot--done { background: var(--color-success); }
 .tpl__dots i.dot--in_progress { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-accent-subtle); }
-.tpl__status { font-size: 12px; color: var(--color-text-secondary); }
+.tpl__status { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .tpl__status.is-warning { color: var(--color-warning); }
 .tpl__status.is-danger { color: var(--color-danger); }
 .tpl__status.is-success { color: var(--color-success); }

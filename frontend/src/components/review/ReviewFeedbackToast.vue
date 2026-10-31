@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { X } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { onBeforeUnmount, watch } from 'vue'
 
 const props = defineProps<{
@@ -44,7 +46,7 @@ onBeforeUnmount(clearDismissTimer)
       aria-atomic="true"
     >
       <p>{{ message }}</p>
-      <button type="button" aria-label="关闭通知" @click="dismiss">×</button>
+      <AppIconButton size="small" type="button" label="关闭通知" @click="dismiss"><X :size="16" aria-hidden="true" /></AppIconButton>
     </div>
   </Teleport>
 </template>

@@ -64,7 +64,7 @@ function difficultyText(value: number | null): string {
   </div>
 </template>
 <style scoped>
-.exam-reference-badge { padding: 8px 12px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
+.exam-reference-badge { padding: 8px 12px; color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: 1.6; }
 .exam-reference-badge summary { cursor: pointer; width: fit-content; }
 .exam-reference-badge p { margin: 6px 0; }
 .exam-reference-badge.is-matched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }

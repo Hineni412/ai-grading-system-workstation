@@ -218,7 +218,7 @@ const onHover = (key: string | null) => {
   place-items: center;
   border-radius: 50%;
   color: var(--card);
-  font-size: 12px;
+  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
 }
 .smp-badge.is-success { background: var(--color-success); }
@@ -238,7 +238,7 @@ const onHover = (key: string | null) => {
   border: 1px solid;
   border-radius: 4px;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--font-size-caption);
   line-height: 1;
   text-align: start;
   white-space: nowrap;
@@ -266,7 +266,7 @@ const onHover = (key: string | null) => {
   display: inline-block;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   font-style: normal;
   font-weight: var(--font-weight-medium);
 }
@@ -294,7 +294,7 @@ const onHover = (key: string | null) => {
   border-radius: 6px;
   background: color-mix(in srgb, var(--color-danger) 12%, var(--card));
   color: var(--color-danger);
-  font-size: 12px;
+  font-size: var(--font-size-caption);
 }
 .smp-missing .smp-badge { pointer-events: auto; }
 </style>

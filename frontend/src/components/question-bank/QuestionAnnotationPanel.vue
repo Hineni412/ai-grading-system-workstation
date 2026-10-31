@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, OptionGroup as TOptionGroup, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Option as TOption, OptionGroup as TOptionGroup, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {

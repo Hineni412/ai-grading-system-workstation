@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Checkbox as TCheckbox, Select as TSelect, type SelectValue } from 'tdesign-vue-next'
+import { Checkbox as TCheckbox, type SelectValue } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {

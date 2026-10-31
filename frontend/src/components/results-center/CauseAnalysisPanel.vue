@@ -2,7 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
-import { Select as TSelect } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import {
   getCauseOverview,
   setCauseTheme,

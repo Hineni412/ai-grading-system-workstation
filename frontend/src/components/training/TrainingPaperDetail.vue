@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import StepProgress from '../design-system/StepProgress.vue'
 import type { TrainingPaperDetail, TrainingPaperStudentRow } from '../../api/training'
@@ -84,9 +85,8 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
 
     <div class="tpd__stats"><span v-for="s in stats" :key="s" class="tpd__stat">{{ s }}</span></div>
 
-    <label v-if="!isHandout && !isDraftLike" class="tpd__filter">
-      <input type="checkbox" v-model="pendingOnly" class="app-input" /> 只看待处理
-    </label>
+    <TCheckbox v-if="!isHandout && !isDraftLike" class="tpd__filter" :checked="pendingOnly"
+      @change="checked => pendingOnly = checked === true">只看待处理</TCheckbox>
 
     <div class="tpd__tablewrap">
       <table class="app-table tpd__table">
@@ -123,15 +123,14 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
 .tpd { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow: auto; min-width: 0; height: 100%; }
 .tpd__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .tpd__title { font-size: 17px; font-weight: 600; margin: 0; color: var(--color-text-primary); }
-.tpd__meta { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
+.tpd__meta { margin: 4px 0 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpd__actions { display: flex; gap: 8px; flex: none; }
 .tpd__stats { display: flex; flex-wrap: wrap; gap: 18px; padding: 10px 14px; background: var(--color-bg-subtle); border-radius: 8px; }
 .tpd__stat { font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
 .tpd__filter { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--color-text-secondary); width: fit-content; }
-.tpd__filter .app-input { width: 14px; height: 14px; margin: 0; }
 .tpd__tablewrap { overflow: auto; border: 1px solid var(--color-border-subtle); border-radius: 8px; }
 .tpd__table :is(th, td) { font-size: 13px; }
 .is-attn { color: var(--color-warning); }
-.tpd__history { margin: 0; font-size: 12px; color: var(--color-text-muted); }
+.tpd__history { margin: 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpd__foot { margin-top: auto; }
 </style>

@@ -14,6 +14,11 @@ export function difficultyLevel(value: unknown): number | null {
   return Math.floor(parsed + 0.5)
 }
 
+// 原生题框入口和普通页面共用弹层归属，选项留在所属弹窗内。
+export function attachControlPopup(trigger?: HTMLElement): HTMLElement {
+  return trigger?.closest<HTMLElement>('[role="dialog"], .exam-switcher-popover') ?? document.body
+}
+
 // 把选择框的字段属性交给实际输入，保留原有标签关联和键盘顺序。
 export function syncSelectInput(element: HTMLElement, attributes: Record<string, unknown>) {
   const input = element.querySelector('input')

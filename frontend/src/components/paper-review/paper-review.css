@@ -55,7 +55,7 @@
 .paper-review .pr-bar.red i { background:var(--color-danger); }
 .paper-review .pr-dim-line { display:block; margin-top:var(--space-2); font-size:var(--font-size-caption); color:var(--color-text-secondary); overflow-wrap:anywhere; }
 .paper-review .pr-dim-panel { position:relative; padding:14px 18px; }
-.paper-review .pr-close { position:absolute; right:10px; top:6px; width:44px; min-height:44px; font-size:var(--font-size-h2); border:0; background:none; color:var(--pr-muted); }
+.paper-review .pr-close { position:absolute; right:10px; top:6px; }
 .paper-review .pr-cov-row { display:grid; grid-template-columns:150px 160px 44px minmax(0,1fr); align-items:center; gap:10px; margin:7px 0; font-size:var(--font-size-caption); }
 .paper-review .pr-cov-row .pr-bar { height:12px; }
 .paper-review .pr-gauge { position:relative; margin:24px 10px 42px; height:12px; border-radius:6px; background:linear-gradient(90deg,var(--color-success-subtle) 11.1%,var(--color-warning-subtle) 11.1%,var(--color-warning-subtle) 88.9%,var(--color-danger-subtle) 88.9%); }

@@ -10,12 +10,14 @@ defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
   label: string
-  icon: AppIconName
+  icon?: AppIconName
+  size?: 'default' | 'small' | 'compact'
   type?: 'button' | 'submit' | 'reset'
   variant?: 'ghost' | 'secondary'
   disabled?: boolean
 }>(), {
   type: 'button',
+  size: 'default',
   variant: 'ghost',
   disabled: false,
 })
@@ -42,13 +44,15 @@ defineExpose({
     :variant="variantMap[variant]"
     theme="default"
     shape="square"
+    :size="size === 'default' ? 'medium' : 'small'"
+    :data-size="size"
     :class="buttonClass"
     :data-variant="variant"
     :type="type"
     :disabled="disabled"
     :aria-label="label"
-    :title="label"
+    :title="typeof $attrs.title === 'string' ? $attrs.title : label"
   >
-    <AppIcon :name="icon" />
+    <slot><AppIcon v-if="icon" :name="icon" /></slot>
   </Button>
 </template>

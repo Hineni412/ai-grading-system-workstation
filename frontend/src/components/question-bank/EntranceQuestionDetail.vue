@@ -202,37 +202,37 @@ function displayName(name: string): string {
 <style scoped>
 .entrance-detail h2 { font-size: 17px; margin: 0; }
 .entrance-detail h3 { font-size: 14px; margin: 16px 0 6px; }
-.entrance-detail__meta { color: var(--color-text-secondary); font-size: 12px; }
+.entrance-detail__meta { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .entrance-detail__tags { margin: 6px 0 2px; }
-.entrance-tag { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 10px; font-size: 12px; line-height: 18px; background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
+.entrance-tag { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 10px; font-size: var(--font-size-caption); line-height: 18px; background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
 .entrance-tag.is-hot { background: var(--color-danger-subtle); color: var(--color-danger); }
 .entrance-tag.is-new { background: var(--color-accent-subtle); color: var(--color-accent); }
 .entrance-tag.is-gone { background: var(--color-bg-subtle); color: var(--color-text-muted); }
 .entrance-detail__occ { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
-.entrance-detail__occ button { font: inherit; font-size: 12px; padding: 2px 8px; border: 1px solid var(--color-border-default); border-radius: 4px; background: var(--color-bg-surface); cursor: pointer; }
+.entrance-detail__occ button { font: inherit; font-size: var(--font-size-caption); padding: 2px 8px; border: 1px solid var(--color-border-default); border-radius: 4px; background: var(--color-bg-surface); cursor: pointer; }
 .entrance-detail__occ button.is-on { border-color: var(--color-accent); color: var(--color-accent); }
 .entrance-detail__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .entrance-detail__head h3 { margin: 0; }
 .entrance-detail__actions { display: flex; gap: 8px; }
 .entrance-detail__answer { margin: 10px 0 0; padding: 4px 0; background: none; border: none; color: var(--color-accent); cursor: pointer; font: inherit; }
 .entrance-detail__sections { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0; }
-.entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; }
+.entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: var(--font-size-caption); }
 .entrance-state.is-learned { background: var(--color-success-subtle); color: var(--color-success); }
 .entrance-state.is-partial { background: var(--color-warning-subtle); color: var(--color-warning); }
 .entrance-state.is-unlearned, .entrance-state.is-unknown { background: var(--color-bg-subtle); color: var(--color-text-muted); }
 .entrance-detail__tabs { display: flex; gap: 6px; margin-bottom: 6px; }
-.entrance-detail__tabs button { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
+.entrance-detail__tabs button { font: inherit; font-size: var(--font-size-caption); padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
 .entrance-detail__tabs button.is-on { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-subtle); }
 .entrance-detail__list { list-style: none; padding: 0; margin: 0; }
 .entrance-detail__list li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border-subtle); font-size: 13px; align-items: baseline; }
 .entrance-detail__list button { background: none; border: none; padding: 0; color: var(--color-accent); cursor: pointer; text-align: left; font: inherit; }
 .entrance-detail__list button small, .entrance-detail__list li > small { color: var(--color-text-secondary); }
-.entrance-detail__rel { white-space: nowrap; font-size: 12px; }
+.entrance-detail__rel { white-space: nowrap; font-size: var(--font-size-caption); }
 .entrance-detail__rel.is-eq { color: var(--color-success); }
 .entrance-detail__rel.is-up { color: var(--color-danger); }
 .entrance-detail__rel.is-down { color: var(--color-info); }
 .entrance-detail__corr { margin-top: 14px; }
 .entrance-detail__corr summary { cursor: pointer; color: var(--color-accent); font-size: 13px; }
-.entrance-detail__corr-btn { margin: 6px 6px 6px 0; padding: 4px 10px; border: 1px solid var(--color-border-default); border-radius: 4px; background: none; cursor: pointer; font: inherit; font-size: 12px; }
+.entrance-detail__corr-btn { margin: 6px 6px 6px 0; padding: 4px 10px; border: 1px solid var(--color-border-default); border-radius: 4px; background: none; cursor: pointer; font: inherit; font-size: var(--font-size-caption); }
 .entrance-detail__corr-btn.is-on { border-color: var(--color-accent); }
 </style>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingPaperItemPosition, TrainingPointState } from '../../api/training'
 import { trainingApi } from '../../api/training'

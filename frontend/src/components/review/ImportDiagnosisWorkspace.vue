@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { importCards, type ImportDiagnosis, type ImportDiagnosisList, type ImportDiagnosisValue, type ImportCheck } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'

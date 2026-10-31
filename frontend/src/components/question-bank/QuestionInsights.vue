@@ -134,7 +134,7 @@ const TIPS = {
 .qb-insight-v.is-accent, .qb-insight-use__bar i.is-accent { color: var(--color-accent); }
 .qb-insight-v.is-success, .qb-insight-use__bar i.is-success { color: var(--color-success); }
 .qb-insight-freq { font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
-.qb-insight-badge { font-style: normal; font-size: 10px; padding: 0 4px; margin-left: 3px; border-radius: 4px; border: 1px solid var(--color-warning); color: var(--color-warning); line-height: 1.4; }
+.qb-insight-badge { font-style: normal; font-size: var(--font-size-caption); padding: 0 4px; margin-left: 3px; border-radius: 4px; border: 1px solid var(--color-warning); color: var(--color-warning); line-height: 1.4; }
 .qb-insight-bar { flex: none; width: 40px; height: 4px; }
 .qb-insight-toggle { margin-left: auto; border: 0; background: none; padding: 0; color: var(--color-accent); font-size: var(--font-size-caption); cursor: pointer; }
 .qb-insight-detail { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr); gap: 12px; margin-top: 8px; padding: 9px 11px; border-radius: 8px; background: var(--color-bg-subtle); font-size: var(--font-size-caption); color: var(--color-text-secondary); }

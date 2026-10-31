@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed } from 'vue'
 import type { TrainingScanBatch, TrainingScanBatchSummary } from '../../api/training'
 import { batchLabel, queueCounts, stageLabels, summaryActions, type ReturnRow } from '../../features/training/training-return'

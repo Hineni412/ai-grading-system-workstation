@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { knowledgeLeafLabel } from '../../api/question-bank'

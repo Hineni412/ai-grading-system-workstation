@@ -119,6 +119,22 @@ small {
 
 .app-button.app-button.app-button.is-block { width: 100%; }
 
+.app-icon-button.app-icon-button.app-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--app-control-height, var(--control-height-default));
+  min-width: var(--app-control-height, var(--control-height-default));
+  padding: 0;
+}
+.app-icon-button:where([data-size='small']) {
+  --app-control-height: var(--control-height-small);
+}
+.app-icon-button:where([data-size='compact']) { --app-control-height: var(--space-6); }
+summary.app-icon-button { list-style: none; }
+.app-icon-button .t-button__text { display: inline-flex; align-items: center; justify-content: center; }
+
 .app-button.app-button.app-button[data-variant='primary'] {
   background: var(--color-accent);
   color: #fff;
@@ -181,7 +197,8 @@ small {
   --app-control-font: var(--font-size-dense);
 }
 
-.app-button.app-button.app-button[data-variant='ghost'].is-danger {
+.app-button.app-button.app-button[data-variant='ghost'].is-danger,
+.app-icon-button.app-icon-button.app-icon-button[data-variant='ghost'].is-danger {
   color: var(--color-danger);
 }
 
@@ -431,6 +448,7 @@ h3 {
   text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
+  line-height: var(--line-height-tight);
 }
 
 :is(.results-rail, .page-tabs) :is(button, a):hover:not(:disabled),

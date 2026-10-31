@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { ChevronDown } from '@lucide/vue'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
+import { ChevronDown, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { knowledgeLeafLabel, questionBankApi, type QuestionBankFacets, type QuestionBankFilters, type QuestionBankSort, type QuestionSkillIndex } from '../../api/question-bank'
@@ -236,7 +238,7 @@ onBeforeUnmount(() => {
         <div v-if="chips.length" class="qb-selected-conditions">
           <small>已选</small>
           <span v-for="chip in chips" :key="`${chip.key}:${chip.value}`" class="qb-selected-chip" :class="{ 'is-legacy': chip.key === 'legacySkills' }">
-            {{ chip.label }}<button type="button" :aria-label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)">×</button>
+            {{ chip.label }}<AppIconButton size="compact" type="button" :label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)"><X :size="16" aria-hidden="true" /></AppIconButton>
           </span>
           <AppButton v-if="chips.length" variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
         </div>

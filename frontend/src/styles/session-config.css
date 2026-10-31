@@ -1102,16 +1102,6 @@
   width: 64px;
 }
 
-.scoring-unit-editor button.scoring-unit-editor__remove-step {
-  min-width: 32px;
-  min-height: var(--control-height-default);
-  padding-inline: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--color-danger);
-  font-size: var(--font-size-h2);
-}
-
 .scoring-unit-editor button.scoring-unit-editor__add-step {
   grid-column: 1 / -1;
   border-style: dashed;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
 import StatePanel from '@/components/design-system/StatePanel.vue'

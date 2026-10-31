@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Select as TSelect } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppDialog from '../design-system/AppDialog.vue'
 

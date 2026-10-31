@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { X } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { computed, ref } from 'vue'
 import type { PaperReview, PaperDimension } from '../../api/paper-review'
 import { band, dimLine, pct, questionTypeName } from './display'
@@ -61,7 +63,7 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
     </div>
   </section>
   <section v-if="open" class="pr-card pr-dim-panel">
-    <button class="pr-close" aria-label="关闭维度详情" @click="openKey = null">×</button>
+    <AppIconButton size="small" class="pr-close" label="关闭维度详情" @click="openKey = null"><X :size="16" aria-hidden="true" /></AppIconButton>
     <h3>{{ open.name }} · {{ open.score == null ? '数据不足' : `${open.score} 分` }}</h3>
     <p v-if="open.score == null" class="pr-hint">该维度数据不足，未计入总分。</p>
     <template v-else-if="open.key === 'coverage'">

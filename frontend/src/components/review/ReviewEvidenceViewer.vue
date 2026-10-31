@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import { Maximize2, RotateCcw, RotateCw, ZoomIn, ZoomOut } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -383,13 +384,13 @@ onBeforeUnmount(() => {
         <button type="button" @click="viewer.setActualSize">原比例</button>
       </div>
       <div class="review-evidence-toolbar__group" role="group" aria-label="缩放比例">
-        <button type="button" aria-label="缩小" title="缩小" @click="viewer.zoomBy(-0.25)"><ZoomOut :size="14" aria-hidden="true" /></button>
+        <AppIconButton size="small" type="button" label="缩小" title="缩小" @click="viewer.zoomBy(-0.25)"><ZoomOut :size="14" aria-hidden="true" /></AppIconButton>
         <output aria-label="当前缩放比例">{{ scaleLabel }}</output>
-        <button type="button" aria-label="放大" title="放大" @click="viewer.zoomBy(0.25)"><ZoomIn :size="14" aria-hidden="true" /></button>
+        <AppIconButton size="small" type="button" label="放大" title="放大" @click="viewer.zoomBy(0.25)"><ZoomIn :size="14" aria-hidden="true" /></AppIconButton>
       </div>
       <div class="review-evidence-toolbar__group" role="group" aria-label="旋转">
-        <button type="button" aria-label="向左旋转" title="向左旋转" @click="viewer.rotateBy(-90)"><RotateCcw :size="14" aria-hidden="true" /></button>
-        <button type="button" aria-label="向右旋转" title="向右旋转" @click="viewer.rotateBy(90)"><RotateCw :size="14" aria-hidden="true" /></button>
+        <AppIconButton size="small" type="button" label="向左旋转" title="向左旋转" @click="viewer.rotateBy(-90)"><RotateCcw :size="14" aria-hidden="true" /></AppIconButton>
+        <AppIconButton size="small" type="button" label="向右旋转" title="向右旋转" @click="viewer.rotateBy(90)"><RotateCw :size="14" aria-hidden="true" /></AppIconButton>
       </div>
       <button
         v-if="expandable !== false"

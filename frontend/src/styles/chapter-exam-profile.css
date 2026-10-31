@@ -551,7 +551,7 @@
   min-height: 0;
   border: 0;
   padding: 0;
-  font-size: 11px;
+  font-size: var(--font-size-caption);
   line-height: 1;
   color: #fff;
   cursor: pointer;
@@ -829,20 +829,22 @@
   transform: translate(-50%, 50%);
   border: 0;
   border-radius: 50%;
-  min-height: 0;
+  min-height: var(--control-height-small);
   padding: 0;
   cursor: pointer;
   background: color-mix(in srgb, var(--cep-midterm) 68%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: var(--control-height-small);
 }
 
 .chapter-exam .cep-quad-dot i {
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--font-size-caption);
   color: #fff;
   line-height: 1;
+  white-space: nowrap;
 }
 
 .chapter-exam .cep-quad-dot.is-priority {

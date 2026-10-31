@@ -141,7 +141,7 @@ output {
 .zoom-value {
   min-width: 48px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -294,7 +294,7 @@ output {
 .drawer-header p {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
 }
 
 .drawer-body {
@@ -357,14 +357,14 @@ output {
 .region-state {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption, 13px);
 }
 
 .region-issues {
   padding-left: 18px;
   margin: 0 0 8px;
   color: var(--invalid);
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
   line-height: 1.5;
 }
 
@@ -385,13 +385,13 @@ output {
   flex: 1 1 0;
   min-height: 30px;
   padding: 4px 7px;
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
 }
 
 .drawer-section-title {
   margin: 18px 2px 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--font-size-caption, 13px);
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -399,13 +399,13 @@ output {
 
 .group-row {
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
 }
 
 .group-row .tool-button {
   min-height: 30px;
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
 }
 
 .empty-page {
@@ -425,7 +425,7 @@ output {
   min-height: 34px;
   padding: 6px 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-caption, 13px);
   background: var(--surface);
   border-top: 1px solid var(--border);
 }
@@ -445,6 +445,6 @@ output {
 
   .tool-button {
     padding-inline: 8px;
-    font-size: 12px;
+    font-size: var(--font-size-caption, 13px);
   }
 }

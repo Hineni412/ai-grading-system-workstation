@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Select as TSelect } from 'tdesign-vue-next'
+import TSelect from '../components/design-system/AppSelect.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Download, Layers, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
@@ -755,7 +755,7 @@ function openStudentDrawer(
 
 function focusDrawerClose(event: Event): void {
   event.preventDefault()
-  void nextTick(() => document.querySelector<HTMLElement>('.results-drawer .app-icon-button')?.focus())
+  void nextTick(() => document.querySelector<HTMLElement>('.results-drawer .app-icon-button[aria-label="关闭"]')?.focus())
 }
 
 function openStudentById(studentId: number): void {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import {
   computed,
   nextTick,
@@ -24,7 +26,7 @@ import type {
 } from '../../api/question-bank'
 import { questionBankApi, chapterTypeCostNote, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
-import { Star, Upload } from '@lucide/vue'
+import { Star, Upload, Ellipsis } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { useJobStore } from '../../stores/jobs'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -1254,7 +1256,7 @@ async function confirmPermanentDelete(): Promise<void> {
         <div class="paper-card__body">
           <div class="paper-card__row">
             <TCheckbox class="paper-card__check" @click.stop :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="checked => onPaperSelectChange(paper.id, checked)"></TCheckbox>
-            <div class="paper-card__text"><h2 class="paper-card__name"><button v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :aria-label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></button><button type="button" class="paper-card__title" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
+            <div class="paper-card__text"><h2 class="paper-card__name"><AppIconButton size="compact" v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></AppIconButton><button type="button" class="paper-card__title" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
               <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
             </div>
             <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
@@ -1264,13 +1266,13 @@ async function confirmPermanentDelete(): Promise<void> {
           <ul v-if="paper.analysis_loaded !== false && paperStatusLines.get(paper.id)?.leftovers.length" class="paper-card__leftovers"><li v-for="line in paperStatusLines.get(paper.id)?.leftovers" :key="line">{{ line }}</li></ul>
           <footer>
             <div class="paper-card__more">
-              <button
+              <AppIconButton size="small"
                 type="button"
                 class="paper-card__more-toggle"
                 :aria-expanded="openMenuPaperId === paper.id"
-                :aria-label="`${paper.title || `试卷 ${paper.id}`} 的更多操作`"
+                :label="`${paper.title || `试卷 ${paper.id}`} 的更多操作`"
                 @click.stop="togglePaperMenu(paper.id)"
-              >⋯</button>
+              ><Ellipsis :size="16" aria-hidden="true" /></AppIconButton>
               <div
                 v-if="openMenuPaperId === paper.id"
                 class="paper-card__more-menu"
@@ -1917,27 +1919,6 @@ async function confirmPermanentDelete(): Promise<void> {
   position: relative;
 }
 
-.paper-card__more-toggle {
-  align-items: center;
-  background: var(--card);
-  border: 1px solid var(--color-border-strong);
-  border-radius: 8px;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  display: inline-flex;
-  font: inherit;
-  font-size: var(--font-size-body);
-  height: var(--control-height-small);
-  justify-content: center;
-  line-height: 1;
-  width: 30px;
-}
-
-.paper-card__more-toggle:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
 .paper-card__more-menu {
   background: var(--card);
   border: 1px solid var(--border);
@@ -2553,14 +2534,12 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card__compact-meta > span { overflow-wrap: normal; }
 .paper-card h2.paper-card__name { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .paper-card h2.paper-card__name .paper-card__title { flex: 1; min-width: 0; text-align: left; }
-.paper-card__star { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; background: transparent; color: var(--color-text-muted); cursor: pointer; }
-.paper-card__star.is-on { color: var(--color-warning); }
-.paper-card__star:disabled { cursor: default; opacity: 0.6; }
+.paper-card__star { flex: none; }
+.paper-card__star.is-on { --color-text-secondary: var(--color-warning); }
 .paper-card__statuses { flex: none; display: grid; gap: 3px; justify-items: end; }
 .paper-card__statuses :deep([data-slot='badge']) { font-size: var(--font-size-caption); padding: 1px 5px; }
 .paper-card__complete { color: var(--color-success); font-size: var(--font-size-caption); }
 .paper-card footer { position: absolute; right: 6px; top: 10px; display: flex; padding: 0; margin: 0; border: 0; }
-.paper-card__more-toggle { width: 22px; height: 22px; border: 0; background: transparent; }
 .paper-card__more-menu { min-width: 210px; }
 .paper-card__metadata { padding: 7px 10px; font-size: var(--font-size-caption); }
 .paper-card__metadata summary { cursor: pointer; }

@@ -321,6 +321,11 @@ export default function answerRegionEditor(component) {
   let pendingMove = null;
   let disposed = false;
   const listeners = [];
+  const iconControls = [
+    ["zoom-out", "缩小"], ["zoom-in", "放大"], ["drawer-close", "关闭题框列表"],
+  ].map(([action, label]) => component.renderIconButton(
+    root.querySelector(`[data-icon-action="${action}"]`), { action, label },
+  ));
   const validationIssues = Array.isArray(data.validation_issues)
     ? data.validation_issues
     : [];
@@ -1291,6 +1296,7 @@ export default function answerRegionEditor(component) {
     disposed = true;
     cancelPendingMove();
     for (const control of mappingControls.values()) control.dispose();
+    for (const disposeIcon of iconControls) disposeIcon();
     mappingControls.clear();
     resizeObserver?.disconnect();
     for (const removeListener of listeners.splice(0)) {

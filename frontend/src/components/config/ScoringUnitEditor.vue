@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { X } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import { computed, ref, watch } from 'vue'
 
@@ -184,13 +186,13 @@ watch(
               >
               <span>分</span>
             </label>
-            <button
+            <AppIconButton size="compact"
               type="button"
-              class="scoring-unit-editor__remove-step"
+              class="scoring-unit-editor__remove-step is-danger"
               :disabled="disabled || part.steps.length <= 1"
-              :aria-label="`删除第 ${partIndex + 1} 小问步骤 ${stepIndex + 1}`"
+              :label="`删除第 ${partIndex + 1} 小问步骤 ${stepIndex + 1}`"
               @click="removeStep(partIndex, stepIndex)"
-            >×</button>
+            ><X :size="16" aria-hidden="true" /></AppIconButton>
           </div>
           <button type="button" class="scoring-unit-editor__add-step" :disabled="disabled" @click="addStep(partIndex)">
             ＋ 添加步骤点

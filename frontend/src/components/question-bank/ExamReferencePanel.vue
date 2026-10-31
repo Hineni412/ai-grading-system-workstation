@@ -443,7 +443,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-strip { display: flex; gap: 20px; flex-wrap: wrap; margin: 12px 0 10px; padding: 10px 14px; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 8px; font-size: 13px; }
 .entrance-strip b { font-size: 15px; }
 .entrance-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.entrance-filters button { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
+.entrance-filters button { font: inherit; font-size: var(--font-size-caption); padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
 .entrance-filters button.is-on { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-subtle); }
 .entrance-block { background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
 .entrance-table { border-collapse: collapse; width: 100%; font-size: var(--font-size-caption); }
@@ -457,17 +457,17 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-row:focus-visible, .entrance-cellbtn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .entrance-dots i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 3px; background: var(--color-border-default); }
 .entrance-dots i.is-on { background: var(--color-accent); }
-.entrance-tag { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 10px; font-size: 12px; line-height: 18px; background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
+.entrance-tag { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 10px; font-size: var(--font-size-caption); line-height: 18px; background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
 .entrance-tag.is-hot { background: var(--color-danger-subtle); color: var(--color-danger); }
 .entrance-tag.is-new { background: var(--color-accent-subtle); color: var(--color-accent); }
 .entrance-tag.is-gone { background: var(--color-bg-subtle); color: var(--color-text-muted); }
-.entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; white-space: nowrap; }
+.entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: var(--font-size-caption); white-space: nowrap; }
 .entrance-state.is-learned { background: var(--color-success-subtle); color: var(--color-success); }
 .entrance-state.is-partial { background: var(--color-warning-subtle); color: var(--color-warning); }
 .entrance-state.is-unlearned { background: var(--color-bg-subtle); color: var(--color-text-muted); }
-.entrance-more { margin-top: 6px; font-size: 12px; color: var(--color-accent); background: none; border: none; cursor: pointer; padding: 0; }
+.entrance-more { margin-top: 6px; font-size: var(--font-size-caption); color: var(--color-accent); background: none; border: none; cursor: pointer; padding: 0; }
 .entrance-map__cell { padding: 4px; }
-.entrance-cellbtn { display: block; width: 100%; text-align: left; border: 1px solid var(--color-border-default); border-left-width: 4px; border-radius: 4px; padding: 3px 6px; background: var(--color-bg-surface); cursor: pointer; font: inherit; font-size: 12px; }
+.entrance-cellbtn { display: block; width: 100%; text-align: left; border: 1px solid var(--color-border-default); border-left-width: 4px; border-radius: 4px; padding: 3px 6px; background: var(--color-bg-surface); cursor: pointer; font: inherit; font-size: var(--font-size-caption); }
 .entrance-cellbtn.is-learned { border-left-color: var(--color-success); }
 .entrance-cellbtn.is-partial { border-left-color: var(--color-warning); }
 .entrance-cellbtn.is-unlearned { border-left-color: var(--color-border-strong); color: var(--color-text-muted); }
@@ -475,7 +475,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-cellbtn.is-dim { opacity: .3; }
 .entrance-cellbtn small { color: var(--color-text-secondary); display: block; }
 .entrance-same { color: var(--color-accent); font-weight: 600; }
-.entrance-map__chg { font-size: 12px; color: var(--color-text-secondary); white-space: nowrap; }
+.entrance-map__chg { font-size: var(--font-size-caption); color: var(--color-text-secondary); white-space: nowrap; }
 .entrance-trends { container: entrance-trends / inline-size; }
 .entrance-trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; margin-top: 24px; }
 .entrance-trend-section { min-width: 0; padding-bottom: 24px; font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; }
@@ -535,7 +535,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-change-group header p { margin: 4px 0 16px; color: var(--color-text-secondary); line-height: 1.6; }
 .entrance-change-group ul { list-style: none; margin: 0; padding: 0; }
 .entrance-change-axis, .entrance-change-item { display: grid; grid-template-columns: minmax(0, 1fr) repeat(var(--entrance-year-count), 34px); align-items: center; gap: 6px; }
-.entrance-change-axis { padding: 0 8px 8px; font-size: 12px; color: var(--color-text-secondary); }
+.entrance-change-axis { padding: 0 8px 8px; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .entrance-change-axis > span:not(:first-child) { text-align: center; }
 .entrance-change-item { width: 100%; min-height: 52px; padding: 10px 8px; border: 0; border-top: 1px solid var(--color-border-subtle); background: none; color: var(--color-text-primary); font: inherit; line-height: 1.6; text-align: left; cursor: pointer; }
 .entrance-change-item > span:first-child { overflow-wrap: anywhere; }
@@ -550,7 +550,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
   .entrance-trend-grid, .entrance-change-groups { grid-template-columns: minmax(0, 1fr); }
   .entrance-structure { border-top: 1px solid var(--color-border-default); padding-top: 24px; }
 }
-.entrance-note { color: var(--color-text-secondary); font-size: 12px; background: var(--color-bg-subtle); padding: 6px 10px; border-radius: 6px; }
+.entrance-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); background: var(--color-bg-subtle); padding: 6px 10px; border-radius: 6px; }
 @media (min-width: 1200px) {
   .entrance-profile__layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); gap: 24px; align-items: start; }
   .entrance-profile__layout > :last-child { position: sticky; top: 12px; max-height: calc(100vh - 110px); overflow-y: auto; }
@@ -560,6 +560,6 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
   .entrance-profile__header { flex-direction: column; }
   .entrance-profile__header-side { align-items: flex-start; }
   .entrance-block { padding: 14px 12px; }
-  .entrance-table { font-size: 12px; }
+  .entrance-table { font-size: var(--font-size-caption); }
 }
 </style>

@@ -162,7 +162,7 @@ button.qb-todo-lane__row.is-active { border-color: var(--color-warning); backgro
 .qb-pool-type.is-checked { border-color: var(--color-accent); background: var(--color-accent-subtle); }
 .qb-pool-type input { margin-top: 3px; }
 .qb-pool-type__body { display: flex; flex-direction: column; gap: 4px; font-size: 13px; min-width: 0; }
-.qb-pool-type__section, .qb-pool-type__scope, .qb-pool-type__anchors { color: var(--color-text-secondary); font-size: 12px; }
+.qb-pool-type__section, .qb-pool-type__scope, .qb-pool-type__anchors { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .qb-pool-done { margin: 8px 0; padding-left: 18px; }
 .qb-pool-done li { padding: 3px 0; font-size: 13px; }
 

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
-import { Select, type SelectProps } from 'tdesign-vue-next'
+import { getCurrentInstance, h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
+import { type SelectProps } from 'tdesign-vue-next'
+import Select from '../design-system/AppSelect.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
+import { X, ZoomIn, ZoomOut } from '@lucide/vue'
 import { syncSelectInput } from '../../lib/utils'
 
 // @ts-expect-error The established editor is a framework-neutral JavaScript module.
@@ -57,6 +60,8 @@ const emit = defineEmits<{
 
 const host = ref<HTMLElement | null>(null)
 let dispose: (() => void) | undefined
+const owner = getCurrentInstance()
+const controlsContext = owner?.appContext ?? null
 let editorPage: 'front' | 'back' = 'front'
 
 function initialize(): void {
@@ -82,8 +87,18 @@ function initialize(): void {
       save_status: props.saveStatus,
     },
     renderMappingSelect(element: HTMLElement, { 'aria-label': label, ...selectProps }: SelectProps & { 'aria-label': string }) {
-      render(h(Select, { ...selectProps, class: 'app-select' }), element)
+      const vnode = h(Select, { ...selectProps, class: 'app-select' })
+      vnode.appContext = controlsContext
+      render(vnode, element)
       syncSelectInput(element, { 'aria-label': label })
+      return () => render(null, element)
+    },
+    renderIconButton(element: HTMLElement, { action, label }: { action: 'zoom-in' | 'zoom-out' | 'drawer-close'; label: string }) {
+      const icons = { 'zoom-in': ZoomIn, 'zoom-out': ZoomOut, 'drawer-close': X }
+      const vnode = h(AppIconButton, { label, size: 'small', 'data-action': action },
+        { default: () => h(icons[action], { size: 16, 'aria-hidden': true }) })
+      vnode.appContext = controlsContext
+      render(vnode, element)
       return () => render(null, element)
     },
     setStateValue(name: string, value: EditorState) {

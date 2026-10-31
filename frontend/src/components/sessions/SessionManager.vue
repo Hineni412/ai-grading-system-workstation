@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { Check, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 
@@ -233,27 +235,27 @@ onMounted(() => {
             :data-tone="sessionStatusTone(session.status)"
           >{{ sessionStatusLabel(session.status) }}</span>
           <span class="session-manager__actions">
-            <button
+            <AppIconButton size="small"
               v-if="session.id !== sessionStore.selectedSessionId"
               type="button"
-              aria-label="设为当前考试"
+              label="设为当前考试"
               title="设为当前考试"
               @click="setCurrent(session)"
-            ><Check :size="15" :stroke-width="2" aria-hidden="true" /></button>
-            <button
+            ><Check :size="15" :stroke-width="2" aria-hidden="true" /></AppIconButton>
+            <AppIconButton size="small"
               type="button"
-              aria-label="重命名"
+              label="重命名"
               title="重命名"
               @click="startRename(session)"
-            ><Pencil :size="15" :stroke-width="1.8" aria-hidden="true" /></button>
-            <button
+            ><Pencil :size="15" :stroke-width="1.8" aria-hidden="true" /></AppIconButton>
+            <AppIconButton size="small"
               type="button"
               class="is-danger"
-              :aria-label="`删除 ${session.name}`"
+              :label="`删除 ${session.name}`"
               :title="`删除 ${session.name}`"
               :aria-expanded="deletion.expandedId.value === session.id"
               @click="deletion.toggle(session.id)"
-            ><Trash2 :size="15" :stroke-width="1.8" aria-hidden="true" /></button>
+            ><Trash2 :size="15" :stroke-width="1.8" aria-hidden="true" /></AppIconButton>
           </span>
         </div>
         <p v-if="renamingId === session.id && renameError" class="session-manager__row-error" role="alert">
@@ -448,7 +450,7 @@ onMounted(() => {
   min-height: 44px;
   align-items: center;
   gap: var(--space-2);
-  grid-template-columns: minmax(0, 1fr) 40px 76px 56px 82px;
+  grid-template-columns: minmax(0, 1fr) 40px 76px 56px calc(var(--control-height-small) * 3 + var(--space-1));
   padding: 4px 8px;
 }
 
@@ -511,7 +513,7 @@ onMounted(() => {
 .session-manager__state[data-tone='run'] { color: var(--color-accent-active); }
 .session-manager__state[data-tone='danger'] { color: var(--color-danger); }
 
-/* 恒占 82px（3×26 + 2×2）：当前行少一个“设为当前”按钮时其余按钮仍右对齐原位 */
+/* 恒占三个共用小号图标按钮及两个间距：当前行少一个“设为当前”按钮时其余按钮仍右对齐原位 */
 .session-manager__actions {
   display: flex;
   align-items: center;
@@ -524,34 +526,6 @@ onMounted(() => {
 .session-manager__row:hover .session-manager__actions,
 .session-manager__row:focus-within .session-manager__actions,
 .session-manager__row.is-expanded .session-manager__actions {
-  opacity: 1;
-}
-
-.session-manager__actions button {
-  display: grid;
-  width: 26px;
-  height: var(--control-height-small);
-  place-items: center;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-}
-
-.session-manager__actions button:hover {
-  background: var(--color-bg-subtle);
-  color: var(--color-text-primary);
-}
-
-.session-manager__actions button.is-danger:hover {
-  background: var(--color-danger-subtle);
-  color: var(--color-danger);
-}
-
-.session-manager__actions button:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
   opacity: 1;
 }
 

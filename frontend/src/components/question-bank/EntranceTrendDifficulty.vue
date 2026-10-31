@@ -74,18 +74,18 @@ svg text { fill: var(--color-text-muted); font-size: 14px; }
 svg circle { cursor: pointer; }
 svg circle:hover, svg circle:focus-visible { r: 7; stroke: var(--color-text-primary); stroke-width: 2; outline: none; }
 .trend-difficulty__legend { display: grid; }
-.trend-difficulty__legend button { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 11px 0; text-align: left; border: 0; border-bottom: 1px solid var(--color-border-subtle); background: transparent; color: var(--color-text-secondary); font-size: 12px; cursor: pointer; }
+.trend-difficulty__legend button { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 11px 0; text-align: left; border: 0; border-bottom: 1px solid var(--color-border-subtle); background: transparent; color: var(--color-text-secondary); font-size: var(--font-size-caption); cursor: pointer; }
 .trend-difficulty__legend button:first-child { padding-top: 0; }
 .trend-difficulty__legend button[aria-pressed='false'] { opacity: .5; }
 .trend-difficulty__legend strong { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-text-primary); }
-.trend-difficulty__legend small { color: var(--color-text-muted); font-size: 12px; }
+.trend-difficulty__legend small { color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .trend-difficulty__dot { width: 8px; height: 8px; align-self: center; border-radius: 50%; background: var(--series-color); }
-.trend-difficulty__curve .trend-note { margin: 10px 0 0; font-size: 12px; }
-.trend-difficulty__hover { margin: 8px 0 0; color: var(--color-text-secondary); font-size: 12px; }
-.trend-difficulty__table summary { padding-top: 14px; font-size: 12px; line-height: 1.7; color: var(--color-accent); cursor: pointer; }
+.trend-difficulty__curve .trend-note { margin: 10px 0 0; font-size: var(--font-size-caption); }
+.trend-difficulty__hover { margin: 8px 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.trend-difficulty__table summary { padding-top: 14px; font-size: var(--font-size-caption); line-height: 1.7; color: var(--color-accent); cursor: pointer; }
 .trend-difficulty__table .trend-note { margin: 10px 0; }
 .trend-difficulty__table .trend-table-scroll { max-height: 275px; overflow: auto; border: 0; border-radius: 0; }
-.trend-difficulty__table table { width: 100%; table-layout: fixed; font-size: 12px; }
+.trend-difficulty__table table { width: 100%; table-layout: fixed; font-size: var(--font-size-caption); }
 .trend-difficulty__table th, .trend-difficulty__table td { padding: 7px 4px; text-align: center; }
 @media (max-width: 1000px) { .trend-difficulty__columns { grid-template-columns: minmax(0, 1.2fr) minmax(180px, .8fr); gap: 20px; } .trend-difficulty__values { padding-left: 16px; } svg text { font-size: 20px; } }
 @media (max-width: 560px) { .trend-difficulty__columns { grid-template-columns: minmax(0, 1fr); } .trend-difficulty__values { border-left: 0; padding-left: 0; } }

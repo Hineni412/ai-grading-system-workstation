@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
@@ -18,6 +19,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import DuplicateCompareDialog from './DuplicateCompareDialog.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ConfigQuestionGenerationState } from '../../api/config-workspace'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import {
@@ -667,13 +669,13 @@ function assetCountFor(question: ConfigQuestionPreview): number {
           >
             <img :src="candidate.asset_url" :alt="`${candidate.asset_id} 待归属图片`" draggable="true" @dragstart="startAssetDrag(candidate.asset_id, $event)">
             <div><strong>疑难图片 · {{ candidate.candidate_question_ids.join(' / ') }}</strong><small>待归属</small></div>
-            <button
+            <AppIconButton
               type="button"
               class="question-review__ignore-button"
-              aria-label="忽略这张图片，不发送给AI"
+              label="忽略这张图片，不发送给AI"
               :aria-pressed="false"
               @click="ignoreAsset(candidate.asset_id)"
-            ><span aria-hidden="true">×</span></button>
+             variant="secondary" size="small" icon="close" />
           </li>
           <li
             class="question-review__row"
@@ -733,13 +735,13 @@ function assetCountFor(question: ConfigQuestionPreview): number {
           >
             <img :src="candidate.asset_url" :alt="`${candidate.asset_id} 待归属图片`" draggable="true" @dragstart="startAssetDrag(candidate.asset_id, $event)">
             <div><strong>疑难图片 · {{ candidate.candidate_question_ids.join(' / ') }}</strong><small>待归属</small></div>
-            <button
+            <AppIconButton
               type="button"
               class="question-review__ignore-button"
-              aria-label="忽略这张图片，不发送给AI"
+              label="忽略这张图片，不发送给AI"
               :aria-pressed="false"
               @click="ignoreAsset(candidate.asset_id)"
-            ><span aria-hidden="true">×</span></button>
+             variant="secondary" size="small" icon="close" />
           </div>
           <article
             class="question-review__card"
@@ -839,13 +841,13 @@ function assetCountFor(question: ConfigQuestionPreview): number {
                       :data-asset-id="asset.asset_id"
                       @dragstart="startAssetDrag(asset.asset_id, $event)"
                     >
-                    <button
+                    <AppIconButton
                       type="button"
                       class="question-review__ignore-button"
-                      :aria-label="isIgnored(asset.asset_id) ? '撤销忽略这张图片' : '忽略这张图片，不发送给AI'"
+                      :label="isIgnored(asset.asset_id) ? '撤销忽略这张图片' : '忽略这张图片，不发送给AI'"
                       :aria-pressed="isIgnored(asset.asset_id)"
                       @click="ignoreAsset(asset.asset_id)"
-                    ><span aria-hidden="true">×</span></button>
+                     variant="secondary" size="small" icon="close" />
                   </div>
                 </div>
               </section>
@@ -900,13 +902,13 @@ function assetCountFor(question: ConfigQuestionPreview): number {
                       :data-asset-id="asset.asset_id"
                       @dragstart="startAssetDrag(asset.asset_id, $event)"
                     >
-                    <button
+                    <AppIconButton
                       type="button"
                       class="question-review__ignore-button"
-                      :aria-label="isIgnored(asset.asset_id) ? '撤销忽略这张图片' : '忽略这张图片，不发送给AI'"
+                      :label="isIgnored(asset.asset_id) ? '撤销忽略这张图片' : '忽略这张图片，不发送给AI'"
                       :aria-pressed="isIgnored(asset.asset_id)"
                       @click="ignoreAsset(asset.asset_id)"
-                    ><span aria-hidden="true">×</span></button>
+                     variant="secondary" size="small" icon="close" />
                   </div>
                 </div>
               </section>
@@ -1268,24 +1270,13 @@ function assetCountFor(question: ConfigQuestionPreview): number {
   position: absolute;
   inset-block-start: var(--space-2);
   inset-inline-end: var(--space-2);
-  display: grid;
-  width: 34px;
-  height: var(--control-height-default);
-  place-items: center;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--color-text-secondary) 35%, transparent);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--card) 76%, transparent);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-h1);
-  line-height: 1;
-  cursor: pointer;
-  backdrop-filter: blur(3px);
 }
-.question-review__ignore-button:hover,
-.question-review__ignore-button:focus-visible { border-color: var(--color-danger); color: var(--color-danger); }
-.question-review__ignore-button:focus-visible { outline: 2px solid var(--color-danger); outline-offset: 2px; }
-.question-review__ignore-button[aria-pressed="true"] { border-color: var(--color-danger); background: var(--color-danger); color: var(--destructive-foreground); }
+.question-review__ignore-button[aria-pressed="true"] {
+  --color-border-strong: var(--color-danger);
+  --color-bg-surface: var(--color-danger);
+  --color-text-secondary: var(--destructive-foreground);
+  --color-text-primary: var(--destructive-foreground);
+  --color-text-muted: var(--color-danger); }
 
 .question-review__row.is-exception .question-review__row-button {
   background: color-mix(in srgb, var(--color-danger-subtle) 45%, var(--color-bg-surface));

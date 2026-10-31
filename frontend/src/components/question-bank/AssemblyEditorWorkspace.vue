@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
-import { Download, History, RotateCw } from '@lucide/vue'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Download, History, RotateCw, X } from '@lucide/vue'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -294,7 +296,7 @@ async function deleteRecord(recordId: string): Promise<void> {
                 @change="renameSection(section.id, ($event.target as HTMLInputElement).value)"
               >
               <span>{{ section.question_ids.length }} 题</span>
-              <button type="button" aria-label="删除分节" @click="removeSection(section.id)">×</button>
+              <AppIconButton size="small" type="button" label="删除分节" @click="removeSection(section.id)"><X :size="16" aria-hidden="true" /></AppIconButton>
             </div>
           </div>
           <div v-else class="assembly-default-sections"><div v-for="section in sheetSections" :key="section.id"><span>{{ section.title }}</span><small>{{ section.questions.length }} 题</small></div></div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 

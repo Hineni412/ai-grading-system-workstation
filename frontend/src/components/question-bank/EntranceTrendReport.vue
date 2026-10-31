@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight } from '@lucide/vue'
+import { ChevronDown, ChevronRight, ArrowUpRight } from '@lucide/vue'
 import type { EntranceProfileReport } from '../../api/question-bank'
 import type { TrendCitation, TrendInsight, TrendStatistics } from '../../api/entrance-trends'
 import AppButton from '../design-system/AppButton.vue'
@@ -128,13 +129,13 @@ watch(() => report.value?.id, closeEvidence)
           <p v-else class="trend-note">本次资料未形成有充分依据的变化结论，可展开查看持续要求。</p>
         </section>
         <details v-if="stable.length" class="trend-stable"><summary><strong>持续要求</strong><span>{{ stable.length }} 项，展开查看</span><ChevronDown :size="14" aria-hidden="true" /></summary>
-          <article v-for="(item, index) in stable" :key="index" class="trend-stable__item"><h4>{{ item.title }}</h4><p>{{ item.summary }}</p><p class="trend-note">适用边界：{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} ↗</button></div></article>
+          <article v-for="(item, index) in stable" :key="index" class="trend-stable__item"><h4>{{ item.title }}</h4><p>{{ item.summary }}</p><p class="trend-note">适用边界：{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></article>
         </details>
         <section class="trend-teaching" aria-labelledby="trend-teaching-title">
           <header class="trend-section-heading"><h3 id="trend-teaching-title">本学期怎么教</h3><label>教学学期 <TSelect v-select-input class="app-select" v-model="selectedVolume"><TOption v-for="v in volumes" :key="v.id" :value="v.id" :label="(v.label)" /></TSelect></label></header>
           <div class="trend-teaching-grid"><details v-for="(item, index) in teaching" :key="`${selectedVolume}:${index}`" class="trend-teaching__item">
             <summary><small>{{ chapterName(item.chapter_id) }}<template v-if="item.relation !== 'direct'"> · {{ RELATION[item.relation] }}</template></small><strong>{{ item.focus }}</strong><p>{{ firstSentence(item.action) }}</p><span class="trend-reveal">依据与边界 <ChevronDown :size="13" aria-hidden="true" /></span></summary>
-            <div class="trend-teaching__body"><p><strong>完整任务：</strong>{{ item.action }}</p><p class="trend-note"><strong>适用边界：</strong>{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} ↗</button></div></div>
+            <div class="trend-teaching__body"><p><strong>完整任务：</strong>{{ item.action }}</p><p class="trend-note"><strong>适用边界：</strong>{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></div>
           </details></div>
           <p v-if="!teaching.length" class="trend-note">本次资料未形成该学期有充分依据的建议，可以切换学期查看。</p>
         </section>

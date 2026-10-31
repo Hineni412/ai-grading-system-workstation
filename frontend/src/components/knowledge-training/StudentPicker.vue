@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { Info } from '@lucide/vue'
 import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
@@ -145,7 +147,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
               <TCheckbox :aria-label="'选择' + student.student_name" :checked="selected.includes(student.student_id)" @click.stop @keydown.stop @change="(_, { e }) => toggle(student.student_id, e as MouseEvent | KeyboardEvent)" />
               <span class="picker-id"><strong class="picker-name">{{ student.student_name }}</strong><small class="picker-code">{{ student.student_code }}<template v-if="group.showClass"> · {{ classLabel(student.class_id || '未分班') }}</template></small></span>
               <span class="picker-tail"><span class="student-picker-score" :class="scoreClass(student)">{{ score(student) }}</span><span class="picker-weak" :class="{ zero: !(counts.get(student.student_id) ?? 0) }">薄弱 {{ counts.get(student.student_id) ?? 0 }}</span>
-              <button type="button" class="picker-info" :aria-label="'查看' + student.student_name + '概况'" :title="'查看' + student.student_name + '概况'" @click.stop="emit('show-student', student)" @keydown.stop><Info :size="15" aria-hidden="true" /></button></span>
+              <AppIconButton size="compact" type="button" class="picker-info" :label="'查看' + student.student_name + '概况'" :title="'查看' + student.student_name + '概况'" @click.stop="emit('show-student', student)" @keydown.stop><Info :size="15" aria-hidden="true" /></AppIconButton></span>
             </div>
           </div>
         </template>
@@ -182,8 +184,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
 .student-picker-score{border-radius:var(--radius-control);padding:2px 5px;font-size:var(--font-size-caption);white-space:nowrap}.high{background:var(--color-success-subtle);color:var(--color-success)}.middle{background:var(--color-warning-subtle);color:var(--color-warning)}.low{background:var(--color-danger-subtle);color:var(--color-danger)}.none{background:var(--color-bg-subtle);color:var(--color-text-muted)}
 .picker-weak{font-size:var(--font-size-caption);color:var(--color-danger);white-space:nowrap}
 .picker-weak.zero{color:var(--color-text-muted)}
-.picker-info{width:24px;height:24px;min-width:24px;padding:0;border:0;border-radius:var(--radius-tag);background:transparent;color:var(--color-text-muted);display:grid;place-items:center;cursor:pointer;flex:none}
-.picker-info:hover{background:var(--color-accent-subtle);color:var(--color-accent)}
+.picker-info{flex:none}
 input[type=checkbox]{accent-color:var(--color-accent);flex:none}
 @media(max-width:1199px){.picker-roster{max-height:420px;flex:none}}
 </style>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ArrowUp, ArrowDown } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
@@ -321,18 +323,18 @@ onBeforeUnmount(() => observer?.disconnect())
             <span class="aps-q__num">{{ displayIndexById.get(question.id) }}.</span>
             <span class="aps-q__handle" aria-hidden="true">⋮⋮</span>
             <div class="aps-tools">
-              <button
+              <AppIconButton size="small"
                 type="button"
-                :aria-label="`上移第 ${displayIndexById.get(question.id)} 题`"
+                :label="`上移第 ${displayIndexById.get(question.id)} 题`"
                 :disabled="!canMoveDisplay(question, -1)"
                 @click="moveDisplay(question, -1)"
-              >↑</button>
-              <button
+              ><ArrowUp :size="16" aria-hidden="true" /></AppIconButton>
+              <AppIconButton size="small"
                 type="button"
-                :aria-label="`下移第 ${displayIndexById.get(question.id)} 题`"
+                :label="`下移第 ${displayIndexById.get(question.id)} 题`"
                 :disabled="!canMoveDisplay(question, 1)"
                 @click="moveDisplay(question, 1)"
-              >↓</button>
+              ><ArrowDown :size="16" aria-hidden="true" /></AppIconButton>
               <button v-if="swap" type="button" @click="emit('replace', question.id)">换一题</button>
               <button type="button" @click="assembly.removeQuestion(question.id)">移出</button>
             </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, CircleAlert, X } from '@lucide/vue'
@@ -314,7 +315,7 @@ onBeforeUnmount(() => {
           <div class="task-center-line">
             <strong>{{ taskName(job) }}</strong>
             <span class="task-center-status" :class="`is-${taskOutcome(job).tone}`">{{ taskOutcome(job).label }}</span>
-            <button type="button" class="task-center-card__close" :aria-label="`关闭${taskName(job)}结果提醒`" @click="hideCard(job.id, true)"><X :size="16" aria-hidden="true" /></button>
+            <AppIconButton size="compact" type="button" class="task-center-card__close" :label="`关闭${taskName(job)}结果提醒`" @click="hideCard(job.id, true)"><X :size="16" aria-hidden="true" /></AppIconButton>
           </div>
           <p>{{ taskOutcome(job).note || taskDetail(job) }}</p>
           <div class="task-center-line">
@@ -348,7 +349,7 @@ onBeforeUnmount(() => {
 .task-center-ring.is-success .task-center-ring__value { stroke: var(--color-success); }
 .task-center-ring.is-warning { color: var(--color-warning); }
 .task-center-ring.is-warning .task-center-ring__value { stroke: var(--color-warning); }
-.task-center-ring__badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--color-danger); color: var(--color-bg-surface); font-size: 11px; line-height: 16px; text-align: center; }
+.task-center-ring__badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--color-danger); color: var(--color-bg-surface); font-size: var(--font-size-caption); line-height: 16px; text-align: center; }
 .task-center-popover { box-sizing: border-box; width: 360px; max-width: calc(100vw - 24px); max-height: min(80vh, var(--reka-popover-content-available-height)); overflow: auto; z-index: 310; padding: 10px 14px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); color: var(--color-text-primary); box-shadow: var(--shadow-overlay); font-size: var(--font-size-caption); }
 .task-center-popover > header { padding-bottom: 6px; border-bottom: 1px solid var(--color-border-subtle); }
 .task-center-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -360,9 +361,9 @@ onBeforeUnmount(() => {
 .task-center-group li:last-child { border-bottom: 0; }
 .task-center-popover p, .task-center-card p { margin: 5px 0; color: var(--color-text-muted); overflow-wrap: anywhere; }
 .task-center-popover .task-center-scope { color: var(--color-text-secondary); }
-.task-center-meta { font-size: 12px; line-height: var(--line-height-relaxed); }
+.task-center-meta { font-size: var(--font-size-caption); line-height: var(--line-height-relaxed); }
 .task-center-muted { color: var(--color-text-muted); }
-.task-center-status { flex-shrink: 0; font-size: 12px; }
+.task-center-status { flex-shrink: 0; font-size: var(--font-size-caption); }
 .task-center-popover .is-error, .task-center-card .is-error { color: var(--color-danger); }
 .task-center-popover .is-warning, .task-center-card .is-warning { color: var(--color-warning); }
 .task-center-popover .is-success, .task-center-card .is-success { color: var(--color-success); }
@@ -373,15 +374,14 @@ onBeforeUnmount(() => {
 .task-center-progress progress::-webkit-progress-value { background: var(--color-accent); }
 .task-center-progress progress::-moz-progress-bar { background: var(--color-accent); }
 .task-center-popover .app-button, .task-center-card .app-button { --app-control-height: var(--control-height-small); --app-control-font-size: var(--font-size-caption); --app-control-padding-x: 8px; }
-.task-center-footnote { padding-top: 8px; border-top: 1px solid var(--color-border-subtle); font-size: 12px; line-height: var(--line-height-relaxed); }
+.task-center-footnote { padding-top: 8px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); line-height: var(--line-height-relaxed); }
 .task-center-cards { position: fixed; right: 20px; bottom: calc(var(--task-center-bottom) + 52px); display: flex; flex-direction: column-reverse; gap: 10px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - var(--task-center-bottom) - 64px); overflow: auto; pointer-events: none; }
 .task-center-card { --task-center-tone: var(--color-info); position: relative; padding: 12px 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); color: var(--color-text-primary); box-shadow: var(--shadow-overlay); font-size: var(--font-size-caption); pointer-events: auto; animation: task-center-card-in 200ms ease-out; }
 .task-center-card.is-success { --task-center-tone: var(--color-success); }
 .task-center-card.is-warning { --task-center-tone: var(--color-warning); }
 .task-center-card.is-error { --task-center-tone: var(--color-danger); }
 .task-center-card > .task-center-line:last-of-type { margin-top: 8px; }
-.task-center-card__close { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-tag); background: transparent; color: var(--color-text-muted); cursor: pointer; }
-.task-center-card__close:hover { background: var(--color-bg-subtle); color: var(--color-text-primary); }
+.task-center-card__close { flex-shrink: 0; }
 .task-center-card__countdown { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; border-radius: 0 0 var(--radius-panel) var(--radius-panel); overflow: hidden; background: var(--color-bg-subtle); }
 .task-center-card__countdown > i { display: block; width: 100%; height: 100%; background: var(--task-center-tone); animation: task-center-countdown 6s linear forwards; }
 .task-center-card:hover .task-center-card__countdown > i, .task-center-card:focus-within .task-center-card__countdown > i { animation-play-state: paused; }

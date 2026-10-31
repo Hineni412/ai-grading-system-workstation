@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
-import { Select as TSelect, Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
+import { Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
+import TSelect from '../components/design-system/AppSelect.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { onBeforeRouteLeave } from 'vue-router'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'

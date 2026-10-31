@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { X } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
 import { computed, ref } from 'vue'
@@ -27,7 +29,7 @@ const hiddenCount = computed(() => props.selectedStudents.length - shownStudents
       <div class="paper-block">
         <div class="paper-block-title"><span class="paper-block-no">1</span>学生 · 已选 {{ studentIds.length }} 人</div>
         <div v-if="selectedStudents.length" class="paper-name-chips">
-          <span v-for="student in shownStudents" :key="student.id" class="paper-name-chip">{{ student.name }}<button type="button" :aria-label="`移除${student.name}`" @click="emit('remove-student', student.id)">×</button></span>
+          <span v-for="student in shownStudents" :key="student.id" class="paper-name-chip">{{ student.name }}<AppIconButton size="compact" type="button" :label="`移除${student.name}`" @click="emit('remove-student', student.id)"><X :size="16" aria-hidden="true" /></AppIconButton></span>
           <button v-if="hiddenCount > 0" type="button" class="paper-chip-toggle" @click="namesExpanded = true">+{{ hiddenCount }} 人</button>
           <button v-if="namesExpanded && selectedStudents.length > 8" type="button" class="paper-chip-toggle" @click="namesExpanded = false">收起</button>
         </div>
@@ -63,8 +65,6 @@ const hiddenCount = computed(() => props.selectedStudents.length - shownStudents
 .paper-block+.paper-block{border-top:1px solid var(--color-border-subtle);padding-top:var(--space-4)}
 .paper-name-chips{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .paper-name-chip{display:inline-flex;align-items:center;gap:2px;height:26px;background:var(--color-bg-subtle);border-radius:var(--radius-tag);padding:0 2px 0 var(--space-2);font-size:var(--font-size-caption)}
-.paper-name-chip button{width:20px;height:20px;min-height:0;border:0;background:transparent;color:var(--color-text-muted);padding:0;cursor:pointer;font-size:var(--font-size-dense);line-height:1}
-.paper-name-chip button:hover{color:var(--color-danger)}
 .paper-chip-toggle{height:26px;min-height:0;border-radius:var(--radius-tag);background:var(--color-bg-subtle);border:0;padding:0 var(--space-3);font-size:var(--font-size-caption);color:var(--color-accent);cursor:pointer}
 .paper-block-empty{margin:0;font-size:var(--font-size-caption);color:var(--color-text-muted)}
 .paper-purpose{display:flex;width:100%}.paper-purpose button{flex:1;padding-inline:var(--space-2)}

@@ -308,7 +308,7 @@ async function makeEditorDirtyAndSavable(page: Page): Promise<void> {
   await part.locator('.rubric-part__common-editor > summary').click()
 }
 
-test('draft to saved rubric survives partial generation and refresh', async ({ page }) => {
+test('draft to saved rubric survives partial generation and refresh', async ({ page }, testInfo) => {
   const state = await installConfigWorkspaceMockApi(page, { firstGeneration: 'partial' })
   const sessionResponsePromise = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/sessions')
@@ -333,8 +333,17 @@ test('draft to saved rubric survives partial generation and refresh', async ({ p
   await page.getByLabel(/^题型建议（可选修改）/).click()
   await page.locator('.t-select__dropdown:visible').getByText('证明题', { exact: true }).click()
   await page.getByRole('button', { name: '分析并入库', exact: true }).click()
-  await page.getByRole('textbox', { name: '选择教材册别', exact: true }).click()
-  await page.locator('.t-select__dropdown:visible .t-select-option').filter({ hasText: '七年级上册' }).click()
+  const volumeSelect = page.getByRole('textbox', { name: '选择教材册别', exact: true })
+  await volumeSelect.click()
+  await volumeSelect.press('ArrowDown')
+  await volumeSelect.press('Enter')
+  await expect(page.getByRole('button', { name: '开始分析并入库', exact: true })).toBeDisabled()
+  await volumeSelect.click()
+  await volumeSelect.press('ArrowDown')
+  await volumeSelect.press('ArrowDown')
+  await page.screenshot({ path: testInfo.outputPath('select-keyboard.png'), animations: 'disabled' })
+  await volumeSelect.press('Enter')
+  await expect(volumeSelect).toHaveValue(/七年级上册/)
   await page.getByRole('button', { name: '开始分析并入库' }).click()
   await expect(page.getByRole('alertdialog').getByText('确认分析并入库？')).toBeVisible()
   expect(state.generationRequests).toBe(0)
@@ -351,12 +360,12 @@ test('draft to saved rubric survives partial generation and refresh', async ({ p
   await expect(page.getByLabel('Q1 P1 S1 标准答案')).toBeHidden()
   expect(state.lastSave).toBeNull()
   await point.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: resolve('../output/test_open_answers_rubric_20261008/rubric-editor.png'), fullPage: true, animations: 'disabled' })
+  await page.screenshot({ path: testInfo.outputPath('rubric-editor.png'), fullPage: true, animations: 'disabled' })
   await page.getByRole('button', { name: /^Q1 P1 S1，.*点击编辑$/ }).click()
   await expect(point.getByLabel('Q1 P1 S1 怎样算达成')).toHaveValue('列式\n结果')
   await expect(point.getByLabel('Q1 P1 S1 不算达成')).toHaveValue('漏写过程扣 2 分')
   expect(state.lastSave).toBeNull()
-  await page.screenshot({ path: resolve('../output/test_open_answers_rubric_20261008/rubric-editor-expanded.png'), fullPage: true, animations: 'disabled' })
+  await page.screenshot({ path: testInfo.outputPath('rubric-editor-expanded.png'), fullPage: true, animations: 'disabled' })
   await page.getByLabel('Q1 P1 S1 分值').fill('20')
   await page.getByLabel('Q1 P1 S1 分值').press('Tab')
   await expect(page.getByRole('button', { name: '保存评分依据' })).toBeEnabled()

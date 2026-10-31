@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Select as TSelect, Option as TOption, type SelectOption, type SelectValue } from 'tdesign-vue-next'
+import { Option as TOption, type SelectOption, type SelectValue } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
@@ -58,8 +59,8 @@ function syncHighlight(): void {
   })
 }
 function onKeydown(event: KeyboardEvent): void {
-  // TDesign 1.20.10 的 Input 将 Enter 单独上报，Select 的方向键逻辑收不到 Enter。
-  if (event.key === 'Enter' && !event.isComposing && isOpen.value && !props.disabled) {
+  // 搜索后直接按回车时，继续采用原有的首项确认规则。
+  if (event.key === 'Enter' && !event.isComposing && !event.defaultPrevented && isOpen.value && !props.disabled) {
     const popup = document.getElementsByClassName(popupClass)[0]
     const option = popup?.querySelector<HTMLElement>('.t-select-option__hover, .t-select-option--hover')
       ?? popup?.querySelector<HTMLElement>('.t-select-option')
@@ -120,7 +121,7 @@ watch(() => props.disabled, disabled => { if (disabled) closeList() })
         </div>
       </TOption>
       <template #suffix>
-        <AppIconButton v-if="modelValue" label="清除已选学生" icon="close" :disabled="disabled"
+        <AppIconButton size="compact" v-if="modelValue" label="清除已选学生" icon="close" :disabled="disabled"
           class="student-match-select__clear" @mousedown.prevent @click.stop="clearSelection" />
       </template>
     </TSelect>
@@ -129,7 +130,6 @@ watch(() => props.disabled, disabled => { if (disabled) closeList() })
 
 <style scoped>
 .student-match-select { flex: 0 1 18rem; min-width: 13rem; }
-.student-match-select__clear { --app-control-height: var(--space-6); width: var(--space-6); min-width: 0; }
 .student-match-select__option { display: grid; gap: 0; min-width: 0; }
 .student-match-select__option > span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .student-match-select__option > .student-match-select__assigned { color: var(--color-warning); }

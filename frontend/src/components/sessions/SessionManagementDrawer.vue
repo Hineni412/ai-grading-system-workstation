@@ -15,14 +15,14 @@ function close(): void {
 
 function focusClose(event: Event): void {
   event.preventDefault()
-  void nextTick(() => document.querySelector<HTMLElement>('.session-management-drawer .app-icon-button')?.focus())
+  void nextTick(() => document.querySelector<HTMLElement>('.session-management-drawer .app-icon-button[aria-label="关闭"]')?.focus())
 }
 </script>
 
 <template>
   <Sheet v-model:open="open">
     <SheetContent
-      class="session-management-drawer"
+      class="session-management-drawer sm:max-w-[560px]"
       :aria-describedby="undefined"
       @open-auto-focus="focusClose"
     >

@@ -39,7 +39,7 @@ watch(
       return
     }
     void load()
-    void nextTick(() => document.querySelector<HTMLElement>('.criteria-review .app-icon-button')?.focus())
+    void nextTick(() => document.querySelector<HTMLElement>('.criteria-review .app-icon-button[aria-label="关闭"]')?.focus())
   },
   { immediate: true },
 )

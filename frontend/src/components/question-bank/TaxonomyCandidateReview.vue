@@ -152,7 +152,7 @@ watch(
     }
     if (store.loadState !== 'loading' && store.writeState !== 'saving') void store.load()
     scheduleSuggestionRefresh()
-    void nextTick(() => document.querySelector<HTMLElement>('.taxonomy-review .app-icon-button')?.focus())
+    void nextTick(() => document.querySelector<HTMLElement>('.taxonomy-review .app-icon-button[aria-label="关闭"]')?.focus())
   },
 )
 
@@ -552,7 +552,7 @@ async function loadQuestionPreview(questionId: number): Promise<void> {
   previewController = controller
   previewQuestion.value = null
   previewState.value = 'loading'
-  void nextTick(() => document.querySelector<HTMLElement>('.taxonomy-question-preview .app-icon-button')?.focus())
+  void nextTick(() => document.querySelector<HTMLElement>('.taxonomy-question-preview .app-icon-button[aria-label="关闭"]')?.focus())
   try {
     previewQuestion.value = await questionBankApi.getQuestion(
       questionId,

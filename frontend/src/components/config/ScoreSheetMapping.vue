@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
+import { Option as TOption, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref } from 'vue'
 import type { ScoreImportSheetInfo, ScoreSheetMapping } from '../../api/score-import'
 import AppButton from '../design-system/AppButton.vue'

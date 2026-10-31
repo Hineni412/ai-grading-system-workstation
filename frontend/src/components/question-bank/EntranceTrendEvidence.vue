@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ArrowUpRight } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
 import type { TrendCitation, TrendComparison, TrendInsight, TrendStatistics } from '../../api/entrance-trends'
@@ -95,12 +96,12 @@ onBeforeUnmount(() => controller?.abort())
           <h3 ref="groupTitle" class="entrance-trend-evidence__group-title" tabindex="-1">{{ insight.title }}</h3>
           <div class="entrance-trend-evidence__years">
             <div v-for="paper in papers" :key="paper.id" class="entrance-trend-evidence__year"><h4>{{ paper.year }}</h4><div>
-              <template v-if="comparison"><template v-for="(example, i) in comparison.examples.filter(e => e.year === paper.year)" :key="i"><p>{{ example.task }}</p><button type="button" class="trend-text-button" @click="openCitation(example.citation)">{{ sourceLabel(example.citation) }} ↗</button></template><p v-if="!comparison.examples.some(e => e.year === paper.year)" class="trend-note">暂无可比依据</p></template>
-              <template v-else><button v-for="(c, i) in citationsForPaper(paper.id)" :key="i" type="button" class="trend-text-button" @click="openCitation(c)">{{ sourceLabel(c) }} ↗</button><p v-if="!citationsForPaper(paper.id).length" class="trend-note">暂无可比依据</p></template>
+              <template v-if="comparison"><template v-for="(example, i) in comparison.examples.filter(e => e.year === paper.year)" :key="i"><p>{{ example.task }}</p><button type="button" class="trend-text-button" @click="openCitation(example.citation)">{{ sourceLabel(example.citation) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></template><p v-if="!comparison.examples.some(e => e.year === paper.year)" class="trend-note">暂无可比依据</p></template>
+              <template v-else><button v-for="(c, i) in citationsForPaper(paper.id)" :key="i" type="button" class="trend-text-button" @click="openCitation(c)">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button><p v-if="!citationsForPaper(paper.id).length" class="trend-note">暂无可比依据</p></template>
             </div></div>
           </div>
           <div class="entrance-trend-evidence__interpretation"><p>{{ insight.summary }}</p><p><strong>适用边界：</strong>{{ insight.boundary }}</p></div>
-          <div class="trend-citations"><button v-for="(c, i) in insight.evidence" :key="i" type="button" @click="openCitation(c)">{{ sourceLabel(c) }} ↗</button></div>
+          <div class="trend-citations"><button v-for="(c, i) in insight.evidence" :key="i" type="button" @click="openCitation(c)">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div>
         </template>
       </div>
     </SheetContent>

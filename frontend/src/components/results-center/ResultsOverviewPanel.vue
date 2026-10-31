@@ -8,7 +8,7 @@ const reviewNotesCache = new Map<number, AnalysisReviewNoteItem[]>()
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Select as TSelect } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {

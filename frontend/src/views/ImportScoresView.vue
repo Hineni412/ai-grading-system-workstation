@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
-import { Select as TSelect, Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
+import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Upload, FileSpreadsheet, Trash2, ChevronRight } from '@lucide/vue'

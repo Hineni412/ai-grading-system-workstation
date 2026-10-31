@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../components/design-system/AppSelect.vue'
 import { ClipboardCheck } from '@lucide/vue'
 import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'

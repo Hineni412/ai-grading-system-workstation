@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZoomOut, ZoomIn } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -474,9 +475,9 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
         <div class="question-image-viewer__toolbar">
           <strong>{{ activeImageAlt }}</strong>
           <span>{{ Math.round(imageZoom * 100) }}%</span>
-          <button type="button" aria-label="缩小图片" @click="adjustZoom(-.25)">−</button>
+          <AppIconButton size="small" type="button" label="缩小图片" @click="adjustZoom(-.25)"><ZoomOut :size="16" aria-hidden="true" /></AppIconButton>
           <button type="button" aria-label="恢复图片原始缩放" @click="imageZoom = 1">复位</button>
-          <button type="button" aria-label="放大图片" @click="adjustZoom(.25)">＋</button><AppIconButton label="关闭大图" @click="closeImage" icon="close" />
+          <AppIconButton size="small" type="button" label="放大图片" @click="adjustZoom(.25)"><ZoomIn :size="16" aria-hidden="true" /></AppIconButton><AppIconButton label="关闭大图" @click="closeImage" icon="close" />
         </div>
         <div class="question-image-viewer__canvas">
           <img

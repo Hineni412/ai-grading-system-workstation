@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -125,7 +126,7 @@ onBeforeUnmount(() => { sequence++ })
         <h3>{{ current.name || '暂不新增分类' }}</h3><p v-if="current.section_label" class="qb-focus-muted">{{ current.section_label }}</p>
         <p>{{ current.reason }}</p>
         <dl v-if="current.definition" class="qb-classification-definition"><dt>定义</dt><dd>{{ current.definition }}</dd><dt>纳入</dt><dd>{{ current.include_scope }}</dd><dt>排除</dt><dd>{{ current.exclude_scope }}</dd></dl>
-        <label v-if="current.action !== 'keep'" class="qb-classification-check"><input type="checkbox" :checked="selected.includes(current.id)" @change="toggle(current.id)">确认这一组{{ current.action === 'new' ? '，发布新词条并关联题目' : '，使用已有分类关联题目' }}</label>
+        <TCheckbox v-if="current.action !== 'keep'" class="qb-classification-check" :checked="selected.includes(current.id)" @change="toggle(current.id)">确认这一组{{ current.action === 'new' ? '，发布新词条并关联题目' : '，使用已有分类关联题目' }}</TCheckbox>
         <h4>归并依据 · {{ current.question_count }} 道不同题目</h4>
         <ul class="qb-evidence-list"><li v-for="entry in current.evidence" :key="entry.id"><button type="button" class="qb-link" @click="emit('openQuestion', entry.question_id)">{{ questionMeta?.[String(entry.question_id)] ? (questionMeta[String(entry.question_id)]!.paper+' · 第 '+questionMeta[String(entry.question_id)]!.number+' 题') : ('查看题目 '+entry.question_id) }}</button><span>{{ entry.target || '按题面与判定资料归并' }}</span></li></ul>
       </section>

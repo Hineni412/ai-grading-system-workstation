@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Select as TSelect, Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption } from 'tdesign-vue-next'
+import TSelect from '../design-system/AppSelect.vue'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'

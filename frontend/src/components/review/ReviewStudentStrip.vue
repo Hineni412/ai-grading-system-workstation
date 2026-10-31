@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ResultsCenterItem } from '../../api/results-center'
 import { reviewStatus } from './review-status'
 
@@ -62,16 +64,14 @@ function questionNavEnabled(direction: -1 | 1): boolean {
       role="status"
       aria-label="正在切换题目"
     />
-    <button
+    <AppIconButton size="small"
       type="button"
       class="review-student-strip__nav"
       :disabled="!questionNavEnabled(-1)"
-      aria-label="上一题"
+      label="上一题"
       title="上一题（快捷键 ←）"
       @click="emit('question-nav', -1)"
-    >
-      ‹
-    </button>
+    ><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
     <button
       v-for="entry in entries"
       :key="entry.questionId"
@@ -94,15 +94,13 @@ function questionNavEnabled(direction: -1 | 1): boolean {
       </span>
       <span v-else>无记录</span>
     </button>
-    <button
+    <AppIconButton size="small"
       type="button"
       class="review-student-strip__nav"
       :disabled="!questionNavEnabled(1)"
-      aria-label="下一题"
+      label="下一题"
       title="下一题（快捷键 →）"
       @click="emit('question-nav', 1)"
-    >
-      ›
-    </button>
+    ><ChevronRight :size="16" aria-hidden="true" /></AppIconButton>
   </nav>
 </template>

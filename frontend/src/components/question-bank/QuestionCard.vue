@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import AppIconButton from '../design-system/AppIconButton.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { ChevronDown } from '@lucide/vue'
+import { ChevronDown, Ellipsis } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -66,11 +67,11 @@ watch(expanded, async (value, wasExpanded) => {
       <span v-if="!paperMode" class="qb-inline-card__source">{{ question.paper_title || '未命名试卷' }}</span>
       <span v-if="badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
       <TCheckbox v-if="!expanded" class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
-      <button v-if="!expanded" type="button" class="qb-inline-card__chevron" aria-label="展开题目详情" @click="toggle"><ChevronDown class="qb-caret" aria-hidden="true" /></button>
+      <AppIconButton size="compact" v-if="!expanded" type="button" class="qb-inline-card__chevron" label="展开题目详情" @click="toggle"><ChevronDown class="qb-caret" aria-hidden="true" /></AppIconButton>
       <div v-if="expanded" class="qb-inline-card__heading-actions">
       <template v-if="expanded">
         <AppButton variant="secondary" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton>
-        <details class="qb-card-menu"><summary aria-label="题目更多操作">⋯</summary><div>
+        <details class="qb-card-menu"><summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="题目更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary><div>
           <button type="button" @click="emit('similar', question)">相似题</button>
           <a v-if="preview?.url" :href="preview.url" target="_blank" rel="noopener">打开原卷</a>
           <button type="button" @click="remove">移出题库</button>
