@@ -294,6 +294,10 @@ function setIncluded(uploadId: string, checked: boolean): void {
   includedUploadIds.value = next
 }
 
+function classChoiceLabel(name: string): string {
+  return name.endsWith('班') ? name : name + ' 班'
+}
+
 function sheetClassValue(uploadId: string, sheetName: string): string {
   return sheetClasses.value[uploadId]?.[sheetName] ?? ''
 }
@@ -599,7 +603,7 @@ watch(sessionId, () => {
                   <span class="import-sheet-type">{{ sheetLabel(sheet) }}</span>
                   <span class="import-sheet-count">{{ sheet.row_count }} 行</span>
                   <div class="import-sheet-class"><span v-if="sheetHasClass(sheet)">全部班级 · 按表内班级</span>
-                    <TSelect v-select-input v-else-if="sheetNeedsClass(sheet)" class="app-select" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`${sheet.name} 对应班级`" :value="sheetClassValue(upload.upload_id, sheet.name)" @change="setSheetClass(upload.upload_id, sheet.name, $event as string)"><TOption value="" :label="(sheet.class_hint ? `${sheet.class_hint} 班（自动识别）` : '全部学生 · 自动对应')" /><TOption v-for="className in rosterClasses" :key="className" :value="className" :label="'补充班级：' + (className) + ' 班'" /></TSelect>
+                    <TSelect v-select-input v-else-if="sheetNeedsClass(sheet)" class="app-select" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`${sheet.name} 对应班级`" :value="sheetClassValue(upload.upload_id, sheet.name)" @change="setSheetClass(upload.upload_id, sheet.name, $event as string)"><TOption value="" :label="sheet.class_hint ? classChoiceLabel(sheet.class_hint) + '（自动）' : '自动对应'" :title="sheet.class_hint ? '自动识别：' + classChoiceLabel(sheet.class_hint) : '全部学生 · 自动对应'" /><TOption v-for="className in rosterClasses" :key="className" :value="className" :label="classChoiceLabel(className)" :title="'补充班级：' + classChoiceLabel(className)" /></TSelect>
                     <span v-else>{{ isSummary(sheet) ? '无需导入' : '按学号 / 姓名对应' }}</span></div>
                   <AppButton variant="ghost" size="small" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-expanded="editingSheet === sheetKey(upload.upload_id, sheet.name)" @click="editingSheet = editingSheet === sheetKey(upload.upload_id, sheet.name) ? '' : sheetKey(upload.upload_id, sheet.name)">{{ editingSheet === sheetKey(upload.upload_id, sheet.name) ? '收起校正' : '校正表格' }}</AppButton>
                 </div>

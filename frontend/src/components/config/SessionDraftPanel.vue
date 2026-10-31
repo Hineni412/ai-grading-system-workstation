@@ -118,8 +118,8 @@ async function renameDraft(): Promise<void> {
         <label v-if="!sessionStore.currentSession" class="import-draft__kind">
           <span class="sr-only">考试方式</span>
           <TSelect v-select-input v-model="kind" class="app-select" :disabled="busy">
-            <TOption value="scan" label="扫描批改（周测等）" />
-            <TOption value="zhixue_import" label="导入已有考试成绩" />
+            <TOption value="scan" label="扫描批改" title="扫描批改（周测等）" />
+            <TOption value="zhixue_import" label="导入成绩" title="导入已有考试成绩" />
           </TSelect>
         </label>
         <StatusBadge v-else tone="neutral" label="已有成绩导入" />
@@ -192,8 +192,8 @@ async function renameDraft(): Promise<void> {
           v-model="kind"
           :disabled="busy"
         >
-          <TOption value="scan" label="扫描批改（周测等）" />
-          <TOption value="zhixue_import" label="导入已有考试成绩" />
+          <TOption value="scan" label="扫描批改" title="扫描批改（周测等）" />
+          <TOption value="zhixue_import" label="导入成绩" title="导入已有考试成绩" />
         </TSelect>
         <p v-if="kind === 'zhixue_import'" class="session-draft-panel__hint">
           上传本次试卷、参考答案和成绩表。答题卡可同时上传或稍后补传，用于作答诊断。

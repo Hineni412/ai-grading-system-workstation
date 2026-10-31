@@ -14,7 +14,7 @@ const counters = computed(() => ['issue', 'scan_issue', 'unjudged', 'running', '
 </script>
 <template>
   <div class="return-summary" aria-label="回收批改汇总">
-    <div class="return-summary__batch"><TSelect v-select-input class="app-select" aria-label="扫描批次" :value="batch.batch_id" :disabled="busy" @change="emit('batch', $event as string)"><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b.batch_id === batch.batch_id ? { ...b, status: batch.status } : b))" /><TOption value="" label="新建批次…" /></TSelect><AppButton variant="ghost" :disabled="busy || Boolean(bulk)" @click="emit('refresh')">刷新</AppButton></div>
+    <div class="return-summary__batch"><TSelect v-select-input class="app-select" aria-label="扫描批次" :value="batch.batch_id" :disabled="busy" @change="emit('batch', $event as string)"><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b.batch_id === batch.batch_id ? { ...b, status: batch.status } : b))" /><TOption value="" label="新建批次" /></TSelect><AppButton variant="ghost" :disabled="busy || Boolean(bulk)" @click="emit('refresh')">刷新</AppButton></div>
     <div class="return-summary__counts"><template v-for="stage in counters" :key="stage"><button v-if="stats.counts[stage]" type="button" :aria-pressed="filter === stage" @click="emit('filter', stage)">{{ stageLabels[stage] }} <b>{{ stats.counts[stage] }}</b> {{ stage === 'issue' ? '页' : '份' }}</button></template></div>
     <div class="return-summary__progress"><span class="completion-bar" aria-hidden="true"><i :style="{ width: `${stats.total ? stats.done / stats.total * 100 : 0}%` }" /></span><span>已完成 {{ stats.done }}/{{ stats.total }} 份</span></div>
     <div class="return-summary__actions">

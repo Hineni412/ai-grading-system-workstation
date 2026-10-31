@@ -234,7 +234,7 @@ async function saveThemeEdit(): Promise<void> {
     <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">
       <template v-if="themeEdit">
       <p class="cause-overview__note">具体表现：{{ themeEdit.reason }}</p>
-      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select" v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '选择同一大类的已有主题…' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
+      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select" v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '同类已有主题', title: '选择同一大类的已有主题' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
       <label class="cause-edit-field"><span>主题名称</span><input v-model="themeEdit.theme" class="app-input" maxlength="20" :disabled="themeEditLoading" placeholder="选择已有主题，或输入新名称（1–20 字）"></label>
       <p v-if="themeEditError" class="cause-overview__error" role="alert">{{ themeEditError }}</p>
       </template>

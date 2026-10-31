@@ -53,7 +53,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
           :aria-pressed="fState === f.id" @click="fState = f.id">{{ f.label }}</button>
       </div>
       <TSelect v-select-input v-model="kState" class="app-select tpl__kind" aria-label="用途筛选">
-        <TOption value="all" label="用途 全部" />
+        <TOption value="all" label="全部用途" />
         <TOption value="training" label="训练卷" />
         <TOption value="handout" label="讲义" />
       </TSelect>

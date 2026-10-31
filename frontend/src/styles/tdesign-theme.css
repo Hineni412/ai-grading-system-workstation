@@ -125,12 +125,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.t-select-option > span:not(:has(*)), .t-select-option__highlight-item {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 .t-select-option.t-is-selected:not(.t-is-disabled),
 .t-select-option.t-is-selected:not(.t-is-disabled):hover {
   background: var(--color-accent-subtle);

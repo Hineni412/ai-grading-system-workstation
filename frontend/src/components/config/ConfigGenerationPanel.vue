@@ -729,7 +729,7 @@ watch(
           <span id="config-generation-volume-title">选择教材册别</span>
           <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading" @change="requestError = ''; volumeManuallyChanged = true">
             <TOption value="" label="请选择" />
-            <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="(volume.label) + ' · ' + (volume.textbook_version)" />
+            <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="volume.label" :title="[volume.label, volume.textbook_version].filter(Boolean).join(' · ')" />
           </TSelect>
         </label>
         <span v-if="curriculumError" role="alert">

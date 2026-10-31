@@ -342,8 +342,8 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
         <label>排序
           <TSelect v-select-input class="app-select" v-model="sortMode" aria-label="小组卡片排序" :aria-description="sortExplanation">
             <TOption value="size" label="人数多优先" />
-            <TOption value="weakness" label="训练目标更薄弱优先" />
-            <TOption value="similarity" label="组内水平更接近优先" />
+            <TOption value="weakness" label="目标薄弱优先" title="训练目标更薄弱优先" />
+            <TOption value="similarity" label="水平接近优先" title="组内水平更接近优先" />
           </TSelect>
         </label>
         <AppHelpTooltip class="training-groups__sort-note" label="排序依据"><p>{{ sortExplanation }}</p></AppHelpTooltip>
