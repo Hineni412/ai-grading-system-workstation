@@ -206,7 +206,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准发布新版本或本规则变化时全部重算；词表状态或修订号变化
 # 不触发重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 7
+REPAIR_ROW_RULES = 8
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -499,9 +499,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                                ), None)
                 if record is None:
                     return ''
-                if record.get('review_source') == 'model_result':
-                    return ('此前知识点匹配没有合适条目，等待批量归并' if part == 'knowledge_points'
-                            else '此前关键步骤匹配没有合适条目，等待批量归并')
                 if record.get('review_source') == 'no_candidates':
                     return ('此前知识点候选不足，等待批量归并' if part == 'knowledge_points'
                             else '此前关键步骤候选不足，等待批量归并')
@@ -592,6 +589,20 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 if type_review is not None and type_scope == 'volume' and not entrance_item:
                     type_pending = '已核对当前候选，暂无合适题型；保留待归类，整理题型或调整候选范围后再匹配'
                 no_match: dict[str, str] = {}
+                gap_points = skill_gaps.get(qid, [])
+                skill_point_reasons: dict[str, str] = {}
+                for value in type_reviews.get(qid, ()):
+                    marker = _status_marker(value, 'link_unmatched')
+                    if (marker is None or marker.get('part') != 'skills'
+                            or str(marker.get('evidence_version_id') or '') != str(profile.get('evidence_version_id') or '')
+                            or str(marker.get('graph_release_id') or '') != str(snapshot.get('release') or '')):
+                        continue
+                    if marker.get('review_source') == 'no_candidates':
+                        skill_point_reasons.update({point['point_id']: '本小节没有候选关键步骤' for point in gap_points})
+                    elif marker.get('review_source') == 'model_result' and isinstance(marker.get('point_reasons'), dict):
+                        skill_point_reasons.update({str(pid): reason.strip() for pid, reason in marker['point_reasons'].items()
+                            if isinstance(reason, str) and reason.strip() and any(p['point_id'] == str(pid) for p in gap_points)})
+                unexplained = [point for point in gap_points if point['point_id'] not in skill_point_reasons]
                 if qid in junior_reviews:
                     no_match['types'] = f"AI 已核对全初中候选题型：{junior_reviews[qid]['reason'].strip()}"
                 elif type_review is not None:
@@ -601,10 +612,11 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 for part in ('knowledge_points', 'skills'):
                     if part not in missing:
                         continue
-                    text = _link_no_match_text(
+                    text = (f'{len(gap_points)} 个步骤本小节无合适技能' if part == 'skills' and gap_points and not unexplained
+                            else '' if part == 'skills' else _link_no_match_text(
                         type_reviews.get(qid, ()), part,
                         str(profile.get('evidence_version_id') or ''),
-                        str(snapshot.get('release') or ''))
+                        str(snapshot.get('release') or '')))
                     if text:
                         no_match[part] = text
                 legacy_unclassified = bool(
@@ -624,20 +636,13 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         'type_scope': type_scope,
                         'curriculum_volume_id': volumes.get(qid),
                         'skill_gap_points': skill_gaps.get(qid, []),
+                        'skill_point_reasons': skill_point_reasons,
                         'legacy_unclassified': legacy_unclassified and type_scope == 'volume',
                         'stem_preview': (_stem_preview(inputs[qid].tagging_context.question_text)
                                          if qid in inputs else '')}
-                conclusion_parts = set()
+                conclusion_parts = set(no_match)
                 if type_review is not None or qid in junior_reviews:
                     conclusion_parts.add('types')
-                for part in ('skills', 'knowledge_points'):
-                    if any((marker := _status_marker(value, 'link_unmatched')) is not None
-                           and marker.get('part') == part
-                           and marker.get('review_source') == 'model_result'
-                           and str(marker.get('evidence_version_id') or '') == str(profile.get('evidence_version_id') or '')
-                           and str(marker.get('graph_release_id') or '') == str(snapshot.get('release') or '')
-                           for value in type_reviews.get(qid, ())):
-                        conclusion_parts.add(part)
                 if blocked_kind == 'source':
                     completion[qid]['basic'] = 'source_review'
                     completion[qid]['training'] = 'blocked'
@@ -651,6 +656,19 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         and set(missing) <= {part for part, reason in no_match.items() if reason.strip()}):
                     completion[qid]['workflow'] = 'awaiting_classification'
                 item['completion'] = completion[qid]
+                if completion[qid]['workflow'] == 'needs_attention':
+                    if blocked_kind in {'source', 'review', 'standard'}:
+                        attention = blocked
+                    elif completion[qid]['basic'] != 'complete' or set(missing) & {'tags', 'evidence', 'criteria'}:
+                        labels = {'tags': '标签', 'evidence': '解题证据', 'criteria': '判定点'}
+                        attention = '基础分析未完成：缺' + '、'.join(labels[part] for part in missing if part in labels)
+                    elif 'knowledge_points' in missing and 'knowledge_points' not in no_match:
+                        attention = '缺细项知识点：AI 未给出'
+                    elif unexplained:
+                        attention = '第 ' + '、'.join(str(point['number']) for point in unexplained) + ' 步没有关联技能，也没有说明'
+                    else:
+                        attention = '缺主题型，也没有说明'
+                    item['attention_reason'] = attention
                 if qid in load_failures:
                     item['blocked_reason_code'] = load_failures[qid]
                 # Internal revision has no question body and is never returned in job diagnostics.
@@ -797,8 +815,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     context.raise_if_cancelled()
     final = repair_preview(service, 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
-        'missing': item['missing'], 'reason': item['blocked_reason'] or analysis_failures.get(item['id'])
-        or link_failures.get(item['id'])
+        'missing': item['missing'], 'reason': analysis_failures.get(item['id'])
+        or link_failures.get(item['id']) or item['blocked_reason'] or item.get('attention_reason')
         or '；'.join(item.get('no_match', {}).values())
         or item.get('type_pending_reason') or
         ('题目已变化，请重新查看补齐清单' if item['id'] not in {i['id'] for i in candidates}

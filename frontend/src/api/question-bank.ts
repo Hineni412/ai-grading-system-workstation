@@ -58,7 +58,7 @@ export interface QuestionRepairPreview {
   key_step_volume_ids: string[]
   criteria_review: { id: number; question_number: string; paper_title: string }[]
   counts: Record<QuestionRepairPart, number>
-  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string; completion?: QuestionCompletion }[]
+  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; attention_reason?: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string; completion?: QuestionCompletion }[]
   completion_summary?: QuestionCompletionSummary
   model_name?: string | null
   junior_type_candidate_count?: number

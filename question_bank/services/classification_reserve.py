@@ -36,6 +36,9 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
             continue
         for part, field in PART_FIELDS.items():
             reason = (row.get('no_match') or {}).get(part)
+            point_reasons = (row.get('skill_point_reasons') or {}) if field == 'skills' else {}
+            if point_reasons:
+                reason = '；'.join(point_reasons.values())[:200]
             if not reason:
                 continue
             items.append({'key': f"{field}:{row['id']}", 'field': field,
@@ -43,7 +46,7 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
                 'paper_title': row['paper_title'], 'reason': reason,
                 'revision': row['revision'], 'volume_id': row.get('curriculum_volume_id'),
                 'proposal_id': None, 'proposed_name': '',
-                'point_ids': [p['point_id'] for p in row.get('skill_gap_points', [])] if field == 'skills' else []})
+                'point_ids': list(point_reasons) if field == 'skills' else []})
     page = taxonomy_suggestions.governance.list_proposals(status='pending')
     _, lookup = taxonomy_suggestions.governance.snapshot_and_identity_lookup()
     for proposal in page['items']:

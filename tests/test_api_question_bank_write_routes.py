@@ -543,8 +543,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         refresh_question_scope_summary(conn, qid)
         assert tuple(conn.execute(scope_fields, (qid,)).fetchone()) == scope_row
 
-    # 无合适项记忆：模型已核对并返回空结果的知识点补挂不再重复提交；
-    # 判定点版本、活动标准或词表修订任一变化后重新可补。
+    # 兼容旧的模型空知识结论；新状态仍把它列为缺细项知识点。
     from backend.jobs.knowledge_link_job import run_knowledge_link_job
     from backend.jobs.manager import JobContext
     from backend.jobs.question_bank_repair import run_question_bank_repair_job
@@ -632,6 +631,32 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         question_bank_db_path=service.db_path, data_root=service.data_root,
         link_gateway=lambda request: pytest.fail('达到授权上限后不得发送'), taxonomy_governance=governance)
     assert limited_links['not_sent'] == [9042] and limited_links['requests_sent'] == 0
+    link_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root),
+        'all', [9040, 9041, 9042])
+    link_states = link_preview['completion_by_question']
+    assert [link_states[key]['workflow'] for key in (9040, 9041, 9042)] == [
+        'complete', 'awaiting_classification', 'needs_attention']
+    assert next(item for item in link_preview['items'] if item['id'] == 9042)['attention_reason'] == '缺细项知识点：AI 未给出'
+    summary_states = link_preview['completion_summary']
+    assert sum(summary_states[key] for key in ('complete_count', 'awaiting_classification_count', 'needs_attention_count')) == 3
+    version9043 = _seed_link_question(9043, '9043', typed=True)
+    with connect(service.db_path) as conn:
+        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=9043")
+        conn.execute("UPDATE question_solution_evidence_versions SET evidence_json=? WHERE evidence_version_id=?",
+            (json.dumps({'parts': [{'part_id': 'part-1', 'evidence_points': [
+                {'evidence_point_id': '9043p1', 'target': 'TEST-第一步'},
+                {'evidence_point_id': '9043p2', 'target': 'TEST-第二步'}]}]}), version9043))
+        fine = next(link.stable_key for link in saved_links[link_versions[9041]]['9041p1'] if _is_fine_knowledge_key(link.stable_key))
+        conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,9043,'part-1','9043p1',?,'direct',?,?,'resolved',1,'link_job')",
+            (version9043, release_id, fine, fine))
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(9043,'tag_status',?,'taxonomy')",
+            (json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
+                'evidence_version_id': version9043, 'graph_release_id': release_id,
+                'point_reasons': {'9043p1': '本小节无合适技能：TEST-边界不覆盖'}}),))
+    partial_reason = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9043])['items'][0]
+    assert partial_reason['completion']['workflow'] == 'needs_attention'
+    assert partial_reason['attention_reason'] == '第 2 步没有关联技能，也没有说明'
+    assert 'skills' not in partial_reason['no_match']
     version4 = _seed_link_question(4, '4', typed=True)
     version5 = _seed_link_question(5, '5', typed=False)
     shared_summary = run_knowledge_link_job(
@@ -667,11 +692,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4, 5])
     item4 = next(item for item in preview['items'] if item['id'] == 4)
     item5 = next(item for item in preview['items'] if item['id'] == 5)
-    assert item4['missing'] == ['knowledge_points'] and 'knowledge_points' in item4['no_match']
-    assert item4['blocked_kind'] == 'no_match' and item4['blocked_reason']
-    assert 'knowledge_points' in item5['no_match'] and not item5['blocked_reason']
-    assert [item['id'] for item in preview['items'] if not item['blocked_reason']] == [5]
-    assert preview['repairable_count'] == 1
+    assert item4['missing'] == ['knowledge_points'] and 'knowledge_points' not in item4['no_match']
+    assert item4['completion']['workflow'] == 'needs_attention' and item4['attention_reason'] == '缺细项知识点：AI 未给出'
+    assert 'knowledge_points' not in item5['no_match'] and not item5['blocked_reason']
+    assert [item['id'] for item in preview['items'] if not item['blocked_reason']] == [4, 5]
+    assert preview['repairable_count'] == 2
     # AI 打标签记录待审新词会推进词表修订号；已核对的无匹配结论不失效。
     revision_before = governance.snapshot()['revision']
     governance.constrain(
@@ -682,9 +707,9 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4, 5])
     item4 = next(item for item in preview['items'] if item['id'] == 4)
     item5 = next(item for item in preview['items'] if item['id'] == 5)
-    assert 'knowledge_points' in item4['no_match'] and item4['blocked_kind'] == 'no_match'
-    assert 'knowledge_points' in item5['no_match']
-    assert preview['repairable_count'] == 1
+    assert 'knowledge_points' not in item4['no_match'] and not item4['blocked_reason']
+    assert 'knowledge_points' not in item5['no_match']
+    assert preview['repairable_count'] == 2
     # 补齐任务仍复核预览：已核对部分不提交，未核对部分（如题型）照常走原流程。
     result = run_question_bank_repair_job(
         context=JobContext(job_id=902, job_type='question_bank_repair',
@@ -698,8 +723,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_runner=lambda **kwargs: calls.__setitem__('link', calls['link'] + 1),
         ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
         taxonomy_governance=governance)
-    assert calls['link'] == 0 and calls['gateway'] == 1
-    assert '等待批量归并' in next(item['reason'] for item in result['remaining'] if item['id'] == 4)
+    assert calls['link'] == 1 and calls['gateway'] == 1
+    assert next(item['reason'] for item in result['remaining'] if item['id'] == 4) == '缺细项知识点：AI 未给出'
     assert next(item['reason'] for item in result['remaining'] if item['id'] == 5) == '分析结果未通过保存检查。；TEST-模型返回缺少题型结果。'
     # 请求失败不保存结论：同一题下次仍可重试。
     def failing_gateway(request):
@@ -1243,7 +1268,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=? AND stable_key LIKE 'sk_%'", (qid,))
             conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(?,'tag_status',?,'taxonomy')",
                 (qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
-                    'evidence_version_id': version, 'graph_release_id': current_release, 'point_ids': [f'{qid}p1']})))
+                    'evidence_version_id': version, 'graph_release_id': current_release, 'point_ids': [f'{qid}p1'],
+                    'point_reasons': {f'{qid}p1': '本小节无合适技能：TEST-操作边界缺候选'}})))
     prepared = prepare_reserve(read, suggestions, 'skills', [f'skills:{qid}' for qid in (40, 41, 42, 43)])
     assert prepared['question_count'] == 4 and prepared['planned_requests'] == 1
     class_calls = []
