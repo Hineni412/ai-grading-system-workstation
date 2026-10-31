@@ -11,6 +11,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   questionBankApi,
   chapterTypeCostNote,
+  analysisIntakeCostNote, analysisRequestPlan,
   questionJobFailures,
   questionJobFailuresCsv,
   questionJobRetryIds,
@@ -259,7 +260,7 @@ async function startTagging(): Promise<void> {
     if (!volumeId) return
     const preview = await questionBankApi.previewTagging(bank.selectedQuestionIds, volumeId)
     if (!await confirm({ title: '启动 AI 标注？',
-      message: `将对已选 ${count} 道题调用 AI 标注，可能产生外部费用。${chapterTypeCostNote(preview)}`, confirmLabel: '启动' })) return
+      message: `将对已选 ${count} 道题分析入库。${analysisIntakeCostNote(analysisRequestPlan(count, count, preview.link_plan?.request_limit))}${chapterTypeCostNote(preview)}`, confirmLabel: '启动' })) return
     const job = await questionBankApi.submitTagging(
       bank.selectedQuestionIds, volumeId, undefined, undefined, false, undefined,
       preview.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined,
@@ -284,13 +285,14 @@ async function retry(job: JobResponse): Promise<void> {
     }
     const confirmed = await confirm({
       title: '重试失败题目？',
-      message: `只重试 ${ids.length} 道失败题目，仍可能产生外部费用。`,
+      message: `只重新分析 ${ids.length} 道失败题目。${analysisIntakeCostNote(analysisRequestPlan(ids.length, ids.length))}已发送的失败项重新分析可能再次收费。`,
       confirmLabel: '重试',
     })
     if (!confirmed) return
     busy.value = true
     try {
-      jobStore.track(await questionBankApi.retryTagging(job.id, ids), { announce: announceNewJobs })
+      jobStore.track(await questionBankApi.retryTagging(job.id, ids, undefined,
+        { question_count: ids.length, request_limit: 2 * Math.ceil(ids.length / 8), confirmed: true }), { announce: announceNewJobs })
       feedback.value = '失败题目已提交新的重试任务。'
     } catch {
       feedback.value = '重试任务没有提交，原任务记录保持不变。'

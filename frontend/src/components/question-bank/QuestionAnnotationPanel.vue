@@ -23,6 +23,7 @@ import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
+import StatusBadge from '../design-system/StatusBadge.vue'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionInsights from './QuestionInsights.vue'
@@ -423,6 +424,10 @@ const secondaryTypes = ref<string[]>([])
 const typeError = ref('')
 const responseModeLabels = { exact_objective: '客观作答', short_answer_points: '简答', process_required: '过程作答', visual_construction: '画图作答' }
 function partDifficulty(partId: string) { return evidence.value?.part_assessments?.find(part => part.part_id === partId)?.difficulty ?? '待定' }
+function partCorrectionNote(partId: string) {
+  return evidence.value?.part_assessments?.find(part => part.part_id === partId)?.corrections
+    ?.map(item => `${item.field}：原值 ${item.returned}，保存值 ${item.saved}`).join('；') ?? ''
+}
 const fineKnowledgeKeys = computed(() => new Set([...(store.detail?.labels?.knowledge_points.map(point => point.key) ?? []), ...(curriculum.value?.volumes.flatMap(volume => volume.chapters.flatMap(chapter => chapter.sections.flatMap(section => section.knowledge_points.map(point => point.id)))) ?? [])]))
 function pointKnowledge(point: typeof points.value[number]) {
   return point.fine_term_links.filter(link => link.role === 'direct' && link.core_resolution.status === 'resolved'
@@ -540,7 +545,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
             <FeedbackBanner v-if="evidenceError" role="alert" tone="error" :description="evidenceError" />
             <p v-else-if="!points.length" class="qb-help">尚无可用判定点，请核对判定点。</p>
             <template v-for="part in evidence?.available ? evidence.evidence?.parts ?? [] : []" :key="part.part_id">
-            <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }}</p>
+            <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }} <StatusBadge v-if="partCorrectionNote(part.part_id)" tone="warning" label="已校正" :title="partCorrectionNote(part.part_id)" /></p>
             <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id" class="qb-evidence-row">
               <span>{{ index + 1 }}</span>
               <div><strong>{{ point.target }}</strong><span v-if="store.detail.criteria_needs_review" class="qb-review-badge">待审核</span><p v-if="point.observable_evidence !== point.target">{{ point.observable_evidence }}</p>

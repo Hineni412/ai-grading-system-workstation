@@ -1794,8 +1794,13 @@ def submit_question_repair(body: QuestionRepairJobRequest,
     if any(qid not in rows or rows[qid]['blocked_reason'] or rows[qid]['revision'] != revisions[str(qid)]
            for qid in ids):
         raise ApiError(409, 'repair_preview_changed', '题目或缺失部分已变化，请重新查看补齐清单')
+    from backend.jobs.question_bank_repair import repair_request_plan
+    request_plan = repair_request_plan([rows[qid] for qid in ids])
+    if body.request_plan is not None and body.request_plan != request_plan:
+        raise ApiError(409, 'repair_preview_changed', '补齐请求上限已变化，请重新确认费用')
     payload = {'kind': body.kind, 'client_request_token': body.client_request_token,
                'question_ids': ids, 'revisions': revisions,
+               'request_plan': request_plan,
                'fingerprint': sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()}
     try:
         job, _ = manager.submit_idempotent_question_repair(payload)
@@ -2209,6 +2214,11 @@ def retry_tagging_sync_job(
             {"job_id": int(job_id)},
         )
     payload["curriculum_volume_id"] = str(volume["id"])
+    if body.link_authorization is not None:
+        plan = {'question_count': len(selected), 'request_limit': 2 * ((len(selected) + 7) // 8), 'confirmed': True}
+        if body.link_authorization != plan:
+            raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
+        payload['link_authorization'] = plan
     raw_evidence_failed = source.result.get("evidence_failed_question_ids")
     evidence_failed = (
         set(_unique_positive_ids(raw_evidence_failed))

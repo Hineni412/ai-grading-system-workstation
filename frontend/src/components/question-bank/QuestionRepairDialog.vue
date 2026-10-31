@@ -2,13 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
-import { questionBankApi, type QuestionRepairKind, type QuestionRepairPart, type QuestionRepairPreview } from '../../api/question-bank'
+import { questionBankApi, analysisIntakeCostNote, repairRequestPlan, type QuestionRepairKind, type QuestionRepairPart, type QuestionRepairPreview } from '../../api/question-bank'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { useJobStore } from '../../stores/jobs'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import {
-  itemRepairSteps, processingCounts, repairStepMeta, repairStepParts, repairStepsForKind, todoLane,
+  itemRepairSteps, processingCounts, repairReason, repairStepMeta, repairStepParts, repairStepsForKind, todoLane,
   type RepairItem, type RepairStepKey,
 } from './repair-workflow'
 
@@ -34,6 +34,7 @@ const afterPreview = ref<QuestionRepairPreview | null>(null)
 const eligibleItems = computed(() => preview.value?.items.filter(item => !item.blocked_reason && !criteriaIds.value.has(item.id)) ?? [])
 const targetIds = computed(() => eligibleItems.value.slice(0, 500).map(item => item.id))
 const targetItems = computed(() => eligibleItems.value.slice(0, 500))
+const costNote = computed(() => analysisIntakeCostNote(repairRequestPlan(targetItems.value)))
 const titleCount = computed(() => (
   state.value === 'ambiguous' && ambiguousIds.value
     ? ambiguousIds.value.length
@@ -298,9 +299,9 @@ onBeforeUnmount(() => controller?.abort())
       <p v-if="revalidating" role="status">正在核对最新状态…</p>
       <template v-if="targetIds.length">
         <p class="qb-repair-lead">本次 <strong>{{ titleCount }}</strong> 道题，保留已有合格分析与已确认关联。</p>
-        <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本次补齐范围"><button v-for="step in steps" :key="step.key" :class="{ 'is-active': openStep === step.key }" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="stepPanel" class="qb-focus-detail"><h3>{{ stepPanel.step.meta.title }} · {{ stepPanel.step.count }} 题</h3><p>{{ stepPanel.step.meta.do }}。</p><p class="qb-focus-muted">{{ stepPanel.step.meta.keep }}。未补齐的部分：{{ stepPanel.step.meta.miss }}。</p><ul class="qb-evidence-list"><template v-for="group in stepPanel.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="item in group.items" :key="item.id"><b>第 {{ item.question_number }} 题</b><span>{{ item.stem_preview || '题面暂无法读取' }}</span></li></template></ul></section></div>
+        <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本次补齐范围"><button v-for="step in steps" :key="step.key" :class="{ 'is-active': openStep === step.key }" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="stepPanel" class="qb-focus-detail"><h3>{{ stepPanel.step.meta.title }} · {{ stepPanel.step.count }} 题</h3><p>{{ stepPanel.step.meta.do }}。</p><p class="qb-focus-muted">{{ stepPanel.step.meta.keep }}。未补齐的部分：{{ stepPanel.step.meta.miss }}。</p><ul class="qb-evidence-list"><template v-for="group in stepPanel.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="item in group.items" :key="item.id"><b>第 {{ item.question_number }} 题</b><span>{{ item.stem_preview || '题面暂无法读取' }}<br><small>{{ item.attention_reason || repairReason(item) }}</small></span></li></template></ul></section></div>
         <p v-if="multiStepNote" class="qb-focus-muted">同一题可能缺少多类资料，总数按不同题目计。</p>
-        <div class="qb-repair-cost"><p>使用模型：{{ preview.model_name || '未配置模型' }}。按服务商计费，金额取决于题目长度和模型。失败或结果不确定时不会自动重发。</p><p v-if="steps.some(step => step.key === 'types_junior')">全初中题型匹配包含 {{ preview.junior_type_candidate_count ?? '—' }} 个候选，费用通常高于本册匹配。</p></div>
+        <div class="qb-repair-cost"><p>使用模型：{{ preview.model_name || '未配置模型' }}。{{ costNote }}</p><p v-if="steps.some(step => step.key === 'types_junior')">全初中题型匹配包含 {{ preview.junior_type_candidate_count ?? '—' }} 个候选，费用通常高于本册匹配。</p></div>
         <p v-if="notSubmitted.manual || notSubmitted.pool" class="qb-focus-muted">本次不提交：需人工核对 {{ notSubmitted.manual }} 题，分类储备 {{ notSubmitted.pool }} 题。</p>
         <p v-if="eligibleItems.length > 500" class="qb-focus-muted">每次最多处理 500 道题，其余题目保留。</p>
       </template>

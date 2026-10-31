@@ -38,7 +38,7 @@ let loadController: AbortController | null = null
 
 const current = computed(() => workspace.value?.current_version ?? null)
 const currentSourceLabel = computed(() => ({
-  combined_model: '联合分析',
+  combined_model: '分析入库',
   confirmed_rubric_adapter: '评分依据转换',
   teacher_manual: '教师修改',
   backfill: 'AI 回填',

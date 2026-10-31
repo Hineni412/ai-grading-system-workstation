@@ -648,8 +648,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         assert kwargs['context'].payload['authorization']['request_limit'] == 2
         return run_knowledge_link_job(**kwargs)
     flow_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9060])
+    assert flow_preview['request_plan'] == {'analysis_questions': 1, 'link_questions': 1, 'analysis_requests': 1,
+        'repair_requests': 1, 'link_requests': 2, 'request_limit': 4}
     flow_result = run_question_bank_repair_job(context=JobContext(job_id=889, job_type='question_bank_repair',
-        payload={'kind': 'all', 'question_ids': [9060], 'revisions': {'9060': flow_preview['items'][0]['revision']}}, store=store),
+        payload={'kind': 'all', 'question_ids': [9060], 'revisions': {'9060': flow_preview['items'][0]['revision']},
+                 'request_plan': flow_preview['request_plan']}, store=store),
         question_bank_db_path=service.db_path, data_root=service.data_root,
         tagging_runner=flow_tagging, link_runner=flow_linking, ai_service_factory=lambda: flow_service,
         link_gateway_factory=lambda: flow_link_gateway, taxonomy_governance=governance)
@@ -761,13 +764,15 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
     from backend.jobs.default_handlers import register_default_job_handlers
     from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError
-    from backend.api.routers.question_bank import preview_tagging_job, submit_tagging_sync_job
-    from backend.api.schemas.question_bank import QuestionTaggingJobRequest
+    from backend.api.routers.question_bank import preview_tagging_job, submit_tagging_sync_job, retry_tagging_sync_job, submit_question_repair
+    from backend.api.schemas.question_bank import QuestionTaggingJobRequest, QuestionJobRetryRequest, QuestionRepairJobRequest
     from backend.api.app import ApiError
     chain_store = JobStore(service.data_root / 'TEST-link-chain.db')
     handlers = {}
-    chain_manager = SimpleNamespace(store=chain_store, register=lambda name, handler: handlers.__setitem__(name, handler),
-        submit=chain_store.create_job)
+    chain_manager = SimpleNamespace(store=chain_store, get=chain_store.get_job,
+        register=lambda name, handler: handlers.__setitem__(name, handler),
+        submit=chain_store.create_job, submit_idempotent_question_repair=lambda payload:
+            chain_store.create_idempotent_tagging_sync_job(payload, job_type='question_bank_repair'))
     register_default_job_handlers(chain_manager, db_path=service.db_path, reports_dir=service.data_root / 'reports',
         data_root=service.data_root, question_bank_db_path=service.db_path, taxonomy_governance=governance,
         tagging_sync_runner=lambda **kwargs: {'successful_question_ids': [9060]})
@@ -792,6 +797,23 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     chain_store.create_idempotent_tagging_sync_job(idempotent)
     with pytest.raises(TaggingSyncJobRequestConflictError):
         chain_store.create_idempotent_tagging_sync_job({**idempotent, 'link_authorization': None})
+    retry_source = chain_store.create_job('tagging_sync', {'question_ids': [9060], 'curriculum_volume_id': volume['id']})
+    chain_store.finish(retry_source.id, 'succeeded', result={'retryable': True, 'failed_question_ids': [9060]})
+    retried = retry_tagging_sync_job(retry_source.id, QuestionJobRetryRequest(question_ids=[9060],
+        link_authorization={'question_count': 1, 'request_limit': 2, 'confirmed': True}), manager=chain_manager)
+    assert retried.payload['link_authorization']['request_limit'] == 2
+    capped_preview = repair_preview(read_for_chain, 'all')
+    cap_item = next(item for item in capped_preview['items'] if item['id'] == 9074)
+    from backend.jobs.question_bank_repair import repair_request_plan
+    cap_plan = repair_request_plan([cap_item])
+    with pytest.raises(ApiError) as cap_changed:
+        submit_question_repair(QuestionRepairJobRequest(kind='all', question_ids=[9074], revisions={'9074': cap_item['revision']},
+            request_plan={**cap_plan, 'request_limit': cap_plan['request_limit'] + 1}, client_request_token='9' * 32),
+            service=read_for_chain, manager=chain_manager)
+    assert cap_changed.value.status_code == 409
+    cap_job = submit_question_repair(QuestionRepairJobRequest(kind='all', question_ids=[9074], revisions={'9074': cap_item['revision']},
+        request_plan=cap_plan, client_request_token='9' * 32), service=read_for_chain, manager=chain_manager)
+    assert cap_job.payload['request_plan'] == cap_plan
     # B 步同时补知识与技能，逐点理由和原有关联一起保存；补发只覆盖仍缺的题。
     from backend.jobs.knowledge_link_job import _is_fine_knowledge_key, link_request_schema
     link_versions = {key: _seed_link_question(key, str(key), typed=True) for key in (9040, 9041, 9042)}

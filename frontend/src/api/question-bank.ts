@@ -49,6 +49,7 @@ export interface QuestionCompletionSummary {
   classification_pending_count: number
 }
 export interface QuestionRepairPreview {
+  request_plan?: AnalysisRequestPlan
   kind: QuestionRepairKind
   fingerprint: string
   scanned_count: number
@@ -65,6 +66,30 @@ export interface QuestionRepairPreview {
   pool_review_job_id?: number | null
   classification_review_count?: number
   pool_fingerprint?: string
+}
+
+export interface AnalysisRequestPlan {
+  analysis_questions: number
+  link_questions: number
+  analysis_requests: number
+  repair_requests: number
+  link_requests: number
+  request_limit: number
+}
+export function analysisRequestPlan(analysisCount: number, linkCount: number, linkRequests = 2 * Math.ceil(linkCount / 8)): AnalysisRequestPlan {
+  return { analysis_questions: analysisCount, link_questions: linkCount, analysis_requests: analysisCount,
+    repair_requests: analysisCount, link_requests: linkRequests, request_limit: 2 * analysisCount + linkRequests }
+}
+export function repairRequestPlan(items: QuestionRepairPreview['items']): AnalysisRequestPlan {
+  const eligible = items.filter(item => !item.blocked_reason)
+  const analysis = new Set(eligible.filter(item => item.missing.some(part => ['tags', 'evidence', 'criteria'].includes(part))
+    || (item.missing.includes('types') && !item.type_pending_reason && !item.no_match?.types)).map(item => item.id))
+  const links = new Set([...analysis, ...eligible.filter(item => (['skills', 'knowledge_points'] as const)
+    .some(part => item.missing.includes(part) && !item.no_match?.[part])).map(item => item.id)])
+  return analysisRequestPlan(analysis.size, links.size)
+}
+export function analysisIntakeCostNote(plan: AnalysisRequestPlan): string {
+  return `本次最多发送 ${plan.request_limit} 次请求：题目分析不超过 ${plan.analysis_requests} 次，定向修复不超过 ${plan.repair_requests} 次，补关联不超过 ${plan.link_requests} 次。按服务商计费，结果未知时不会自动重发。`
 }
 
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
@@ -2776,7 +2801,8 @@ export const questionBankApi = {
     const revisions = Object.fromEntries(preview.items
       .filter(item => questionIds.includes(item.id)).map(item => [String(item.id), item.revision]))
     return apiClient.request('/api/question-bank/repair-jobs', { method: 'POST', decode: decodeJobResponse,
-      body: { kind: preview.kind, question_ids: questionIds, revisions, client_request_token: token } })
+      body: { kind: preview.kind, question_ids: questionIds, revisions, client_request_token: token,
+        request_plan: repairRequestPlan(preview.items.filter(item => questionIds.includes(item.id))) } })
   },
   submitPoolType(ids: number[], fingerprint: string, token: string): Promise<JobResponse> {
     return apiClient.request('/api/question-bank/pool-type-jobs', { method: 'POST', decode: decodeJobResponse,
@@ -3244,15 +3270,15 @@ export const questionBankApi = {
     jobId: number,
     questionIds?: readonly number[],
     signal?: AbortSignal,
+    linkAuthorization?: KnowledgeLinkAuthorization,
   ): Promise<JobResponse> {
     if (!isPositiveInteger(jobId)) throw new Error('Invalid tagging job id')
     return apiClient.request(
       `/api/question-bank/tagging-jobs/${jobId}/retry`,
       {
         method: 'POST',
-        body: questionIds === undefined
-          ? {}
-          : { question_ids: normalizedQuestionIds(questionIds) },
+        body: { ...(questionIds === undefined ? {} : { question_ids: normalizedQuestionIds(questionIds) }),
+          ...(linkAuthorization ? { link_authorization: linkAuthorization } : {}) },
         decode: decodeJobResponse,
         signal,
       },

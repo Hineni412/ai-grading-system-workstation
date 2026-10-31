@@ -24,7 +24,7 @@ import type {
   QuestionBankPaperMetadataInput,
   QuestionBankPaperPermanentDeleteImpact,
 } from '../../api/question-bank'
-import { questionBankApi, chapterTypeCostNote, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
+import { questionBankApi, chapterTypeCostNote, analysisIntakeCostNote, analysisRequestPlan, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
 import { Star, Upload, Ellipsis } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -735,6 +735,16 @@ interface PaperTaggingPlan {
   preview?: ChapterTypePlan
 }
 
+function taggingCostNote(plans: PaperTaggingPlan[]): string {
+  const count = plans.reduce((total, plan) => total + plan.ids.length, 0)
+  let linkRequests = 0
+  for (const plan of plans) {
+    for (let start = 0; start < plan.ids.length; start += 500) linkRequests += 2 * Math.ceil(Math.min(500, plan.ids.length - start) / 8)
+  }
+  return analysisIntakeCostNote(analysisRequestPlan(count, count, linkRequests))
+    + plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')
+}
+
 async function submitTaggingPlans(
   plans: PaperTaggingPlan[],
   forceRetag: boolean,
@@ -822,7 +832,7 @@ async function fillSelectedPapers(): Promise<void> {
     )
     if (!await confirm({
       title: '补齐所选试卷的标签？',
-      message: `选中的 ${plans.length} 份试卷还有 ${incomplete} 道题未打全标签。将把共 ${total} 道题提交后端逐题核对：只补齐缺失、失败或已过期的标签和判定点，真正完整的题和人工修改不会重做。需要补齐时可能产生模型费用。${plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')}${skippedVolumeNote(skippedWithoutVolume)}`,
+      message: `选中的 ${plans.length} 份试卷还有 ${incomplete} 道题未打全标签。将把共 ${total} 道题提交后端逐题核对：只补齐缺失、失败或已过期的标签和判定点，真正完整的题和人工修改不会重做。需要补齐时可能产生模型费用。${taggingCostNote(plans)}${skippedVolumeNote(skippedWithoutVolume)}`,
       confirmLabel: '继续',
     })) return
     const count = await submitTaggingPlans(plans, false)
@@ -852,7 +862,7 @@ async function retagSelectedPapers(): Promise<void> {
     }
     if (!await confirm({
       title: '重新标注所选试卷？',
-      message: `将重新分析选中的 ${plans.length} 份试卷共 ${total} 道题，可能产生模型费用；人工修改的标签会保留。${plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')}${skippedVolumeNote(skippedWithoutVolume)}`,
+      message: `将重新分析选中的 ${plans.length} 份试卷共 ${total} 道题，可能产生模型费用；人工修改的标签会保留。${taggingCostNote(plans)}${skippedVolumeNote(skippedWithoutVolume)}`,
       confirmLabel: '继续',
     })) return
     const count = await submitTaggingPlans(plans, true)
@@ -941,7 +951,7 @@ async function retagPaper(paper: QuestionBankPaper): Promise<void> {
     await attachChapterTypePreviews(plans)
     if (!await confirm({
       title: '重新标注这份试卷？',
-      message: `将重新分析“${paper.title || `试卷 #${paper.id}`}”的 ${ids.length} 道题，可能产生模型费用；人工修改的标签会保留。${plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')}`,
+      message: `将重新分析“${paper.title || `试卷 #${paper.id}`}”的 ${ids.length} 道题，可能产生模型费用；人工修改的标签会保留。${taggingCostNote(plans)}`,
       confirmLabel: '继续',
     })) return
     const count = await submitTaggingPlans(plans, true)

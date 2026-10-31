@@ -132,7 +132,7 @@ onBeforeUnmount(() => { sequence++ })
 
 <template>
   <section class="qb-workflow qb-todo-v3">
-    <header class="qb-workflow-heading"><div><h2>题目处理结果 · 全部试卷</h2><p>前置技能也是正常关联。知识点或题型明确无匹配时，分析仍有结果。</p></div><span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span></header>
+    <header class="qb-workflow-heading"><div><h2>题目处理结果 · 全部试卷</h2><p>前置技能也是正常关联。题型或关键步骤有明确无匹配说明时，保留为待归类。</p></div><span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span></header>
     <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
     <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
     <template v-if="repairPreview">
@@ -166,7 +166,7 @@ onBeforeUnmount(() => { sequence++ })
       </template>
       <template v-else-if="mode === 'ai'">
         <StatePanel v-if="!aiCount" kind="empty" title="当前没有可交给 AI 补齐的题目" />
-        <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.items.length }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题</span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
+        <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.items.length }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题<br><small>{{ item.attention_reason }}</small></span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
       </template>
       <template v-else-if="mode === 'reserve'">
         <p class="qb-reserve-intro">分析已有结果，现有词表暂未匹配。这不算失败，也不要求再次打标；需要完善分类时，再查看已有建议或整理储备。</p>

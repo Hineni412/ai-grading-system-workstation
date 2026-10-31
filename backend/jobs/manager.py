@@ -572,7 +572,7 @@ class JobManager:
                     return
             finally:
                 self._lock.release()
-            context.report(.9, 'waiting_for_analysis', '等待已排队和进行中的联合分析结束')
+            context.report(.9, 'waiting_for_analysis', '等待已排队和进行中的分析入库结束')
             delay.wait(.05)
 
     def _run_job(self, job_id: int, handler: JobHandler) -> None:

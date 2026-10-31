@@ -371,13 +371,14 @@ class QuestionListItem(_QuestionBankModel):
     duplicate_members: list[QuestionDuplicateMember] | None = None
     labels: QuestionLabelSummary | None = None
     skills: list[QuestionDirectSkill] | None = None
+    diagnostic_skills: list[QuestionDirectSkill] | None = None
     skill_hits: list[QuestionSkillHit] | None = None
     exam_frequency: QuestionExamFrequency | None = None
 
     @model_serializer(mode="wrap")
     def serialize_optional_skills(self, handler):
         result = handler(self)
-        for key in ("labels", "skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference"):
+        for key in ("labels", "skills", "diagnostic_skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference"):
             if result.get(key) is None:
                 result.pop(key, None)
         return result
@@ -584,6 +585,7 @@ class QuestionRepairJobRequest(_QuestionBankModel):
     kind: Literal['skills', 'analysis', 'all'] = 'all'
     question_ids: list[int] = Field(min_length=1, max_length=500)
     revisions: dict[str, str] = Field(max_length=500)
+    request_plan: dict[str, int] | None = None
     client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
 
 
@@ -604,6 +606,7 @@ class QuestionPoolTypePublishRequest(_QuestionBankModel):
 
 class QuestionJobRetryRequest(_QuestionBankModel):
     question_ids: list[int] | None = Field(default=None, min_length=1, max_length=500)
+    link_authorization: dict[str, Any] | None = None
 
 
 class AnswerDraftJobRequest(_QuestionBankModel):

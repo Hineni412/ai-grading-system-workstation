@@ -709,8 +709,21 @@ def _preview(kind: str, items: list[dict[str, Any]], scanned_count: int, *,
             'counts': {part: sum(part in item['missing'] for item in items)
                        for part in ('tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points')},
             'items': items, 'model_calls': 0,
+            'request_plan': repair_request_plan(items),
             'completion_summary': summary, 'completion_by_question': completion,
             'junior_type_candidate_count': junior_type_candidate_count}
+
+
+def repair_request_plan(items) -> dict[str, int]:
+    eligible = [item for item in items if not item.get('blocked_reason')]
+    analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}
+                or ('types' in item['missing'] and not item.get('type_pending_reason') and 'types' not in item.get('no_match', {}))}
+    links = analysis | {item['id'] for item in eligible if any(
+        part in item['missing'] and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points'))}
+    a, b = len(analysis), len(links)
+    link_requests = 2 * ((b + 7) // 8)
+    return {'analysis_questions': a, 'link_questions': b, 'analysis_requests': a, 'repair_requests': a,
+            'link_requests': link_requests, 'request_limit': 2 * a + link_requests}
 
 
 def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: Path,
@@ -799,7 +812,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     link_failures: dict[int, str] = {}
     if link_ids:
         child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
-            'authorization': {'request_limit': 2 * ((len(link_ids) + 7) // 8)}})
+            'authorization': {'request_limit': min(2 * ((len(link_ids) + 7) // 8),
+                int((payload.get('request_plan') or {}).get('link_requests', 2 * ((len(link_ids) + 7) // 8))))}})
         link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
                     data_root=data_root, link_gateway=link_gateway_factory(),
                     taxonomy_governance=taxonomy_governance)
