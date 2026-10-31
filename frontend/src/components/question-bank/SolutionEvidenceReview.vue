@@ -127,6 +127,8 @@ onBeforeUnmount(() => controller?.abort())
           </header>
           <p v-if="assessments[part.part_id]" class="solution-evidence__help">
             小问公式难度：{{ assessments[part.part_id]?.difficulty == null ? '暂无' : `${assessments[part.part_id]?.difficulty} / 10` }}
+            <StatusBadge v-if="assessments[part.part_id]?.corrections?.length" tone="warning" label="已校正"
+              :title="assessments[part.part_id]?.corrections?.map(correction => `${correction.field}：原值 ${correction.returned}，保存值 ${correction.saved}`).join('；')" />
             <template v-if="assessments[part.part_id]?.rationale"><br>{{ assessments[part.part_id]?.rationale }}</template>
             <template v-if="assessments[part.part_id]?.review_note"><br>{{ assessments[part.part_id]?.review_note }}</template>
           </p>

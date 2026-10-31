@@ -612,21 +612,35 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     assert not artifact_path.exists()
 
     # Receive-time feature details survive taxonomy normalization. The saved
-    # results can be checked locally without another model request or a clamp.
+    # numeric outliers are clamped once and retain their correction through saves.
     from question_bank.models.tag_schema import TagAnalysis, TaggingContext
     from question_bank.services.ai_tagging_service import AITaggingResult, _with_quality
     feature = _deferred_sync_result(1)['results'][0]['tag_analysis']['part_features'][0]
     bad_feature = {**feature, 'part_id': 'part-3', 'part_label': '（3）', 'knowledge': 3}
     context = TaggingContext(question_text='TEST-题干', question_type='解答题',
                              evidence_parts=[{'part_id': 'part-3'}])
-    invalid = _with_quality(AITaggingResult(ok=True, mock_mode=False,
+    corrected = _with_quality(AITaggingResult(ok=True, mock_mode=False,
         analysis=TagAnalysis.from_dict({'ability_tags': ['运算能力'], 'part_features': [bad_feature]})),
         context, governance=_PassThroughTaxonomyGovernance(), taxonomy_contract=_deferred_sync_contract())
-    assert invalid.quality_status == 'invalid'
-    assert any('（3）' in note and 'knowledge' in note and '返回3' in note and '0～2' in note
-               for note in invalid.quality_notes)
-    assert invalid.analysis.part_features == []
-    assert 'part_feature_issues' not in invalid.analysis.to_dict()
+    assert corrected.quality_status == 'complete'
+    assert corrected.analysis.part_features[0]['knowledge'] == 2
+    corrections = [{'field': 'knowledge', 'returned': 3, 'saved': 2}]
+    assert corrected.analysis.part_features[0]['corrections'] == corrections
+    assert any('已校正' in note and 'knowledge' in note and '3' in note and '2' in note for note in corrected.quality_notes)
+    reparsed = TagAnalysis.from_dict(corrected.analysis.to_dict())
+    assert reparsed.part_features[0]['corrections'] == corrections
+    assert 'part_feature_issues' not in reparsed.to_dict()
+    from question_bank.services.standard_difficulty import save_assessment, load_assessment
+    with connect(question_bank_db) as conn:
+        assessment = save_assessment(conn, question_id=imported_ids[0], part_features=reparsed.part_features,
+            content_fingerprint='f' * 64, model_name='TEST-model')
+        raw_features = json.loads(conn.execute('SELECT features_json FROM question_part_difficulty_features WHERE question_id=? AND is_active=1',
+            (imported_ids[0],)).fetchone()[0])
+    assert raw_features['knowledge'] == 2 and raw_features['corrections'] == corrections
+    assert assessment['question_formula'] == 2.2
+    reopened_assessment = load_assessment(question_bank_db, question_id=imported_ids[0], current_fingerprint='f' * 64)
+    assert reopened_assessment['parts'][0]['corrections'] == corrections
+    assert reopened_assessment['question_formula'] == 2.2
     missing_feature = {**bad_feature, 'knowledge': 0}
     del missing_feature['computation']
     missing = _with_quality(AITaggingResult(ok=True, mock_mode=False,

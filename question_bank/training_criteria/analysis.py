@@ -4620,6 +4620,8 @@ def _merge_projection_audits(
             if int(question_id) > 0
         }
     )
+    merged['quality_notes'] = list(dict.fromkeys(str(note) for audit in audits
+        for note in audit.get('quality_notes', []) if str(note).strip()))
     return merged
 
 

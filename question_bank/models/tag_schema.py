@@ -307,11 +307,13 @@ def _normalize_predicted_error_patterns(value: object) -> list[dict[str, str]]:
 
 def _normalize_feature_int(value: object, field_name: str) -> int | None:
     minimum, maximum = PART_FEATURE_RANGES[field_name]
+    if isinstance(value, bool):
+        return None
     try:
         number = int(round(float(value)))
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if minimum <= number <= maximum else None
+    return min(max(number, minimum), maximum)
 
 
 def _normalize_context_kind(value: object, context_score: int) -> str:
@@ -348,6 +350,17 @@ def _normalize_part_features(value: object) -> tuple[list[dict[str, Any]], list[
             name: _normalize_feature_int(item.get(name), name)
             for name in PART_FEATURE_ORDER
         }
+        corrections = [dict(correction) for correction in item.get('corrections', [])
+            if isinstance(correction, dict) and correction.get('field') in PART_FEATURE_ORDER
+            and 'returned' in correction and 'saved' in correction] if isinstance(item.get('corrections'), list) else []
+        for name, saved in features.items():
+            if saved is None:
+                continue
+            minimum, maximum = PART_FEATURE_RANGES[name]
+            if not minimum <= float(item[name]) <= maximum:
+                correction = {'field': name, 'returned': item[name], 'saved': saved}
+                if correction not in corrections:
+                    corrections.append(correction)
         if any(features[name] is None for name in PART_FEATURE_ORDER):
             for name in PART_FEATURE_ORDER:
                 if features[name] is not None:
@@ -382,6 +395,7 @@ def _normalize_part_features(value: object) -> tuple[list[dict[str, Any]], list[
                     :PART_FEATURE_PART_LABEL_MAX
                 ],
                 **{name: int(features[name]) for name in PART_FEATURE_ORDER},
+                **({'corrections': corrections} if corrections else {}),
                 "context_kind": context_kind,
                 "evidence": _clean_text(item.get("evidence"))[
                     :PART_FEATURE_EVIDENCE_MAX

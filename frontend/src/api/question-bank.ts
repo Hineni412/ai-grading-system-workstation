@@ -626,7 +626,7 @@ export interface QuestionSolutionEvidenceResponse {
   evidence_version_id: string | null
   status: 'proposed' | 'approved' | 'rejected' | 'superseded' | 'stale' | null
   evidence: QuestionSolutionEvidence | null
-  part_assessments?: Array<{ part_id: string; difficulty: number | null; source: string; rationale: string; formula_version?: string; review_note?: string }>
+  part_assessments?: Array<{ part_id: string; difficulty: number | null; source: string; rationale: string; formula_version?: string; review_note?: string; corrections?: Array<{ field: string; returned: number | string; saved: number }> }>
   assessment_revision?: string | null
 }
 
@@ -1672,6 +1672,9 @@ export function decodeQuestionSolutionEvidenceResponse(
         && typeof part.part_id === 'string' && typeof part.source === 'string'
         && typeof part.rationale === 'string'
         && (part.review_note === undefined || typeof part.review_note === 'string')
+        && (part.corrections === undefined || (Array.isArray(part.corrections) && part.corrections.every(correction => isRecord(correction)
+          && typeof correction.field === 'string' && (isFiniteNumber(correction.returned) || typeof correction.returned === 'string')
+          && isFiniteNumber(correction.saved))))
         && (part.difficulty === null || (isFiniteNumber(part.difficulty) && part.difficulty >= 1 && part.difficulty <= 10)))))
     || !isPositiveInteger(value.question_id)
     || typeof value.available !== 'boolean'

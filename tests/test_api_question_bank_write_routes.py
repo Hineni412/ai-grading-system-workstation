@@ -622,6 +622,9 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         reply['results'][0]['solution_evidence']['parts'][0]['evidence_points'][0]['fine_term_links'] = []
         reply['results'][0]['question_type_labels'] = {'primary_type_id': candidates[0],
             'secondary_type_ids': [], 'proposed_type_name': '', 'reason': 'TEST-主题型'}
+        reply['results'][0]['tag_analysis']['ability_tags'].append('ability_TEST_outside')
+        reply['results'][0]['tag_analysis'].update(method_tags=['method_TEST_outside'],
+            thought_tags=['thought_TEST_outside'], math_model_tags=['model_TEST_outside'], special_type_tags=['special_TEST_outside'])
         return SimpleNamespace(output_text=json.dumps(reply))
     from question_bank.services.ai_tagging_service import AITaggingService
     flow_service = AITaggingService(env={'QUESTION_BANK_TAGGING_MODEL': 'TEST-model',
@@ -652,6 +655,10 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_gateway_factory=lambda: flow_link_gateway, taxonomy_governance=governance)
     assert flow_calls == [('A', [9060]), ('missing_links', [9060])]
     assert physical_calls == ['A', 'B'] and flow_result['remaining'] == []
+    with connect(service.db_path) as conn:
+        assert [row[0] for row in conn.execute("SELECT tag_value FROM question_tags WHERE question_id=9060 AND tag_type='ability'")] == ['运算能力']
+        assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=9060 AND tag_type IN ('method','thought','math_model','special_type')").fetchone()[0] == 0
+    assert any('已丢弃' in note['message'] and 'ability_TEST_outside' in note['message'] for note in flow_result['notes'])
     # 收到缺特征的返回只修一次；已成功的解题证据不重写。未知结果不修复。
     with connect(service.db_path) as conn:
         for repair_id in (9061, 9062, 9063):

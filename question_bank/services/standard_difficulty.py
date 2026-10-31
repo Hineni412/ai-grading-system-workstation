@@ -59,6 +59,7 @@ _FEATURE_JSON_KEYS = (
     "trap",
     "knowledge",
     "evidence",
+    "corrections",
 )
 
 _FINGERPRINT_FIELDS = (
@@ -125,6 +126,7 @@ def build_part_records(
                 "part_id": part_id,
                 "part_label": str(item.get("part_label") or "").strip(),
                 "features": features,
+                "corrections": list(item.get('corrections') or []),
                 "context_kind": str(item.get("context_kind") or "").strip(),
                 "raw": raw,
                 "formula": formula_score(raw),
@@ -230,6 +232,7 @@ def save_assessment(
             **{name: part["features"][name] for name in PART_FEATURE_ORDER},
             "context_kind": part["context_kind"],
             "evidence": part["evidence"],
+            **({'corrections': part['corrections']} if part['corrections'] else {}),
         }
         conn.execute(
             f"""
@@ -315,6 +318,7 @@ def _load_active(
                 "part_id": str(row["part_id"]),
                 "part_label": str(payload.get("part_label") or ""),
                 "features": features,
+                "corrections": list(payload.get('corrections') or []),
                 "context_kind": str(payload.get("context_kind") or ""),
                 "formula": row["formula_difficulty"],
                 "evidence": str(payload.get("evidence") or ""),

@@ -154,6 +154,7 @@ class ExistingTagProjectionWriter:
                     if isinstance(item, Mapping)
                 ],
                 "proposals": persisted_proposals,
+                "quality_notes": list(checked.quality_notes),
             }
         if not self.write_service.save_tag_analysis(
             question.question_id,
@@ -232,6 +233,7 @@ class ExistingTagProjectionWriter:
             "schema_version": "tag-only-v1",
             "analysis": checked.analysis.to_dict(),
             "quality_status": checked.quality_status,
+            "quality_notes": list(checked.quality_notes),
             "taxonomy_revision": checked.taxonomy_revision,
             "proposal_count": len(persisted_proposals),
             "operation_id": operation_id,
@@ -308,6 +310,7 @@ class ExistingTagProjectionWriter:
         proposals: list[dict[str, Any]] = []
         retrieval_question_ids: list[int] = []
         proposal_question_ids: list[int] = []
+        quality_notes: list[str] = []
         with self._audit_lock:
             rows = [
                 (
@@ -331,6 +334,7 @@ class ExistingTagProjectionWriter:
             ]
             retrieval_misses.extend(misses)
             proposals.extend(observed)
+            quality_notes.extend(str(note) for note in audit.get('quality_notes', []) if str(note).strip())
             if misses:
                 retrieval_question_ids.append(question_id)
             if observed:
@@ -340,6 +344,7 @@ class ExistingTagProjectionWriter:
             "proposals": proposals,
             "retrieval_miss_question_ids": retrieval_question_ids,
             "proposal_question_ids": proposal_question_ids,
+            "quality_notes": list(dict.fromkeys(quality_notes)),
         }
 
 

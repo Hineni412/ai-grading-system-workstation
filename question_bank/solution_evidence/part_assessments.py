@@ -282,6 +282,7 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
             for part in evidence.get("parts", []):
                 feature = features.get(question_id, {}).get(str(part.get("part_id")))
                 rationale = ""
+                corrections = []
                 formula_version = ""
                 difficulty = None
                 if feature is not None:
@@ -300,14 +301,15 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                     if not stale:
                         difficulty = feature["formula_difficulty"]
                     try:
-                        rationale = str(
-                            (json.loads(str(feature["features_json"] or "{}")) or {}).get("evidence") or ""
-                        )
+                        feature_payload = json.loads(str(feature['features_json'] or '{}')) or {}
+                        rationale = str(feature_payload.get('evidence') or '')
+                        corrections = list(feature_payload.get('corrections') or [])
                     except (TypeError, ValueError):
                         rationale = ""
                     formula_version = str(feature["formula_version"])
                 parts.append({"part_id": part.get("part_id"), "difficulty": difficulty,
                               "source": "formula", "rationale": rationale,
+                              **({'corrections': corrections} if corrections else {}),
                               "formula_version": formula_version})
             revision = ":".join([
                 str(row["evidence_version_id"]), str(row["updated_at"] or ""),

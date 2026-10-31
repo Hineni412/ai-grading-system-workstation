@@ -990,6 +990,9 @@ def _run_unified_tagging_analysis(
                 type_note = str(item.get("type_note") or "").strip()
                 if type_note:
                     notes.append({"question_id": question_id, "message": type_note})
+                for quality_note in question_audit.get('quality_notes', []):
+                    if str(quality_note).strip():
+                        notes.append({'question_id': question_id, 'message': str(quality_note)})
             else:
                 category = _combined_public_category(
                     str(item.get("tag_error_category") or "")

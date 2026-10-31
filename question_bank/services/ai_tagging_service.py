@@ -1223,11 +1223,13 @@ def _resolve_controlled_ids(
 def _controlled_field_violation_notes(
     analysis: TagAnalysis,
     contract: Mapping[str, Any],
+    governance: Any = None,
 ) -> list[str]:
     if not isinstance(contract.get("candidates"), Mapping):
         return []
     field_dimensions = {
         "method_tags": "method",
+        "thought_tags": "thought",
         "ability_tags": "ability",
         "math_model_tags": "model",
         "special_type_tags": "special_type",
@@ -1240,8 +1242,14 @@ def _controlled_field_violation_notes(
             if item.get("usage") != "do_not_use_as_knowledge"
         }
         values = getattr(analysis, field_name, [])
-        if any(str(value or "").strip() not in allowed for value in values):
-            notes.append(f"controlled_field_violation:{field_name}")
+        for value in values:
+            if str(value or '').strip() not in allowed:
+                resolve = getattr(governance, 'resolve_term', None)
+                term = resolve(dimension, value) if callable(resolve) else None
+                if isinstance(term, Mapping) and str(term.get('id') or '') in {
+                        item['id'] for item in _contract_candidates(contract, dimension)}:
+                    continue
+                notes.append(f'已丢弃：{field_name} 候选外条目 {value}')
     return notes
 
 
@@ -2555,6 +2563,7 @@ def _with_quality(
     violation_notes = _controlled_field_violation_notes(
         resolved_analysis,
         contract,
+        taxonomy,
     )
     raw_payload = resolved_analysis.to_dict()
     if result.proposals:
@@ -2586,6 +2595,8 @@ def _with_quality(
     governance_notes = [
         *violation_notes,
         *governance_notes,
+        *(f"已校正：小问{part.get('part_label') or part['part_id']}的{correction['field']}由 {correction['returned']} 改为 {correction['saved']}"
+          for part in normalized_analysis.part_features for correction in part.get('corrections', [])),
     ]
     status, notes, confidence = _evaluate_analysis_quality(
         normalized_analysis,
