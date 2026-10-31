@@ -2383,7 +2383,7 @@ def _forward_only_matches(
     新题号会把一道题切碎并顶掉同号答案，因此编号必须严格递增才开新块。
 
     anchor_answer_labels=True（答案区）且全文确为教师版标签格式时，候选
-    分界到下一候选之间还必须含【答案】/【分析】等标签，否则视为题内
+    分界到下一同号或更大题号之间还必须含【答案】/【分析】等标签，否则视为题内
     小步骤并入前一块——标签是第一优先级，行首编号只作兜底。
 
     返回 (保留的分界, 每个保留块各自并入的被丢弃分界数)。
@@ -2403,7 +2403,16 @@ def _forward_only_matches(
             merged_counts[-1] += 1
             continue
         if use_labels and accepted:
-            body_end = matches[index + 1].start() if index + 1 < len(matches) else len(cleaned)
+            # A main answer can begin with numbered material before its first
+            # analysis label. Lower numbers belong to that material; an equal
+            # number must still stop the search so a later real answer cannot
+            # lend its label to an earlier internal step.
+            body_end = next((
+                later.start() for later in matches[index + 1:]
+                if int(later.group("number")) >= number
+                and (not _main_marker_is_decimal(later)
+                     or _decimal_marker_continues(int(later.group("number")), number))
+            ), len(cleaned))
             if not _ANSWER_BLOCK_LABEL.search(cleaned[match.end():body_end]):
                 merged_counts[-1] += 1
                 continue

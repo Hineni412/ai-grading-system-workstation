@@ -10,7 +10,7 @@ _REGISTRY_GUARD = threading.Lock()
 
 @dataclass
 class _LockEntry:
-    lock: threading.Lock
+    lock: threading.RLock
     users: int = 0
 
 
@@ -23,15 +23,17 @@ def keyed_execution_locks(
     *,
     cancel_check: Callable[[], None] | None = None,
     poll_interval: float = 0.05,
+    on_wait: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     normalized = sorted({str(key) for key in keys if str(key)})
     with _REGISTRY_GUARD:
         entries: list[tuple[str, _LockEntry]] = []
         for key in normalized:
-            entry = _LOCKS.setdefault(key, _LockEntry(threading.Lock()))
+            entry = _LOCKS.setdefault(key, _LockEntry(threading.RLock()))
             entry.users += 1
             entries.append((key, entry))
     acquired: list[_LockEntry] = []
+    notified = False
     try:
         for _key, entry in entries:
             while True:
@@ -40,6 +42,9 @@ def keyed_execution_locks(
                 if entry.lock.acquire(timeout=max(0.01, float(poll_interval))):
                     acquired.append(entry)
                     break
+                if on_wait is not None and not notified:
+                    on_wait()
+                    notified = True
         if cancel_check is not None:
             cancel_check()
         yield

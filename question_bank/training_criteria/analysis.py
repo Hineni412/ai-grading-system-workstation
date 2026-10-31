@@ -10,7 +10,7 @@ import re
 import threading
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -95,9 +95,9 @@ _BANNED_SCORE_KEYS = frozenset(
 )
 
 
-def _numbered_part_labels(text: object) -> tuple[str, ...]:
+def _numbered_part_labels(text: object, *, include_material: bool = True) -> tuple[str, ...]:
     """Keep numeric-only labels stable for supported stored analysis hashes."""
-    ordered = subq_mark_labels(text)
+    ordered = subq_mark_labels(text, include_material=include_material)
     if len(ordered) < 2:
         return ()
     expected = tuple(str(index) for index in range(1, len(ordered) + 1))
@@ -106,6 +106,12 @@ def _numbered_part_labels(text: object) -> tuple[str, ...]:
 
 class AnalysisConflictError(RuntimeError):
     pass
+
+
+class AnalysisRecoveryError(RuntimeError):
+    def __init__(self, message: str, *, category: str = "outcome_unknown") -> None:
+        super().__init__(message)
+        self.category = category
 
 
 class ProjectionValidationError(ValueError):
@@ -325,7 +331,7 @@ class QuestionAnalysisInput:
         # subq_mark_labels 与 parsers/type_detector 的排除语义一致：
         # 公式下标 S_(1)、指数 x^(1)、分数 (1)/(2)、函数参数 f(1) 和
         # 图(1)/式(1) 等编号引用都不算小问；真实小问标记不受影响。
-        return _numbered_part_labels(self.tagging_context.question_text)
+        return _numbered_part_labels(self.tagging_context.question_text, include_material=False)
 
     @property
     def question_type_group(self) -> str:
@@ -814,7 +820,7 @@ class CombinedQuestionAnalysisModule:
         self,
         *,
         repository: AnalysisProjectionRepository,
-        gateway: QuestionAnalysisGateway,
+        gateway: QuestionAnalysisGateway | None,
         tag_writer: TagProjectionWriter,
         evidence_writer: SolutionEvidenceWriter | None = None,
         criterion_module: Any | None = None,
@@ -833,6 +839,80 @@ class CombinedQuestionAnalysisModule:
         self._projection_notes: dict[tuple[str, int], dict[str, str]] = {}
         self._projection_notes_lock = threading.Lock()
         self._type_only_items: set[tuple[str, int]] = set()
+
+    def recover_saved_results(
+        self, *, operation_id: str, questions: Sequence[QuestionAnalysisInput],
+        response_archive: Any, needed: Mapping[int, Collection[str]] | None = None,
+        type_only_question_ids: Collection[int] = (),
+    ) -> Mapping[str, Any]:
+        """Re-accept returned content only; this path never accesses the gateway."""
+        from .adapters import parse_combined_response
+
+        summary = self.repository.operation_summary(operation_id)
+        original = {int(row["question_id"]): row for row in summary["items"]}
+        inputs = {q.question_id: q for q in questions if q.question_id in original}
+        remaining: dict[int, str] = {}
+        recovered: set[int] = set()
+        attempted: set[int] = set()
+        selected: dict[int, set[str]] = {}
+        for qid, question in inputs.items():
+            row = original[qid]
+            selected[qid] = (set(needed.get(qid, ())) if needed is not None else {
+                name for name, column in (("tag", "tag_status"), ("training_criteria", "criteria_status"))
+                if row[column] not in {"succeeded", "not_requested"}})
+            if not selected[qid]:
+                continue
+            if row["source_content_hash"] not in compatible_source_content_hashes(question, kind="tag"):
+                remaining[qid] = "题目内容已变化，不能采用原分析返回。"
+        records = response_archive.records(operation_id)
+        for record in reversed(records):
+            members = set(int(qid) for qid in record.get("question_sources", {}))
+            ids = (members & set(inputs)) - attempted - set(remaining)
+            ids = {qid for qid in ids if selected[qid]}
+            if not ids:
+                continue
+            attempted.update(ids)
+            if record.get("state") != "received":
+                remaining.update({qid: "原请求已发送但没有可靠返回；本地恢复不会重发。" for qid in ids})
+                continue
+            try:
+                raw = parse_combined_response(str(record.get("raw_response") or ""))
+                items, errors, _ = receive_analysis_results(raw, tuple(sorted(members)))
+            except (ValueError, TypeError) as exc:
+                self.repository.reconcile_request_return(record, accepted=False)
+                remaining.update({qid: f"原返回仍不能接收：{_projection_error_detail(exc)}" for qid in ids})
+                continue
+            self.repository.reconcile_request_return(record, accepted=True)
+            projection = str(record.get("projection") or "both")
+            for qid in sorted(ids):
+                question = inputs[qid]
+                snapshot = record.get("taxonomy_contracts", {}).get(str(qid))
+                if snapshot != question.taxonomy_snapshot.to_dict():
+                    remaining[qid] = "原候选快照与当前候选不同，请核对后再采用；本次不请求模型。"
+                    continue
+                if qid not in items:
+                    remaining[qid] = str(errors.get(qid) or "原返回缺少本题完整结果。")
+                    continue
+                if qid in type_only_question_ids or qid in record.get('type_only_question_ids', ()):
+                    self._type_only_items.add((operation_id, qid))
+                details = []
+                for part in _selected_projections(projection):
+                    if part not in selected[qid]:
+                        continue
+                    save = self._save_tag if part == "tag" else self._save_criteria
+                    detail = save(operation_id, question, items[qid], str(record.get("model_name") or "unknown"))
+                    if detail:
+                        details.append(detail)
+                    else:
+                        recovered.add(qid)
+                if details:
+                    remaining[qid] = "；".join(details)
+        for qid in inputs:
+            if selected[qid] and qid not in attempted and qid not in remaining:
+                remaining[qid] = "未找到持久保存的原始返回；本次未请求模型。"
+        return {**self._summary_with_annotations(operation_id), "model_calls": 0,
+                "recovered_question_ids": sorted(recovered),
+                "remaining": [{"question_id": qid, "reason": reason} for qid, reason in sorted(remaining.items())]}
 
     def analyze_work_items(
         self,
@@ -1157,6 +1237,8 @@ class CombinedQuestionAnalysisModule:
         retry: bool,
         progress_callback: AnalysisProgressCallback | None = None,
     ) -> None:
+        if self.gateway is None:
+            raise AnalysisRecoveryError("本地恢复不允许发送模型请求。")
         selected = _selected_projections(projection)
         ready: list[QuestionAnalysisInput] = []
         for question in questions:
@@ -2117,6 +2199,9 @@ class CombinedQuestionAnalysisModule:
             if self.repair_missing_only:
                 existing_workspace = self.criterion_module.read(question)
                 current = existing_workspace.get('current_version')
+                if existing_workspace.get('state') == 'rejected' or (
+                        isinstance(current, Mapping) and current.get('status') == 'rejected'):
+                    return {'status': 'needs_review', 'quality_codes': ['teacher_rejected']}
                 if (isinstance(current, Mapping) and current.get('status') in {'proposed', 'approved'}
                     and current.get('source_content_hash') == question.criterion_source_content_hash):
                     return {'status': 'needs_review' if current.get('quality_status') != 'passed' else 'succeeded',
@@ -3378,10 +3463,14 @@ def validate_question_type_labels(
     contract: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Check labels against the same question-bound vocabulary as evidence."""
-    if not isinstance(labels, Mapping) or set(labels) != {
+    fields = (
         "primary_type_id", "secondary_type_ids", "proposed_type_name", "reason",
-    }:
+    )
+    if not isinstance(labels, Mapping) or not all(key in labels for key in fields):
         raise ProjectionValidationError("question_type_labels fields are invalid")
+    # Preserve the required business fields; extra provider metadata is not a
+    # reason to discard paid analysis or reject an otherwise valid no-match.
+    labels = {key: labels[key] for key in fields}
     primary = labels["primary_type_id"]
     secondary = labels["secondary_type_ids"]
     proposed = labels["proposed_type_name"]
@@ -3421,6 +3510,7 @@ def normalize_question_type_result(
     labels = validate_question_type_labels(
         result.get("question_type_labels"), question.taxonomy_contract,
     )
+    result["question_type_labels"] = labels
     primary = labels["primary_type_id"]
     proposed = labels["proposed_type_name"]
     reason = labels["reason"]
@@ -4369,6 +4459,8 @@ def _required_text(value: object, field_name: str) -> str:
 
 
 def _error_category(exc: BaseException) -> str:
+    if isinstance(exc, AnalysisRecoveryError):
+        return exc.category
     transport = classify_transport_error(exc)
     if transport is not None:
         return transport.value
@@ -4388,6 +4480,8 @@ def _error_category(exc: BaseException) -> str:
 
 def stops_batch_scheduling(category: str) -> bool:
     return category in {
+        "response_archive",
+        "outcome_unknown",
         "authentication",
         "cancelled",
         "invalid_request",

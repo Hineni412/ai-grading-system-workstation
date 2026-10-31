@@ -147,7 +147,7 @@ async function saveApproved(skill: SkillCandidateApprovedSkill) {
     emit('changed')
     await load()
   } catch (failure) {
-    if (isAmbiguousWriteError(failure)) draft.notice = '提交结果尚未确认。再次保存前请先核对这条技能的当前内容。'
+    if (isAmbiguousWriteError(failure)) draft.notice = '提交结果尚未确认。再次保存前请先核对这条关键步骤的当前内容。'
     else if (failure instanceof ApiError && failure.status === 409) { draft.notice = '内容已更新，请重新查看后再操作。'; await load() }
     else { draft.notice = '保存失败，请重试。' }
   }

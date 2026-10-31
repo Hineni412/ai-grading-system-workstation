@@ -32,7 +32,7 @@ const emit = defineEmits<{
 }>()
 const training = useTrainingStore()
 const sortMode = defineModel<ChapterGroupSort>('sortMode', { default: 'size' })
-const targetLabel = computed(() => (props.diagnosis.target_kind === 'type' ? '题型' : props.diagnosis.target_kind === 'knowledge' ? '知识点' : props.diagnosis.target_kind === 'mixed' ? '训练目标' : '技能'))
+const targetLabel = computed(() => (props.diagnosis.target_kind === 'type' ? '题型' : props.diagnosis.target_kind === 'knowledge' ? '知识点' : props.diagnosis.target_kind === 'mixed' ? '训练目标' : '关键步骤'))
 // Display snapshots retain every knowledge item. Editors own their arrays.
 const result = shallowRef<TrainingGrouping | null>(null)
 const checked = shallowRef<TrainingGroup | null>(null)

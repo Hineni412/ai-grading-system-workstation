@@ -999,7 +999,32 @@ class JsonlDiagnosticJournal:
 
     def saved_response(self, request_id: str, operation_id: str) -> str | None:
         """Read one already billed response for explicit local recovery."""
-        call = self.get_call(_call_id(request_id, 1))
+        # A request can have several physical attempts. Select its latest
+        # recorded attempt, including a pending/failed one; never silently
+        # fall back to an earlier return from a different attempt.
+        call_id = ''
+        needle = str(request_id).encode('utf-8')
+        with _path_lock(self.path):
+            try:
+                for path in reversed(self._read_paths()):
+                    if not path.exists():
+                        continue
+                    for line in _reverse_raw_lines(path):
+                        if needle not in line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        if (isinstance(event, dict) and event.get('request_id') == request_id
+                                and event.get('operation_id') == operation_id):
+                            call_id = str(event.get('call_id') or '')
+                            break
+                    if call_id:
+                        break
+            except OSError:
+                return None
+        call = self.get_call(call_id) if call_id else None
         if not call or call.get("request_id") != request_id or call.get("operation_id") != operation_id:
             return None
         raw = str(call.get("raw_response") or "")

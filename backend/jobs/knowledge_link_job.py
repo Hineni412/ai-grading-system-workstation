@@ -190,13 +190,17 @@ def _receive_link_response(
     return by_question, errors
 
 
-def build_knowledge_link_gateway(service: Any) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
+def build_knowledge_link_gateway(service: Any, *, data_root: Path,
+                                 recover_only: bool = False) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
     """Reuse the configured tagging protocol; call only when a job has gaps."""
-    from uuid import uuid4
-
-    from backend.llm import LLMRequestKind
+    from backend.llm import LLMRequestKind, usage_fields
     from backend.llm.diagnostics import JsonlDiagnosticJournal
     from backend.llm.json_repair import parse_json_object_locally
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    from question_bank.training_criteria.analysis import AnalysisRecoveryError
+    from time import perf_counter
+
+    archive = AnalysisResponseArchive(data_root)
 
     def gateway(request: Mapping[str, Any]) -> Mapping[int, Any]:
         gateway.receive_errors = {}
@@ -212,25 +216,39 @@ def build_knowledge_link_gateway(service: Any) -> Callable[[Mapping[str, Any]], 
                 + json.dumps(schema, sort_keys=True)
             ).encode("utf-8")
         ).hexdigest()[:32]
-        saved = JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
-        if saved:
+        record = archive.load(operation_id, operation_id)
+        legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
+        if recover_only and record is None and not legacy:
+            raise AnalysisRecoveryError('没有找到原关联返回；本地恢复不会请求模型。')
+        record = archive.prepare_request(
+            operation_id=operation_id, request_id=operation_id, model_name=service.model,
+            projection='knowledge_links', request=request,
+            question_sources={str(q['question_id']): str(q.get('evidence_version_id') or '') for q in request.get('questions', ())},
+            taxonomy_contracts={str(q['question_id']): q.get('candidates', []) for q in request.get('questions', ())})
+        if record is not None:
+            output = str(record.get('raw_response') or '')
+            gateway.reused_saved_response = True
+        elif legacy:
+            output = legacy
+            archive.receive(operation_id, operation_id, raw_text=output, model_name=service.model, usage={}, latency_ms=0)
+            gateway.reused_saved_response = True
+        else:
+            started = perf_counter()
+            archive.record_attempt(operation_id, operation_id, 1)
             try:
-                received, errors = _receive_link_response(
-                    parse_json_object_locally(saved).payload
-                )
+                response = service._protocol_adapter().responses(
+                    request_kind=LLMRequestKind.TAGGING, model=service.model,
+                    request_id=operation_id, operation_id=operation_id, allow_retry=False,
+                    kwargs={'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
+                                                'strict': True, 'schema': schema}}, 'input': prompt})
             except Exception:
-                received, errors = None, {}
-            if received is not None:
-                gateway.receive_errors = errors
-                gateway.reused_saved_response = True
-                return received
-        response = service._protocol_adapter().responses(
-            request_kind=LLMRequestKind.TAGGING, model=service.model,
-            request_id=(operation_id if not saved else f'{operation_id}:{uuid4().hex[:8]}'),
-            operation_id=operation_id, allow_retry=False,
-            kwargs={'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
-                                       'strict': True, 'schema': schema}}, 'input': prompt})
-        parsed = parse_json_object_locally(str(getattr(response, 'output_text', '') or '')).payload
+                archive.mark_unknown(operation_id, operation_id)
+                raise
+            output = str(getattr(response, 'output_text', '') or '')
+            archive.receive(operation_id, operation_id, raw_text=output,
+                            model_name=str(getattr(response, 'model', '') or service.model),
+                            usage=usage_fields(response), latency_ms=int((perf_counter() - started) * 1000))
+        parsed = parse_json_object_locally(output).payload
         if not isinstance(parsed, Mapping):
             raise ValueError('knowledge link response must contain questions')
         received, errors = _receive_link_response(parsed)
@@ -242,12 +260,12 @@ def build_knowledge_link_gateway(service: Any) -> Callable[[Mapping[str, Any]], 
 
 def run_knowledge_link_job(**kwargs: Any) -> dict[str, object]:
     context = kwargs['context']
-    if context.payload.get('mode') not in {'missing_skills', 'missing_knowledge'}:
-        return _run_knowledge_link_job(**kwargs)
     ids = context.payload.get('question_ids')
-    if not isinstance(ids, list) or not ids:
+    if context.payload.get('mode') in {'missing_skills', 'missing_knowledge'} and (not isinstance(ids, list) or not ids):
         raise ValueError('skill repair requires explicit question_ids')
-    keys = [f"tagging-sync:{Path(kwargs['question_bank_db_path']).resolve(strict=False)}:{int(qid)}" for qid in ids]
+    database = Path(kwargs['question_bank_db_path']).resolve(strict=False)
+    keys = [f"question-bank-analysis:{database}"]
+    keys.extend(f"tagging-sync:{database}:{int(qid)}" for qid in (ids or []))
     with keyed_execution_locks(keys, cancel_check=context.raise_if_cancelled):
         return _run_knowledge_link_job(**kwargs)
 
@@ -723,6 +741,11 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
+            from question_bank.training_criteria.analysis import AnalysisRecoveryError
+            if isinstance(exc, AnalysisRecoveryError):
+                # Saving failed or the original send is uncertain. Do not
+                # dispatch another batch under this operation.
+                break
             continue
         receive_errors = getattr(link_gateway, "receive_errors", None) or {}
         if getattr(link_gateway, "reused_saved_response", False):

@@ -59,7 +59,7 @@ export function createTrainingFromAssembly(body: { class_ids: string[]; draft_re
     decode: value => { if (!isRecord(value) || !isRevision(value.draft_id)) throw new Error('Invalid training draft'); return { draft_id: value.draft_id } },
   })
 }
-export function paperRulesSummary(rules: PaperRules, targetKind: 'skill' | 'type' | 'knowledge' | 'mixed' = 'skill'): string { return `同${targetKind === 'type' ? '题型' : targetKind === 'knowledge' ? '知识点' : targetKind === 'mixed' ? '训练目标' : '技能'}最多 ${rules.max_questions_per_skill} 道 · 解答题最多 ${rules.max_written_questions} 道 · 难度 ≤ ${rules.difficulty_max} · 排除最近 ${rules.recent_activity_count} 次原题` }
+export function paperRulesSummary(rules: PaperRules, targetKind: 'skill' | 'type' | 'knowledge' | 'mixed' = 'skill'): string { return `同${targetKind === 'type' ? '题型' : targetKind === 'knowledge' ? '知识点' : targetKind === 'mixed' ? '训练目标' : '关键步骤'}最多 ${rules.max_questions_per_skill} 道 · 解答题最多 ${rules.max_written_questions} 道 · 难度 ≤ ${rules.difficulty_max} · 排除最近 ${rules.recent_activity_count} 次原题` }
 
 export interface AssemblyQuestion {
   id: number

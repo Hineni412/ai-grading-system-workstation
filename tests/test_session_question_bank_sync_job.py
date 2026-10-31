@@ -431,6 +431,17 @@ def _run_deferred_adoption(
         endpoint_host="TEST-host", response=SimpleNamespace(output_text=latex_text),
         elapsed_ms=1)
     assert latex_journal.saved_response("TEST-latex-request", previous.operation_id) == latex_text
+    latest_text = '{"TEST-latest":2}'
+    latex_journal.record_response(
+        operation_id=previous.operation_id, request_id='TEST-latex-request', attempt=2,
+        request_kind='combined', protocol='responses', model='TEST-model',
+        endpoint_host='TEST-host', response=SimpleNamespace(output_text=latest_text), elapsed_ms=1)
+    assert latex_journal.saved_response('TEST-latex-request', previous.operation_id) == latest_text
+    latex_journal.record_request(
+        operation_id=previous.operation_id, request_id='TEST-latex-request', attempt=3,
+        request_kind='combined', protocol='responses', model='TEST-model', endpoint_host='TEST-host',
+        kwargs={'input': 'TEST'}, retry_limit=0, retry_index=0, timeout_seconds=1)
+    assert latex_journal.saved_response('TEST-latex-request', previous.operation_id) is None
     path_text = json.dumps({"a": "D:\\TEST-data\\user_data\\a.json", "b": "\\\\TEST-host\\share\\a.json"})
     path_journal = JsonlDiagnosticJournal(tmp_path / "TEST-diagnostics-paths.jsonl")
     path_journal.record_response(
@@ -583,6 +594,37 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     assert criterion_payload["points"][0]["target"] == "给出正确或等价答案"
     assert criterion_payload["points"][0]["observable_evidence"] == "B"
     assert not artifact_path.exists()
+
+    # Receive-time feature details survive taxonomy normalization. The saved
+    # results can be checked locally without another model request or a clamp.
+    from question_bank.models.tag_schema import TagAnalysis, TaggingContext
+    from question_bank.services.ai_tagging_service import AITaggingResult, _with_quality
+    feature = _deferred_sync_result(1)['results'][0]['tag_analysis']['part_features'][0]
+    bad_feature = {**feature, 'part_id': 'part-3', 'part_label': '（3）', 'knowledge': 3}
+    context = TaggingContext(question_text='TEST-题干', question_type='解答题',
+                             evidence_parts=[{'part_id': 'part-3'}])
+    invalid = _with_quality(AITaggingResult(ok=True, mock_mode=False,
+        analysis=TagAnalysis.from_dict({'ability_tags': ['运算能力'], 'part_features': [bad_feature]})),
+        context, governance=_PassThroughTaxonomyGovernance(), taxonomy_contract=_deferred_sync_contract())
+    assert invalid.quality_status == 'invalid'
+    assert any('（3）' in note and 'knowledge' in note and '返回3' in note and '0～2' in note
+               for note in invalid.quality_notes)
+    assert invalid.analysis.part_features == []
+    assert 'part_feature_issues' not in invalid.analysis.to_dict()
+    missing_feature = {**bad_feature, 'knowledge': 0}
+    del missing_feature['computation']
+    missing = _with_quality(AITaggingResult(ok=True, mock_mode=False,
+        analysis=TagAnalysis.from_dict({'ability_tags': ['运算能力'], 'part_features': [missing_feature]})),
+        context, governance=_PassThroughTaxonomyGovernance(), taxonomy_contract=_deferred_sync_contract())
+    assert missing.quality_status == 'invalid'
+    assert any('computation' in note and '缺失' in note and '0～2' in note for note in missing.quality_notes)
+    wrong_part = _with_quality(AITaggingResult(ok=True, mock_mode=False,
+        analysis=TagAnalysis.from_dict({'ability_tags': ['运算能力'], 'part_features': [feature]})),
+        context, governance=_PassThroughTaxonomyGovernance(), taxonomy_contract=_deferred_sync_contract())
+    assert wrong_part.quality_status == 'invalid'
+    assert any('part-3' in note and '缺少' in note for note in wrong_part.quality_notes)
+    assert any('part-1' in note and '未知小问标识' in note for note in wrong_part.quality_notes)
+    assert gateway.calls == [(1,)]
 
 
 def test_deferred_adoption_isolates_unreadable_questions_without_new_model_calls(tmp_path):

@@ -86,7 +86,7 @@ const newSkillEdited = computed(() => (
   || examples.value.join('\n') !== props.suggestion.new_skill.examples.join('\n')
 ))
 const explanation = computed(() => draft.choice === 'link_existing'
-  ? '采纳后立即为这些判定点挂上该关键步骤，会影响失分步骤诊断；仍按技能规则的章节还会影响掌握度和推荐。'
+  ? '采纳后立即为这些判定点挂上该关键步骤，会影响失分步骤诊断；以关键步骤作为训练目标的章节还会影响掌握度和推荐。'
   : draft.choice === 'new_skill' || draft.choice === 'merge_into_approved'
     ? '采纳后进入“已批准待发布”，暂不影响掌握度和推荐。'
     : '')

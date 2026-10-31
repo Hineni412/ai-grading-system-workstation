@@ -55,7 +55,7 @@ const VIEW_TABS = [
   { key: 'entrance', label: '中考考情', icon: GraduationCap },
   { key: 'tag', label: '按标签', icon: Tags },
   { key: 'paper', label: '按试卷', icon: Files },
-  { key: 'todo', label: '待处理', icon: ListTodo },
+  { key: 'todo', label: '处理结果', icon: ListTodo },
 ] as const
 const tab = computed<BankTab>(() => {
   const explicit = String(route.query.tab ?? '')
@@ -80,11 +80,12 @@ function openRepair(kind: QuestionRepairKind = 'all') { repairKind.value = kind;
 const repairPreview = computed(() => bank.repairPreviews.get('all') ?? null)
 const todoGroups = computed(() => groupTodoItems(repairPreview.value))
 const manualTodoCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + todoGroups.value.counts[kind], 0))
-const todoCount = computed(() => repairPreview.value ? todoGroups.value.ai.length + manualTodoCount.value : null)
+const todoCount = computed(() => repairPreview.value ? repairPreview.value.completion_summary?.needs_attention_count
+  ?? todoGroups.value.ai.length + manualTodoCount.value : null)
 const todoReviewCount = computed(() => repairPreview.value?.classification_review_count ?? 0)
 const todoHint = computed(() => {
-  if (todoCount.value === null) return bank.repairPreviewLoading.has('all') ? '正在读取全部试卷的待处理数量' : '待处理数量暂未读到，点击查看清单'
-  return `全部试卷：待处理 ${todoCount.value} 题，其中可交给 AI ${todoGroups.value.ai.length} 题，需要你处理 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议待确认，分类储备题数另计`
+  if (todoCount.value === null) return bank.repairPreviewLoading.has('all') ? '正在读取全部试卷的处理结果' : '处理结果暂未读到，点击查看'
+  return `全部试卷：需处理 ${todoCount.value} 题，可补齐资料 ${todoGroups.value.ai.length} 题，需人工核对 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议可确认`
 })
 function prefetchRepairPreview() {
   void bank.loadRepairPreview('all').catch(() => {})

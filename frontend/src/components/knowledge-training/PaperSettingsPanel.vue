@@ -5,7 +5,7 @@ import AppButton from '../design-system/AppButton.vue'
 import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
 import { computed, ref } from 'vue'
 const props = defineProps<{ studentIds: string[]; selectedStudents: { id: string; name: string }[]; summary: string; volumeId: string; scopeKeys: string[]; valid: boolean; blockedReason?: string; generating?: boolean; targetKind?: 'skill' | 'type' | 'knowledge' | 'mixed' }>()
-const targetLabel = computed(() => (props.targetKind === 'type' ? '题型' : props.targetKind === 'knowledge' ? '知识点' : props.targetKind === 'mixed' ? '训练目标' : '技能'))
+const targetLabel = computed(() => (props.targetKind === 'type' ? '题型' : props.targetKind === 'knowledge' ? '知识点' : props.targetKind === 'mixed' ? '训练目标' : '关键步骤'))
 const emit = defineEmits<{ goPaper: []; 'remove-student': [id: string] }>()
 const purpose = defineModel<'training' | 'handout' | 'wrong_book'>('purpose', { default: 'training' })
 const paperMode = defineModel<'individual' | 'shared'>('paperMode', { default: 'individual' })

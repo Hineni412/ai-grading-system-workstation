@@ -198,6 +198,7 @@ function matchedLabel(entry: ImportMatchEntry): string {
 }
 
 function jobCompletionNote(job: JobResponse): string {
+  if (job.payload.recover_of_job_id) return job.detail || '本地恢复已有返回，不调用模型；关联完整度另见待处理清单。'
   if (!TERMINAL_JOB_STATUSES.has(job.status)) return job.detail || job.stage || '任务等待服务处理'
   if (job.status === 'failed') return job.job_type === 'question_import'
     ? '试卷没有完成入库。'
@@ -206,8 +207,8 @@ function jobCompletionNote(job: JobResponse): string {
   if (job.job_type === 'question_import') return questionImportCompletionNote(job.result)
   const reviewCount = safeCount(job.result, 'criteria_needs_review_count')
   if (reviewCount > 0) return `${reviewCount} 道题的判定点需要审核，本任务不计为分析成功。`
-  if (job.result.outcome === 'complete') return '标签和判定点均已完成。'
-  if (job.result.outcome === 'partial') return '部分完成，仍有未完成或待审核项目。'
+  if (job.result.outcome === 'complete') return '基础分析已保存。完整状态见“处理结果”，明确无匹配的分类不算失败。'
+  if (job.result.outcome === 'partial') return '已有分析已保存，仍有资料需处理；具体原因见“处理结果”。'
   return '分析任务已结束，请核对各项结果。'
 }
 
@@ -309,6 +310,20 @@ async function retry(job: JobResponse): Promise<void> {
   }
 }
 
+async function recover(job: JobResponse): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  feedback.value = ''
+  try {
+    jobStore.track(await questionBankApi.recoverTagging(job.id), { announce: announceNewJobs })
+    feedback.value = '本地恢复已提交：只接收原任务已保存的返回并补缺项，模型请求为 0 次。缺少原返回时会停住。'
+  } catch {
+    feedback.value = '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
+  } finally {
+    busy.value = false
+  }
+}
+
 function downloadFailures(job: JobResponse): void {
   const csv = `\uFEFF${questionJobFailuresCsv(job.result)}`
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -379,7 +394,7 @@ function downloadFailures(job: JobResponse): void {
         <article v-for="job in jobs" :key="job.id" class="qb-job">
           <header>
             <div>
-              <strong>{{ jobTypeLabels[job.job_type] }} #{{ job.id }}</strong>
+              <strong>{{ job.payload.recover_of_job_id ? '本地恢复' : jobTypeLabels[job.job_type] }} #{{ job.id }}</strong>
               <span>{{ statusLabels[job.status] || job.status }} · {{ Math.round(job.progress * 100) }}%</span>
             </div>
             <progress :value="job.progress" max="1">{{ Math.round(job.progress * 100) }}%</progress>
@@ -462,7 +477,11 @@ function downloadFailures(job: JobResponse): void {
               </div>
             </details>
           </template>
-          <FeedbackBanner v-if="job.result.outcome === 'partial'" tone="warning">
+          <FeedbackBanner v-if="job.payload.recover_of_job_id" tone="info">
+            本地恢复：本次补写结果 {{ safeCount(job.result, 'recovered_count') }} 道，
+            仍无法恢复 {{ Array.isArray(job.result.failed_question_ids) ? job.result.failed_question_ids.length : 0 }} 道；模型请求 0 次。关联是否齐全另见待处理清单。
+          </FeedbackBanner>
+          <FeedbackBanner v-else-if="job.result.outcome === 'partial'" tone="warning">
             部分完成：成功
             {{ safeCount(job.result, 'tagged_count') || safeCount(job.result, 'question_count') }}，
             跳过 {{ safeCount(job.result, 'skipped_complete_count') }}，
@@ -474,6 +493,13 @@ function downloadFailures(job: JobResponse): void {
           </FeedbackBanner>
           <FeedbackBanner v-if="job.job_type === 'question_import' && job.result.restore_required === true" tone="warning" description="这是旧版删除流程留下的任务记录。无需恢复旧试卷；重新上传时会按当前流程全新入库。" />
           <FeedbackBanner v-if="job.error" tone="error" :description="job.error" />
+          <details v-if="job.payload.recover_of_job_id && questionJobFailures(job.result).length">
+            <summary>尚未恢复的原因</summary>
+            <ul><li v-for="failure in questionJobFailures(job.result)" :key="failure.question_id">
+              题目 #{{ failure.question_id }}：{{ failure.message }}
+              <AppButton variant="ghost" size="small" @click="openPreview(failure.question_id, '恢复待核对题目')">查看题目</AppButton>
+            </li></ul>
+          </details>
           <FeedbackBanner v-if="jobStore.syncErrors[job.id]" role="alert" tone="error"
             :description="jobStore.syncErrors[job.id]?.message + (jobStore.syncErrors[job.id]?.requestId ? ` 请求编号：${jobStore.syncErrors[job.id]?.requestId}` : '')" />
           <div class="qb-job__actions">
@@ -486,6 +512,10 @@ function downloadFailures(job: JobResponse): void {
               请求取消
             </AppButton>
             <AppButton type="button" variant="ghost" size="small" @click="jobStore.refresh(job.id)">刷新</AppButton>
+            <AppButton v-if="job.job_type === 'tagging_sync' && TERMINAL_JOB_STATUSES.has(job.status)"
+              type="button" variant="secondary" size="small" :disabled="busy" @click="recover(job)">
+              本地恢复已有结果 · 不调用模型
+            </AppButton>
             <AppButton
               v-if="questionJobFailures(job.result).length"
               type="button"
@@ -512,7 +542,7 @@ function downloadFailures(job: JobResponse): void {
               :disabled="busy"
               variant="ghost" size="small" @click="retry(job)"
             >
-              重试允许的失败项
+               {{ job.job_type === 'tagging_sync' ? '重新分析失败项 · 可能收费' : '重试允许的失败项' }}
             </AppButton>
           </div>
         </article>

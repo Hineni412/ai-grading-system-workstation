@@ -8,7 +8,7 @@ import { useJobStore } from '../../stores/jobs'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import {
-  itemRepairSteps, repairStepMeta, repairStepParts, repairStepsForKind, todoLane,
+  itemRepairSteps, processingCounts, repairStepMeta, repairStepParts, repairStepsForKind, todoLane,
   type RepairItem, type RepairStepKey,
 } from './repair-workflow'
 
@@ -20,6 +20,7 @@ const preview = ref<QuestionRepairPreview | null>(null)
 const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | 'running'>('loading')
 const revalidating = ref(false)
 const refreshFailed = ref(false)
+const recoveryBusy = ref(false)
 const message = ref('')
 const activeJobId = ref<number | null>(null)
 const job = computed(() => activeJobId.value ? jobs.jobs[activeJobId.value] : undefined)
@@ -75,6 +76,8 @@ const stepPanel = computed(() => {
 const remaining = computed(() => (job.value?.result.remaining ?? []) as { id: number; question_number: string; missing: QuestionRepairPart[]; reason: string }[])
 const notes = computed(() => (job.value?.result.notes ?? []) as { id: number; question_number: string; message: string }[])
 const jobDone = computed(() => !!job.value && job.value.status === 'succeeded')
+const completion = computed(() => afterPreview.value?.completion_summary ?? preview.value?.completion_summary)
+const results = computed(() => processingCounts(afterPreview.value ?? preview.value))
 
 type DoneDest = 'ok' | 'pool' | 'manual' | 'unfixed'
 const doneDestMeta: Record<Exclude<DoneDest, 'ok'>, string> = { pool: '转入分类储备', manual: '转入需要你处理', unfixed: '未补上' }
@@ -134,7 +137,8 @@ function cachedPreview(): QuestionRepairPreview | null {
   const all = bank.repairPreviews.get('all')
   if (props.kind !== 'analysis' || !all) return null
   const items = all.items.filter(item => item.missing.some(part =>
-    part === 'tags' || part === 'evidence' || part === 'criteria'))
+    part === 'tags' || part === 'evidence' || part === 'criteria')
+    || item.completion?.basic === 'incomplete' || item.completion?.basic === 'source_review')
   const counts: QuestionRepairPreview['counts'] = {
     tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0,
   }
@@ -243,6 +247,20 @@ async function start() {
     message.value = error instanceof ApiError && error.status === 409 ? '缺失清单已变化，请重新统计后确认。' : '补齐任务未能提交，请重新统计后重试。'
   }
 }
+async function recoverSaved() {
+  if (!job.value || recoveryBusy.value || !TERMINAL_JOB_STATUSES.has(job.value.status)) return
+  recoveryBusy.value = true
+  try {
+    const restored = await questionBankApi.recoverTagging(job.value.id)
+    jobs.track(restored)
+    bank.invalidateRepairPreviews()
+    message.value = '本地恢复已提交，可在任务中心查看；只补原返回可恢复的缺项，模型请求为 0 次。'
+  } catch {
+    message.value = '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
+  } finally {
+    recoveryBusy.value = false
+  }
+}
 watch(() => job.value?.status, (status, previous) => {
   if (status && TERMINAL_JOB_STATUSES.has(status) && status !== previous) {
     bank.invalidateRepairPreviews()
@@ -260,6 +278,10 @@ onBeforeUnmount(() => controller?.abort())
   <AppDialog :open="open" :title="'AI 整理 · 题库资料'" description="全部试卷 · 只补缺失资料" width="wide" class="qb-repair-dialog qb-repair-dialog-v3" @update:open="value => { if (!value) emit('close') }" @close-auto-focus="restoreFocus">
     <p v-if="state === 'loading'" role="status">正在统计题目和缺失部分…</p>
     <p v-if="message" role="alert">{{ message }}</p>
+    <div v-if="completion" class="qb-focus-muted" aria-label="分析完成范围">
+      <p>全部 {{ completion.question_count }} 道去重题：完成 {{ results.complete }} 道 · 完成·待归类 {{ results.awaiting }} 道 · 需处理 {{ results.attention }} 道。</p>
+      <p>本次只补缺少的资料。已有前置技能、明确无匹配的分类保留，不要求重打。</p>
+    </div>
     <template v-if="state === 'running' && job">
       <template v-if="jobDone && preview">
         <p class="qb-repair-lead">{{ doneSummary }}</p>
@@ -270,6 +292,7 @@ onBeforeUnmount(() => controller?.abort())
       <ul v-if="remaining.length && !jobDone" class="qb-repair-results"><li v-for="item in remaining" :key="item.id">第 {{ item.question_number }} 题：{{ item.reason }}</li></ul>
       <ul v-if="notes.length" class="qb-repair-results"><li v-for="item in notes" :key="item.id">第 {{ item.question_number }} 题：{{ item.message }}</li></ul>
       <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" @click="activeJobId = null; frozenTotal = null; load()">重新查看剩余缺失</AppButton>
+      <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" :disabled="recoveryBusy" @click="recoverSaved">本地恢复已有结果 · 不调用模型</AppButton>
     </template>
     <template v-else-if="preview">
       <p v-if="revalidating" role="status">正在核对最新状态…</p>

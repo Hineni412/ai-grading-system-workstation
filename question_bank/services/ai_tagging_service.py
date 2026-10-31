@@ -7,7 +7,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1217,7 +1217,7 @@ def _resolve_controlled_ids(
             changed = True
     if not changed:
         return analysis
-    return TagAnalysis.from_dict(payload)
+    return replace(TagAnalysis.from_dict(payload), part_feature_issues=list(analysis.part_feature_issues))
 
 
 def _controlled_field_violation_notes(
@@ -2607,7 +2607,8 @@ def _with_quality(
     return AITaggingResult(
         ok=True,
         mock_mode=result.mock_mode,
-        analysis=TagAnalysis.from_dict(payload),
+        analysis=replace(TagAnalysis.from_dict(payload),
+                         part_feature_issues=list(normalized_analysis.part_feature_issues)),
         error=result.error,
         model_name=result.model_name,
         quality_status=status,
@@ -2668,12 +2669,23 @@ def _evaluate_analysis_quality(
     if not analysis.ability_tags and "ability" not in proposal_dimensions:
         missing.append("缺少能力标签")
     if not analysis.part_features:
-        missing.append("缺少逐小问难度特征")
+        missing.extend(analysis.part_feature_issues or ["缺少逐小问难度特征"])
     elif context.evidence_parts:
         expected = [str(item.get("part_id") or "").strip() for item in context.evidence_parts if isinstance(item, Mapping)]
         actual = [str(item.get("part_id") or "").strip() for item in analysis.part_features]
         if not all(expected) or len(actual) != len(set(actual)) or set(actual) != set(expected):
-            missing.append("逐小问难度特征与当前判定点小问不完整对应（缺问、错号或重复号）")
+            missing.extend(analysis.part_feature_issues)
+            absent = [f"第{index}问（{part_id}）" for index, part_id in enumerate(expected, 1)
+                      if part_id and part_id not in actual]
+            extra = [part_id for part_id in actual if part_id not in expected]
+            if absent:
+                missing.append("缺少小问难度特征：" + "、".join(absent))
+            if extra:
+                missing.append("难度特征含未知小问标识：" + "、".join(extra))
+            if not all(expected):
+                missing.append("判定点缺少小问标识，无法对应难度特征")
+            if len(actual) != len(set(actual)):
+                missing.append("难度特征含重复小问标识")
     confidence = float(analysis.confidence)
     if context.has_images or "[[IMAGE:" in str(context.question_text or ""):
         confidence *= 0.95
@@ -2722,7 +2734,8 @@ def _analysis_from_constraint(
     )
     payload["taxonomy_revision"] = revision
     payload["proposed_tags"] = proposals
-    analysis = TagAnalysis.from_dict(payload)
+    analysis = replace(TagAnalysis.from_dict(payload),
+                       part_feature_issues=list(original.part_feature_issues))
     status = str(constrained.get("status") or "complete").strip().casefold()
     raw_notes = constrained.get("notes") or constrained.get("conflicts") or []
     notes = (

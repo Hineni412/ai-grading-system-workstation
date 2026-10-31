@@ -16,7 +16,7 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [node: TrainingOverviewNode, event: MouseEvent] }>()
 
 const RANK_MARKS = ['①', '②', '③', '④', '⑤']
-const KIND_LABELS: Record<string, string> = { topic: '知识点', skill: '技能', type: '题型' }
+const KIND_LABELS: Record<string, string> = { topic: '知识点', skill: '关键步骤', type: '题型' }
 
 const bands = computed(() => {
   const groups = new Map<string, TrainingOverviewNode[]>()

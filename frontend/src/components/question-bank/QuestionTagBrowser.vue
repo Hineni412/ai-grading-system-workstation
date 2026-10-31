@@ -78,7 +78,7 @@ const legacyLabel = (key: string) => chapters.value.flatMap(chapter => [...chapt
 const chips = computed(() => [
   ...selection.value.sections.map(value => ({ key: 'sections' as const, value, label: `章节：${chapterLabel(chapters.value, value)}` })),
   ...TAG_DIMENSIONS.flatMap(dimension => selection.value[dimension.key].map(value => ({ key: dimension.key, value, label: `${dimension.label}：${tagLabel(dimension.key, value)}` }))),
-  ...selection.value.legacySkills.map(value => ({ key: 'legacySkills' as const, value, label: `技能：${legacyLabel(value)}（旧链接）` })),
+  ...selection.value.legacySkills.map(value => ({ key: 'legacySkills' as const, value, label: `关键步骤：${legacyLabel(value)}（旧链接）` })),
 ])
 function writeSelection(next: TagSelection) {
   bank.clearSelection()

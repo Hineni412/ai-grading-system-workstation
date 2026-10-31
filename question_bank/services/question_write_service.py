@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
-from collections.abc import AsyncIterable, Iterable, Sequence
+from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -332,6 +332,7 @@ class _TagAnalysisWriteBatch:
         model_name: str | None,
         confidence: float | None,
         taxonomy_governance: object | None,
+        fill_missing_only: bool = False,
     ) -> bool:
         resolver = self._resolver
         if not self._entered:
@@ -349,6 +350,7 @@ class _TagAnalysisWriteBatch:
             confidence=confidence,
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
+            fill_missing_only=fill_missing_only,
         )
         return saved
 
@@ -435,6 +437,7 @@ class QuestionBankWriteService:
         model_name: str | None = None,
         confidence: float | None = None,
         taxonomy_governance: object | None = None,
+        fill_missing_only: bool = False,
     ) -> bool:
         """Persist one governed analysis without rewriting unrelated tags."""
 
@@ -449,6 +452,7 @@ class QuestionBankWriteService:
                 model_name=model_name,
                 confidence=confidence,
                 taxonomy_governance=taxonomy_governance,
+                fill_missing_only=fill_missing_only,
             )
         initialize_database(self.db_path)
         resolver = CurrentKnowledgeResolver.from_active_database(self.db_path)
@@ -461,6 +465,7 @@ class QuestionBankWriteService:
             confidence=confidence,
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
+            fill_missing_only=fill_missing_only,
         )
         if not saved:
             return False
@@ -477,18 +482,24 @@ class QuestionBankWriteService:
         confidence: float | None,
         taxonomy_governance: object | None,
         resolver: CurrentKnowledgeResolver,
+        fill_missing_only: bool = False,
     ) -> bool:
         with connect(self.db_path) as conn:
+            if fill_missing_only:
+                conn.execute('BEGIN IMMEDIATE')
             question = conn.execute(
                 """
                 SELECT id, answer_text, question_text, question_type,
-                       has_images, image_paths
+                       has_images, image_paths, difficulty, reason
                 FROM questions WHERE id = ? AND is_deleted = 0
                 """,
                 (int(question_id),),
             ).fetchone()
             if question is None:
                 return False
+            present_types = {str(row[0]) for row in conn.execute(
+                "SELECT DISTINCT tag_type FROM question_tags WHERE question_id=? AND TRIM(tag_value)<>''",
+                (int(question_id),))} if fill_missing_only else set()
             derived = _derived_ownership(
                 conn,
                 self.db_path,
@@ -510,12 +521,14 @@ class QuestionBankWriteService:
                 WHERE question_id = ?
                   AND tag_type IN ({placeholders})
                   AND (source IN ({source_placeholders}) OR ? = 1)
+                  AND ? = 0
                 """,
                 (
                     int(question_id),
                     *covered,
                     *_NON_MANUAL_TAG_SOURCES,
                     int(overwrite_manual),
+                    int(fill_missing_only),
                 ),
             )
             fallback = (
@@ -567,6 +580,8 @@ class QuestionBankWriteService:
                     )
                 )
             rows = _dedupe_tag_rows(rows)
+            if fill_missing_only:
+                rows = [row for row in rows if row[1] not in present_types]
             conn.executemany(
                 """
                 INSERT INTO question_tags (
@@ -593,6 +608,14 @@ class QuestionBankWriteService:
                     difficulty_value = (
                         f"{max(1.0, min(10.0, max_formula)):.1f}"
                     )
+            if fill_missing_only:
+                try:
+                    retain_difficulty = 1 <= float(question['difficulty']) <= 10
+                except (TypeError, ValueError):
+                    retain_difficulty = False
+                if retain_difficulty:
+                    difficulty_value = question['difficulty']
+                    part_records = []
             conn.execute(
                 """
                 UPDATE questions
@@ -606,7 +629,8 @@ class QuestionBankWriteService:
                         if difficulty_value is not None
                         else None
                     ),
-                    _clean_optional(analysis.reason),
+                    (_clean_optional(question['reason']) or _clean_optional(analysis.reason))
+                    if fill_missing_only else _clean_optional(analysis.reason),
                     int(question_id),
                 ),
             )
@@ -615,11 +639,8 @@ class QuestionBankWriteService:
                 record_predicted_patterns,
             )
 
-            record_predicted_patterns(
-                conn,
-                int(question_id),
-                analysis.predicted_error_patterns,
-            )
+            if not fill_missing_only:
+                record_predicted_patterns(conn, int(question_id), analysis.predicted_error_patterns)
             # 标准难度：独立表存储特征与公式版本。
             if part_records:
                 from question_bank.services import standard_difficulty
@@ -1160,6 +1181,53 @@ class QuestionBankWriteService:
         except OSError:
             cleanup_pending = True
         return replace(result, storage_cleanup_pending=cleanup_pending)
+
+    def replace_reference_answers(
+        self,
+        answers: Mapping[int, str],
+        *,
+        expected_revisions: Mapping[int, str],
+    ) -> dict[int, str]:
+        """Correct confirmed answer text atomically without replacing source assets."""
+        normalized = {int(qid): str(text).strip() for qid, text in answers.items()}
+        if not normalized or any(not text for text in normalized.values()):
+            raise ValueError("Reference answers must be nonblank")
+        from question_bank.services.duplicate_analysis_copy_service import upsert_content_index
+        from question_bank.training_criteria.versioning import sync_criterion_source
+
+        with connect(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed: list[int] = []
+            for question_id, text in normalized.items():
+                row = conn.execute(
+                    "SELECT answer_text,is_deleted FROM questions WHERE id=?",
+                    (question_id,),
+                ).fetchone()
+                if row is None or bool(row["is_deleted"]):
+                    raise QuestionWriteNotFound("Question not found")
+                if str(row["answer_text"] or "") == text:
+                    continue
+                current = question_revision(conn, question_id)
+                if expected_revisions.get(question_id) != current:
+                    raise QuestionWriteConflict(current)
+                changed.append(question_id)
+            for question_id in changed:
+                conn.execute(
+                    "UPDATE questions SET answer_text=? WHERE id=?",
+                    (normalized[question_id], question_id),
+                )
+                _touch_question(conn, question_id)
+                upsert_content_index(conn, question_id=question_id, key="")
+                conn.execute(
+                    "UPDATE question_error_patterns SET confirm_token='source-stale' "
+                    "WHERE question_id=? AND source='ai_predicted'",
+                    (question_id,),
+                )
+                sync_criterion_source(self.db_path, self.data_root, conn, question_id)
+            return {
+                question_id: question_revision(conn, question_id)
+                for question_id in normalized
+            }
 
     def replace_tags(
         self,

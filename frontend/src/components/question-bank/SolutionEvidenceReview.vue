@@ -67,8 +67,8 @@ async function load(): Promise<void> {
   } catch (reason) {
     if (controller.signal.aborted) return
     error.value = props.embedded
-      ? '知识细项暂时无法展示，不影响判定点核对。'
-      : reason instanceof Error ? reason.message : '知识细项暂时无法读取'
+      ? '知识点暂时无法展示，不影响判定点核对。'
+      : reason instanceof Error ? reason.message : '知识点暂时无法读取'
     state.value = 'error'
   }
 }
@@ -83,11 +83,11 @@ onBeforeUnmount(() => controller?.abort())
     class="solution-evidence"
     :class="{ 'is-embedded': embedded }"
     :aria-labelledby="embedded ? undefined : 'solution-evidence-title'"
-    :aria-label="embedded ? '知识细项与图谱映射' : undefined"
+    :aria-label="embedded ? '知识点关联' : undefined"
   >
     <header v-if="!embedded" class="solution-evidence__heading">
       <div>
-        <h3 id="solution-evidence-title">知识细项与图谱映射</h3>
+        <h3 id="solution-evidence-title">知识点关联</h3>
       </div>
       <StatusBadge
         v-if="response?.available"
@@ -97,16 +97,16 @@ onBeforeUnmount(() => controller?.abort())
       />
     </header>
 
-    <StatePanel v-if="state === 'loading' && !embedded" kind="loading" title="正在读取知识细项与图谱映射…" />
+    <StatePanel v-if="state === 'loading' && !embedded" kind="loading" title="正在读取知识点关联…" />
     <StatePanel v-else-if="state === 'error'" kind="error" :title="error || '暂时无法读取'" retry-label="重新加载" @retry="load" />
-    <StatePanel v-else-if="!evidence && !embedded" kind="empty" title="这道题还没有知识细项映射。" />
+    <StatePanel v-else-if="!evidence && !embedded" kind="empty" title="这道题还没有知识点关联。" />
     <component
       v-else-if="evidence"
       :is="embedded ? 'details' : 'div'"
       class="solution-evidence__body"
     >
       <summary v-if="embedded" id="solution-evidence-embed-title">
-        知识细项与图谱映射
+        知识点关联
         <StatusBadge
           v-if="response?.available"
           class="solution-evidence__status"

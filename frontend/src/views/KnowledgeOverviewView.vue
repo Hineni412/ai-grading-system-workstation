@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
       </template>
 
       <aside v-if="selected" ref="drawer" class="mastery-map-drawer overview-drawer fx-drawer-right" tabindex="-1" role="region" :aria-label="`${shortNodeName(selected)}详情`">
-        <header class="mastery-map-drawer__top"><div><span class="mastery-map-type">{{ selected.kind === 'skill' ? '技能' : selected.kind === 'type' ? '题型' : '知识点' }}</span><h2>{{ shortNodeName(selected) }}</h2><p class="overview-location">属于 {{ nodeLocation(selected, overview.nodes) }}</p></div><AppIconButton label="关闭详情" @click="close" icon="close" /></header>
+        <header class="mastery-map-drawer__top"><div><span class="mastery-map-type">{{ selected.kind === 'skill' ? '关键步骤' : selected.kind === 'type' ? '题型' : '知识点' }}</span><h2>{{ shortNodeName(selected) }}</h2><p class="overview-location">属于 {{ nodeLocation(selected, overview.nodes) }}</p></div><AppIconButton label="关闭详情" @click="close" icon="close" /></header>
         <template v-if="selected.definition">
           <p class="mastery-map-definition" :class="{ 'is-clamped': !definitionOpen }">{{ selected.definition }}</p>
           <button v-if="definitionOpen || definitionClamped" type="button" class="drawer-inline-toggle" @click="toggleDefinition">{{ definitionOpen ? '收起' : '展开' }}</button>
@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </section>
-        <section v-if="!typeMode && related.length" class="mastery-map-related"><h3>{{ selected.kind === 'skill' ? '相关知识点' : '相关技能' }}</h3>
+        <section v-if="!typeMode && related.length" class="mastery-map-related"><h3>{{ selected.kind === 'skill' ? '相关知识点' : '相关关键步骤' }}</h3>
           <button v-for="item in related" :key="item.node.knowledge_key" type="button" @click="select(item.node)">
             <i :class="`rate-${rateBand(nodeMastery(item.node))}`" /><span><strong>{{ shortNodeName(item.node) }}</strong><small>掌握度 {{ formatPercent(nodeMastery(item.node)) }} · 明显薄弱 {{ item.node.distribution.weak }} 人 · {{ item.association.basis === 'same_part' ? `同一小问 ${item.association.same_part_question_count} 题` : `仅同题出现 ${item.association.question_count} 题（虚线）` }}</small></span>
           </button>

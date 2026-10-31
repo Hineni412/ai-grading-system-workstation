@@ -10,7 +10,7 @@ import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import ClassificationReserveDialog from './ClassificationReserveDialog.vue'
 import PoolTypeDialog from './PoolTypeDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
-import { groupTodoItems, itemRepairSteps, repairStepMeta, repairStepOrder, todoKindLabels, todoManualKinds, type TodoKind, type TodoRow, type RepairStepKey } from './repair-workflow'
+import { groupTodoItems, processingCounts, itemRepairSteps, repairStepMeta, repairStepOrder, todoKindLabels, todoManualKinds, type TodoKind, type TodoRow, type RepairStepKey } from './repair-workflow'
 import '../../styles/question-bank-workflow.css'
 
 defineProps<{ index: QuestionSkillIndex | null; pendingCount: number }>()
@@ -25,12 +25,12 @@ const previewLoading = ref(false)
 const previewFailed = ref(false)
 const reserveFailed = ref(false)
 const legacyVolume = ref<string | null>(null)
-const mode = ref<'manual' | 'ai' | 'reserve'>('manual')
+const mode = ref<'manual' | 'ai' | 'reserve' | 'complete'>('manual')
 const manualMode = ref<'questions' | 'classifications'>('questions')
 const lanes = computed(() => groupTodoItems(repairPreview.value))
+const results = computed(() => processingCounts(repairPreview.value))
 const aiCount = computed(() => lanes.value.ai.length)
 const manualCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + lanes.value.counts[kind], 0))
-const reserveCount = computed(() => overview.value?.question_count ?? lanes.value.counts.pool)
 const reviewCount = computed(() => (overview.value?.review_jobs ?? []).reduce((n, j) => n + j.proposal_count, 0)
   + (overview.value?.type_review_jobs ?? []).reduce((n, j) => n + j.proposal_count, 0)
   + (overview.value?.legacy_skill_reviews ?? []).reduce((n, j) => n + j.proposal_count, 0))
@@ -98,6 +98,7 @@ function openReview(job: ClassificationReviewJob | TypeReviewJob, kind: string) 
 }
 let sequence = 0
 let initialized = false
+function setMode(value: typeof mode.value) { initialized = true; mode.value = value }
 async function loadPreview() {
   const seq = ++sequence
   previewLoading.value = true; previewFailed.value = false; reserveFailed.value = false
@@ -108,7 +109,7 @@ async function loadPreview() {
   else reserveFailed.value = true
   previewLoading.value = false
   if (!initialized && repairPreview.value) {
-    mode.value = manualCount.value || reviewCount.value ? 'manual' : aiCount.value ? 'ai' : reserveCount.value ? 'reserve' : 'manual'
+    mode.value = results.value.attention ? (manualCount.value ? 'manual' : 'ai') : results.value.awaiting ? 'reserve' : 'complete'
     if (reviewCount.value && !manualCount.value) manualMode.value = 'classifications'
     initialized = true
   }
@@ -131,15 +132,24 @@ onBeforeUnmount(() => { sequence++ })
 
 <template>
   <section class="qb-workflow qb-todo-v3">
-    <header class="qb-workflow-heading"><div><h2>待处理 · 全部试卷</h2><p>先补资料，再确认分类。AI 找不到合适词条时，先留在分类储备。</p></div><span class="qb-focus-muted">{{ aiCount + manualCount }} 道题待处理<template v-if="reviewCount"> · {{ reviewCount }} 组建议待确认</template></span></header>
+    <header class="qb-workflow-heading"><div><h2>题目处理结果 · 全部试卷</h2><p>前置技能也是正常关联。知识点或题型明确无匹配时，分析仍有结果。</p></div><span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span></header>
     <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
     <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
     <template v-if="repairPreview">
+      <details v-if="repairPreview.completion_summary" class="qb-result-details qb-focus-muted" aria-label="分项完成统计">
+        <summary>查看分析细节</summary>
+        <p>全部 {{ repairPreview.completion_summary.question_count }} 道去重题：基础分析完整 {{ repairPreview.completion_summary.basic_complete_count }} 道 · 训练归类可用 {{ repairPreview.completion_summary.training_ready_count }} 道 · 步骤诊断待整理 {{ repairPreview.completion_summary.diagnostics_pending_count }} 道。</p>
+        <p>分类已匹配 {{ repairPreview.completion_summary.classification_matched_count }} 道 · 原范围已核对无匹配 {{ repairPreview.completion_summary.classification_unmatched_count }} 道 · 尚无完整结论 {{ repairPreview.completion_summary.classification_pending_count }} 道。各用途可能重叠，不能相加；基础完整不表示全部标签已匹配或数学内容已人工核实。</p>
+      </details>
       <p v-if="previewFailed || reserveFailed" class="qb-workflow-read-error" role="alert">{{ reserveFailed ? '分类储备暂时无法更新。' : '题目清单暂时无法更新。' }}当前保留上次结果。<AppButton variant="ghost" size="small" @click="loadPreview">重试</AppButton></p>
-      <nav class="qb-workflow-modes" aria-label="选择处理类别">
-        <button :class="{ 'is-active': mode === 'manual' }" :aria-pressed="mode === 'manual'" @click="mode = 'manual'"><ClipboardCheck :size="19" /><span>需要你处理</span><b>{{ manualCount }} 题<template v-if="reviewCount"> · {{ reviewCount }} 组</template></b></button>
-        <button :class="{ 'is-active': mode === 'ai' }" :aria-pressed="mode === 'ai'" @click="mode = 'ai'"><Sparkles :size="19" /><span>可交给 AI</span><b>{{ aiCount }} 题</b></button>
-        <button :class="{ 'is-active': mode === 'reserve' }" :aria-pressed="mode === 'reserve'" @click="mode = 'reserve'"><Layers :size="19" /><span>分类储备</span><b>{{ reserveCount }} 题</b></button>
+      <nav class="qb-workflow-modes" aria-label="题目处理状态">
+        <button :class="{ 'is-active': mode === 'complete' }" :aria-pressed="mode === 'complete'" @click="setMode('complete')"><ClipboardCheck :size="19" /><span>完成</span><b>{{ results.complete }} 题</b></button>
+        <button :class="{ 'is-active': mode === 'reserve' }" :aria-pressed="mode === 'reserve'" @click="setMode('reserve')"><Layers :size="19" /><span>完成·待归类</span><b>{{ results.awaiting }} 题</b></button>
+        <button :class="{ 'is-active': mode === 'manual' || mode === 'ai' }" :aria-pressed="mode === 'manual' || mode === 'ai'" @click="setMode(manualCount || reviewCount ? 'manual' : 'ai')"><Sparkles :size="19" /><span>需处理</span><b>{{ results.attention }} 题</b></button>
+      </nav>
+      <nav v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-filters" aria-label="处理方式">
+        <button class="qb-filter-chip" :class="{ 'is-active': mode === 'manual' }" @click="setMode('manual')">人工核对 {{ manualCount }} 题<template v-if="reviewCount"> · 确认分类建议</template></button>
+        <button class="qb-filter-chip" :class="{ 'is-active': mode === 'ai' }" @click="setMode('ai')">补齐缺少资料 {{ aiCount }} 题</button>
       </nav>
       <template v-if="mode === 'manual'">
         <nav class="qb-todo-filters" aria-label="人工处理类别"><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'questions' }" @click="manualMode = 'questions'">核对题目 {{ manualCount }} 题</button><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'classifications' }" @click="manualMode = 'classifications'">确认分类建议 {{ reviewCount }} 组</button></nav>
@@ -158,10 +168,15 @@ onBeforeUnmount(() => { sequence++ })
         <StatePanel v-if="!aiCount" kind="empty" title="当前没有可交给 AI 补齐的题目" />
         <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.items.length }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题</span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
       </template>
-      <template v-else>
-        <p class="qb-reserve-intro">没有合适分类的题先积累在这里。题型、知识点和关键步骤都采用同一流程：批量归并，教师确认，再发布。</p>
+      <template v-else-if="mode === 'reserve'">
+        <p class="qb-reserve-intro">分析已有结果，现有词表暂未匹配。这不算失败，也不要求再次打标；需要完善分类时，再查看已有建议或整理储备。</p>
+        <button v-if="reviewCount" class="qb-link" @click="setMode('manual'); manualMode = 'classifications'">查看 {{ reviewCount }} 组分类建议</button>
         <StatePanel v-if="overview && !reserveFields.length" kind="empty" title="当前没有分类储备" description="AI 没有找到合适词条的题目会先积累在这里。" />
         <div v-if="reserveFields.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="分类字段"><button v-for="field in reserveFields" :key="field.key" :class="{ 'is-active': field.key === reserveField?.key }" @click="activeField = field.key"><span>{{ field.label }}</span><small>{{ field.question_count }} 题</small></button></nav><section v-if="reserveField" class="qb-focus-detail"><h3>{{ reserveField.label }}储备</h3><p class="qb-focus-muted">{{ reserveField.question_count }} 道不同题目 · {{ reserveField.item_count }} 项记录</p><p v-if="!reserveField.question_count">当前没有待归并的{{ reserveField.label }}。</p><template v-else><p>AI 会先寻找已有分类，再将含义相同的内容归并。新增分类至少需要 3 道不同题目的依据，证据不足的内容继续储备。</p><AppButton variant="primary" :disabled="reserveFailed || reserveField.question_count < 3" @click="organizeField">{{ reserveField.question_count < 3 ? '积累到 3 题后整理' : '查看范围并整理' }}</AppButton><p v-if="reserveField.question_count > 60" class="qb-focus-muted">本批先整理前 60 道题目，其余保留。</p><ul class="qb-evidence-list"><li v-for="item in reserveField.items.slice(0, 12)" :key="item.key"><div><b>{{ item.proposed_name || ('第 '+item.question_number+' 题') }}</b><small>{{ item.paper_title || ('涉及 '+item.question_ids.length+' 道题目') }}</small></div><span>{{ item.reason }}</span></li></ul></template></section></div>
+      </template>
+      <template v-else>
+        <p>题目和分析资料已保存。本册技能与前置技能都按正常关联保留。</p>
+        <RouterLink class="qb-link" to="/question-bank?tab=paper">查看已入库试卷</RouterLink>
       </template>
       <p v-if="lanes.standardNotices.length" class="qb-workflow-local-notice" role="status">{{ lanes.standardNotices[0] }}。相关 AI 操作暂不可用。</p>
     </template>

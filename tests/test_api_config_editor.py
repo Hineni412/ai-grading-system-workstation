@@ -597,6 +597,33 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
                          '【知识迁移】（1）求AB。（2）求CD。\n【拓展延伸】求EF。',
     }, question_id=20, curriculum_volume_id='math-8-up')
     assert headed_input.explicit_part_labels == ('探索新知', '知识迁移（1）', '知识迁移（2）', '拓展延伸')
+    # A reading passage's numbered methods are not answerable subquestions.
+    material_text = ('TEST-阅读材料：常用方法有（1）观察；（2）设元；（3）代入；（4）求和。\n'
+                     '例1：说明一种方法。\n请根据阅读材料解答下列问题：\n'
+                     '（1）求甲。（2）求乙。（3）求丙。')
+    material_input = question_analysis_input_from_config_source({
+        'question_id': 'Q20', 'question_type': 'comprehensive',
+        'question_text': material_text, 'answer_text': 'TEST-答案',
+    }, question_id=20, curriculum_volume_id='math-8-up')
+    assert material_input.explicit_part_labels == ('1', '2', '3')
+    # Receiving a corrected structure must not invalidate saved paid results.
+    assert material_input.source_content_hash == '6ba6e0be1f4aeb5c3a45b35c41932df42e56f06153c19eb8606a12887e7e69b6'
+    from question_bank.solution_evidence.normalization import normalize_model_solution_evidence
+    material_evidence = {'parts': [
+        {'part_id': f'part-{index}', 'response_mode': 'exact_objective',
+         'canonical_answer': str(index), 'evidence_points': [
+             {'target': 'TEST-给出结果', 'observable_evidence': str(index)}]}
+        for index in (1, 2, 3)]}
+    normalized = normalize_model_solution_evidence(material_evidence, question_id=20,
+        question_type='解答题', taxonomy_contract={},
+        expected_part_count=len(material_input.explicit_part_labels))
+    assert len(normalized.payload['parts']) == 3
+    with pytest.raises(ValueError, match='题干包含 3 个小问，模型返回 2 个'):
+        normalize_model_solution_evidence({'parts': material_evidence['parts'][:2]},
+            question_id=20, question_type='解答题', taxonomy_contract={}, expected_part_count=3)
+    from question_bank.parsers.type_detector import subq_mark_labels
+    assert subq_mark_labels(material_text + '（4）求丁。') == ('1', '2', '3', '4')
+    assert subq_mark_labels('（1）阅读材料。请回答下列问题：（2）说明理由。') == ('1', '2')
     from question_bank.training_criteria.analysis import source_content_hash_matches
     # Supported stored hashes keep their original numeric-only structure facts.
     assert source_content_hash_matches(headed_input,

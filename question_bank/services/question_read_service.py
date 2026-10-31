@@ -1437,6 +1437,7 @@ class QuestionBankReadService:
                      paper_ids: tuple[int, ...] | None = None) -> list[dict[str, Any]]:
         paper_tag_types = ANALYSIS_TAG_TYPES + (
             "curriculum_section",
+            "prerequisite",
             "tag_status",
         )
         tag_placeholders = ", ".join("?" for _ in paper_tag_types)
@@ -1495,10 +1496,13 @@ class QuestionBankReadService:
                         MAX(CASE
                             WHEN tag_type = 'knowledge_point' THEN 1 ELSE 0
                         END) AS has_knowledge,
+                         MAX(CASE
+                             WHEN tag_type = 'prerequisite' THEN 1 ELSE 0
+                         END) AS has_prerequisite,
                         MAX(CASE
                             WHEN tag_type IN (
                                 'exam_scope',
-                                'curriculum_section'
+                                 'curriculum_section'
                             )
                             THEN 1 ELSE 0
                         END) AS has_scope,
@@ -1541,12 +1545,13 @@ class QuestionBankReadService:
                     END) AS tagged_any_question_count,
                     COUNT(CASE
                         WHEN {visible_question_sql}
+                         AND ts.has_ability = 1
                          AND (
                             (
-                                ts.has_ability = 1
-                                AND ts.has_knowledge = 1
+                                 ts.has_knowledge = 1
                                 AND ts.has_scope = 1
                             )
+                             OR ts.has_prerequisite = 1
                             OR ts.derived_pending = 1
                          )
                          AND CAST(q.difficulty AS REAL) BETWEEN 1 AND 10
@@ -1569,12 +1574,13 @@ class QuestionBankReadService:
                     END) AS criteria_needs_review_count,
                     COUNT(CASE
                         WHEN {visible_question_sql}
+                         AND ts.has_ability = 1
                          AND (
                             (
-                                ts.has_ability = 1
-                                AND ts.has_knowledge = 1
+                                 ts.has_knowledge = 1
                                 AND ts.has_scope = 1
                             )
+                             OR ts.has_prerequisite = 1
                             OR ts.derived_pending = 1
                          )
                          AND CAST(q.difficulty AS REAL) BETWEEN 1 AND 10

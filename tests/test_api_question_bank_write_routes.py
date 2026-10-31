@@ -137,6 +137,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     volume = curriculum_volume(volume_id='bnu24-math-g8-upper')
     with connect(service.db_path) as conn:
         conn.execute('UPDATE papers SET grade=?,semester=?,textbook_version=? WHERE id=1', (volume['grade'], volume['semester'], volume['textbook_version']))
+        conn.execute("UPDATE questions SET answer_text='TEST-参考答案' WHERE id=?", (qid,))
     question = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([qid])[0]
     source_hash = solution_evidence_source_content_hash(question)
     # A successful no-match survives reopening and unrelated standard releases.
@@ -157,21 +158,85 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     model_calls = []
 
     def analyze_type_response(payload, operation_id, work_question=None):
+        from question_bank.training_criteria.repository import AnalysisResponseArchive
+        archive = AnalysisResponseArchive(service.data_root)
         def respond(**kwargs):
+            assert kwargs['allow_retry'] is False
             model_calls.append(kwargs['request_id'])
-            return SimpleNamespace(output_text=json.dumps(payload), usage={})
+            return SimpleNamespace(output_text=json.dumps(payload),
+                                   usage={'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10})
         module = CombinedQuestionAnalysisModule(
             repository=CombinedAnalysisRepository(service.db_path),
             gateway=OpenAICombinedAnalysisGateway(
-                protocol_adapter=SimpleNamespace(responses=respond), model_name='TEST-model'),
+                protocol_adapter=SimpleNamespace(responses=respond), model_name='TEST-model',
+                response_archive=archive, type_only_question_ids=[qid], max_auto_retries=3),
             tag_writer=tag_writer, repair_missing_only=True)
+        if operation_id == 'TEST-no-match':
+            import sqlite3
+            finish = module.repository.record_request_finished
+            def fail_after_return(**kwargs):
+                import sys
+                assert kwargs['status'] == 'succeeded', repr(sys.exception())
+                raise sqlite3.OperationalError('database is locked')
+            module.repository.record_request_finished = fail_after_return
+            with pytest.raises(sqlite3.OperationalError, match='locked'):
+                module.analyze_work_items(operation_id=operation_id, work_items=[QuestionAnalysisWorkItem(
+                    question=typed_question, analyze_tag=True, analyze_solution_evidence=False,
+                    tag_persistence='question_types')])
+            assert len(model_calls) == 1
+            assert module.gateway.max_auto_retries == 0
+            saved = archive.records(operation_id + ':tag')
+            assert len(saved) == 1 and json.loads(saved[0]['raw_response']) == payload
+            assert saved[0]['state'] == 'received'
+            module.repository.record_request_finished = finish
+            restarted = CombinedQuestionAnalysisModule(repository=CombinedAnalysisRepository(service.db_path),
+                gateway=None, tag_writer=tag_writer, repair_missing_only=True)
+            restored = restarted.recover_saved_results(operation_id=operation_id + ':tag',
+                questions=[typed_question], response_archive=archive)
+            assert restored['model_calls'] == 0 and len(model_calls) == 1
+            assert restored['remaining'] == []
+            assert restored['request_count'] == 1
+            assert restored['usage']['total_tokens'] == 10
+            assert saved[0]['type_only_question_ids'] == [qid]
+            # A second local recovery does not rewrite or request the completed item.
+            again = restarted.recover_saved_results(operation_id=operation_id + ':tag',
+                questions=[typed_question], response_archive=archive, type_only_question_ids=[qid])
+            assert again['recovered_question_ids'] == [] and len(model_calls) == 1
+            # Recovery is a separate job route and never builds a paid service.
+            import backend.api.app
+            from backend.api.routers.question_bank import recover_tagging_job
+            from backend.api.schemas.question_bank import QuestionJobRetryRequest
+            from backend.api.app import ApiError
+            from backend.jobs.store import JobStore
+            from backend.jobs.manager import JobContext
+            from backend.jobs.default_handlers import _build_tagging_sync_handler
+            recovery_store = JobStore(service.data_root / 'TEST-recovery-jobs.db')
+            source_job = recovery_store.create_job('tagging_sync', {'question_ids': [qid]})
+            route_manager = SimpleNamespace(store=recovery_store, submit=recovery_store.create_job)
+            with pytest.raises(ApiError):
+                recover_tagging_job(source_job.id, QuestionJobRetryRequest(), manager=route_manager)
+            recovery_store.finish(source_job.id, 'failed')
+            with pytest.raises(ApiError):
+                recover_tagging_job(source_job.id, QuestionJobRetryRequest(question_ids=[qid + 100]), manager=route_manager)
+            local_job = recover_tagging_job(source_job.id, QuestionJobRetryRequest(), manager=route_manager)
+            assert recover_tagging_job(source_job.id, QuestionJobRetryRequest(), manager=route_manager).id == local_job.id
+            handler = _build_tagging_sync_handler(question_bank_db_path=service.db_path,
+                data_root=service.data_root, taxonomy_governance=governance,
+                tagging_sync_runner=lambda **kw: pytest.fail('本地恢复不能进入付费分析入口'),
+                ai_service_factory=lambda: pytest.fail('本地恢复不能构造模型服务'))
+            local_result = handler(JobContext(local_job.id, 'tagging_sync', dict(local_job.payload), recovery_store))
+            assert local_result['model_calls'] == 0 and len(model_calls) == 1
+            assert local_result['failed_count'] == len(local_result['failures'])
+            assert {row['question_id'] for row in local_result['failures']} == set(local_result['failed_question_ids'])
+            return restored
         return module.analyze_work_items(operation_id=operation_id, work_items=[
             QuestionAnalysisWorkItem(question=work_question or typed_question, analyze_tag=True,
                 analyze_solution_evidence=False, tag_persistence='question_types')])
 
     # Actual provider shape: array, result wrapper, nested labels and null blanks.
     outcome = analyze_type_response([{'question_id': qid, 'result': {'tag_analysis': {
-        'question_type_labels': {**no_match, 'primary_type_id': None, 'proposed_type_name': None}}}}],
+        'question_type_labels': {**no_match, 'primary_type_id': None, 'proposed_type_name': None,
+                                 'confidence': 0.91}}}}],
         'TEST-no-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
     assert len(model_calls) == 1
@@ -256,9 +321,10 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         service=QuestionBankReadService(service.db_path, data_root=service.data_root),
         manager=preview_route_manager).body)
     assert preview_route['items'] == preview['items']
-    # 本册无匹配结论有效：题型进入全初中候选（junior），不阻断其余缺失补齐。
+    # 本册无匹配是已有结论；扩大候选可另行选择，不自动计为缺失。
+    # 其他真正缺少的必需资料仍可补齐。
     assert preview['items'][0]['type_scope'] == 'junior'
-    assert 'types' not in preview['items'][0]['no_match']
+    assert 'AI 已核对当前候选题型' in preview['items'][0]['no_match']['types']
     assert preview['items'][0]['type_pending_reason'] == ''
     assert preview['items'][0]['legacy_unclassified'] is False
     assert preview['repairable_count'] == 1
@@ -326,7 +392,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         for point in ('p1', 'p2'):
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',0.75,'link_job')", ('a' * 64, qid, point, release_id))
     outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
-        **no_match, 'primary_type_id': types[1]}}}, 'TEST-type-match')
+        **no_match, 'primary_type_id': types[1], 'confidence': 0.87}}}, 'TEST-type-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
     assert len(model_calls) == 7
     with connect(service.db_path) as conn:
@@ -424,6 +490,23 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert 3 not in snapshot['unlinked']
     assert [gap['point_id'] for gap in snapshot['gap_points'][2]] == ['s2']
     assert 3 not in snapshot['gap_points']
+    # A prerequisite skill is already a valid association for the import flow.
+    # It keeps its original role and is excluded from paid gap filling.
+    prerequisite_skill = next(node.stable_key for node in resolver.nodes if node.stable_key.startswith('sk_'))
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
+            "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind,source_reference) "
+            "VALUES(?,2,'part-2','s2',?,'supporting_prerequisite',?,?,'resolved',1.0,'link_job','TEST-prerequisite')",
+            ('e' * 64, release_id, prerequisite_skill, prerequisite_skill))
+        with_prerequisite = build_skill_snapshot(conn, service.db_path, service.data_root)
+    assert with_prerequisite['gap_points'][2][0]['prerequisite_skill_linked'] is True
+    assert not with_prerequisite['by_question'].get(2)  # No promotion to a direct training target.
+    prerequisite_preview = repair_preview(QuestionBankReadService(service.db_path,
+        data_root=service.data_root), 'skills', [2])
+    assert prerequisite_preview['items'] == [] and prerequisite_preview['counts']['skills'] == 0
+    with connect(service.db_path) as conn:
+        assert conn.execute("SELECT role FROM evidence_point_knowledge_links WHERE source_reference='TEST-prerequisite'").fetchone()[0] == 'supporting_prerequisite'
+        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE source_reference='TEST-prerequisite'")
 
     # 内嵌挂接写入同样遵守：客观题点不落 sk、每点最多一条 direct sk。
     embedded = {'parts': [
@@ -472,7 +555,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-待补知识点判定点'}]}]}
         with connect(service.db_path) as conn:
-            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) VALUES (?, 1, ?, 'TEST-补挂记忆题', 5)", (question_id, number))
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) VALUES (?, 1, ?, 'TEST-补挂记忆题', 'TEST-参考答案', 5)", (question_id, number))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'ability', '运算能力', 1.0, 'ai')", (question_id,))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'curriculum_section', 'TEST-章节', 1.0, 'ai')", (question_id,))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'knowledge_point', ?, 1.0, 'ai')",
@@ -625,7 +708,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     fake_service = SimpleNamespace(
         mock_mode=False, model='TEST-model', taxonomy_governance=governance,
         _protocol_adapter=lambda: pytest.fail('已保存响应不得再次请求模型'))
-    gateway = build_knowledge_link_gateway(fake_service)
+    gateway = build_knowledge_link_gateway(fake_service, data_root=service.data_root, recover_only=True)
     with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response',
                return_value=nested_json):
         reused = gateway({'questions': [{'question_id': 6}]})
@@ -633,6 +716,25 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert getattr(gateway, 'receive_errors', None) == {}
     assert reused == {6: [{'part_id': 'part-1', 'evidence_point_id': '6p1',
                            'links': [{'fine_term_id': 'kp_TEST', 'role': 'direct'}]}]}
+    with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response', return_value=None):
+        assert gateway({'questions': [{'question_id': 6}]}) == reused
+    # A malformed billed return must not fall through into a fresh paid call.
+    with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response', return_value='{"questions":'):
+        with pytest.raises(ValueError):
+            gateway({'questions': [{'question_id': 7}]})
+    from question_bank.training_criteria.analysis import AnalysisRecoveryError
+    physical_sends = []
+    def unknown_send(**kwargs):
+        physical_sends.append(kwargs['request_id'])
+        raise TimeoutError('TEST-outcome-unknown')
+    unknown_gateway = build_knowledge_link_gateway(SimpleNamespace(mock_mode=False, model='TEST-model',
+        _protocol_adapter=lambda: SimpleNamespace(responses=unknown_send)), data_root=service.data_root)
+    with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response', return_value=None):
+        with pytest.raises(TimeoutError):
+            unknown_gateway({'questions': [{'question_id': 8}]})
+        with pytest.raises(AnalysisRecoveryError):
+            unknown_gateway({'questions': [{'question_id': 8}]})
+    assert len(physical_sends) == 1
 
     # 人工选题型可用判定点直接小节关联到的其他章；未关联章仍被拒。
     all_type_keys = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)]
@@ -652,7 +754,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 中考首次归类使用全初中候选，不要求卷资料带单一册别或沿用旧主章。
     with connect(service.db_path) as conn:
         conn.execute("INSERT INTO papers(id,title,exam_type,grade,import_status) VALUES(99,'TEST-中考跨册归类','中考','九年级','success')")
-        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text) VALUES(99,99,'1','TEST-题型首次补齐')")
+        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text) VALUES(99,99,'1','TEST-题型首次补齐','TEST-参考答案')")
         conn.execute("INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(99,?,?)",
                      ('kp_bnu24_math_g8_upper_1_1', json.dumps(['kp_bnu24_math_g8_upper_1_1'])))
         sync_question_type_labels(conn, 99, chapter2_type, [], resolver, source='taxonomy')
@@ -705,8 +807,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-储备题判定点'}]}]}
         with connect(service.db_path) as conn:
-            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) "
-                         "VALUES (?, 1, ?, ?, 5)", (qid, number, f'TEST-储备题{number}'))
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) "
+                         "VALUES (?, 1, ?, ?, 'TEST-参考答案', 5)", (qid, number, f'TEST-储备题{number}'))
             for tag_type, value in (('ability', '运算能力'), ('curriculum_section', section_tag),
                                     ('knowledge_point', 'TEST-知识点')):
                 conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
@@ -926,8 +1028,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         entrance_evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-中考判定点'}]}]}
         with connect(service.db_path) as conn:
-            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, difficulty) "
-                         "VALUES (?, 99, ?, ?, 5)", (question_id, number, f'TEST-中考题{number}'))
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) "
+                         "VALUES (?, 99, ?, ?, 'TEST-参考答案', 5)", (question_id, number, f'TEST-中考题{number}'))
             for tag_type, value in (('ability', '运算能力'), ('curriculum_section', 'TEST-章节'),
                                     ('knowledge_point', 'TEST-知识点')):
                 conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
@@ -984,6 +1086,29 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         assert analysis_volumes(conn, [2, 21], {20, 21, 99}) == {2: volume['id'], 21: ENTRANCE_ANALYSIS_VOLUME}
     # 已核对无匹配直入新题型储备；不进入“到全初中题型里找”步骤。
     assert items[20]['missing'] == ['types']
+    assert items[20]['completion']['basic'] == 'complete'
+    assert items[20]['completion']['classification'] == 'unmatched'
+    assert items[20]['completion']['workflow'] == 'awaiting_classification'
+    # A no-match decision does not hide a missing mandatory reference answer.
+    with connect(service.db_path) as conn:
+        conn.execute('UPDATE questions SET answer_text=NULL WHERE id=20')
+    answer_missing = repair_preview(read, 'all', [20])
+    assert answer_missing['items'][0]['completion']['workflow'] == 'needs_attention'
+    assert answer_missing['items'][0]['blocked_reason'] == '缺少参考答案，请先核对原卷并补齐答案'
+    assert answer_missing['repairable_count'] == 0
+    with connect(service.db_path) as conn:
+        conn.execute("UPDATE questions SET answer_text='TEST-参考答案' WHERE id=20")
+    # Refresh once after the intentional source edits before checking that
+    # subsequent unchanged reads reuse the saved conclusions.
+    preview = repair_preview(read, 'all')
+    assert items[20]['completion']['diagnostics'] == 'out_of_scope'
+    completion_summary = preview['completion_summary']
+    assert completion_summary['question_count'] == preview['scanned_count']
+    assert (completion_summary['complete_count'] + completion_summary['awaiting_classification_count']
+            + completion_summary['needs_attention_count']) == preview['scanned_count']
+    assert (completion_summary['classification_matched_count']
+            + completion_summary['classification_unmatched_count']
+            + completion_summary['classification_pending_count']) == preview['scanned_count']
     assert items[20]['blocked_kind'] == 'type_pool'
     assert items[20]['type_scope'] != 'junior'
     assert 'AI 已核对全初中候选题型' in items[20]['no_match']['types']
@@ -2074,6 +2199,96 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     from question_bank.services.question_read_service import QuestionReadFilters
     matches = reopened.list_questions(QuestionReadFilters(keyword="102.56"))
     assert {item["id"] for item in matches.items} == {source_id, new_id}
+
+    # Confirmed corrections preserve both sources and rich blocks. A conflict
+    # on either answer must leave the entire correction unapplied.
+    from question_bank.services.question_revision import question_revisions
+    from question_bank.services.question_write_service import QuestionWriteConflict
+    with connect(question_import_duplicates_bank['db']) as conn:
+        revisions = question_revisions(conn, [source_id, new_id])
+        original_rows = {row['id']: dict(row) for row in conn.execute(
+            'SELECT * FROM questions WHERE id IN (?,?)', (source_id, new_id))}
+    writer = QuestionBankWriteService(question_import_duplicates_bank['db'],
+        data_root=question_import_duplicates_bank['data_root'])
+    corrections = {source_id: 'TEST-核对答案42', new_id: 'TEST-核对答案43'}
+    with pytest.raises(QuestionWriteConflict):
+        writer.replace_reference_answers(corrections,
+            expected_revisions={**revisions, new_id: 'outdated'})
+    assert reopened.get_question_for_preview(source_id)['answer_text'] == '42'
+    saved_revisions = writer.replace_reference_answers(corrections, expected_revisions=revisions)
+    assert saved_revisions != revisions
+    assert writer.replace_reference_answers(corrections,
+        expected_revisions=revisions) == saved_revisions
+    with connect(question_import_duplicates_bank['db']) as conn:
+        for row in conn.execute('SELECT * FROM questions WHERE id IN (?,?)', (source_id, new_id)):
+            assert row['answer_text'] == corrections[row['id']]
+            assert {key: row[key] for key in row.keys() if key not in {'answer_text', 'updated_at'}} == {
+                key: value for key, value in original_rows[row['id']].items()
+                if key not in {'answer_text', 'updated_at'}}
+        assert conn.execute('SELECT COUNT(*) FROM question_tags WHERE question_id=?',
+                            (source_id,)).fetchone()[0] == 3
+    assert reopened.get_question_for_preview(new_id)['answer_text'] == corrections[new_id]
+    assert load_question_rich_content(new_id,
+        root=question_import_duplicates_bank['data_root'] / 'question_bank' / 'rich_content') == rich
+
+    # The Q19 answer starts with numbered material before its analysis label.
+    # The plain-text answer and rich blocks must keep the same main boundary.
+    material = Document()
+    material.add_paragraph('TEST-答案边界与图片角色')
+    material.add_paragraph('18. TEST-题干图')
+    material.add_picture(BytesIO(drawing.getvalue()))
+    material.add_paragraph('19. TEST-只有答案图')
+    material.add_paragraph('20. TEST-两侧都有图')
+    material.add_picture(BytesIO(drawing.getvalue()))
+    material.add_paragraph('21. TEST-缺少必需题干图')
+    material.add_paragraph('参考答案')
+    material.add_paragraph('18. 【答案】TEST-A18')
+    material.add_paragraph('【分析】TEST-分析18')
+    material.add_paragraph('19. TEST-材料19')
+    material.add_paragraph('1. TEST-材料内部一')
+    material.add_paragraph('2. TEST-材料内部二')
+    material.add_table(rows=1, cols=1).cell(0, 0).text = 'TEST-表格19'
+    material.add_paragraph('【分析】TEST-分析19')
+    material.add_paragraph('【答案】TEST-A19')
+    material.add_picture(BytesIO(drawing.getvalue()))
+    material.add_paragraph('20. 【答案】TEST-A20')
+    material.add_picture(BytesIO(drawing.getvalue()))
+    material.add_paragraph('21. 【答案】TEST-A21')
+    material.add_picture(BytesIO(drawing.getvalue()))
+    material_bytes = BytesIO()
+    material.save(material_bytes)
+    imported_material = question_import_duplicates__import_paper(
+        tmp_path, question_import_duplicates_bank['db'], question_import_duplicates_bank['data_root'],
+        name='TEST-numbered-material.docx', text='', content=material_bytes.getvalue())
+    assert imported_material.question_count == 4
+    with connect(question_import_duplicates_bank['db']) as conn:
+        material_rows = {row['question_number']: dict(row) for row in conn.execute(
+            'SELECT id,question_number,answer_text FROM questions WHERE paper_id=?',
+            (imported_material.paper_id,))}
+        conn.execute('UPDATE questions SET has_images=1 WHERE id=?', (material_rows['21']['id'],))
+    assert 'TEST-A18' in material_rows['18']['answer_text']
+    assert 'TEST-材料19' not in material_rows['18']['answer_text']
+    assert 'TEST-材料内部二' in material_rows['19']['answer_text']
+    assert 'TEST-表格19' in material_rows['19']['answer_text']
+    assert 'TEST-A19' in material_rows['19']['answer_text']
+    assert 'TEST-A20' not in material_rows['19']['answer_text']
+    answer_rich = load_question_rich_content(material_rows['19']['id'],
+        root=question_import_duplicates_bank['data_root'] / 'question_bank' / 'rich_content')
+    assert 'TEST-A19' in '\n'.join(block['text'] for block in answer_rich['answer_blocks'])
+    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
+    image_inputs = QuestionAnalysisInputLoader(db_path=question_import_duplicates_bank['db'],
+        data_root=question_import_duplicates_bank['data_root']).load([material_rows[n]['id'] for n in ('18','19','20','21')])
+    assert {image.role for image in image_inputs[0].images} == {'question'}
+    assert {image.role for image in image_inputs[1].images} == {'answer'}
+    assert not image_inputs[1].tagging_context.has_images and image_inputs[1].has_required_images
+    from dataclasses import replace
+    previous_answer_only = replace(image_inputs[1],
+        tagging_context=replace(image_inputs[1].tagging_context, has_images=True))
+    assert previous_answer_only.source_content_hash == image_inputs[1].source_content_hash
+    assert {image.role for image in image_inputs[2].images} == {'question', 'answer'}
+    assert image_inputs[2].has_required_images
+    assert {image.role for image in image_inputs[3].images} == {'answer'}
+    assert image_inputs[3].tagging_context.has_images and not image_inputs[3].has_required_images
 
 
 def test_exact_duplicate_entries_report_matched_paper_and_number(

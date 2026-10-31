@@ -141,7 +141,7 @@ const paperCancelBusy = ref(false)
 let paperBatchPollGeneration = 0
 
 const typeMode = computed(() => props.diagnosis?.target_kind === 'type')
-const targetLabel = computed(() => (typeMode.value ? '题型' : props.diagnosis?.target_kind === 'knowledge' ? '知识点' : props.diagnosis?.target_kind === 'mixed' ? '训练目标' : '技能'))
+const targetLabel = computed(() => (typeMode.value ? '题型' : props.diagnosis?.target_kind === 'knowledge' ? '知识点' : props.diagnosis?.target_kind === 'mixed' ? '训练目标' : '关键步骤'))
 const targetOptions = computed(() => {
   const options = new Map<string, string>()
   for (const weak of (props.diagnosis?.students ?? []).flatMap((student) => student.weak_points)) {

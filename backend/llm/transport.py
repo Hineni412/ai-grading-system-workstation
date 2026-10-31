@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from urllib.parse import urlparse
 
 import backend.llm.usage_logger as usage_logger
@@ -133,6 +133,7 @@ class LLMProtocolAdapter:
         operation_id: object | None = None,
         allow_retry: bool = True,
         timeout_override_seconds: float | None = None,
+        _next_attempt: Callable[[], int] | None = None,
     ) -> object:
         return self.gateway.responses(
             request_kind=request_kind,
@@ -143,4 +144,5 @@ class LLMProtocolAdapter:
             operation_id=operation_id,
             allow_retry=allow_retry,
             timeout_override_seconds=timeout_override_seconds,
+            **({"_next_attempt": _next_attempt} if _next_attempt is not None else {}),
         )

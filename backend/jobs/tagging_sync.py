@@ -20,6 +20,7 @@ from question_bank.services.ai_tagging_service import (
     is_auto_saveable_result,
 )
 from question_bank.services.question_write_service import QuestionBankWriteService
+from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.solution_evidence import (
     SolutionEvidenceProjectionWriter,
     SolutionEvidenceRepository,
@@ -37,6 +38,7 @@ from question_bank.training_criteria import (
     combined_analysis_retry_budget,
 )
 from question_bank.training_criteria.analysis import compatible_source_content_hashes
+from question_bank.training_criteria.repository import AnalysisResponseArchive
 
 from .cancellation_gateway import CancellationAwareGateway
 from .execution_locks import keyed_execution_locks
@@ -71,6 +73,7 @@ _PUBLIC_FAILURE_MESSAGES = {
 _INPUT_FAILURE_MESSAGES = {
     "question_not_found": "题目不存在或已删除，请重新选择题目。",
     "question_text_unavailable": "题目正文为空，请先检查原题。",
+    "missing_question_image": "题干需要的图片无法读取，请先检查原题；答案图不能代替题干图。",
     "rich_content_unreadable": "题目富文本文件无法读取，请先检查原题。",
     "rich_content_invalid_json": "题目富文本文件损坏，请先检查原题。",
     "rich_content_invalid_blocks": "题目富文本内容块损坏，请先检查原题。",
@@ -78,6 +81,99 @@ _INPUT_FAILURE_MESSAGES = {
     "rich_content_invalid_xml": "题目公式或表格内容损坏，请先检查原题。",
     "rich_content_question_mismatch": "题目富文本与题目编号不一致，请先检查原题。",
 }
+
+
+def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
+        question_bank_db_path: Path, data_root: Path,
+        taxonomy_governance: Any) -> dict[str, Any]:
+    """Only adopt previously returned analysis; no model factory is involved."""
+    from types import SimpleNamespace
+    from .question_bank_repair import load_inputs_by_volume, _with_type_contracts, repair_preview
+
+    db = Path(question_bank_db_path)
+    ids = _normalize_question_ids(context.payload.get("question_ids"))
+    if not set(ids).issubset(source_job.payload.get('question_ids', ())):
+        raise ValueError('恢复题目不属于原分析任务')
+    with keyed_execution_locks([f"question-bank-analysis:{db.resolve(strict=False)}"],
+                               cancel_check=context.raise_if_cancelled):
+        context.report(.05, "本地恢复", "读取原请求返回；本次模型请求数为 0。")
+        repository = CombinedAnalysisRepository(db)
+        operations = repository.operation_ids(f"tagging-sync:{source_job.id}")
+        archive = AnalysisResponseArchive(data_root)
+        type_only = set(source_job.payload.get('repair_type_question_ids', ()))
+        junior = set(source_job.payload.get('junior_type_question_ids', ()))
+        type_pending = set()
+        for operation in operations:
+            for record in archive.records(operation):
+                type_only.update(record.get('type_only_question_ids', ()))
+                junior.update(int(qid) for qid, contract in record.get('taxonomy_contracts', {}).items()
+                              if contract.get('type_candidate_scope') == 'junior')
+            type_pending.update(int(row['question_id']) for row in repository.operation_summary(operation)['items']
+                                if int(row['question_id']) in type_only and row['tag_status'] not in {'succeeded', 'not_requested'})
+        _, tagged, _ = _load_tagging_candidates(db, ids, require_difficulty=True)
+        gaps = _load_analysis_gaps(db, ids, data_root=data_root)
+        needed = {qid: (["tag"] if qid not in tagged or qid in type_pending else []) +
+                  (["training_criteria"] if not gaps.get(qid, {}).get("evidence_ready") or
+                   not gaps.get(qid, {}).get("criteria_ready") else []) for qid in ids}
+        initial_pending = {qid for qid in ids if needed[qid]}
+        failures: dict[int, str] = {}
+        loaded = load_inputs_by_volume(db, data_root, [q for q in ids if needed[q]], load_failures=failures)
+        questions = _with_type_contracts(loaded, db, taxonomy_governance, junior_ids=junior) if loaded else []
+        writer = QuestionBankWriteService(db, data_root=data_root)
+        module = CombinedQuestionAnalysisModule(
+            repository=repository, gateway=None,
+            tag_writer=ExistingTagProjectionWriter(write_service=writer,
+                tagging_service=SimpleNamespace(taxonomy_governance=taxonomy_governance), fill_missing_only=True),
+            evidence_writer=SolutionEvidenceProjectionWriter(
+                mapping_repository=CurrentFineTermResolver.from_active_database(db),
+                evidence_repository=SolutionEvidenceRepository(db), taxonomy_governance=taxonomy_governance),
+            criterion_module=TrainingCriterionModule(db), repair_missing_only=True,
+            question_type_writer=BankQuestionTypeSuggestionWriter(write_service=writer))
+        derivable = [question for question in questions
+                     if gaps.get(question.question_id, {}).get('evidence_ready')
+                     and not gaps.get(question.question_id, {}).get('criteria_ready')]
+        derived_ids = set()
+        if derivable:
+            module.analyze_work_items(operation_id=f'local-recovery:{context.job_id}', work_items=[
+                QuestionAnalysisWorkItem(question=question, analyze_tag=False,
+                    analyze_solution_evidence=False, publish_saved_criterion=True)
+                for question in derivable])
+            derived = _load_analysis_gaps(db, [q.question_id for q in derivable], data_root=data_root)
+            for qid, state in derived.items():
+                if state.get('criteria_ready'):
+                    derived_ids.add(qid)
+                    needed[qid] = [part for part in needed[qid] if part != 'training_criteria']
+        reasons = {qid: _INPUT_FAILURE_MESSAGES.get(code, code) for qid, code in failures.items()}
+        recovered_parts = set(derived_ids)
+        for operation in operations:
+            context.raise_if_cancelled()
+            result = module.recover_saved_results(operation_id=operation, questions=questions,
+                response_archive=archive, needed=needed, type_only_question_ids=type_only)
+            recovered_parts.update(result['recovered_question_ids'])
+            reasons.update({int(row["question_id"]): str(row["reason"]) for row in result["remaining"]})
+        _, after_tags, _ = _load_tagging_candidates(db, ids, require_difficulty=True)
+        after = _load_analysis_gaps(db, ids, data_root=data_root)
+        type_remaining = {int(row['question_id']) for operation in operations
+                          for row in repository.operation_summary(operation)['items']
+                          if int(row['question_id']) in type_pending and row['tag_status'] not in {'succeeded', 'not_requested'}}
+        complete = [q for q in ids if q in after_tags and after.get(q, {}).get("evidence_ready")
+                    and after.get(q, {}).get("criteria_ready") and q not in type_remaining]
+        remaining = [q for q in ids if q not in complete]
+        recovered = [q for q in complete if q in initial_pending]
+        completion = repair_preview(QuestionBankReadService(db, data_root=data_root), 'all', ids)
+        remaining_details = [{"question_id": q, "reason": reasons.get(q,
+            "未找到可接收的完整原返回；本次未调用模型。")} for q in remaining]
+        context.report(1, "本地恢复结束", f"本地恢复 {len(recovered)} 道，仍有 {len(remaining)} 道待处理；模型请求 0 次。")
+        return {"outcome": "partial" if remaining else "complete", "model_calls": 0,
+                "requested_count": len(ids), "recovered_count": len(recovered),
+                "recovered_question_ids": recovered, "complete_question_ids": complete,
+                "partially_recovered_question_ids": sorted(recovered_parts - set(complete)),
+                "completion_summary": completion['completion_summary'],
+                "failed_question_ids": remaining, "source_job_id": source_job.id,
+                "failed_count": len(remaining), "remaining": remaining_details,
+                "failures": [{"question_id": row['question_id'], 'category': 'local_recovery',
+                              'message': row['reason']} for row in remaining_details],
+                "retryable": False}
 
 
 def run_tagging_sync_job(
@@ -108,9 +204,11 @@ def run_tagging_sync_job(
         f"tagging-sync:{db_path.resolve(strict=False)}:{question_id}"
         for question_id in question_ids
     ]
+    lock_keys.append(f"question-bank-analysis:{db_path.resolve(strict=False)}")
     with keyed_execution_locks(
         lock_keys,
         cancel_check=context.raise_if_cancelled,
+        on_wait=lambda: context.report(0.01, "等待题库分析", "其他题库分析完成后继续；本任务尚未发送模型请求。"),
     ):
         return _run_tagging_sync_job_locked(
             context=context,
@@ -674,6 +772,10 @@ def _run_unified_tagging_analysis(
             load_failures=load_failures,
         )
     }
+    for question_id, question in list(loaded_by_id.items()):
+        if not question.has_required_images:
+            load_failures[question_id] = 'missing_question_image'
+            del loaded_by_id[question_id]
     input_failures: list[dict[str, object]] = [
         _failure(question_id, "validation", reason_code=load_failures.get(question_id, "question_not_found"))
         for question_id in dict.fromkeys([*unavailable_ids, *load_failures])
@@ -714,6 +816,8 @@ def _run_unified_tagging_analysis(
             protocol_adapter=protocol_adapter,
             model_name=ai_service.model,
             max_auto_retries=(0 if context.payload.get('repair_missing_only') else combined_analysis_retry_budget(ai_service)),
+            response_archive=AnalysisResponseArchive(data_root),
+            type_only_question_ids=type_only_ids,
         ),
         context,
     )

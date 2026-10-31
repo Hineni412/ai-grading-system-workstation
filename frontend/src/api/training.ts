@@ -2567,7 +2567,7 @@ export function trainingTargetNodeKinds(kind: OverviewTargetKind | undefined): s
 export function trainingTargetLabelForKey(diagnosis: Pick<TrainingReadDiagnosis, 'knowledge_catalog' | 'target_kind'> | null | undefined, key: string): string {
   const node = diagnosis?.knowledge_catalog?.find(item => item.knowledge_key === key)
   if (node?.node_kind === 'type' || /_t\d{2}$/.test(key)) return '题型'
-  if (node?.node_kind === 'skill' || key.startsWith('sk_')) return '技能'
+  if (node?.node_kind === 'skill' || key.startsWith('sk_')) return '关键步骤'
   if (node?.node_kind === 'topic' || key.startsWith('kp_') || diagnosis?.target_kind === 'knowledge') return '知识点'
   return diagnosis?.target_kind === 'type' ? '题型' : '训练目标'
 }

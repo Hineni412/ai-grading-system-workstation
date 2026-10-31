@@ -15,7 +15,7 @@ export function examTargetName(row: ChapterExamSkillRow): string {
 }
 
 export function examTargetKind(row: ChapterExamSkillRow): string {
-  return row.target_kind === 'type' ? '题型' : '技能'
+  return row.target_kind === 'type' ? '题型' : '关键步骤'
 }
 
 export function typicalCardsOf(section: ChapterExamSection): ChapterExamTypicalCard[] {

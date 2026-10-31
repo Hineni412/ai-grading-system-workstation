@@ -72,9 +72,11 @@ class ExistingTagProjectionWriter:
         *,
         write_service: QuestionBankWriteService,
         tagging_service: AITaggingService,
+        fill_missing_only: bool = False,
     ) -> None:
         self.write_service = write_service
         self.tagging_service = tagging_service
+        self.fill_missing_only = fill_missing_only
         self._audit_lock = threading.Lock()
         self._audits: dict[tuple[str, int], dict[str, Any]] = {}
 
@@ -159,6 +161,7 @@ class ExistingTagProjectionWriter:
             model_name=model_name,
             confidence=checked.analysis.confidence,
             taxonomy_governance=self.tagging_service.taxonomy_governance,
+            fill_missing_only=self.fill_missing_only,
         ):
             raise RuntimeError("tag projection could not be saved")
         # 新口径下整题知识点/章归属由判定点关联派生：有可派生链接时写入
@@ -257,6 +260,10 @@ class ExistingTagProjectionWriter:
 
         resolver = CurrentKnowledgeResolver.from_active_database(self.write_service.db_path)
         with connect(self.write_service.db_path) as connection:
+            if self.fill_missing_only and any(is_type_key(row[0]) for row in connection.execute(
+                    "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'",
+                    (question.question_id,))):
+                return ()
             profile = load_profiles(self.write_service.db_path, [question.question_id],
                 connection=connection, data_root=self.write_service.data_root, verify_source=True).get(question.question_id, {})
             current_version = str(profile.get("evidence_version_id") or "") if profile.get("available") else ""
@@ -379,10 +386,9 @@ def combined_analysis_retry_budget(tagging_service: Any) -> int:
 class OpenAICombinedAnalysisGateway:
     """Production adapter for the combined tagging analysis.
 
-    Transport-level retries (429/timeout/connection/5xx) follow the channel
-    policy via the gateway; the channel attribute ``max_auto_retries`` bounds
-    them.  Local parse/validation feedback retries live in the analysis
-    runner, bounded by :attr:`max_auto_retries` as well.
+    Without a durable archive, channel policy bounds transport and feedback
+    retries. With an archive, both retry paths stop after the first send;
+    adopting a return and authorizing new analysis are separate operations.
     """
 
     def __init__(
@@ -391,6 +397,8 @@ class OpenAICombinedAnalysisGateway:
         protocol_adapter: Any,
         model_name: str,
         max_auto_retries: int = 0,
+        response_archive: Any | None = None,
+        type_only_question_ids: Sequence[int] = (),
     ) -> None:
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
@@ -402,7 +410,12 @@ class OpenAICombinedAnalysisGateway:
             raise ValueError("max_auto_retries must be an integer")
         if not 0 <= max_auto_retries <= 5:
             raise ValueError("max_auto_retries must be between 0 and 5")
-        self.max_auto_retries = max_auto_retries
+        # A billed request with a durable receipt is never automatically sent
+        # again after a timeout or an unusable return. Explicit new analysis
+        # has its own job and fee confirmation; local recovery only replays.
+        self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
+        self.response_archive = response_archive
+        self.type_only_question_ids = tuple(type_only_question_ids)
 
     @property
     def max_parallel_requests(self) -> int:
@@ -437,27 +450,56 @@ class OpenAICombinedAnalysisGateway:
         request_id: str,
     ) -> GatewayBatchResponse:
         started = perf_counter()
-        response = self.protocol_adapter.responses(
-            request_kind=LLMRequestKind.TAGGING,
-            model=self.model_name,
-            request_id=request_id,
-            operation_id=operation_id,
-            allow_retry=self.max_auto_retries > 0,
-            kwargs={
-                "text": {
-                    "format": combined_response_format(
-                        projection,
-                        allowed_term_ids=controlled_term_ids_from_questions(
-                            batch.questions
-                        ),
-                    )
-                },
-                "input": _combined_prompt(batch, projection),
+        request = {
+            "text": {
+                "format": combined_response_format(
+                    projection,
+                    allowed_term_ids=controlled_term_ids_from_questions(batch.questions),
+                )
             },
-        )
-        output_text = str(
-            getattr(response, "output_text", "") or ""
-        ).strip()
+            "input": _combined_prompt(batch, projection),
+        }
+        archive = self.response_archive
+        saved = (archive.prepare(operation_id=operation_id, request_id=request_id,
+                 model_name=self.model_name, batch=batch, projection=projection, request=request,
+                 type_only_question_ids=self.type_only_question_ids)
+                 if archive is not None else None)
+        if saved is not None:
+            response_model = str(saved.get('model_name') or self.model_name)
+            output_text = str(saved.get("raw_response") or "")
+            normalized_usage = dict(saved.get("usage") or {})
+            latency_ms = int(saved.get("latency_ms") or 0)
+        else:
+            attempt = 0
+
+            def next_attempt() -> int:
+                nonlocal attempt
+                attempt += 1
+                archive.record_attempt(operation_id, request_id, attempt)
+                return attempt
+
+            options = {}
+            if archive is not None:
+                from backend.llm.transport import LLMProtocolAdapter
+                if isinstance(self.protocol_adapter, LLMProtocolAdapter):
+                    options["_next_attempt"] = next_attempt
+            try:
+                response = self.protocol_adapter.responses(
+                    request_kind=LLMRequestKind.TAGGING, model=self.model_name,
+                    request_id=request_id, operation_id=operation_id,
+                    allow_retry=self.max_auto_retries > 0, kwargs=request, **options,
+                )
+            except Exception:
+                if archive is not None:
+                    archive.mark_unknown(operation_id, request_id)
+                raise
+            output_text = str(getattr(response, "output_text", "") or "")
+            response_model = str(getattr(response, 'model', '') or self.model_name)
+            normalized_usage = usage_fields(response)
+            latency_ms = int(round(max(perf_counter() - started, 0.0) * 1000))
+            if archive is not None:
+                archive.receive(operation_id, request_id, raw_text=output_text,
+                                model_name=response_model, usage=normalized_usage, latency_ms=latency_ms)
         try:
             payload = parse_combined_response(output_text)
         except ProjectionValidationError:
@@ -467,10 +509,9 @@ class OpenAICombinedAnalysisGateway:
                 "combined model response JSON parsing failed",
                 raw_text=output_text,
             ) from exc
-        normalized_usage = usage_fields(response)
         return GatewayBatchResponse(
             payload=dict(payload),
-            model_name=self.model_name,
+            model_name=response_model,
             usage=GatewayUsage(
                 prompt_tokens=int(
                     normalized_usage.get("prompt_tokens") or 0
@@ -482,9 +523,7 @@ class OpenAICombinedAnalysisGateway:
                     normalized_usage.get("total_tokens") or 0
                 ),
             ),
-            latency_ms=int(
-                round(max(perf_counter() - started, 0.0) * 1000)
-            ),
+            latency_ms=latency_ms,
         )
 
 
@@ -618,28 +657,13 @@ class QuestionAnalysisInputLoader:
                 image_hashes_by_path=image_hashes_by_path,
                 metadata_only=not include_image_content,
             )
-            # Some DOCX/PDF extractors attach a diagram to the answer-side
-            # rich blocks even though it is the figure the question refers to.
-            # Keep the original answer image and expose a question-role copy
-            # when no question-side body could be resolved, so the structural
-            # image gate does not reject an otherwise usable question.
-            if bool(row["has_images"]) and not question_images and answer_images:
-                question_images = ([('question', image[1], image[2]) for image in answer_images]
-                                   if not include_image_content else [
-                    QuestionAnalysisImage(
-                        role="question",
-                        mime_type=image.mime_type,
-                        content=image.content,
-                    )
-                    for image in answer_images
-                ])
             images = tuple([*question_images, *answer_images])
             if image_metadata_out is not None:
                 image_metadata_out[question_id] = (images if not include_image_content else
                     tuple((image.role, image.mime_type, image.sha256) for image in images))
-            has_images = bool(row["has_images"]) or bool(
-                question_paths or answer_paths
-            )
+            # This flag is the question-side requirement. Answer illustrations
+            # keep their original role and cannot satisfy a missing stem image.
+            has_images = bool(row["has_images"]) or bool(question_paths)
             return QuestionAnalysisInput(
                 question_id=question_id,
                 tagging_context=TaggingContext(

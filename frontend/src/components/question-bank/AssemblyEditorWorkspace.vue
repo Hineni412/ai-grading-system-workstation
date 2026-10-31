@@ -69,7 +69,7 @@ const rules = computed<PaperRules>(() => practiceRules.value ?? defaultPaperRule
 const isTraining = computed(() => rules.value.purpose === 'training')
 const targetLabel = computed(() => {
   const kind = assembly.draft.assembly_context?.target_kind
-  return kind === 'type' ? '题型' : kind === 'knowledge' ? '知识点' : kind === 'mixed' ? '训练目标' : '技能'
+  return kind === 'type' ? '题型' : kind === 'knowledge' ? '知识点' : kind === 'mixed' ? '训练目标' : '关键步骤'
 })
 const settings = ref(defaultPaperRules())
 watch(rules, (value) => { settings.value = { ...value } }, { immediate: true })

@@ -155,7 +155,7 @@ def register_default_job_handlers(
         else tagging_ai_service_factory
     )
     resolved_link_gateway_factory = knowledge_link_gateway_factory or (
-        lambda: build_knowledge_link_gateway(resolved_tagging_factory())
+        lambda: build_knowledge_link_gateway(resolved_tagging_factory(), data_root=base_data_root)
     )
     def submit_chapter_types(context, result):
         authorization = context.payload.get('chapter_type_authorization')
@@ -499,6 +499,14 @@ def _build_tagging_sync_handler(
     taxonomy_governance: Any,
 ):
     def handler(context: JobContext) -> dict[str, object]:
+        if context.payload.get("recover_of_job_id") is not None:
+            from .tagging_sync import recover_tagging_sync_job
+            source = context.store.get_job(int(context.payload["recover_of_job_id"]))
+            if source is None or source.job_type not in {"tagging_sync", "question_bank_repair"}:
+                raise ValueError("原分析任务不存在")
+            return recover_tagging_sync_job(context=context, source_job=source,
+                question_bank_db_path=question_bank_db_path, data_root=data_root,
+                taxonomy_governance=taxonomy_governance)
         return tagging_sync_runner(
             context=context,
             question_bank_db_path=question_bank_db_path,

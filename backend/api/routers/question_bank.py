@@ -1772,6 +1772,7 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
         preview_data['type_review_jobs'] + _classification_review_jobs(manager))
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
+    preview_data.pop('completion_by_question', None)
     return _display_response(json_bytes(preview_data), False)
 
 
@@ -2114,6 +2115,33 @@ def submit_tagging_sync_job(
             {"job_type": "tagging_sync"},
         ) from exc
     return _job_response(job)
+
+
+@router.post("/tagging-jobs/{job_id}/recover", response_model=JobResponse, status_code=202,
+             responses=QUESTION_JOB_RESPONSES)
+def recover_tagging_job(job_id: int, body: QuestionJobRetryRequest,
+        manager: JobManager = Depends(get_job_manager)) -> JobResponse:
+    source = manager.store.get_job(job_id)
+    if source is None or source.job_type not in {"tagging_sync", "question_bank_repair"}:
+        raise ApiError(404, "tagging_sync_job_not_found", "原分析任务不存在")
+    if source.payload.get("recover_of_job_id") is not None:
+        source = manager.store.get_job(int(source.payload["recover_of_job_id"]))
+    if source is None or source.status in {"queued", "running", "paused"}:
+        raise ApiError(409, "tagging_sync_recovery_not_available", "请等待原分析任务结束后再本地恢复")
+    available = set(_unique_positive_ids(source.payload.get("question_ids", [])))
+    selected = _unique_positive_ids(body.question_ids or sorted(available))
+    if not selected or not set(selected).issubset(available):
+        raise ApiError(409, "tagging_sync_recovery_not_available", "恢复题目不属于原分析任务")
+    active = manager.store.find_latest_job_by_payload(job_type="tagging_sync",
+        payload_equals={"recover_of_job_id": source.id}, statuses=("queued", "running"))
+    if active is not None:
+        if set(active.payload.get('question_ids', ())) != set(selected):
+            raise ApiError(409, 'tagging_sync_recovery_not_available', '已有本地恢复任务正在处理其他题目，请等待它结束')
+        return _job_response(active)
+    return _submit_question_bank_job(manager, "tagging_sync", {
+        "question_ids": selected, "recover_of_job_id": source.id,
+        "curriculum_volume_id": source.payload.get("curriculum_volume_id", ""),
+    })
 
 
 @router.post(

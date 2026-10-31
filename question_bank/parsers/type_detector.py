@@ -9,6 +9,12 @@ _LEADING_SCORE_RE = re.compile(r"^\s*[（(]\s*(\d+)\s*分\s*[)）]")
 # _is_subq_marker_context 按上下文排除公式下标、指数、分数、函数参数
 # 和图表/编号引用。
 _SUBQ_CANDIDATE_RE = re.compile(r"[（(]\s*(\d{1,2})\s*[)）]")
+_MATERIAL_START_RE = re.compile(
+    r"【(?:阅读材料|阅读理解|背景材料|问题情境)】|阅读(?:下面|下列|以下)?的?(?:材料|理解)"
+)
+_MATERIAL_TASK_RE = re.compile(
+    r"(?:解答|回答|解决|完成)\s*(?:下列|以下|下面)\s*(?:问题|题目|各题|任务)\s*[:：]?"
+)
 
 # 括号数字前紧邻这些字符时属于编号或引用，不是小问：
 # 图(1) 表(1) 式(1) 项(1) 空(1) 例(1) 号(1) 题(1) 问(1) 组(1) 班(1) 章(1) 节(1) 卷(1) 款(1)
@@ -46,9 +52,21 @@ def _is_subq_marker_context(text: str, start: int, end: int) -> bool:
     return True
 
 
-def subq_mark_labels(text: object, *, max_label: int = 19) -> tuple[str, ...]:
+def subq_mark_labels(
+    text: object, *, max_label: int = 19, include_material: bool = False,
+) -> tuple[str, ...]:
     """按出现顺序返回去重后的真实小问编号（已过上下文过滤）。"""
     value = str(text or "")
+    if not include_material:
+        material = _MATERIAL_START_RE.search(value)
+        task = _MATERIAL_TASK_RE.search(value, material.end()) if material else None
+        # Only a leading reading passage can introduce a new task scope.
+        # A passage inside an existing numbered task must not hide that task.
+        if task and not any(
+            _is_subq_marker_context(value, match.start(), match.end())
+            for match in _SUBQ_CANDIDATE_RE.finditer(value, 0, material.start())
+        ):
+            value = value[task.end():]
     labels: list[str] = []
     for match in _SUBQ_CANDIDATE_RE.finditer(value):
         if not _is_subq_marker_context(value, match.start(), match.end()):

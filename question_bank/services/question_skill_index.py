@@ -203,7 +203,11 @@ def _profile_parts(
                 point_id = str(point["evidence_point_id"])
                 point_link_rows = point_links.get(point_id, ())
                 has_skill_link = False
+                has_prerequisite_skill = False
                 for link in point_link_rows:
+                    if (link.role == 'supporting_prerequisite' and link.resolution_status == 'resolved'
+                            and link.stable_key.startswith('sk_')):
+                        has_prerequisite_skill = True
                     if (link.role in {'direct', 'supporting_prerequisite'}
                             and link.resolution_status == 'resolved'
                             and not link.stable_key.startswith('sk_') and not is_type_key(link.stable_key)):
@@ -224,6 +228,7 @@ def _profile_parts(
                             skills[link.stable_key].append(hit)
                 if not has_skill_link and not objective:
                     gaps.append({"point_id": point_id, "part_id": part_id, "number": number,
+                                 "prerequisite_skill_linked": has_prerequisite_skill,
                                  "target": str(point.get("target") or ""),
                                  "observable_evidence": str(point.get("observable_evidence") or ""),
                                  "direct_keys": [link.stable_key for link in point_link_rows

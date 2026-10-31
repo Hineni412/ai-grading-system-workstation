@@ -52,6 +52,7 @@ export const todoManualKinds: TodoManualKind[] = ['criteria', 'source', 'no_link
 export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind {
   if (inCriteria) return 'criteria'
   if (repairStage(item) === 'review') return 'source'
+  if (item.completion?.workflow === 'awaiting_classification') return 'pool'
   if (item.blocked_reason) {
     if (['type_pending', 'type_pool', 'no_match'].includes(item.blocked_kind ?? '')) return 'pool'
     return 'source'
@@ -88,6 +89,19 @@ export function groupTodoItems(preview: QuestionRepairPreview | null) {
     rows.push({ ...question, kind: 'criteria', problem: '判定点已退回，待确认' })
   }
   return { ai, rows, counts, criteriaIds, standardNotices }
+}
+
+export function processingCounts(preview: QuestionRepairPreview | null) {
+  const summary = preview?.completion_summary
+  if (summary?.complete_count !== undefined && summary.awaiting_classification_count !== undefined
+    && summary.needs_attention_count !== undefined) {
+    return { complete: summary.complete_count, awaiting: summary.awaiting_classification_count,
+      attention: summary.needs_attention_count }
+  }
+  const groups = groupTodoItems(preview)
+  const attention = groups.ai.length + todoManualKinds.reduce((count, kind) => count + groups.counts[kind], 0)
+  return { complete: Math.max(0, (summary?.question_count ?? preview?.scanned_count ?? 0) - attention - groups.counts.pool),
+    awaiting: groups.counts.pool, attention }
 }
 
 /* ===== AI 补齐步骤：按题缺失部分推导，no_match 的部分不再提交 ===== */

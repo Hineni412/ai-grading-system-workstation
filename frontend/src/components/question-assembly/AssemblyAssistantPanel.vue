@@ -56,7 +56,7 @@ function causeAvailabilityMessage(question:AssemblyExamQuestion){
 const weaknessMap=computed(()=>new Map((assistant.result?.weaknesses??[]).map(w=>[w.knowledge_key,w])))
 // Type-enabled releases return question-type targets; legacy releases return skills.
 const targetKind=computed(()=>assistant.result?.target_kind??assistant.examResult?.target_kind??'skill')
-const targetLabel=computed(()=>targetKind.value==='type'?'题型':targetKind.value==='knowledge'?'知识点':targetKind.value==='mixed'?'训练目标':'技能')
+const targetLabel=computed(()=>targetKind.value==='type'?'题型':targetKind.value==='knowledge'?'知识点':targetKind.value==='mixed'?'训练目标':'关键步骤')
 const TYPE_KEY=/^kp_[a-z0-9_]+_t\d{2}$/
 const isTargetKey=(key:string)=>targetKind.value==='type'?TYPE_KEY.test(key):targetKind.value==='knowledge'?key.startsWith('kp_')&&!TYPE_KEY.test(key):targetKind.value==='mixed'?key.startsWith('kp_')||key.startsWith('sk_'):key.startsWith('sk_')
 const skillItems=computed<SkillItem[]>(()=>{

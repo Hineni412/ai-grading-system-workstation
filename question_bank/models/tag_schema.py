@@ -64,6 +64,11 @@ PART_FEATURE_RANGES: dict[str, tuple[int, int]] = {
     "knowledge": (0, 2),
 }
 PART_FEATURE_ORDER = tuple(PART_FEATURE_RANGES)
+PART_FEATURE_LABELS = {
+    "solo": "思维层次", "reasoning": "推理负荷", "computation": "运算负荷",
+    "context": "情境转换", "hidden": "隐含条件", "cases": "分类讨论",
+    "param_dynamic": "参数与动态", "trap": "易错设计", "knowledge": "知识综合",
+}
 
 # 兼容读取：历史 error_type 标签的固定类别集合，只用于题库筛选面等读取侧，
 # 新打标不再生成 error_type 标签（改为 question_error_patterns 的预测错法）。
@@ -170,11 +175,14 @@ class TagAnalysis:
     special_type_tags: list[str] = field(default_factory=list)
     predicted_error_patterns: list[dict[str, str]] = field(default_factory=list)
     part_features: list[dict[str, Any]] = field(default_factory=list)
+    # Receive-time diagnostics only; never serialized as model/business fields.
+    part_feature_issues: list[str] = field(default_factory=list, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> TagAnalysis:
         if not isinstance(payload, dict):
             payload = {}
+        part_features, feature_issues = _normalize_part_features(payload.get("part_features"))
         return cls(
             method_tags=_normalize_tags(payload.get("method_tags")),
             thought_tags=_normalize_tags(payload.get("thought_tags")),
@@ -189,9 +197,8 @@ class TagAnalysis:
             predicted_error_patterns=_normalize_predicted_error_patterns(
                 payload.get("predicted_error_patterns")
             ),
-            part_features=_normalize_part_features(
-                payload.get("part_features")
-            ),
+            part_features=part_features,
+            part_feature_issues=feature_issues,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -302,7 +309,7 @@ def _normalize_feature_int(value: object, field_name: str) -> int | None:
     minimum, maximum = PART_FEATURE_RANGES[field_name]
     try:
         number = int(round(float(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if minimum <= number <= maximum else None
 
@@ -316,32 +323,56 @@ def _normalize_context_kind(value: object, context_score: int) -> str:
     return "无情境" if context_score == 0 else ""
 
 
-def _normalize_part_features(value: object) -> list[dict[str, Any]]:
+def _normalize_part_features(value: object) -> tuple[list[dict[str, Any]], list[str]]:
     """逐小问特征归一；part_id 缺失或任一必填特征非法则丢弃该小问。"""
 
     if not isinstance(value, (list, tuple)):
-        return []
+        return [], ["缺少逐小问难度特征" if value is None else "逐小问难度特征必须为列表"]
     parts: list[dict[str, Any]] = []
+    issues: list[str] = []
     seen_ids: set[str] = set()
-    for item in value:
+    for index, item in enumerate(value, 1):
         if not isinstance(item, dict):
+            issues.append(f"第{index}项小问难度特征不是对象")
             continue
         part_id = _clean_text(item.get("part_id"))
+        label = _clean_text(item.get("part_label"))[:PART_FEATURE_PART_LABEL_MAX]
+        location = f"小问{label}（{part_id}）" if label else f"小问{part_id or f'第{index}项'}"
         if not part_id:
+            issues.append(f"{location}缺少小问标识（part_id）")
             continue
         if part_id.casefold() in seen_ids:
+            issues.append(f"小问标识重复：{part_id}")
             continue
         features = {
             name: _normalize_feature_int(item.get(name), name)
             for name in PART_FEATURE_ORDER
         }
         if any(features[name] is None for name in PART_FEATURE_ORDER):
+            for name in PART_FEATURE_ORDER:
+                if features[name] is not None:
+                    continue
+                minimum, maximum = PART_FEATURE_RANGES[name]
+                raw = item.get(name)
+                if raw is None or raw == "":
+                    problem = "缺失"
+                elif isinstance(raw, (int, float)) or (
+                    isinstance(raw, str) and raw.strip().replace('.', '', 1).lstrip('+-').isdigit()
+                ):
+                    problem = f"返回{str(raw)[:32]}"
+                else:
+                    problem = "不是有效数字"
+                issues.append(
+                    f"{location}的难度特征“{PART_FEATURE_LABELS[name]}（{name}）”{problem}，"
+                    f"允许范围{minimum}～{maximum}"
+                )
             continue
         context_kind = _normalize_context_kind(
             item.get("context_kind"),
             int(features["context"]),
         )
         if not context_kind:
+            issues.append(f"{location}的情境类别（context_kind）无效，允许：{'、'.join(PART_CONTEXT_KINDS)}")
             continue
         seen_ids.add(part_id.casefold())
         parts.append(
@@ -359,7 +390,7 @@ def _normalize_part_features(value: object) -> list[dict[str, Any]]:
         )
         if len(parts) >= PART_FEATURES_MAX_PARTS:
             break
-    return parts
+    return parts, issues
 
 
 def _normalize_score(value: object) -> int | None:

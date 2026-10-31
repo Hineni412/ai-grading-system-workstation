@@ -82,6 +82,11 @@ export function jobBelongsToPaper(
 }
 
 export function libraryJobDetailLine(job: JobResponse): string {
+  if (job.payload.recover_of_job_id) {
+    return TERMINAL_JOB_STATUSES.has(job.status)
+      ? '本地恢复已结束，模型请求 0 次，点这里查看剩余缺项'
+      : '正在本地恢复已有结果，不调用模型'
+  }
   if (job.job_type === 'question_import') {
     if (!TERMINAL_JOB_STATUSES.has(job.status)) return '试卷入库进行中，点这里回到试卷库'
     if (job.status === 'failed') return '试卷入库失败，点这里回到试卷库查看'

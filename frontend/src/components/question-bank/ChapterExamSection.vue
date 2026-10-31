@@ -53,7 +53,7 @@ const stageSample = computed(() => POS_STAGES
   .map(stage => `${stageLabel(stage)} ${stageInfo.value[stage]?.group_count ?? 0}${stageInfo.value[stage]?.unit ?? '组'}`)
   .join(' · '))
 
-const targetLabel = computed(() => props.section.skills.some(row => row.target_kind === 'type') ? '题型' : '技能')
+const targetLabel = computed(() => props.section.skills.some(row => row.target_kind === 'type') ? '题型' : '关键步骤')
 
 function stageLabel(stage: ChapterExamStage): string {
   return stageInfo.value[stage]?.label ?? stage
@@ -350,7 +350,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
         <i class="is-hard" />提高 7–10
         <span class="cep-legend__tail">点击分段看题单</span>
       </p>
-      <p class="cep-note">n 为两阶段主考题数之和，无难度题不进入分段。{{ targetLabel === '题型' ? '每道整题只按当前主题型统计。' : '每道整题只计入一个主要技能（判定点关联最多者）。' }}常考且薄弱＝主考 ≥3 题且明显薄弱占比 ≥30%（分母剔除证据不足的学生）。</p>
+      <p class="cep-note">n 为两阶段主考题数之和，无难度题不进入分段。{{ targetLabel === '题型' ? '每道整题只按当前主题型统计。' : `每道整题只计入一个主要${targetLabel}（判定点关联最多者）。` }}常考且薄弱＝主考 ≥3 题且明显薄弱占比 ≥30%（分母剔除证据不足的学生）。</p>
     </div>
 
     <div class="cep-subchart">

@@ -28,6 +28,26 @@ export type QuestionRepairKind = 'skills' | 'analysis' | 'all'
 export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points'
 export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match' | 'type_pool'
 export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills'
+export interface QuestionCompletion {
+  workflow?: 'complete' | 'awaiting_classification' | 'needs_attention'
+  basic: 'complete' | 'incomplete' | 'source_review'
+  training: 'ready' | 'blocked' | 'missing_target'
+  diagnostics: 'linked' | 'not_required' | 'out_of_scope' | 'unmatched' | 'pending' | 'unavailable'
+  classification: 'matched' | 'unmatched' | 'pending'
+}
+export interface QuestionCompletionSummary {
+  question_count: number
+  complete_count?: number
+  awaiting_classification_count?: number
+  needs_attention_count?: number
+  basic_complete_count: number
+  training_ready_count: number
+  diagnostics_pending_count: number
+  diagnostics_unmatched_count: number
+  classification_matched_count: number
+  classification_unmatched_count: number
+  classification_pending_count: number
+}
 export interface QuestionRepairPreview {
   kind: QuestionRepairKind
   fingerprint: string
@@ -38,7 +58,8 @@ export interface QuestionRepairPreview {
   key_step_volume_ids: string[]
   criteria_review: { id: number; question_number: string; paper_title: string }[]
   counts: Record<QuestionRepairPart, number>
-  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string }[]
+  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string; completion?: QuestionCompletion }[]
+  completion_summary?: QuestionCompletionSummary
   model_name?: string | null
   junior_type_candidate_count?: number
   pool_review_job_id?: number | null
@@ -2073,7 +2094,7 @@ export function decodeQuestionSkillIndex(value: unknown): QuestionSkillIndex {
         && typeof section.id === 'string' && typeof section.label === 'string' && isNonnegativeInteger(section.question_count)
         && Array.isArray(section.skills) && section.skills.every(skill) && Array.isArray(section.topics)
         && section.topics.every((topic) => stats(topic) && typeof topic.stable_key === 'string' && topic.stable_key.startsWith('kp_') && typeof topic.filter_value === 'string')))) {
-    throw new Error('技能索引格式不正确')
+    throw new Error('关键步骤索引格式不正确')
   }
   return value as unknown as QuestionSkillIndex
 }
@@ -2420,7 +2441,7 @@ function decodeSkillGapPreview(value: unknown): SkillGapPreview {
       && typeof item.question_number === 'string' && typeof item.paper_title === 'string'
       && typeof item.chapter_key === 'string' && typeof item.section_key === 'string'
       && typeof item.target === 'string')) {
-    throw new Error('技能缺口统计格式不正确')
+    throw new Error('关键步骤缺口统计格式不正确')
   }
   return value as unknown as SkillGapPreview
 }
@@ -2436,7 +2457,7 @@ function decodeSkillCandidateRun(value: unknown): SkillCandidateRunInfo {
     || !isRecord(value.progress)
     || !['total', 'processed', 'completed', 'failed', 'pending', 'cancelled']
       .every((key) => isNonnegativeInteger((value.progress as Record<string, unknown>)[key]))) {
-    throw new Error('技能候选任务格式不正确')
+    throw new Error('关键步骤候选任务格式不正确')
   }
   return value as unknown as SkillCandidateRunInfo
 }
@@ -2450,7 +2471,7 @@ function decodeSkillCandidateSummary(value: unknown): SkillCandidateSummary {
     || !isNonnegativeInteger(value.revision) || value.model_calls !== 0
     || !(value.active_run === null || (isRecord(value.active_run)
       && typeof value.active_run.run_id === 'string' && typeof value.active_run.status === 'string'))) {
-    throw new Error('技能候选统计格式不正确')
+    throw new Error('关键步骤候选统计格式不正确')
   }
   return value as unknown as SkillCandidateSummary
 }
@@ -2480,7 +2501,7 @@ function decodeSkillCandidateList(value: unknown): SkillCandidateList {
     || !Array.isArray(value.suggestions) || !value.suggestions.every(isSuggestion)
     || !Array.isArray(value.approved_skills) || !value.approved_skills.every(isApprovedSkill)
     || !isRecord(value.summary)) {
-    throw new Error('技能候选清单格式不正确')
+    throw new Error('关键步骤候选清单格式不正确')
   }
   return {
     ...(value as unknown as SkillCandidateList),
@@ -2489,13 +2510,13 @@ function decodeSkillCandidateList(value: unknown): SkillCandidateList {
 }
 
 function decodeSkillCandidateRunStart(value: unknown): SkillCandidateRunStart {
-  if (!isRecord(value) || !isRecord(value.job)) throw new Error('技能候选任务格式不正确')
+  if (!isRecord(value) || !isRecord(value.job)) throw new Error('关键步骤候选任务格式不正确')
   return { job: decodeJobResponse(value.job), run: decodeSkillCandidateRun(value.run) }
 }
 
 function decodeSkillCandidateReview(value: unknown): SkillCandidateReviewResult {
   if (!isRecord(value) || !isSuggestion(value.suggestion) || !isRecord(value.result)) {
-    throw new Error('技能候选审核结果格式不正确')
+    throw new Error('关键步骤候选审核结果格式不正确')
   }
   return value as unknown as SkillCandidateReviewResult
 }
@@ -2816,7 +2837,7 @@ export const questionBankApi = {
     expected_revision: number
   }): Promise<Record<string, unknown>> {
     return apiClient.request(`/api/question-bank/skill-candidates/approved/${encodeURIComponent(skillId)}`, { method: 'PATCH',
-      decode: (value) => (isRecord(value) ? value : (() => { throw new Error('技能候选更新结果格式不正确') })()), body })
+      decode: (value) => (isRecord(value) ? value : (() => { throw new Error('关键步骤候选更新结果格式不正确') })()), body })
   },
   getCurriculum(
     signal?: AbortSignal,
@@ -3221,6 +3242,15 @@ export const questionBankApi = {
         signal,
       },
     )
+  },
+
+  recoverTagging(jobId: number, questionIds?: readonly number[]): Promise<JobResponse> {
+    if (!isPositiveInteger(jobId)) throw new Error('Invalid tagging job id')
+    return apiClient.request(`/api/question-bank/tagging-jobs/${jobId}/recover`, {
+      method: 'POST',
+      body: questionIds === undefined ? {} : { question_ids: normalizedQuestionIds(questionIds) },
+      decode: decodeJobResponse,
+    })
   },
 
   submitAnswerDraft(
