@@ -761,6 +761,28 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert link_channel_calls == [[9070], [9071], [9072]]
     assert link_paused['stop_category'] == 'channel_paused' and link_paused['not_sent'] == [9073, 9074]
     assert all(item['category'] == 'channel_paused' for item in link_paused['not_sent_reasons'])
+    # A deterministic request rejection must not be repeated on later B batches.
+    rejected_calls = []
+    def link_rejected(request):
+        rejected_calls.append(request)
+        error = RuntimeError('TEST-request-rejected')
+        error.status_code = 400
+        raise error
+    rejected = run_knowledge_link_job(context=JobContext(job_id=884, job_type='knowledge_link', payload={
+        'question_ids': channel_ids, 'mode': 'missing_links', 'batch_size': 1}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=link_rejected, taxonomy_governance=governance)
+    assert len(rejected_calls) == 1 and rejected['requests_sent'] == 1
+    assert rejected['stop_category'] == 'invalid_request' and rejected['not_sent'] == channel_ids[1:]
+    from backend.jobs.knowledge_link_job import KnowledgeLinkContextLimit
+    def link_over_budget(request):
+        raise KnowledgeLinkContextLimit('TEST-context-budget')
+    blocked = run_knowledge_link_job(context=JobContext(job_id=885, job_type='knowledge_link', payload={
+        'question_ids': channel_ids, 'mode': 'missing_links', 'batch_size': 1}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=link_over_budget, taxonomy_governance=governance)
+    assert blocked['requests_sent'] == 0 and blocked['questions_failed'] == 0
+    assert blocked['stop_category'] == 'context_budget' and blocked['not_sent'] == channel_ids
     # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
     from backend.jobs.default_handlers import register_default_job_handlers
     from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError
@@ -1053,6 +1075,79 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         with pytest.raises(AnalysisRecoveryError):
             unknown_gateway({'questions': [{'question_id': 8}]})
     assert len(physical_sends) == 1
+
+    # Eight B questions share A's lossless tables without widening allowed sets.
+    compact_sends = []
+    def compact_send(**kwargs):
+        compact_sends.append(kwargs)
+        return SimpleNamespace(output_text='{"questions":[]}', model='TEST-model')
+    compact_gateway = build_knowledge_link_gateway(SimpleNamespace(mock_mode=False, model='TEST-model',
+        _protocol_adapter=lambda: SimpleNamespace(responses=compact_send)), data_root=service.data_root)
+    candidates = [dict(id=f'kp_TEST_{index}', name=f'TEST-知识{index}', volume_id='TEST-volume', level=3,
+        definition='TEST-定义', include_scope='TEST-定义', exclude_scope='TEST-排除',
+        observable_evidence='TEST-定义') for index in range(4)]
+    compact_request = {'mode': 'missing_links', 'questions': [
+        {'question_id': 9800 + index, 'evidence_version_id': 'TEST-evidence',
+         'candidates': candidates if index < 6 else candidates[:2], 'parts': []}
+        for index in range(8)]}
+    with patch('backend.llm.diagnostics.JsonlDiagnosticJournal.saved_response', return_value=None):
+        compact_gateway(compact_request)
+        sent = compact_sends[0]['kwargs']
+        payload = json.loads(sent['input'].split('\n')[-1])
+        assert len(payload['candidate_catalogs']) == 2
+        assert sent['max_output_tokens'] == 32768 and compact_sends[0]['allow_retry'] is False
+        assert compact_gateway.context_budget['estimated_total_tokens'] <= 262000
+        restored = {}
+        for ref, catalog in payload['candidate_catalogs'].items():
+            rows = []
+            for group in catalog['groups']:
+                if isinstance(group, list):
+                    rows.extend(group)
+                else:
+                    for table in group['tables']:
+                        rows.extend({**table.get('defaults', {}), **dict(zip(table['columns'], row))}
+                                    for row in table['rows'])
+            for row in rows:
+                row.setdefault('include_scope', row.get('definition'))
+                row.setdefault('observable_evidence', row.get('definition'))
+            restored[ref] = rows
+        for source, received_question in zip(compact_request['questions'], payload['questions']):
+            assert 'candidates' not in received_question
+            assert restored[received_question['candidate_catalog_ref']] == source['candidates']
+        # Re-entering uses the paid receipt, even if the local budget is now smaller.
+        with patch('backend.jobs.knowledge_link_job._LINK_CONTEXT_TOKENS', 1000):
+            assert compact_gateway(compact_request) == {}
+        assert len(compact_sends) == 1
+        oversized = {'mode': 'missing_links', 'questions': [
+            {'question_id': 9830, 'question_text': '较大题面' * 60000,
+             'candidates': candidates, 'parts': []}]}
+        with pytest.raises(KnowledgeLinkContextLimit, match='本批未发送'):
+            compact_gateway(oversized)
+        assert len(compact_sends) == 1
+        # A local refusal creates no sending/unknown receipt and can be sent once after correction.
+        with patch('backend.jobs.knowledge_link_job._LINK_CONTEXT_TOKENS', 1000000):
+            assert compact_gateway(oversized) == {}
+        assert len(compact_sends) == 2
+
+    # Formatting upgrades must not bypass the pre-existing unknown-request lock.
+    legacy_unknown = {'mode': 'missing_links', 'questions': [{'question_id': 9840, 'candidates': candidates}]}
+    from backend.jobs.knowledge_link_job import _LINK_RULES, link_request_schema
+    import hashlib
+    legacy_rules = _LINK_RULES.replace('连小节也不能确定时返回空 links。', '') + (
+        '每道缺知识的题至少给一个判定点关联1个 level=3 的细项知识点。'
+        'needs_skill=true 的点必须在 links 给出 sk_ 技能，或在 no_match_reason 写'
+        '“本小节无合适技能：<具体理由>”；其他点的 no_match_reason 写空串。'
+        '以前学期的技能只能标 supporting_prerequisite。不得用无匹配理由代替细项知识点。')
+    legacy_id = 'knowledge_link:' + hashlib.sha256(('TEST-model\n' + legacy_rules + '\n'
+        + json.dumps(legacy_unknown, ensure_ascii=False) + '\n'
+        + json.dumps(link_request_schema('missing_links'), sort_keys=True)).encode('utf-8')).hexdigest()[:32]
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    AnalysisResponseArchive(service.data_root).prepare_request(operation_id=legacy_id, request_id=legacy_id,
+        model_name='TEST-model', projection='knowledge_links', request=legacy_unknown,
+        question_sources={'9840': ''}, taxonomy_contracts={'9840': candidates})
+    with pytest.raises(AnalysisRecoveryError):
+        compact_gateway(legacy_unknown)
+    assert len(compact_sends) == 2
 
     # 人工选题型可用判定点直接小节关联到的其他章；未关联章仍被拒。
     all_type_keys = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)]

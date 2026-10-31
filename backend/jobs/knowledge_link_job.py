@@ -30,7 +30,7 @@ from question_bank.solution_evidence.knowledge_links import (
 )
 from question_bank.solution_evidence.part_assessments import load_profiles
 from question_bank.taxonomy.governance import TaxonomyGovernance
-from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
+from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader, _prompt_rows
 
 from .manager import JobContext
 from .execution_locks import keyed_execution_locks
@@ -38,6 +38,9 @@ from .execution_locks import keyed_execution_locks
 _VALID_ROLES = ("direct", "supporting_prerequisite")
 _MAX_DIRECT_LINKS = 3
 _DEFAULT_BATCH_SIZE = 8
+_LINK_CONTEXT_TOKENS = 262_000
+_LINK_REPLY_TOKENS = 32_768
+_LINK_PROTOCOL_TOKENS = 8_192
 # Section keys look like kp_bnu24_math_g8_upper_2_2 (volume_chapter_section).
 # Chapter keys stop one segment earlier; leaf keys carry one more segment.
 import re as _re
@@ -194,6 +197,39 @@ def _receive_link_response(
     return by_question, errors
 
 
+class KnowledgeLinkContextLimit(ValueError):
+    """The locally estimated B request cannot fit with its reply reserve."""
+
+
+def _shared_link_candidates(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Reuse A's lossless tables; keep a separate reference for each allowed set."""
+    catalogs: dict[str, Any] = {}
+    references: dict[str, str] = {}
+    questions = []
+    for question in request.get('questions', ()):
+        candidates = sorted(question.get('candidates') or [], key=lambda item: item['id'])
+        identity = json.dumps(candidates, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        reference = references.get(identity)
+        if reference is None:
+            reference = f'catalog-{len(catalogs) + 1}'
+            references[identity] = reference
+            groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for item in candidates:
+                # As in A's knowledge tree, omitted equal fields inherit definition.
+                compact = {key: value for key, value in item.items()
+                           if key not in {'include_scope', 'observable_evidence'}
+                           or value != item.get('definition')}
+                group = (tuple(compact), compact.get('volume_id'), compact.get('level'))
+                groups.setdefault(group, []).append(compact)
+            catalogs[reference] = {'groups': [_prompt_rows(rows) for rows in groups.values()]}
+        questions.append({key: value for key, value in question.items() if key != 'candidates'}
+                         | {'candidate_catalog_ref': reference})
+    return {key: value for key, value in request.items() if key != 'questions'} | {
+        'prompt_version': 'knowledge-link-v2-shared-tables',
+        'candidate_catalogs': catalogs, 'questions': questions,
+    }
+
+
 def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                                  recover_only: bool = False) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
     """Reuse the configured tagging protocol; call only when a job has gaps."""
@@ -210,6 +246,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         gateway.receive_errors = {}
         gateway.reused_saved_response = False
         gateway.response_received = False
+        gateway.context_budget = {}
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
         schema = link_request_schema(str(request.get('mode') or ''))
@@ -220,11 +257,39 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                 'needs_skill=true 的点必须在 links 给出 sk_ 技能，或在 no_match_reason 写'
                 '“本小节无合适技能：<具体理由>”；其他点的 no_match_reason 写空串。'
                 '以前学期的技能只能标 supporting_prerequisite。不得用无匹配理由代替细项知识点。')
-        prompt = rules + '\n' + json.dumps(request, ensure_ascii=False)
+        # Keep the paid identity independent of this serialization change. Old
+        # saved/unknown requests must not become fresh chargeable requests.
+        identity_prompt = rules + '\n' + json.dumps(request, ensure_ascii=False)
+        prompt = identity_prompt
+        if request.get('mode') == 'missing_links':
+            prompt = rules + (
+                '各题 candidate_catalog_ref 指向顶层 candidate_catalogs 的对应目录；'
+                '只使用本题引用目录，不得跨目录扩大候选范围。目录的 groups 均为候选组。'
+                '组可用 tables 表示：columns 是字段名，rows 按该顺序给值，'
+                'defaults 适用于本表每一行；也可直接列出候选对象。'
+                '候选未写 include_scope 或 observable_evidence 时与 definition 相同。'
+                '所有编号、定义、排除范围、册别与层级含义不变。\n'
+            ) + json.dumps(_shared_link_candidates(request), ensure_ascii=False, separators=(',', ':'))
+        kwargs = {'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
+                                     'strict': True, 'schema': schema}}, 'input': prompt}
+        if request.get('mode') == 'missing_links':
+            kwargs['max_output_tokens'] = _LINK_REPLY_TOKENS
+            serialized = json.dumps({'model': service.model, **kwargs}, ensure_ascii=False, separators=(',', ':'))
+            # The configured service supplies no tokenizer. Use the larger of
+            # character count and half the UTF-8 bytes, plus protocol headroom;
+            # this is a conservative local estimate, not provider token usage.
+            estimated_input = max(len(serialized), (len(serialized.encode('utf-8')) + 1) // 2)
+            gateway.context_budget = {
+                'context_limit_tokens': _LINK_CONTEXT_TOKENS,
+                'estimated_input_tokens': estimated_input,
+                'reply_reserve_tokens': _LINK_REPLY_TOKENS,
+                'protocol_reserve_tokens': _LINK_PROTOCOL_TOKENS,
+                'estimated_total_tokens': estimated_input + _LINK_REPLY_TOKENS + _LINK_PROTOCOL_TOKENS,
+            }
         # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
         operation_id = 'knowledge_link:' + hashlib.sha256(
             (
-                str(service.model) + "\n" + prompt + "\n"
+                str(service.model) + "\n" + identity_prompt + "\n"
                 + json.dumps(schema, sort_keys=True)
             ).encode("utf-8")
         ).hexdigest()[:32]
@@ -232,6 +297,11 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
         if recover_only and record is None and not legacy:
             raise AnalysisRecoveryError('没有找到原关联返回；本地恢复不会请求模型。')
+        if (record is None and not legacy and gateway.context_budget
+                and gateway.context_budget['estimated_total_tokens'] > _LINK_CONTEXT_TOKENS):
+            raise KnowledgeLinkContextLimit(
+                f"B 上下文预算超限：输入估算 {estimated_input} token，回复预留 {_LINK_REPLY_TOKENS}，"
+                f"协议余量 {_LINK_PROTOCOL_TOKENS}，总上限 {_LINK_CONTEXT_TOKENS}；本批未发送。")
         record = archive.prepare_request(
             operation_id=operation_id, request_id=operation_id, model_name=service.model,
             projection='knowledge_links', request=request,
@@ -251,8 +321,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                 response = service._protocol_adapter().responses(
                     request_kind=LLMRequestKind.TAGGING, model=service.model,
                     request_id=operation_id, operation_id=operation_id, allow_retry=False,
-                    kwargs={'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
-                                                'strict': True, 'schema': schema}}, 'input': prompt})
+                    kwargs=kwargs)
             except Exception:
                 archive.mark_unknown(operation_id, operation_id)
                 raise
@@ -846,16 +915,21 @@ def _run_knowledge_link_job(
                 summary['repair_requests'] = int(summary['repair_requests']) + 1
             response = link_gateway(request) or {}
         except Exception as exc:
-            from question_bank.training_criteria.analysis import AnalysisRecoveryError, GatewayResponseParseError, _error_category
-            category = _error_category(exc)
+            from question_bank.training_criteria.analysis import (
+                AnalysisRecoveryError, GatewayResponseParseError, _error_category, stops_batch_scheduling,
+            )
+            budget_blocked = isinstance(exc, KnowledgeLinkContextLimit)
+            category = 'context_budget' if budget_blocked else _error_category(exc)
+            if budget_blocked:
+                summary['requests_sent'] = int(summary['requests_sent']) - 1
+                if round_number == 2:
+                    summary['repair_requests'] = int(summary['repair_requests']) - 1
             if getattr(link_gateway, 'response_received', False) or isinstance(exc, GatewayResponseParseError):
                 consecutive_channel_failures = 0
             elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
                 consecutive_channel_failures += 1
-            summary["questions_failed"] = int(
-                summary["questions_failed"]
-            ) + len(batch)
-            for item in batch:
+            summary["questions_failed"] = int(summary["questions_failed"]) + (0 if budget_blocked else len(batch))
+            for item in ([] if budget_blocked else batch):
                 summary["receive_failures"].append(  # type: ignore[union-attr]
                     {
                         "question_id": item["question_id"],
@@ -868,14 +942,24 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
-            if isinstance(exc, AnalysisRecoveryError) or consecutive_channel_failures >= 3:
-                summary['stop_category'] = category if isinstance(exc, AnalysisRecoveryError) else 'channel_paused'
-                for pending, _ in batches[batch_index + 1:]:
+            if (isinstance(exc, (AnalysisRecoveryError, KnowledgeLinkContextLimit))
+                    or (mode == 'missing_links' and stops_batch_scheduling(category))
+                    or consecutive_channel_failures >= 3):
+                summary['stop_category'] = 'channel_paused' if consecutive_channel_failures >= 3 else category
+                reasons = {
+                    'context_budget': 'B 上下文预算超限，关联未发送',
+                    'channel_paused': '渠道连续出错，后续关联未发送',
+                    'invalid_request': '服务拒绝本次请求，后续关联未发送',
+                    'parameter_incompatible': '服务不接受请求参数，后续关联未发送',
+                    'authentication': '服务认证失败，后续关联未发送',
+                }
+                remaining = ([(batch, round_number)] if budget_blocked else []) + batches[batch_index + 1:]
+                for pending, _ in remaining:
                     for item in pending:
                         summary['not_sent'].append(item['question_id'])
                         summary['not_sent_reasons'].append({'question_id': item['question_id'],
-                            'category': summary['stop_category'], 'reason': '渠道连续出错，后续关联未发送' if summary['stop_category'] == 'channel_paused'
-                            else '原请求结果未知或存档失败，后续关联未发送'})
+                            'category': summary['stop_category'], 'reason': reasons.get(summary['stop_category'],
+                                '原请求结果未知或存档失败，后续关联未发送')})
                 # Saving failed or the original send is uncertain. Do not
                 # dispatch another batch under this operation.
                 break
