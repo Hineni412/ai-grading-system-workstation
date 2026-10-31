@@ -577,6 +577,61 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
 
     store = SimpleNamespace(update_progress=lambda *args, **kwargs: None,
                             is_cancel_requested=lambda job_id: False)
+    # B 步同时补知识与技能，逐点理由和原有关联一起保存；补发只覆盖仍缺的题。
+    from backend.jobs.knowledge_link_job import _is_fine_knowledge_key, link_request_schema
+    link_versions = {key: _seed_link_question(key, str(key), typed=True) for key in (9040, 9041, 9042)}
+    with connect(service.db_path) as conn:
+        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id IN (9040,9041)")
+        for key in (9040, 9041):
+            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1,'migrated_from_embedded')",
+                (link_versions[key], key, f'{key}p1', release_id, types[0], types[0]))
+    link_calls = []
+    earlier_skill = []
+    def combined_link_gateway(request):
+        link_calls.append(request)
+        results = {}
+        for entry in request['questions']:
+            key = entry['question_id']
+            assert all(not is_type_key(candidate['id']) for candidate in entry['candidates'])
+            fine = next(candidate['id'] for candidate in entry['candidates'] if _is_fine_knowledge_key(candidate['id']))
+            links = [] if key == 9042 else [{'fine_term_id': fine, 'role': 'direct'}]
+            if key == 9040:
+                skill = next(candidate['id'] for candidate in entry['candidates']
+                    if candidate['id'].startswith('sk_') and 'g7' in candidate.get('volume_id', ''))
+                earlier_skill.append(skill)
+                links.append({'fine_term_id': skill, 'role': 'direct'})
+            point = entry['parts'][0]['points'][0]
+            assert point['needs_skill'] is (key in (9040, 9041))
+            results[key] = [{'evidence_point_id': point['evidence_point_id'], 'links': links,
+                'no_match_reason': '本小节无合适技能：TEST-没有可观察操作候选' if key == 9041 else ''}]
+        return results
+    combined_links = run_knowledge_link_job(
+        context=JobContext(job_id=890, job_type='knowledge_link',
+            payload={'mode': 'missing_links', 'question_ids': [9040, 9041, 9042], 'authorization': {'request_limit': 2}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=combined_link_gateway, taxonomy_governance=governance)
+    assert [[entry['question_id'] for entry in request['questions']] for request in link_calls] == [[9040, 9041, 9042], [9042]]
+    assert link_calls[1]['round'] == 2 and link_calls[1]['questions'][0]['missing']
+    assert combined_links['requests_sent'] == 2 and combined_links['repair_requests'] == 1
+    assert combined_links['skill_reason_points'] == 1 and combined_links['not_sent'] == []
+    assert any(item['reason_code'] == 'earlier_volume_skill' for item in combined_links['downgraded_links'])
+    saved_links = load_point_links(service.db_path, list(link_versions.values()), release_id)
+    assert (earlier_skill[0], 'supporting_prerequisite') in {
+        (link.stable_key, link.role) for link in saved_links[link_versions[9040]]['9040p1']}
+    assert all(types[0] in {link.stable_key for link in saved_links[link_versions[key]][f'{key}p1']} for key in (9040, 9041))
+    assert 'sk_TEST' in {link.stable_key for link in saved_links[link_versions[9042]]['9042p1']}
+    with connect(service.db_path) as conn:
+        reason = json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=9041 AND tag_type='tag_status'").fetchone()[0])
+    assert reason['part'] == 'skills' and reason['review_source'] == 'model_result'
+    assert reason['point_reasons'] == {'9041p1': '本小节无合适技能：TEST-没有可观察操作候选'}
+    assert 'no_match_reason' in link_request_schema('missing_links')['properties']['questions']['items']['properties']['points']['items']['required']
+    assert 'no_match_reason' not in link_request_schema()['properties']['questions']['items']['properties']['points']['items']['required']
+    limited_links = run_knowledge_link_job(
+        context=JobContext(job_id=891, job_type='knowledge_link', payload={'mode': 'missing_links',
+            'question_ids': [9040, 9041, 9042], 'authorization': {'request_limit': 0}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=lambda request: pytest.fail('达到授权上限后不得发送'), taxonomy_governance=governance)
+    assert limited_links['not_sent'] == [9042] and limited_links['requests_sent'] == 0
     version4 = _seed_link_question(4, '4', typed=True)
     version5 = _seed_link_question(5, '5', typed=False)
     shared_summary = run_knowledge_link_job(
