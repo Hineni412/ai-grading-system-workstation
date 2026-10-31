@@ -2018,6 +2018,9 @@ class QuestionBankReadService:
                 item["duplicate_members"] = [members[qid] for qid in groups.get(int(item["id"]), []) if qid in members]
                 item["skills"] = [{"stable_key": key, "display_name": short_node_name(
                     snapshot["nodes"].get(key, {}).get("display_name", key))} for key in skills]
+                item['diagnostic_skills'] = [{'stable_key': key, 'display_name': short_node_name(
+                    snapshot['nodes'].get(key, {}).get('display_name', key))}
+                    for key in snapshot['diagnostic_skills_by_question'].get(int(item['id']), {})]
                 item["skill_hits"] = deepcopy(list({hit["point_id"]: hit for key in filters.skill_keys
                     for hit in skills.get(key, [])}.values()))
         return QuestionReadPage(

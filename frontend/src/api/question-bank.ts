@@ -168,6 +168,7 @@ export interface QuestionBankListItem {
   rich_content?: QuestionBankRichContent
   labels?: { primary_type: { key: string; label: string } | null; secondary_types: { key: string; label: string }[]; knowledge_points: { key: string; label: string }[]; knowledge_coverage?: boolean }
   skills?: { stable_key: string; display_name: string }[]
+  diagnostic_skills?: { stable_key: string; display_name: string }[]
   skill_hits?: { point_id: string; point_label: string }[]
   exam_frequency?: { midterm: number | null; final: number | null } | null
 }
@@ -724,7 +725,7 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 
 function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const base = Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference'].includes(key)))
+    !['duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference'].includes(key)))
   return hasExactKeys(base, keys)
 }
 
@@ -804,6 +805,9 @@ function hasQuestionBankListFields(value: Record<string, unknown>): boolean {
     (value.evidence_point_count === undefined || isNonnegativeInteger(value.evidence_point_count)) &&
     (value.duplicate_members === undefined || (Array.isArray(value.duplicate_members) && value.duplicate_members.every(member => isRecord(member) && hasExactKeys(member, ['id', 'paper_id', 'question_number', 'paper_title']) && isPositiveInteger(member.id) && isNullableInteger(member.paper_id) && typeof member.question_number === 'string' && isNullableString(member.paper_title)))) &&
     (value.skills === undefined || (Array.isArray(value.skills) && value.skills.every((item) =>
+      isRecord(item) && hasExactKeys(item, ['stable_key', 'display_name'])
+      && typeof item.stable_key === 'string' && item.stable_key.startsWith('sk_') && typeof item.display_name === 'string'))) &&
+    (value.diagnostic_skills === undefined || (Array.isArray(value.diagnostic_skills) && value.diagnostic_skills.every((item) =>
       isRecord(item) && hasExactKeys(item, ['stable_key', 'display_name'])
       && typeof item.stable_key === 'string' && item.stable_key.startsWith('sk_') && typeof item.display_name === 'string'))) &&
     (value.skill_hits === undefined || (Array.isArray(value.skill_hits) && value.skill_hits.every((item) =>

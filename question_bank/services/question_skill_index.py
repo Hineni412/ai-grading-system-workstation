@@ -187,6 +187,7 @@ def _profile_parts(
     parts: dict[int, dict[str, Any]] = {}
     for qid, profile in usable.items():
         skills: dict[str, list[dict[str, str]]] = {}
+        diagnostic_skills: dict[str, list[dict[str, str]]] = {}
         types: dict[str, list[dict[str, str]]] = {}
         point_links = links.get(profile["evidence_version_id"], {})
         number = 0
@@ -234,7 +235,14 @@ def _profile_parts(
                                  "direct_keys": [link.stable_key for link in point_link_rows
                                                  if link.role == "direct" and link.resolution_status == "resolved"
                                                  and link.stable_key and not link.stable_key.startswith("sk_")]})
-        parts[qid] = {"skills": skills, "types": types, "point_count": number,
+                if not objective:
+                    candidates = [link for link in point_link_rows if link.resolution_status == 'resolved' and link.stable_key.startswith('sk_')]
+                    selected = [link for link in candidates if link.role == 'direct'] or [
+                        link for link in candidates if link.role == 'supporting_prerequisite']
+                    for key in dict.fromkeys(link.stable_key for link in selected):
+                        diagnostic_skills.setdefault(key, []).append({'point_id': point_id,
+                            'point_label': f"判定点 {number}：{point.get('target', '')}"})
+        parts[qid] = {"skills": skills, "diagnostic_skills": diagnostic_skills, "types": types, "point_count": number,
                       "nonobjective_points": nonobjective,
                       "gaps": gaps, "evidence_version_id": str(profile["evidence_version_id"]),
                       "knowledge": knowledge, "coverage": coverage}
@@ -321,6 +329,7 @@ def _assemble_skill_snapshot(
     """由每题投影还原聚合并按原构建顺序落位。"""
     by_skill: dict[str, set[int]] = defaultdict(set)
     by_question: dict[int, dict[str, list[dict[str, str]]]] = {}
+    diagnostic_skills_by_question: dict[int, dict[str, list[dict[str, str]]]] = {}
     type_hits: dict[int, dict[str, list[dict[str, str]]]] = {}
     point_counts: dict[int, int] = {}
     gap_points: dict[int, list[dict[str, Any]]] = {}
@@ -330,6 +339,7 @@ def _assemble_skill_snapshot(
     for qid in usable:
         part = parts[qid]
         by_question[qid] = part["skills"]
+        diagnostic_skills_by_question[qid] = part['diagnostic_skills']
         type_hits[qid] = part["types"]
         point_counts[qid] = part["point_count"]
         evidence_versions[qid] = part["evidence_version_id"]
@@ -348,6 +358,7 @@ def _assemble_skill_snapshot(
                 volumes.setdefault(node["volume_id"], set()).add(qid)
     release, nodes = inventory["release"], inventory["nodes"]
     return {"release": release, "nodes": nodes, "questions": questions, "members": dict(members),
+            'diagnostic_skills_by_question': diagnostic_skills_by_question,
             "volumes": dict(volumes), "by_skill": dict(by_skill), "by_question": by_question,
             "point_counts": point_counts, "no_usable": set(questions) - set(usable),
             # 只含最终结果的客观题判定点不挂关键步骤，纯客观题不算“缺关键步骤”。

@@ -94,7 +94,7 @@ export function buildQuestionInsight(
     }
   }
 
-  const skillKeys = (question.skills ?? []).map(skill => skill.stable_key).filter(Boolean)
+  const skillKeys = (question.diagnostic_skills ?? question.skills ?? []).map(skill => skill.stable_key).filter(Boolean)
   let steps: QuestionInsight['steps']
   if (!skillKeys.length) {
     steps = { state: 'no-steps', rows: [] }

@@ -25,7 +25,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 9
+PROJECTION_RULES = 10
 _BATCH = 500
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -192,6 +192,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
         part = parts.get(qid)
         state = states[qid]
         payload = ({"skills": part["skills"], "types": part["types"], "gaps": part["gaps"],
+                    "diagnostic_skills": part['diagnostic_skills'],
                     "knowledge": sorted(part["knowledge"]), "coverage": sorted(part["coverage"])}
                    if part else {})
         rows.append((
@@ -665,6 +666,7 @@ def load_parts(bank: sqlite3.Connection, question_ids) -> tuple[dict[int, dict[s
             continue
         data = json.loads(payload)
         parts[qid] = {"skills": data["skills"], "types": data["types"],
+                      'diagnostic_skills': data['diagnostic_skills'],
                       "point_count": int(point_count), "nonobjective_points": int(nonobjective),
                       "gaps": data["gaps"], "evidence_version_id": str(version_id),
                       "knowledge": set(data["knowledge"]), "coverage": set(data["coverage"])}
@@ -689,7 +691,7 @@ def load_snapshot(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
     if page_only:
         from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
         from question_bank.question_types import is_type_key
-        keys = {key for part in parts.values() for field in ("skills", "types", "knowledge") for key in part[field]}
+        keys = {key for part in parts.values() for field in ("skills", "diagnostic_skills", "types", "knowledge") for key in part[field]}
         try:
             resolver = CurrentKnowledgeResolver.from_connection(bank)
         except CurrentKnowledgeUnavailable:

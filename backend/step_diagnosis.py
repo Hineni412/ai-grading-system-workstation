@@ -191,7 +191,6 @@ def _build_session_step_diagnosis_uncached(
     rubric = db.results._load_session_rubric(session_id) or {}
     session = db.sessions.get_grading_session(session_id) or {}
     result.session_name = str(session.get("session_name") or session.get("name") or "")
-    key_step_scope = session.get("curriculum_volume_id") in {None, "", "bnu24-math-g8-upper"}
     root = bank_path.parent.parent
     snapshot = load_snapshot(root / "config" / "uploaded", session_id) or {}
     with closing(_open_direct_read_connection(bank_path)) as bank:
@@ -211,26 +210,21 @@ def _build_session_step_diagnosis_uncached(
                           for question in rubric.get("questions") or []}
         items = {item.item_ref: item for item in projection.items
                  if question_types.get(item.parent_ref) not in OBJECTIVE_TYPES}
-        active_sk, replacements, active_release_id = (
-            _release_skill_key_rules(bank) if key_step_scope else (set(), {}, "")
-        )
+        active_sk, replacements, active_release_id = _release_skill_key_rules(bank)
 
         def _resolved_skill_keys(frozen: dict[str, Any], pid: str) -> list[str]:
-            raw = []
-            for link in (frozen.get("links") or {}).get(str(pid), ()):
-                key = str(link.get("stable_key") or link.get("term_id") or "")
-                if (link.get("role") == "direct"
-                        and link.get("resolution_status") == "resolved"
-                        and key.startswith("sk_") and key not in raw):
-                    raw.append(key)
-            if not active_sk:
-                return raw
-            resolved: list[str] = []
-            for key in raw:
-                mapped = _resolve_snapshot_skill_key(key, active_sk, replacements)
-                if mapped and mapped not in resolved:
-                    resolved.append(mapped)
-            return resolved
+            for role in ('direct', 'supporting_prerequisite'):
+                resolved: list[str] = []
+                for link in (frozen.get('links') or {}).get(str(pid), ()):
+                    key = str(link.get('stable_key') or link.get('term_id') or '')
+                    if (link.get('role') != role or link.get('resolution_status') != 'resolved' or not key.startswith('sk_')):
+                        continue
+                    mapped = _resolve_snapshot_skill_key(key, active_sk, replacements) if active_sk else key
+                    if mapped and mapped not in resolved:
+                        resolved.append(mapped)
+                if resolved:
+                    return resolved
+            return []
 
         # 歧义点消歧只发生在冻结链接解析出两个以上当前技能时；把全场所需的
         # (version_id, point) 收集起来按版本一次查询，代替逐点查询。
@@ -250,19 +244,20 @@ def _build_session_step_diagnosis_uncached(
                                 needed_points[version_id].add(pid)
             for version_id, point_ids in needed_points.items():
                 marks = ",".join("?" for _ in point_ids)
+                point_roles: dict[str, dict[str, set[str]]] = {}
                 for row in bank.execute(
-                    "SELECT evidence_point_id, stable_key "
+                    "SELECT evidence_point_id, stable_key, role "
                     "FROM effective_evidence_point_knowledge_links "
                     f"WHERE evidence_version_id = ? "
                     f"AND evidence_point_id IN ({marks}) "
-                    "AND graph_release_id = ? AND role = 'direct' "
+                    "AND graph_release_id = ? AND role IN ('direct','supporting_prerequisite') "
                     "AND resolution_status = 'resolved' "
                     "AND stable_key LIKE 'sk_%'",
                     (version_id, *sorted(point_ids), active_release_id),
                 ):
-                    current_point_sk.setdefault(
-                        (version_id, str(row[0])), set()
-                    ).add(str(row[1]))
+                    point_roles.setdefault(str(row[0]), {}).setdefault(str(row[2]), set()).add(str(row[1]))
+                for pid, roles in point_roles.items():
+                    current_point_sk[(version_id, pid)] = roles.get('direct') or roles.get('supporting_prerequisite', set())
 
         def _point_keys(frozen: dict[str, Any], pid: str) -> list[str]:
             resolved = _resolved_skill_keys(frozen, str(pid))
@@ -290,8 +285,6 @@ def _build_session_step_diagnosis_uncached(
                     for key in _point_keys(frozen, str(pid)):
                         if key not in keys:
                             keys.append(key)
-                if not key_step_scope:
-                    keys = []
                 names = []
                 for key in keys:
                     node = knowledge.node(key) if knowledge else None
@@ -305,7 +298,7 @@ def _build_session_step_diagnosis_uncached(
                 rubric_goal = goals.get((str(step.get("part_id")), sid), "")
                 entry = {
                     "step_id": sid, "part_id": str(step.get("part_id") or ""),
-                    "goal": (rubric_goal or point_text) if key_step_scope else (point_text or rubric_goal),
+                    "goal": rubric_goal or point_text,
                     "score": step.get("step_score") or 0, "key_steps": names,
                     "counts": Counter(),
                 }
@@ -370,7 +363,7 @@ def _build_session_step_diagnosis_uncached(
                         bucket["observed"].add(student_id)
                     if source == "teacher_confirmed_ai" and status == "independent":
                         bucket["confirmed_ai"].add(student_id)
-            student_items[qid] = {"availability": "available", "scope": "key_steps" if key_step_scope else "point_text", "source": source, "steps": entries}
+            student_items[qid] = {"availability": "available", "scope": "key_steps", "source": source, "steps": entries}
         result.summary["students"] = len(observed_students)
         for key, bucket in buckets.items():
             if not bucket["observed"]:
@@ -391,8 +384,6 @@ def _build_session_step_diagnosis_uncached(
         result.summary["hotspots"].sort(key=lambda h: (-h["independent"] / h["observed"], -h["independent"], h["key"]))
         if include_patterns:
             _add_patterns(result.summary["hotspots"], bank, bank_path, knowledge)
-    if not key_step_scope:
-        result.questions = {}
     return result
 
 
