@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
+import { controlPopupProps, vSelectInput } from '../../lib/utils'
 import { Option as TOption, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref } from 'vue'
@@ -33,7 +33,7 @@ function apply() { emit('update:modelValue', { ...draft.value }) }
     <p class="mapping-guide">“导入为”可选姓名、学号、班级，或输入题号，如 14(1)、9-13。不需要的列选“忽略”。</p>
     <div class="mapping-columns"><table class="app-table"><thead><tr><th>原表列</th><th>数据示例</th><th>导入为</th><th>只保留此值 <small>可选</small></th></tr></thead><tbody>
       <tr v-for="(header, i) in headers" :key="i"><th scope="row"><small>第 {{ i + 1 }} 列</small>{{ header || '空表头' }}</th><td class="mapping-example">{{ examples.map(r => r.cells[i] || '—').join('、') }}</td>
-        <td><TAutoComplete v-select-input class="app-autocomplete" :options="columnChoices" filterable :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="mappedHeader(i, header)" @change="column(i, $event)" /></td>
+        <td><TAutoComplete v-select-input :popup-props="controlPopupProps" class="app-autocomplete" :options="columnChoices" filterable :aria-label="`${sheet.name} 第 ${i + 1} 列对应`" :value="mappedHeader(i, header)" @change="column(i, $event)" /></td>
         <td><input class="app-input" :aria-label="`${sheet.name} 第 ${i + 1} 列筛选`" placeholder="不筛选" :value="draft.filters?.[i] ?? ''" @change="filter(i, ($event.target as HTMLInputElement).value)"></td>
       </tr>
     </tbody></table></div>

@@ -5,7 +5,7 @@ let popupSequence = 0
 <script setup lang="ts">
 import { Select, type PopupProps, type SelectProps } from 'tdesign-vue-next'
 import { normalizeClass, ref, useAttrs } from 'vue'
-import { attachControlPopup } from '../../lib/utils'
+import { attachControlPopup, controlPopupProps } from '../../lib/utils'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ popupProps?: PopupProps; multiple?: boolean }>()
@@ -49,7 +49,7 @@ defineExpose({ focus: () => select.value?.focus(), blur: () => select.value?.blu
 
 <template>
   <Select ref="select" v-bind="attrs" class="app-select" :multiple="multiple"
-    :popup-props="{ ...popupProps, attach: popupProps?.attach ?? attachControlPopup, overlayClassName: normalizeClass([popupClass, popupProps?.overlayClassName]) }"
+    :popup-props="{ ...popupProps, ...controlPopupProps, attach: popupProps?.attach ?? attachControlPopup, overlayClassName: normalizeClass([popupClass, popupProps?.overlayClassName]) }"
     @change="(value, context) => emit('change', value, context)"
     @popup-visible-change="popupChanged" @keydown="keydown">
     <template v-for="(_, name) in $slots" #[name]="slotProps">

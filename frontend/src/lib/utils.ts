@@ -19,6 +19,12 @@ export function attachControlPopup(trigger?: HTMLElement): HTMLElement {
   return trigger?.closest<HTMLElement>('[role="dialog"], .exam-switcher-popover') ?? document.body
 }
 
+// 浮层外框跟随触发控件，内部内容在同一宽度内排版，不按最长选项撑宽。
+export const controlPopupProps = {
+  overlayStyle: (trigger: HTMLElement) => ({ width: `${trigger.getBoundingClientRect().width}px` }),
+  overlayInnerStyle: { width: '100%', minWidth: 0, maxWidth: '100%' },
+}
+
 // 把选择框的字段属性交给实际输入，保留原有标签关联和键盘顺序。
 export function syncSelectInput(element: HTMLElement, attributes: Record<string, unknown>) {
   const input = element.querySelector('input')

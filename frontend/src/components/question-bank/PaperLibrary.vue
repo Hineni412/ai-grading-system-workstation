@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
-import { vSelectInput } from '../../lib/utils'
+import { controlPopupProps, vSelectInput } from '../../lib/utils'
 import { Option as TOption, Checkbox as TCheckbox, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import {
@@ -1103,7 +1103,7 @@ async function confirmPermanentDelete(): Promise<void> {
       <div class="paper-library__stats" aria-label="试卷库概况">
         <span><strong>{{ store.papers.length }}</strong> 份试卷</span>
         <span><strong>{{ totalQuestions }}</strong> 道题</span>
-        <span v-if="analysisComplete"><strong>{{ completeQuestions }}</strong> 道联合分析完整</span>
+        <span v-if="analysisComplete"><strong>{{ completeQuestions }}</strong> 道基础分析完整</span>
         <span v-else>展开分组后读取分析进度</span>
         <AppButton variant="secondary"
           v-if="reviewQuestions > 0"
@@ -1260,7 +1260,7 @@ async function confirmPermanentDelete(): Promise<void> {
               <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
             </div>
             <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
-            <div v-else class="paper-card__statuses"><StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 待审`" /><StatusBadge v-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 未挂`" /><span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count && !paper.skill_unlinked_question_count" class="paper-card__complete">✓ 完整</span><StatusBadge v-else-if="!paper.criteria_needs_review_count && !paper.skill_unlinked_question_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 未完成` : '暂无题'" /></div>
+            <div v-else class="paper-card__statuses"><StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 判定点待审`" /><StatusBadge v-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 关键步骤未关联`" /><span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span><StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 基础未完成` : '暂无题'" /></div>
           </div>
           <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
           <ul v-if="paper.analysis_loaded !== false && paperStatusLines.get(paper.id)?.leftovers.length" class="paper-card__leftovers"><li v-for="line in paperStatusLines.get(paper.id)?.leftovers" :key="line">{{ line }}</li></ul>
@@ -1283,7 +1283,7 @@ async function confirmPermanentDelete(): Promise<void> {
                   role="menuitem"
                   variant="ghost" size="small" @click="closePaperMenu(); editPaper(paper)"
                 >编辑资料</AppButton>
-                <details class="paper-card__metadata"><summary>来源与分析资料</summary><p>{{ [paper.province, paper.city, paper.district, paper.grade, paper.semester, paper.textbook_version].filter(Boolean).join(' · ') || '来源信息待补充' }}</p><p>更新于 {{ formatDate(paper.updated_at) }} · {{ sourceLabel(paper.source_type) }}</p><p v-if="paper.analysis_loaded !== false">标签 {{ paper.tagged_question_count }}/{{ paper.question_count }} · 判定点 {{ paper.criteria_question_count }}/{{ paper.question_count }} · 完整 {{ paper.complete_analysis_count }}/{{ paper.question_count }}</p><p v-else>正在读取分析进度。</p></details>
+                <details class="paper-card__metadata"><summary>来源与分析资料</summary><p>{{ [paper.province, paper.city, paper.district, paper.grade, paper.semester, paper.textbook_version].filter(Boolean).join(' · ') || '来源信息待补充' }}</p><p>更新于 {{ formatDate(paper.updated_at) }} · {{ sourceLabel(paper.source_type) }}</p><p v-if="paper.analysis_loaded !== false">标签 {{ paper.tagged_question_count }}/{{ paper.question_count }} · 判定点 {{ paper.criteria_question_count }}/{{ paper.question_count }} · 基础完整 {{ paper.complete_analysis_count }}/{{ paper.question_count }}；训练归类、步骤诊断和无匹配结论见待处理清单。</p><p v-else>正在读取分析进度。</p></details>
 
                 <button role="menuitem" :disabled="batchActionsDisabled && retagAllBusy" @click="closePaperMenu(); continuePaper(paper)">继续分析</button>
                 <button role="menuitem" :disabled="answerDraftBusy" @click="closePaperMenu(); answerPaper(paper)">生成答案草稿</button>
@@ -1360,7 +1360,7 @@ async function confirmPermanentDelete(): Promise<void> {
             </label>
             <label>
               <span>试卷类型</span>
-              <TAutoComplete v-select-input class="app-autocomplete"
+              <TAutoComplete v-select-input :popup-props="controlPopupProps" class="app-autocomplete"
                 v-model="paperDraft.exam_type" :options="['阶段练习', '单元测试', '期中', '期末', '模拟考试']" filterable
                 :input-props="{ name: 'paper-exam-type', maxlength: 48 }"
                 placeholder="如：阶段练习"
@@ -1369,7 +1369,7 @@ async function confirmPermanentDelete(): Promise<void> {
 
             <label>
               <span>年级</span>
-              <TAutoComplete v-select-input class="app-autocomplete"
+              <TAutoComplete v-select-input :popup-props="controlPopupProps" class="app-autocomplete"
                 v-model="paperDraft.grade" :options="['七年级', '八年级', '九年级']" filterable
                 :input-props="{ name: 'paper-grade', maxlength: 48 }"
                 placeholder="如：七年级"
@@ -1377,7 +1377,7 @@ async function confirmPermanentDelete(): Promise<void> {
             </label>
             <label>
               <span>学期</span>
-              <TAutoComplete v-select-input class="app-autocomplete"
+              <TAutoComplete v-select-input :popup-props="controlPopupProps" class="app-autocomplete"
                 v-model="paperDraft.semester" :options="['上学期', '下学期']" filterable
                 :input-props="{ name: 'paper-semester', maxlength: 48 }"
                 placeholder="如：下学期"

@@ -255,7 +255,6 @@ watch(() => route.query.student, (id) => {
         <span class="standing-filter-label">条件</span>
         <TSelect v-select-input :value="[...conds]" :value-display="conds.size ? conditionSummary : undefined"
           :options="conditionOptions" multiple clearable class="app-select standing-condition-select" aria-label="学生筛选条件"
-          :popup-props="{ overlayInnerStyle: { minWidth: '360px' } }"
           placeholder="全部条件" panel-bottom-content="多选时须同时满足。" @change="conds = filterValues($event)" />
       </div>
       <input v-model="search" class="app-input standing-search" type="search" placeholder="姓名或学号" aria-label="姓名或学号" />
