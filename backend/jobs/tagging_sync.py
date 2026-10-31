@@ -819,6 +819,7 @@ def _run_unified_tagging_analysis(
             response_archive=AnalysisResponseArchive(data_root),
             type_only_question_ids=type_only_ids,
             deferred_links=True,
+            repair_budget=1,
         ),
         context,
     )

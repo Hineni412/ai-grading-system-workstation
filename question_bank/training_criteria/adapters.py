@@ -386,9 +386,8 @@ def combined_analysis_retry_budget(tagging_service: Any) -> int:
 class OpenAICombinedAnalysisGateway:
     """Production adapter for the combined tagging analysis.
 
-    Without a durable archive, channel policy bounds transport and feedback
-    retries. With an archive, both retry paths stop after the first send;
-    adopting a return and authorizing new analysis are separate operations.
+    Transport retries stop when a durable archive is used. A separate repair
+    budget permits feedback for a received but rejected result.
     """
 
     def __init__(
@@ -400,6 +399,7 @@ class OpenAICombinedAnalysisGateway:
         response_archive: Any | None = None,
         type_only_question_ids: Sequence[int] = (),
         deferred_links: bool = False,
+        repair_budget: int = 0,
     ) -> None:
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
@@ -411,13 +411,15 @@ class OpenAICombinedAnalysisGateway:
             raise ValueError("max_auto_retries must be an integer")
         if not 0 <= max_auto_retries <= 5:
             raise ValueError("max_auto_retries must be between 0 and 5")
-        # A billed request with a durable receipt is never automatically sent
-        # again after a timeout or an unusable return. Explicit new analysis
-        # has its own job and fee confirmation; local recovery only replays.
+        # A billed request is never resent after an unknown transport result.
+        # Repair of a received result has its own explicitly bounded budget.
         self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
         self.response_archive = response_archive
         self.type_only_question_ids = tuple(type_only_question_ids)
         self.deferred_links = deferred_links
+        if type(repair_budget) is not int or repair_budget not in (0, 1):
+            raise ValueError('repair_budget must be 0 or 1')
+        self.repair_budget = repair_budget
 
     @property
     def max_parallel_requests(self) -> int:
@@ -455,14 +457,20 @@ class OpenAICombinedAnalysisGateway:
         allowed_ids = controlled_term_ids_from_questions(batch.questions)
         if self.deferred_links:
             allowed_ids = {**allowed_ids, 'knowledge': []}
+        request_projection = projection
+        repair_scopes = {tuple(question.repair_context.get('scopes', ())) for question in batch.questions}
+        if self.deferred_links and len(repair_scopes) == 1:
+            scope = next(iter(repair_scopes))
+            if scope in {('tag',), ('training_criteria',)}:
+                request_projection = scope[0]
         request = {
             "text": {
                 "format": combined_response_format(
-                    projection,
+                    request_projection,
                     allowed_term_ids=allowed_ids,
                 )
             },
-            "input": _combined_prompt(batch, projection, deferred_links=self.deferred_links),
+            "input": _combined_prompt(batch, request_projection, deferred_links=self.deferred_links),
         }
         archive = self.response_archive
         saved = (archive.prepare(operation_id=operation_id, request_id=request_id,
@@ -1336,7 +1344,22 @@ def _combined_prompt(
             "expected_projection": projection,
         }
         if item.repair_context:
-            question_payload["repair_context"] = dict(item.repair_context)
+            repair = dict(item.repair_context)
+            if deferred_links:
+                scopes = repair.get('scopes', [])
+                previous = repair.get('previous_result', {})
+                if isinstance(previous, Mapping) and 'raw_output' not in previous:
+                    fields = {'question_id', 'question_type_labels', 'question_type_suggestion', 'reference_assessment'}
+                    if 'tag' in scopes:
+                        fields.add('tag_analysis')
+                    if 'training_criteria' in scopes:
+                        fields.update(('solution_evidence', 'training_criteria'))
+                    repair['previous_result'] = {key: value for key, value in previous.items() if key in fields}
+                if scopes == ['training_criteria']:
+                    contract = question_payload['candidate_contract']
+                    contract['candidates'] = {key: value for key, value in contract.get('candidates', {}).items() if key == 'knowledge'}
+                    contract['allowed_dimensions'] = ['knowledge']
+            question_payload["repair_context"] = repair
         questions.append(question_payload)
     # Identical catalogs belong to the batch, while each question keeps an
     # explicit reference. Distinct scopes must never borrow another catalog.

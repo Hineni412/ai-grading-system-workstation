@@ -618,7 +618,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         sent = request_payload(kwargs['kwargs'])
         candidates = knowledge_ids(sent['questions'][0]['candidate_contract']['candidates']['knowledge'])
         assert all(is_type_key(key) for key in candidates)
-        reply = _deferred_sync_result(9060)
+        reply = _deferred_sync_result(sent['questions'][0]['question_id'])
         reply['results'][0]['solution_evidence']['parts'][0]['evidence_points'][0]['fine_term_links'] = []
         reply['results'][0]['question_type_labels'] = {'primary_type_id': candidates[0],
             'secondary_type_ids': [], 'proposed_type_name': '', 'reason': 'TEST-主题型'}
@@ -652,6 +652,51 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_gateway_factory=lambda: flow_link_gateway, taxonomy_governance=governance)
     assert flow_calls == [('A', [9060]), ('missing_links', [9060])]
     assert physical_calls == ['A', 'B'] and flow_result['remaining'] == []
+    # 收到缺特征的返回只修一次；已成功的解题证据不重写。未知结果不修复。
+    with connect(service.db_path) as conn:
+        for repair_id in (9061, 9062, 9063):
+            conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) VALUES(?,1,?,'TEST-选择正确选项','B','选择题')",
+                (repair_id, str(repair_id)))
+    repair_calls = []
+    def repair_response(**kwargs):
+        repair_calls.append(kwargs['kwargs'])
+        sent = request_payload(kwargs['kwargs'])
+        result = json.loads(flow_response(**kwargs).output_text)
+        if len(repair_calls) == 1 or sent['questions'][0]['question_id'] == 9063:
+            del result['results'][0]['tag_analysis']['part_features'][0]['computation']
+        if len(repair_calls) == 2:
+            question_payload = sent['questions'][0]
+            assert question_payload['repair_context']['scopes'] == ['tag']
+            assert 'solution_evidence' not in question_payload['repair_context']['previous_result']
+            assert question_payload['expected_projection'] == 'tag'
+            assert all(is_type_key(key) for key in knowledge_ids(question_payload['candidate_contract']['candidates']['knowledge']))
+        return SimpleNamespace(output_text=json.dumps(result))
+    repair_service = AITaggingService(env={'QUESTION_BANK_TAGGING_MODEL': 'TEST-model',
+        'QUESTION_BANK_TAGGING_API_KEY': 'TEST-not-a-real-key', 'QUESTION_BANK_TAGGING_REVIEW_MODEL': ''},
+        protocol_adapter=SimpleNamespace(responses=repair_response), taxonomy_governance=governance)
+    repaired = run_tagging_sync_job(context=JobContext(job_id=880, job_type='tagging_sync',
+        payload={'question_ids': [9061], 'curriculum_volume_id': volume['id']}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        ai_service_factory=lambda: repair_service, taxonomy_governance=governance)
+    assert len(repair_calls) == 2 and repaired['successful_question_ids'] == [9061], repaired
+    repair_calls.clear()
+    still_missing = run_tagging_sync_job(context=JobContext(job_id=882, job_type='tagging_sync',
+        payload={'question_ids': [9063], 'curriculum_volume_id': volume['id']}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        ai_service_factory=lambda: repair_service, taxonomy_governance=governance)
+    assert len(repair_calls) == 2 and still_missing['failed_question_ids'] == [9063]
+    transport_calls = []
+    def transport_failure(**kwargs):
+        transport_calls.append(kwargs['request_id'])
+        raise TimeoutError('TEST-结果未知')
+    transport_service = AITaggingService(env={'QUESTION_BANK_TAGGING_MODEL': 'TEST-model',
+        'QUESTION_BANK_TAGGING_API_KEY': 'TEST-not-a-real-key', 'QUESTION_BANK_TAGGING_REVIEW_MODEL': ''},
+        protocol_adapter=SimpleNamespace(responses=transport_failure), taxonomy_governance=governance)
+    unknown = run_tagging_sync_job(context=JobContext(job_id=881, job_type='tagging_sync',
+        payload={'question_ids': [9062], 'curriculum_volume_id': volume['id']}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        ai_service_factory=lambda: transport_service, taxonomy_governance=governance)
+    assert len(transport_calls) == 1 and unknown['failed_question_ids'] == [9062]
     # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
     from backend.jobs.default_handlers import register_default_job_handlers
     from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError

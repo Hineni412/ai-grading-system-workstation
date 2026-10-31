@@ -13,6 +13,10 @@ class CancellationAwareGateway:
         self.context = context
 
     @property
+    def repair_budget(self) -> int:
+        return int(getattr(self.gateway, 'repair_budget', 0))
+
+    @property
     def max_parallel_requests(self) -> int:
         return gateway_parallel_limit(self.gateway)
 

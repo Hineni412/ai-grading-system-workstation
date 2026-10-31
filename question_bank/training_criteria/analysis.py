@@ -256,6 +256,7 @@ class QuestionAnalysisInput:
                 "validation_issues",
                 "immutable_fields",
                 "allowed_changes",
+                "scopes",
             }
             if not required_fields.issubset(repair_context) or not set(
                 repair_context
@@ -282,7 +283,7 @@ class QuestionAnalysisInput:
                 signature = str(repair_context.get("failure_signature") or "")
                 if not re.fullmatch(r"[0-9a-f]{64}", signature):
                     raise ValueError("repair_context failure_signature is invalid")
-            for field_name in ("immutable_fields", "allowed_changes"):
+            for field_name in ("immutable_fields", "allowed_changes", "scopes"):
                 values = repair_context.get(field_name, [])
                 if not isinstance(values, list) or len(values) > 20 or any(
                     not str(item or "").strip() for item in values
@@ -1436,6 +1437,7 @@ class CombinedQuestionAnalysisModule:
                                     previous_result=_raw_text_previous_result(
                                         exc.raw_text
                                     ),
+                                    scopes=selected,
                                 )
                                 for question in batch.questions
                             ),
@@ -1502,6 +1504,7 @@ class CombinedQuestionAnalysisModule:
                                     previous_result=_repair_previous_result(
                                         response.payload
                                     ),
+                                    scopes=selected,
                                 )
                                 for question in batch.questions
                             ),
@@ -1655,6 +1658,7 @@ class CombinedQuestionAnalysisModule:
                                 previous_result=_repair_previous_result(
                                     failed_feedback[question.question_id][1]
                                 ),
+                                scopes=failed_feedback[question.question_id][2],
                             )
                             for question in batch.questions
                             if question.question_id in failed_feedback
@@ -4491,10 +4495,8 @@ def stops_batch_scheduling(category: str) -> bool:
 
 def _gateway_feedback_limit(gateway: object) -> int:
     """Local repair-retry budget carried by the gateway (0 = never re-ask)."""
-    value = getattr(gateway, "max_auto_retries", 0)
-    if isinstance(value, bool) or not isinstance(value, int):
-        return 0
-    return max(0, min(5, value))
+    values = [getattr(gateway, field, 0) for field in ('repair_budget', 'max_auto_retries')]
+    return max(0, min(5, max((value for value in values if type(value) is int), default=0)))
 
 
 def _repair_previous_result(payload: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -4520,6 +4522,7 @@ def _question_with_repair_context(
     *,
     validation_error: str,
     previous_result: Mapping[str, Any],
+    scopes: Collection[str],
 ) -> QuestionAnalysisInput:
     return dataclass_replace(
         question,
@@ -4527,6 +4530,7 @@ def _question_with_repair_context(
             "mode": "repair_previous_rejected_result",
             "validation_error": validation_error,
             "previous_result": previous_result,
+            "scopes": sorted(scopes),
         },
     )
 
