@@ -209,6 +209,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
     def gateway(request: Mapping[str, Any]) -> Mapping[int, Any]:
         gateway.receive_errors = {}
         gateway.reused_saved_response = False
+        gateway.response_received = False
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
         schema = link_request_schema(str(request.get('mode') or ''))
@@ -259,6 +260,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             archive.receive(operation_id, operation_id, raw_text=output,
                             model_name=str(getattr(response, 'model', '') or service.model),
                             usage=usage_fields(response), latency_ms=int((perf_counter() - started) * 1000))
+        gateway.response_received = True
         parsed = parse_json_object_locally(output).payload
         if not isinstance(parsed, Mapping):
             raise ValueError('knowledge link response must contain questions')
@@ -494,6 +496,8 @@ def _run_knowledge_link_job(
         "skill_reason_points": 0,
         "requests_sent": 0,
         "not_sent": [],
+        "not_sent_reasons": [],
+        "stop_category": '',
         "audit": [{'question_id': qid, 'action': 'input_failed', 'reason_code': code}
                   for qid, code in load_failures.items()],
     }
@@ -738,6 +742,7 @@ def _run_knowledge_link_job(
 
     no_match_attempts: list[dict[str, Any]] = []
     linked_questions: set[int] = set()
+    consecutive_channel_failures = 0
     batches = [(work_items[start:start + batch_size], 1) for start in range(0, len(work_items), batch_size)]
     request_limit = 2 * len(batches)
     authorization = payload.get('authorization') or {}
@@ -747,6 +752,7 @@ def _run_knowledge_link_job(
         start = batch_index * batch_size
         if mode == 'missing_links' and int(summary['requests_sent']) >= request_limit:
             summary['not_sent'].extend(item['question_id'] for pending, _ in batches[batch_index:] for item in pending)
+            summary['stop_category'] = 'authorization_limit'
             break
         allowed_by_question = {
             item["question_id"]: _candidates(item["question_id"])
@@ -840,6 +846,12 @@ def _run_knowledge_link_job(
                 summary['repair_requests'] = int(summary['repair_requests']) + 1
             response = link_gateway(request) or {}
         except Exception as exc:
+            from question_bank.training_criteria.analysis import AnalysisRecoveryError, GatewayResponseParseError, _error_category
+            category = _error_category(exc)
+            if getattr(link_gateway, 'response_received', False) or isinstance(exc, GatewayResponseParseError):
+                consecutive_channel_failures = 0
+            elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
+                consecutive_channel_failures += 1
             summary["questions_failed"] = int(
                 summary["questions_failed"]
             ) + len(batch)
@@ -847,6 +859,7 @@ def _run_knowledge_link_job(
                 summary["receive_failures"].append(  # type: ignore[union-attr]
                     {
                         "question_id": item["question_id"],
+                        "category": category,
                         "reason": f"模型请求失败（{type(exc).__name__}: {str(exc)[:120]}）",
                     }
                 )
@@ -855,12 +868,19 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
-            from question_bank.training_criteria.analysis import AnalysisRecoveryError
-            if isinstance(exc, AnalysisRecoveryError):
+            if isinstance(exc, AnalysisRecoveryError) or consecutive_channel_failures >= 3:
+                summary['stop_category'] = category if isinstance(exc, AnalysisRecoveryError) else 'channel_paused'
+                for pending, _ in batches[batch_index + 1:]:
+                    for item in pending:
+                        summary['not_sent'].append(item['question_id'])
+                        summary['not_sent_reasons'].append({'question_id': item['question_id'],
+                            'category': summary['stop_category'], 'reason': '渠道连续出错，后续关联未发送' if summary['stop_category'] == 'channel_paused'
+                            else '原请求结果未知或存档失败，后续关联未发送'})
                 # Saving failed or the original send is uncertain. Do not
                 # dispatch another batch under this operation.
                 break
             continue
+        consecutive_channel_failures = 0
         receive_errors = getattr(link_gateway, "receive_errors", None) or {}
         if getattr(link_gateway, "reused_saved_response", False):
             summary["reused_saved_response"] = int(

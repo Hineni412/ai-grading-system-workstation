@@ -704,6 +704,60 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         question_bank_db_path=service.db_path, data_root=service.data_root,
         ai_service_factory=lambda: transport_service, taxonomy_governance=governance)
     assert len(transport_calls) == 1 and unknown['failed_question_ids'] == [9062]
+    # 连续三次渠道故障停止派发，计数跨 A 的不同投影保持；未发送与未知结果分开。
+    channel_ids = [9070, 9071, 9072, 9073, 9074]
+    for channel_id in channel_ids:
+        _seed_link_question(channel_id, str(channel_id), typed=True)
+    channel_questions = tuple(replace(typed_question, question_id=channel_id,
+        tagging_context=replace(typed_question.tagging_context, question_text='TEST-渠道故障【探究】'),
+        taxonomy_contract=typed_question.taxonomy_contract.to_dict()) for channel_id in channel_ids)
+    server_calls = []
+    def server_unavailable(batch, **kwargs):
+        server_calls.append(batch.question_ids)
+        error = RuntimeError('TEST-channel-unavailable')
+        error.status_code = 503
+        raise error
+    failed_gateway = SimpleNamespace(analyze=server_unavailable, max_parallel_requests=1, repair_budget=1)
+    channel_module = CombinedQuestionAnalysisModule(repository=CombinedAnalysisRepository(service.db_path),
+        gateway=failed_gateway, tag_writer=tag_writer)
+    channel_result = channel_module.analyze_work_items(operation_id='TEST-channel-pause', work_items=[
+        QuestionAnalysisWorkItem(question=question, analyze_tag=True, analyze_solution_evidence=index < 2)
+        for index, question in enumerate(channel_questions)])
+    assert server_calls == [(9070,), (9071,), (9072,)]
+    assert [item['tag_error_category'] for item in channel_result['items']] == [
+        'server_transient', 'server_transient', 'server_transient', 'channel_paused', 'channel_paused']
+    server_calls.clear()
+    from question_bank.training_criteria.analysis import GatewayResponseParseError
+    def intermittent_channel(batch, **kwargs):
+        if len(server_calls) == 2:
+            server_calls.append(batch.question_ids)
+            raise GatewayResponseParseError('TEST-json-parse', raw_text='{')
+        return server_unavailable(batch, **kwargs)
+    reset_module = CombinedQuestionAnalysisModule(repository=CombinedAnalysisRepository(service.db_path),
+        gateway=SimpleNamespace(analyze=intermittent_channel, max_parallel_requests=1), tag_writer=tag_writer)
+    reset_result = reset_module.analyze(operation_id='TEST-channel-reset', questions=channel_questions, projection='tag')
+    assert len(server_calls) == 5 and all(item['tag_error_category'] != 'channel_paused' for item in reset_result['items'])
+    server_calls.clear()
+    from question_bank.training_criteria import ConfigQuestionAnalysisSource, DeferredCombinedQuestionAnalysisModule
+    deferred_channel = DeferredCombinedQuestionAnalysisModule(gateway=failed_gateway).analyze(
+        operation_id='TEST-exam-channel-pause', curriculum_volume_id=volume['id'], sources=tuple(
+            ConfigQuestionAnalysisSource(f'Q{question.question_id}', question) for question in channel_questions))
+    assert server_calls == [(9070,), (9071,), (9072,)]
+    assert [failure.category for failure in deferred_channel.failures] == [
+        'server_transient', 'server_transient', 'server_transient', 'channel_paused', 'channel_paused']
+    link_channel_calls = []
+    def link_unavailable(request):
+        link_channel_calls.append([entry['question_id'] for entry in request['questions']])
+        error = RuntimeError('TEST-channel-unavailable')
+        error.status_code = 503
+        raise error
+    link_paused = run_knowledge_link_job(context=JobContext(job_id=883, job_type='knowledge_link', payload={
+        'question_ids': channel_ids, 'mode': 'missing_links', 'batch_size': 1}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=link_unavailable, taxonomy_governance=governance)
+    assert link_channel_calls == [[9070], [9071], [9072]]
+    assert link_paused['stop_category'] == 'channel_paused' and link_paused['not_sent'] == [9073, 9074]
+    assert all(item['category'] == 'channel_paused' for item in link_paused['not_sent_reasons'])
     # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
     from backend.jobs.default_handlers import register_default_job_handlers
     from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError

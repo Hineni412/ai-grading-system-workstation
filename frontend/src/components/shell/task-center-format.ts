@@ -53,6 +53,10 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label, tone: job.status === 'failed' ? 'error' : 'neutral', note: '' }
   }
   const result = job.result
+  const notSent = count(result.channel_paused_count) || items(result.not_sent_question_ids)
+    || (result.stop_category === 'channel_paused' ? items(result.not_sent) : 0)
+  if (notSent > 0) return { label: '渠道已暂停', tone: 'warning',
+    note: `渠道连续出错，已暂停；${notSent} 道题未发送，可稍后重新分析，不会重复收费。` }
   const classificationTask = ['classification_organize', 'chapter_type_organize', 'question_type_pool'].includes(job.job_type)
   if (classificationTask && result.outcome === 'ready_for_review') {
     return { label: '等待教师核对', tone: 'warning', note: '分类建议已保存，请到题库待处理页逐组确认，确认前不会发布新词。' }

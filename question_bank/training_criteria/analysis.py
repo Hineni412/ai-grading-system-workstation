@@ -971,6 +971,7 @@ class CombinedQuestionAnalysisModule:
         }
         total_questions = sum(len(group) for group in groups.values())
         completed_questions = 0
+        channel_state: dict[str, Any] = {}
 
         for projection in ("both", "tag", "training_criteria"):
             questions = tuple(groups[projection])
@@ -1010,6 +1011,7 @@ class CombinedQuestionAnalysisModule:
                 questions=questions,
                 projection=projection,
                 progress_callback=report,
+                _channel_state=channel_state,
             )
             summaries.append(summary)
             ids = [question.question_id for question in questions]
@@ -1146,6 +1148,7 @@ class CombinedQuestionAnalysisModule:
         questions: Sequence[QuestionAnalysisInput],
         projection: AnalysisProjection = "both",
         progress_callback: AnalysisProgressCallback | None = None,
+        _channel_state: dict[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         clean_operation = _required_text(operation_id, "operation_id")
         normalized = _normalize_questions(questions)
@@ -1168,6 +1171,7 @@ class CombinedQuestionAnalysisModule:
             projection=normalized_projection,
             retry=False,
             progress_callback=progress_callback,
+            channel_state=_channel_state,
         )
         return self._summary_with_annotations(clean_operation)
 
@@ -1237,6 +1241,7 @@ class CombinedQuestionAnalysisModule:
         projection: AnalysisProjection,
         retry: bool,
         progress_callback: AnalysisProgressCallback | None = None,
+        channel_state: dict[str, Any] | None = None,
     ) -> None:
         if self.gateway is None:
             raise AnalysisRecoveryError("本地恢复不允许发送模型请求。")
@@ -1290,8 +1295,10 @@ class CombinedQuestionAnalysisModule:
         repair_request_count = 0
         processed_batches = 0
         processed_questions = 0
-        stop_scheduling = False
-        stop_category = "cancelled"
+        channel_state = channel_state if channel_state is not None else {}
+        stop_scheduling = bool(channel_state.get('paused'))
+        stop_category = 'channel_paused' if stop_scheduling else 'cancelled'
+        consecutive_channel_failures = int(channel_state.get('failures', 0))
         canary_succeeded = False
         feedback_budget = _gateway_feedback_limit(self.gateway)
 
@@ -1416,6 +1423,7 @@ class CombinedQuestionAnalysisModule:
                 try:
                     response = future.result()
                 except GatewayResponseParseError as exc:
+                    consecutive_channel_failures = 0
                     # The response arrived but was not usable JSON; hand the
                     # sanitized error and raw output back to the model once per
                     # remaining budget unit.
@@ -1460,6 +1468,11 @@ class CombinedQuestionAnalysisModule:
                     continue
                 except Exception as exc:
                     category = _error_category(exc)
+                    if category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
+                        consecutive_channel_failures += 1
+                        if consecutive_channel_failures >= 3:
+                            stop_scheduling = True
+                            stop_category = 'channel_paused'
                     self.repository.record_request_finished(
                         request_id=attempt.request_id,
                         status="failed",
@@ -1480,6 +1493,7 @@ class CombinedQuestionAnalysisModule:
                     fill_available_slots(executor)
                     continue
 
+                consecutive_channel_failures = 0
                 try:
                     items, item_errors, merge_notes = receive_analysis_results(
                         response.payload,
@@ -1674,6 +1688,8 @@ class CombinedQuestionAnalysisModule:
                 finalize(attempt.question_count)
                 fill_available_slots(executor)
 
+        channel_state.update(failures=consecutive_channel_failures,
+                             paused=stop_scheduling and stop_category == 'channel_paused')
         if stop_scheduling and next_batch_index < len(batches):
             for remaining in batches[next_batch_index:]:
                 self._fail_batch(

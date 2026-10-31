@@ -55,8 +55,10 @@ _RETRYABLE_CATEGORIES = {
     "save",
     "evidence",
     "unknown",
+    "channel_paused",
 }
 _PUBLIC_FAILURE_MESSAGES = {
+    'channel_paused': '渠道连续出错，已暂停；本题未发送，可稍后重新分析，不会重复收费。',
     "rate_limit": "模型请求过于频繁，请稍后再试。",
     "timeout": "分析超时，可稍后补齐未完成题目。",
     "network": "暂时连不上分析服务，已保存进度。",
@@ -1147,7 +1149,9 @@ def _run_unified_tagging_analysis(
         outcome = "partial" if successful_ids or evidence_success else "failed"
     else:
         outcome = "complete"
-    context.report(1.0, "tagging_sync", outcome)
+    not_sent = sorted({int(failure['question_id']) for failure in failures if failure.get('category') == 'channel_paused'})
+    context.report(1.0, "tagging_sync", (f'渠道连续出错，已暂停；{len(not_sent)} 道题未发送，可稍后重新分析，不会重复收费。'
+                                       if not_sent else outcome))
     return {
         "outcome": outcome,
         "requested_count": len(requested_ids),
@@ -1179,6 +1183,8 @@ def _run_unified_tagging_analysis(
         "criteria_count": len(criterion_success),
         "criteria_needs_review_count": len(criterion_review),
         "analysis_contract": "combined-v3",
+        'channel_paused_count': len(not_sent),
+        'not_sent_question_ids': not_sent,
         "notes": notes,
         "retryable": bool(
             failures or evidence_failed or criterion_failed
@@ -1194,7 +1200,7 @@ def _combined_public_category(category: str) -> str:
         return "missing_image"
     if normalized in {"training_criteria", "criterionqualityerror"}:
         return "training_criteria"
-    if normalized in {"timeout", "parse"}:
+    if normalized in {"timeout", "parse", "channel_paused"}:
         return normalized
     return "unknown"
 

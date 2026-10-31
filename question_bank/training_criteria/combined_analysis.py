@@ -2019,6 +2019,7 @@ class DeferredCombinedQuestionAnalysisModule:
         next_request_index = 0
         stop_scheduling = False
         stop_category = "cancelled"
+        consecutive_channel_failures = 0
 
         def record_unscheduled_cancellations(category: str = "cancelled") -> None:
             recorded_refs = {
@@ -2076,7 +2077,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 gateway_parallel_limit(self.gateway),
             )
             while (
-                next_request_index < len(planned_requests)
+                not stop_scheduling and next_request_index < len(planned_requests)
                 and len(future_map) < current_window
             ):
                 submit_next()
@@ -2095,6 +2096,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 try:
                     response = future.result()
                     response_received = True
+                    consecutive_channel_failures = 0
                     raw_items, item_errors, reception_notes = receive_analysis_results(
                         response.payload, batch.question_ids,
                     )
@@ -2104,6 +2106,13 @@ class DeferredCombinedQuestionAnalysisModule:
                         GatewayResponseParseError,
                     )
                     category = _analysis_error_category(exc)
+                    if response_received:
+                        consecutive_channel_failures = 0
+                    elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
+                        consecutive_channel_failures += 1
+                        if consecutive_channel_failures >= 3:
+                            stop_scheduling = True
+                            stop_category = 'channel_paused'
                     if _analysis_outcome_is_unknown(exc):
                         requests.append(
                             AnalysisRequestCheckpoint(
@@ -2972,6 +2981,8 @@ def _analysis_error_category(exc: BaseException) -> str:
         return "cancelled"
     if "timeout" in text:
         return "timeout"
+    if 'rate limit' in text or 'ratelimit' in text or 'requestbursttoofast' in text:
+        return 'rate_limit'
     if any(
         marker in text
         for marker in ("connection", "broken pipe", "connection reset", "disconnect")
