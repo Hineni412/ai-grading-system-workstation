@@ -789,23 +789,17 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     context.raise_if_cancelled()
     after = repair_preview(service, 'all',
                            [item['id'] for item in candidates]) if candidates else {'items': []}
-    # A failed earlier stage never adds a second paid request to the same question.
+    # B uses only usable A results and keeps all saved point content.
     link_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
-                and 'skills' in item['missing'] and 'skills' not in item.get('no_match', {})
-                and not set(item['missing']) & {'tags', 'evidence', 'criteria'}]
-    knowledge_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
-                     and 'knowledge_points' in item['missing'] and 'knowledge_points' not in item.get('no_match', {})
-                     and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
-                     and item['id'] not in analysis_ids and item['id'] not in link_ids]
+                and any(part in item['missing'] and part not in item.get('no_match', {})
+                        for part in ('skills', 'knowledge_points'))
+                and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
+                and item['id'] not in analysis_failures]
     result['skill_count'] = len(link_ids)
     link_failures: dict[int, str] = {}
     if link_ids:
-        child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_skills'})
-        link_runner(context=child, question_bank_db_path=question_bank_db_path,
-                    data_root=data_root, link_gateway=link_gateway_factory(),
-                    taxonomy_governance=taxonomy_governance)
-    if knowledge_ids:
-        child = replace(context, payload={'question_ids': knowledge_ids, 'mode': 'missing_knowledge'})
+        child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
+            'authorization': {'request_limit': 2 * ((len(link_ids) + 7) // 8)}})
         link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
                     data_root=data_root, link_gateway=link_gateway_factory(),
                     taxonomy_governance=taxonomy_governance)

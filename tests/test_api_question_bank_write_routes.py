@@ -152,6 +152,36 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                                     knowledge_graph_db_path=service.db_path)
     scoped_question = replace(question, tagging_context=replace(question.tagging_context, curriculum_volume_id=volume['id']))
     typed_question = _with_type_contracts([scoped_question], service.db_path, governance)[0]
+    from question_bank.training_criteria.analysis import PlannedAnalysisBatch
+    request_samples = []
+    def sample_response(**kwargs):
+        request_samples.append(kwargs['kwargs'])
+        return SimpleNamespace(output_text='{"results":[]}')
+    sample_batch = PlannedAnalysisBatch((typed_question,), 0, 0)
+    OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=sample_response),
+        model_name='TEST-model').analyze(sample_batch, operation_id='TEST-old-A', request_id='TEST-old-A-1', projection='both')
+    OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=sample_response),
+        model_name='TEST-model', deferred_links=True).analyze(sample_batch, operation_id='TEST-new-A', request_id='TEST-new-A-1', projection='both')
+    def request_payload(request):
+        return json.loads(request['input'][-1]['content'][0]['text'])
+    def knowledge_ids(value):
+        if isinstance(value, dict):
+            return ([value['id']] if isinstance(value.get('id'), str) else []) + [key for item in value.values() for key in knowledge_ids(item)]
+        if isinstance(value, list):
+            if value and isinstance(value[0], str) and value[0].startswith(('kp_', 'sk_')):
+                return [value[0]]
+            return [key for item in value for key in knowledge_ids(item)]
+        return []
+    old_payload, new_payload = map(request_payload, request_samples)
+    old_candidates = knowledge_ids(old_payload['questions'][0]['candidate_contract']['candidates']['knowledge'])
+    new_candidates = knowledge_ids(new_payload['questions'][0]['candidate_contract']['candidates']['knowledge'])
+    assert all(is_type_key(key) for key in new_candidates) and new_candidates
+    assert any(not is_type_key(key) for key in old_candidates)
+    assert 'fine_term_links 只能引用' not in new_payload['rules']
+    assert 'fine_term_links 只能引用' in old_payload['rules']
+    print('TEST-A-request', json.dumps({'old_chars': len(json.dumps(request_samples[0], ensure_ascii=False)),
+        'new_chars': len(json.dumps(request_samples[1], ensure_ascii=False)),
+        'old_candidates': len(old_candidates), 'new_candidates': len(new_candidates)}))
     tag_writer = ExistingTagProjectionWriter(write_service=service, tagging_service=SimpleNamespace())
     no_match = {'primary_type_id': '', 'secondary_type_ids': [],
                 'proposed_type_name': '', 'reason': 'TEST-当前候选不覆盖本题核心任务'}
@@ -544,7 +574,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         assert tuple(conn.execute(scope_fields, (qid,)).fetchone()) == scope_row
 
     # 兼容旧的模型空知识结论；新状态仍把它列为缺细项知识点。
-    from backend.jobs.knowledge_link_job import run_knowledge_link_job
+    from backend.jobs.knowledge_link_job import run_knowledge_link_job, _is_fine_knowledge_key
     from backend.jobs.manager import JobContext
     from backend.jobs.question_bank_repair import run_question_bank_repair_job
     from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
@@ -576,6 +606,86 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
 
     store = SimpleNamespace(update_progress=lambda *args, **kwargs: None,
                             is_cancel_requested=lambda job_id: False)
+    # 同一次补齐先保存 A，再为同一题执行 B；两个阶段均使用替身。
+    from backend.jobs.tagging_sync import run_tagging_sync_job
+    from tests.test_session_question_bank_sync_job import _deferred_sync_result
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) VALUES(9060,1,'9060','TEST-选择正确选项','B','选择题')")
+    flow_calls = []
+    physical_calls = []
+    def flow_response(**kwargs):
+        physical_calls.append('A')
+        sent = request_payload(kwargs['kwargs'])
+        candidates = knowledge_ids(sent['questions'][0]['candidate_contract']['candidates']['knowledge'])
+        assert all(is_type_key(key) for key in candidates)
+        reply = _deferred_sync_result(9060)
+        reply['results'][0]['solution_evidence']['parts'][0]['evidence_points'][0]['fine_term_links'] = []
+        reply['results'][0]['question_type_labels'] = {'primary_type_id': candidates[0],
+            'secondary_type_ids': [], 'proposed_type_name': '', 'reason': 'TEST-主题型'}
+        return SimpleNamespace(output_text=json.dumps(reply))
+    from question_bank.services.ai_tagging_service import AITaggingService
+    flow_service = AITaggingService(env={'QUESTION_BANK_TAGGING_MODEL': 'TEST-model',
+        'QUESTION_BANK_TAGGING_API_KEY': 'TEST-not-a-real-key', 'QUESTION_BANK_TAGGING_REVIEW_MODEL': ''},
+        protocol_adapter=SimpleNamespace(responses=flow_response), taxonomy_governance=governance)
+    def flow_tagging(**kwargs):
+        flow_calls.append(('A', kwargs['context'].payload['question_ids']))
+        assert 'link_authorization' not in kwargs['context'].payload
+        result = run_tagging_sync_job(**kwargs)
+        intermediate = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9060])
+        assert not set(intermediate['items'][0]['missing']) & {'tags', 'evidence', 'criteria'}, json.dumps(result.get('failures'), ensure_ascii=False)
+        return result
+    def flow_link_gateway(request):
+        physical_calls.append('B')
+        return {entry['question_id']: [{'evidence_point_id': point['evidence_point_id'],
+            'links': [{'fine_term_id': next(candidate['id'] for candidate in entry['candidates']
+                        if _is_fine_knowledge_key(candidate['id'])), 'role': 'direct'}], 'no_match_reason': ''}
+            for part in entry['parts'] for point in part['points']] for entry in request['questions']}
+    def flow_linking(**kwargs):
+        flow_calls.append((kwargs['context'].payload['mode'], kwargs['context'].payload['question_ids']))
+        assert kwargs['context'].payload['authorization']['request_limit'] == 2
+        return run_knowledge_link_job(**kwargs)
+    flow_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9060])
+    flow_result = run_question_bank_repair_job(context=JobContext(job_id=889, job_type='question_bank_repair',
+        payload={'kind': 'all', 'question_ids': [9060], 'revisions': {'9060': flow_preview['items'][0]['revision']}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        tagging_runner=flow_tagging, link_runner=flow_linking, ai_service_factory=lambda: flow_service,
+        link_gateway_factory=lambda: flow_link_gateway, taxonomy_governance=governance)
+    assert flow_calls == [('A', [9060]), ('missing_links', [9060])]
+    assert physical_calls == ['A', 'B'] and flow_result['remaining'] == []
+    # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
+    from backend.jobs.default_handlers import register_default_job_handlers
+    from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError
+    from backend.api.routers.question_bank import preview_tagging_job, submit_tagging_sync_job
+    from backend.api.schemas.question_bank import QuestionTaggingJobRequest
+    from backend.api.app import ApiError
+    chain_store = JobStore(service.data_root / 'TEST-link-chain.db')
+    handlers = {}
+    chain_manager = SimpleNamespace(store=chain_store, register=lambda name, handler: handlers.__setitem__(name, handler),
+        submit=chain_store.create_job)
+    register_default_job_handlers(chain_manager, db_path=service.db_path, reports_dir=service.data_root / 'reports',
+        data_root=service.data_root, question_bank_db_path=service.db_path, taxonomy_governance=governance,
+        tagging_sync_runner=lambda **kwargs: {'successful_question_ids': [9060]})
+    read_for_chain = QuestionBankReadService(service.db_path, data_root=service.data_root)
+    tagging_preview = preview_tagging_job(QuestionTaggingJobRequest(question_ids=[9060], curriculum_volume_id=volume['id']), service=read_for_chain)
+    assert tagging_preview['link_plan'] == {'question_count': 1, 'request_limit': 2}
+    with pytest.raises(ApiError) as changed_limit:
+        submit_tagging_sync_job(QuestionTaggingJobRequest(question_ids=[9060], curriculum_volume_id=volume['id'],
+            link_authorization={'confirmed': True, 'question_count': 1, 'request_limit': 1}), service=read_for_chain, manager=chain_manager)
+    assert changed_limit.value.status_code == 409
+    source_chain = submit_tagging_sync_job(QuestionTaggingJobRequest(question_ids=[9060], curriculum_volume_id=volume['id'],
+        link_authorization={**tagging_preview['link_plan'], 'confirmed': True}), service=read_for_chain, manager=chain_manager)
+    chain_context = JobContext(source_chain.id, 'tagging_sync', source_chain.payload, chain_store)
+    first_chain = handlers['tagging_sync'](chain_context)
+    assert handlers['tagging_sync'](chain_context)['link_job_id'] == first_chain['link_job_id']
+    linked_job = chain_store.get_job(first_chain['link_job_id'])
+    assert linked_job.payload == {'question_ids': [9060], 'mode': 'missing_links', 'source_job_id': source_chain.id,
+        'authorization': {'question_count': 1, 'request_limit': 2, 'confirmed': True}}
+    chain_store.finish(source_chain.id, 'succeeded', result=first_chain)
+    idempotent = {'question_ids': [9060], 'curriculum_volume_id': volume['id'], 'client_request_token': '8' * 32,
+        'link_authorization': {'question_count': 1, 'request_limit': 2, 'confirmed': True}}
+    chain_store.create_idempotent_tagging_sync_job(idempotent)
+    with pytest.raises(TaggingSyncJobRequestConflictError):
+        chain_store.create_idempotent_tagging_sync_job({**idempotent, 'link_authorization': None})
     # B 步同时补知识与技能，逐点理由和原有关联一起保存；补发只覆盖仍缺的题。
     from backend.jobs.knowledge_link_job import _is_fine_knowledge_key, link_request_schema
     link_versions = {key: _seed_link_question(key, str(key), typed=True) for key in (9040, 9041, 9042)}

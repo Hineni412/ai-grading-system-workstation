@@ -818,6 +818,7 @@ def _run_unified_tagging_analysis(
             max_auto_retries=(0 if context.payload.get('repair_missing_only') else combined_analysis_retry_budget(ai_service)),
             response_archive=AnalysisResponseArchive(data_root),
             type_only_question_ids=type_only_ids,
+            deferred_links=True,
         ),
         context,
     )

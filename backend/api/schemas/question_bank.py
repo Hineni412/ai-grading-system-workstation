@@ -570,6 +570,7 @@ class QuestionTaggingJobRequest(_QuestionBankModel):
     question_ids: list[int] = Field(min_length=1, max_length=500)
     curriculum_volume_id: str = Field(min_length=1, max_length=80)
     chapter_type_authorization: dict[str, Any] | None = None
+    link_authorization: dict[str, Any] | None = None
     chapter_type_scope_question_ids: list[int] | None = Field(default=None, min_length=1, max_length=10000)
     source_job_id: int | None = Field(default=None, gt=0)
     force_retag: bool = False

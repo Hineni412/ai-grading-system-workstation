@@ -543,6 +543,22 @@ def _run_deferred_adoption(
 def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     tmp_path: Path,
 ) -> None:
+    # 考试配置仍向网关提供完整知识候选，题库开关不改变默认请求。
+    from types import SimpleNamespace
+    from question_bank.training_criteria.adapters import OpenAICombinedAnalysisGateway
+    from question_bank.training_criteria.analysis import PlannedAnalysisBatch
+    request_samples = []
+    exam_question = question_analysis_input_from_config_source({'question_id': 'Q1',
+        'question_text': 'TEST-考试题', 'answer_text': 'B', 'question_type': 'choice'}, question_id=1,
+        curriculum_volume_id='bnu24-math-g7-upper', taxonomy_contract=_deferred_sync_contract())
+    def exam_response(**kwargs):
+        request_samples.append(kwargs['kwargs'])
+        return SimpleNamespace(output_text=json.dumps(_deferred_sync_result(1)))
+    OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=exam_response), model_name='TEST-model').analyze(
+        PlannedAnalysisBatch((exam_question,), 0, 0), operation_id='TEST-exam-default', request_id='TEST-exam-default-1', projection='both')
+    exam_prompt = json.loads(request_samples[0]['input'][-1]['content'][0]['text'])
+    assert 'kp_alg_linear_equation' in json.dumps(exam_prompt['questions'][0]['candidate_contract'])
+    assert 'fine_term_links 只能引用' in exam_prompt['rules']
     result, gateway, imported_ids, question_bank_db, artifact_path = (
         _run_deferred_adoption(tmp_path)
     )

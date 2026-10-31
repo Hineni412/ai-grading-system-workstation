@@ -420,6 +420,7 @@ class JobStore:
             normalized_source_job_id,
             clean_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
             clean_payload.get('chapter_type_authorization'),
+            clean_payload.get('link_authorization'),
         )
         payload_json = json.dumps(
             clean_payload,
@@ -484,6 +485,7 @@ class JobStore:
                         ),
                         existing_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
                         existing_payload.get('chapter_type_authorization'),
+                        existing_payload.get('link_authorization'),
                     )
                     if existing_payload.get("client_request_token") == token:
                         if existing_signature != signature:

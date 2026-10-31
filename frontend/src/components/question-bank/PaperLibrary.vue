@@ -719,6 +719,7 @@ async function submitTaggingBatches(
     const authorization: ChapterTypeAuthorization | undefined = preview?.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined
     const job = await questionBankApi.submitTagging(
       batch, options.volumeId, undefined, undefined, options.forceRetag, requestToken, authorization,
+      { question_count: batch.length, request_limit: 2 * Math.ceil(batch.length / 8), confirmed: true },
     )
     jobStore.track(job)
     if (options.paperId) rememberJobPaper(job.id, options.paperId)

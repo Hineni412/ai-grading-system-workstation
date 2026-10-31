@@ -399,6 +399,7 @@ class OpenAICombinedAnalysisGateway:
         max_auto_retries: int = 0,
         response_archive: Any | None = None,
         type_only_question_ids: Sequence[int] = (),
+        deferred_links: bool = False,
     ) -> None:
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
@@ -416,6 +417,7 @@ class OpenAICombinedAnalysisGateway:
         self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
         self.response_archive = response_archive
         self.type_only_question_ids = tuple(type_only_question_ids)
+        self.deferred_links = deferred_links
 
     @property
     def max_parallel_requests(self) -> int:
@@ -450,14 +452,17 @@ class OpenAICombinedAnalysisGateway:
         request_id: str,
     ) -> GatewayBatchResponse:
         started = perf_counter()
+        allowed_ids = controlled_term_ids_from_questions(batch.questions)
+        if self.deferred_links:
+            allowed_ids = {**allowed_ids, 'knowledge': []}
         request = {
             "text": {
                 "format": combined_response_format(
                     projection,
-                    allowed_term_ids=controlled_term_ids_from_questions(batch.questions),
+                    allowed_term_ids=allowed_ids,
                 )
             },
-            "input": _combined_prompt(batch, projection),
+            "input": _combined_prompt(batch, projection, deferred_links=self.deferred_links),
         }
         archive = self.response_archive
         saved = (archive.prepare(operation_id=operation_id, request_id=request_id,
@@ -1121,6 +1126,7 @@ def _prompt_candidate_contract(
 def _combined_prompt(
     batch: PlannedAnalysisBatch,
     projection: AnalysisProjection,
+    *, deferred_links: bool = False,
 ) -> list[dict[str, Any]]:
     # 仅打标签投影不带判定点候选与解题证据规则：tag_analysis 已不输出
     # prerequisite/知识点字段，前置知识由判定点关联派生。
@@ -1268,6 +1274,13 @@ def _combined_prompt(
         "改成客观题形态。仅当 question_type_suggestion 返回了与本地不同的真实题型时，"
         "才按该真实题型组织 solution_evidence（例如把误判为填空的解答题改按过程题拆分）。"
     )
+    if deferred_links:
+        evidence_instructions = evidence_instructions[evidence_instructions.index('多问大题的小问只能拆'):]
+        begin = evidence_instructions.index('每个 evidence point 的 fine_term_links 只能引用')
+        end = evidence_instructions.index('不要推断或返回核心图谱映射。') + len('不要推断或返回核心图谱映射。')
+        evidence_instructions = evidence_instructions[:begin] + (
+            '每个 evidence point 的 fine_term_links 返回空数组 []；主题型由程序挂到判定点，细项知识点与技能由后续步骤关联。'
+        ) + evidence_instructions[end:]
     if include_evidence:
         instructions += evidence_instructions
     if any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
@@ -1284,7 +1297,7 @@ def _combined_prompt(
             "应用记为分类储备，积累后批量整理；教师确认后才能发布新题型。有主题型时 proposed_type_name 留空。"
             "其余题沿用原知识与技能规则，不要求题型标签。"
         )
-        if include_evidence:
+        if include_evidence and not deferred_links:
             instructions += (
                 "主题型作为整题任务，必须以 direct 挂到每个 evidence point；它不受前述逐步骤必须知识规则限制。"
                 "主题型不替代细项知识点：每个 evidence point 仍按逐步骤规则另挂该步直接用到的本册细项知识点、"
@@ -1309,7 +1322,7 @@ def _combined_prompt(
             ),
             "candidate_contract": _prompt_candidate_contract(
                 item.taxonomy_contract,
-                include_knowledge=include_evidence,
+                include_knowledge=include_evidence and not deferred_links,
             ),
             "reference_solution": dict(item.reference_solution),
             "question_type_confirmed": item.question_type_confirmed,

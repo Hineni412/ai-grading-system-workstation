@@ -263,6 +263,7 @@ async function startTagging(): Promise<void> {
     const job = await questionBankApi.submitTagging(
       bank.selectedQuestionIds, volumeId, undefined, undefined, false, undefined,
       preview.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined,
+      { ...(preview.link_plan ?? { question_count: count, request_limit: 2 * Math.ceil(count / 8) }), confirmed: true },
     )
     jobStore.track(job, { announce: announceNewJobs })
     feedback.value = `已提交 ${count} 道题的 AI 标注任务。`

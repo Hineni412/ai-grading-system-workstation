@@ -176,7 +176,21 @@ def register_default_job_handlers(
         return output
 
     def tagging_with_type_completion(**kwargs):
-        return submit_chapter_types(kwargs['context'], tagging_sync_runner(**kwargs))
+        context = kwargs['context']
+        result = dict(tagging_sync_runner(**kwargs) or {})
+        authorization = context.payload.get('link_authorization')
+        ids = sorted({int(qid) for qid in result.get('successful_question_ids', [])})
+        if ids and isinstance(authorization, dict) and authorization.get('confirmed') is True:
+            try:
+                job = manager.store.find_latest_job_by_payload(job_type='knowledge_link',
+                    payload_equals={'source_job_id': int(context.job_id), 'mode': 'missing_links'})
+                if job is None:
+                    job = manager.submit('knowledge_link', {'question_ids': ids, 'mode': 'missing_links',
+                        'source_job_id': int(context.job_id), 'authorization': dict(authorization)})
+                result.update(link_job_id=job.id, link_state=job.status)
+            except (RuntimeError, ValueError):
+                result['link_state'] = 'submission_failed'
+        return submit_chapter_types(context, result)
 
     def sync_with_type_completion(**kwargs):
         return submit_chapter_types(kwargs['context'], question_bank_sync_runner(**kwargs))

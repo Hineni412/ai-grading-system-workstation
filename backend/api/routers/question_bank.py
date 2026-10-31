@@ -2039,8 +2039,10 @@ def _tagging_type_scope(question_ids: list[int], scope: object) -> tuple[int, ..
 def preview_tagging_job(body: QuestionTaggingJobRequest,
         service: QuestionBankReadService = Depends(get_question_bank_read_service)) -> dict[str, Any]:
     from question_bank.services.chapter_type_service import preview_chapter_type_plan
-    return preview_chapter_type_plan(db_path=service.db_path, data_root=service.data_root or service.db_path.parent.parent,
+    plan = preview_chapter_type_plan(db_path=service.db_path, data_root=service.data_root or service.db_path.parent.parent,
         volume_id=body.curriculum_volume_id, question_ids=_tagging_type_scope(body.question_ids, body.chapter_type_scope_question_ids))
+    count = len(_unique_positive_ids(body.question_ids))
+    return {**plan, 'link_plan': {'question_count': count, 'request_limit': 2 * ((count + 7) // 8)}}
 
 
 @router.post(
@@ -2082,6 +2084,12 @@ def submit_tagging_sync_job(
         "question_ids": question_ids,
         "curriculum_volume_id": str(volume["id"]),
     }
+    if body.link_authorization is not None:
+        count = len(question_ids)
+        plan = {'question_count': count, 'request_limit': 2 * ((count + 7) // 8), 'confirmed': True}
+        if body.link_authorization != plan:
+            raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
+        payload['link_authorization'] = dict(plan)
     if body.chapter_type_authorization is not None:
         authorization = body.chapter_type_authorization
         from question_bank.services.chapter_type_service import preview_chapter_type_plan

@@ -2529,7 +2529,9 @@ export interface ChapterTypePlan {
   planned_requests: number
   model_calls: 0
   pending_question_ids?: number[]
+  link_plan?: { question_count: number; request_limit: number }
 }
+export type KnowledgeLinkAuthorization = { question_count: number; request_limit: number; confirmed: true }
 export type ChapterTypeAuthorization = ChapterTypePlan & { confirmed: true; request_limit: number }
 export function decodeChapterTypePlan(value: unknown): ChapterTypePlan {
   if (!isRecord(value) || typeof value.base_release_id !== 'string' || typeof value.input_fingerprint !== 'string'
@@ -3192,6 +3194,7 @@ export const questionBankApi = {
     forceRetag = false,
     clientRequestToken?: string,
     chapterTypeAuthorization?: ChapterTypeAuthorization,
+    linkAuthorization?: KnowledgeLinkAuthorization,
   ): Promise<JobResponse> {
     const body: {
       question_ids: number[]
@@ -3200,6 +3203,7 @@ export const questionBankApi = {
       force_retag?: boolean
       client_request_token?: string
       chapter_type_authorization?: ChapterTypeAuthorization
+      link_authorization?: KnowledgeLinkAuthorization
     } = {
       question_ids: normalizedQuestionIds(questionIds),
       curriculum_volume_id: String(curriculumVolumeId ?? '').trim(),
@@ -3209,7 +3213,11 @@ export const questionBankApi = {
       if (!isPositiveInteger(sourceJobId)) throw new Error('Invalid source job id')
       body.source_job_id = sourceJobId
     }
-    if (chapterTypeAuthorization) body.chapter_type_authorization = chapterTypeAuthorization
+    if (chapterTypeAuthorization) {
+      body.chapter_type_authorization = { ...chapterTypeAuthorization }
+      delete body.chapter_type_authorization.link_plan
+    }
+    if (linkAuthorization) body.link_authorization = linkAuthorization
     if (forceRetag) body.force_retag = true
     if (clientRequestToken !== undefined) {
       if (!/^[0-9a-f]{32}$/.test(clientRequestToken)) {
