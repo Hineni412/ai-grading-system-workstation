@@ -38,9 +38,7 @@ from .execution_locks import keyed_execution_locks
 _VALID_ROLES = ("direct", "supporting_prerequisite")
 _MAX_DIRECT_LINKS = 3
 _DEFAULT_BATCH_SIZE = 8
-_LINK_CONTEXT_TOKENS = 262_000
 _LINK_REPLY_TOKENS = 32_768
-_LINK_PROTOCOL_TOKENS = 8_192
 # Section keys look like kp_bnu24_math_g8_upper_2_2 (volume_chapter_section).
 # Chapter keys stop one segment earlier; leaf keys carry one more segment.
 import re as _re
@@ -197,10 +195,6 @@ def _receive_link_response(
     return by_question, errors
 
 
-class KnowledgeLinkContextLimit(ValueError):
-    """The locally estimated B request cannot fit with its reply reserve."""
-
-
 def _shared_link_candidates(request: Mapping[str, Any]) -> dict[str, Any]:
     """Reuse A's lossless tables; keep a separate reference for each allowed set."""
     catalogs: dict[str, Any] = {}
@@ -246,7 +240,6 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         gateway.receive_errors = {}
         gateway.reused_saved_response = False
         gateway.response_received = False
-        gateway.context_budget = {}
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
         schema = link_request_schema(str(request.get('mode') or ''))
@@ -274,18 +267,6 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                                      'strict': True, 'schema': schema}}, 'input': prompt}
         if request.get('mode') == 'missing_links':
             kwargs['max_output_tokens'] = _LINK_REPLY_TOKENS
-            serialized = json.dumps({'model': service.model, **kwargs}, ensure_ascii=False, separators=(',', ':'))
-            # The configured service supplies no tokenizer. Use the larger of
-            # character count and half the UTF-8 bytes, plus protocol headroom;
-            # this is a conservative local estimate, not provider token usage.
-            estimated_input = max(len(serialized), (len(serialized.encode('utf-8')) + 1) // 2)
-            gateway.context_budget = {
-                'context_limit_tokens': _LINK_CONTEXT_TOKENS,
-                'estimated_input_tokens': estimated_input,
-                'reply_reserve_tokens': _LINK_REPLY_TOKENS,
-                'protocol_reserve_tokens': _LINK_PROTOCOL_TOKENS,
-                'estimated_total_tokens': estimated_input + _LINK_REPLY_TOKENS + _LINK_PROTOCOL_TOKENS,
-            }
         # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
         operation_id = 'knowledge_link:' + hashlib.sha256(
             (
@@ -297,11 +278,6 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
         if recover_only and record is None and not legacy:
             raise AnalysisRecoveryError('没有找到原关联返回；本地恢复不会请求模型。')
-        if (record is None and not legacy and gateway.context_budget
-                and gateway.context_budget['estimated_total_tokens'] > _LINK_CONTEXT_TOKENS):
-            raise KnowledgeLinkContextLimit(
-                f"B 上下文预算超限：输入估算 {estimated_input} token，回复预留 {_LINK_REPLY_TOKENS}，"
-                f"协议余量 {_LINK_PROTOCOL_TOKENS}，总上限 {_LINK_CONTEXT_TOKENS}；本批未发送。")
         record = archive.prepare_request(
             operation_id=operation_id, request_id=operation_id, model_name=service.model,
             projection='knowledge_links', request=request,
@@ -820,7 +796,11 @@ def _run_knowledge_link_job(
     for batch_index, (batch, round_number) in enumerate(batches):
         start = batch_index * batch_size
         if mode == 'missing_links' and int(summary['requests_sent']) >= request_limit:
-            summary['not_sent'].extend(item['question_id'] for pending, _ in batches[batch_index:] for item in pending)
+            for pending, _ in batches[batch_index:]:
+                for item in pending:
+                    summary['not_sent'].append(item['question_id'])
+                    summary['not_sent_reasons'].append({'question_id': item['question_id'],
+                        'category': 'authorization_limit', 'reason': '已达本次确认的请求次数上限，后续关联未发送'})
             summary['stop_category'] = 'authorization_limit'
             break
         allowed_by_question = {
@@ -918,18 +898,13 @@ def _run_knowledge_link_job(
             from question_bank.training_criteria.analysis import (
                 AnalysisRecoveryError, GatewayResponseParseError, _error_category, stops_batch_scheduling,
             )
-            budget_blocked = isinstance(exc, KnowledgeLinkContextLimit)
-            category = 'context_budget' if budget_blocked else _error_category(exc)
-            if budget_blocked:
-                summary['requests_sent'] = int(summary['requests_sent']) - 1
-                if round_number == 2:
-                    summary['repair_requests'] = int(summary['repair_requests']) - 1
+            category = _error_category(exc)
             if getattr(link_gateway, 'response_received', False) or isinstance(exc, GatewayResponseParseError):
                 consecutive_channel_failures = 0
             elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
                 consecutive_channel_failures += 1
-            summary["questions_failed"] = int(summary["questions_failed"]) + (0 if budget_blocked else len(batch))
-            for item in ([] if budget_blocked else batch):
+            summary["questions_failed"] = int(summary["questions_failed"]) + len(batch)
+            for item in batch:
                 summary["receive_failures"].append(  # type: ignore[union-attr]
                     {
                         "question_id": item["question_id"],
@@ -942,19 +917,18 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
-            if (isinstance(exc, (AnalysisRecoveryError, KnowledgeLinkContextLimit))
+            if (isinstance(exc, AnalysisRecoveryError)
                     or (mode == 'missing_links' and stops_batch_scheduling(category))
                     or consecutive_channel_failures >= 3):
                 summary['stop_category'] = 'channel_paused' if consecutive_channel_failures >= 3 else category
                 reasons = {
-                    'context_budget': 'B 上下文预算超限，关联未发送',
                     'channel_paused': '渠道连续出错，后续关联未发送',
                     'invalid_request': '服务拒绝本次请求，后续关联未发送',
                     'parameter_incompatible': '服务不接受请求参数，后续关联未发送',
                     'authentication': '服务认证失败，后续关联未发送',
+                    'local_storage': '本地保存失败，后续关联未发送',
                 }
-                remaining = ([(batch, round_number)] if budget_blocked else []) + batches[batch_index + 1:]
-                for pending, _ in remaining:
+                for pending, _ in batches[batch_index + 1:]:
                     for item in pending:
                         summary['not_sent'].append(item['question_id'])
                         summary['not_sent_reasons'].append({'question_id': item['question_id'],
@@ -1315,8 +1289,15 @@ def _run_knowledge_link_job(
                         )
                     if mode in {'missing_skills', 'missing_knowledge'} and not inserted and response_clean:
                         no_match_attempts.append(item)
-            except (sqlite3.Error, ValueError):
+            except Exception as exc:
+                if mode != 'missing_links' and not isinstance(exc, (sqlite3.Error, ValueError)):
+                    raise
                 summary["questions_failed"] = int(summary["questions_failed"]) + 1
+                if mode == 'missing_links':
+                    summary['stop_category'] = 'local_storage'
+                    summary['receive_failures'].append({'question_id': question_id,
+                        'category': 'local_storage',
+                        'reason': f'关联保存失败（{type(exc).__name__}: {str(exc)[:120]}）；保留原返回，本次不请求模型修复'})
                 continue
             summary["questions_linked"] = int(summary["questions_linked"]) + 1
             linked_questions.add(question_id)
@@ -1333,6 +1314,13 @@ def _run_knowledge_link_job(
         for no_match_item in no_match_attempts:
             _record_link_no_match(no_match_item, 'model_result')
         no_match_attempts.clear()
+        if mode == 'missing_links' and summary['stop_category'] == 'local_storage':
+            for pending, _ in batches[batch_index + 1:]:
+                for item in pending:
+                    summary['not_sent'].append(item['question_id'])
+                    summary['not_sent_reasons'].append({'question_id': item['question_id'],
+                        'category': 'local_storage', 'reason': '本地保存失败，后续关联未发送'})
+            break
         if mode == 'missing_links' and round_number == 1:
             retry = [{**item, 'parts': parts} for item in batch if (parts := _pending_links(item))]
             if retry:

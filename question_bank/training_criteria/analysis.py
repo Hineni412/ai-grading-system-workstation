@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import threading
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
@@ -132,6 +133,23 @@ class TaxonomyProjectionReviewRequired(ValueError):
     """The scoring payload is usable but its tag projection needs a teacher."""
 
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class _ProjectionFailure:
+    detail: str
+    category: str
+
+
+def _projection_failure(exc: BaseException, validation_category: str) -> _ProjectionFailure:
+    if isinstance(exc, AnalysisRecoveryError):
+        category = exc.category
+    elif isinstance(exc, (ValueError, TypeError)):
+        category = validation_category
+    else:
+        # Persistence failures cannot be corrected by another model response.
+        category = 'local_storage'
+    return _ProjectionFailure(_projection_error_detail(exc), category)
 
 
 @dataclass(frozen=True, slots=True)
@@ -903,7 +921,7 @@ class CombinedQuestionAnalysisModule:
                     save = self._save_tag if part == "tag" else self._save_criteria
                     detail = save(operation_id, question, items[qid], str(record.get("model_name") or "unknown"))
                     if detail:
-                        details.append(detail)
+                        details.append(detail.detail)
                     else:
                         recovered.add(qid)
                 if details:
@@ -1297,7 +1315,7 @@ class CombinedQuestionAnalysisModule:
         processed_questions = 0
         channel_state = channel_state if channel_state is not None else {}
         stop_scheduling = bool(channel_state.get('paused'))
-        stop_category = 'channel_paused' if stop_scheduling else 'cancelled'
+        stop_category = str(channel_state.get('stop_category') or 'channel_paused') if stop_scheduling else 'cancelled'
         consecutive_channel_failures = int(channel_state.get('failures', 0))
         canary_succeeded = False
         feedback_budget = _gateway_feedback_limit(self.gateway)
@@ -1604,8 +1622,7 @@ class CombinedQuestionAnalysisModule:
                         if repair_scopes is not None
                         else None
                     )
-                    detail: str | None = None
-                    failed_here: set[str] = set()
+                    failures: dict[str, _ProjectionFailure] = {}
                     if "tag" in selected and (
                         scopes is None or "tag" in scopes
                     ):
@@ -1619,14 +1636,14 @@ class CombinedQuestionAnalysisModule:
                             "cancelled",
                             "pending",
                         }:
-                            detail = self._save_tag(
+                            failure = self._save_tag(
                                 operation_id,
                                 question,
                                 raw,
                                 response.model_name,
                             )
-                            if detail:
-                                failed_here.add("tag")
+                            if failure:
+                                failures['tag'] = failure
                     if "training_criteria" in selected and (
                         scopes is None or "training_criteria" in scopes
                     ):
@@ -1640,19 +1657,23 @@ class CombinedQuestionAnalysisModule:
                             "cancelled",
                             "pending",
                         }:
-                            criteria_detail = self._save_criteria(
+                            failure = self._save_criteria(
                                 operation_id,
                                 question,
                                 raw,
                                 response.model_name,
                             )
-                            if criteria_detail:
-                                failed_here.add("training_criteria")
-                                if detail is None:
-                                    detail = criteria_detail
+                            if failure:
+                                failures['training_criteria'] = failure
+                    failed_here = {part for part, failure in failures.items()
+                        if failure.category in {'tag_validation', 'evidence_validation', 'criteria_validation'}}
+                    for failure in failures.values():
+                        if stops_batch_scheduling(failure.category):
+                            stop_scheduling = True
+                            stop_category = failure.category
                     if failed_here:
                         failed_feedback[question.question_id] = (
-                            detail or "分析结果未通过本地校验。",
+                            next(failure.detail for part, failure in failures.items() if part in failed_here),
                             raw,
                             frozenset(failed_here),
                         )
@@ -1689,7 +1710,8 @@ class CombinedQuestionAnalysisModule:
                 fill_available_slots(executor)
 
         channel_state.update(failures=consecutive_channel_failures,
-                             paused=stop_scheduling and stop_category == 'channel_paused')
+                             paused=stop_scheduling and stop_category in {'channel_paused', 'local_storage'},
+                             stop_category=stop_category)
         if stop_scheduling and next_batch_index < len(batches):
             for remaining in batches[next_batch_index:]:
                 self._fail_batch(
@@ -1830,12 +1852,12 @@ class CombinedQuestionAnalysisModule:
         question: QuestionAnalysisInput,
         raw: Mapping[str, Any],
         model_name: str,
-    ) -> str | None:
-        """Persist the tag projection; return a sanitized failure detail."""
+    ) -> _ProjectionFailure | None:
+        """Persist tags and retain whether the failure is model-repairable."""
         if (str(operation_id), question.question_id) in self._type_only_items:
             try:
                 if question.taxonomy_contract.get("question_type_mode") is not True:
-                    raise ProjectionValidationError("question type catalog is unavailable")
+                    raise AnalysisRecoveryError("question type catalog is unavailable", category='local_storage')
                 labels = validate_question_type_labels(raw.get("question_type_labels"), question.taxonomy_contract)
                 self._record_dropped_type_note(
                     operation_id, question,
@@ -1844,13 +1866,13 @@ class CombinedQuestionAnalysisModule:
                     ),
                 )
             except Exception as exc:
-                detail = _projection_error_detail(exc)
-                self._record_projection_note(operation_id, question.question_id, "tag_error_detail", detail)
+                failure = _projection_failure(exc, 'tag_validation')
+                self._record_projection_note(operation_id, question.question_id, "tag_error_detail", failure.detail)
                 self.repository.save_projection(
                     operation_id=operation_id, question_id=question.question_id,
-                    projection="tag", status="failed", error_category="tag_validation",
+                    projection="tag", status="failed", error_category=failure.category,
                 )
-                return detail
+                return failure
             self.repository.save_projection(
                 operation_id=operation_id, question_id=question.question_id,
                 projection="tag", status="succeeded", payload={"question_type_labels": labels},
@@ -1865,7 +1887,7 @@ class CombinedQuestionAnalysisModule:
                 status="failed",
                 error_category="tag_validation",
             )
-            return "响应缺少 tag_analysis 对象。"
+            return _ProjectionFailure("响应缺少 tag_analysis 对象。", 'tag_validation')
         try:
             if question.taxonomy_contract.get("question_type_mode") is True or isinstance(raw.get("solution_evidence"), Mapping):
                 raw = normalize_question_type_result(question, raw)
@@ -1891,21 +1913,21 @@ class CombinedQuestionAnalysisModule:
                     ),
                 )
         except Exception as exc:
-            detail = _projection_error_detail(exc)
+            failure = _projection_failure(exc, 'tag_validation')
             self._record_projection_note(
                 operation_id,
                 question.question_id,
                 "tag_error_detail",
-                detail,
+                failure.detail,
             )
             self.repository.save_projection(
                 operation_id=operation_id,
                 question_id=question.question_id,
                 projection="tag",
                 status="failed",
-                error_category="tag_validation",
+                error_category=failure.category,
             )
-            return detail
+            return failure
         # 仅打标签流程：题型建议只有在建议题型与本地题型一致时才落库
         # （此时只会写 special_type 子类标签，不会改 question_type，
         # 因为判定点未重新生成）；题型不一致只登记说明。
@@ -1958,8 +1980,8 @@ class CombinedQuestionAnalysisModule:
         question: QuestionAnalysisInput,
         raw: Mapping[str, Any],
         model_name: str,
-    ) -> str | None:
-        """Persist the criteria/evidence projection; return failure detail."""
+    ) -> _ProjectionFailure | None:
+        """Persist criteria and retain whether a paid content repair can help."""
         evidence_payload = raw.get("solution_evidence")
         legacy_payload = raw.get("training_criteria")
         if not isinstance(evidence_payload, Mapping) and not isinstance(
@@ -1973,7 +1995,7 @@ class CombinedQuestionAnalysisModule:
                 status="failed",
                 error_category="criteria_validation",
             )
-            return "响应缺少 solution_evidence 对象。"
+            return _ProjectionFailure("响应缺少 solution_evidence 对象。", 'criteria_validation')
         suggestion = self._question_type_suggestion(
             operation_id,
             question,
@@ -1997,8 +2019,8 @@ class CombinedQuestionAnalysisModule:
                 raw = normalize_question_type_result(question, raw)
                 evidence_payload = raw["solution_evidence"]
                 if self.evidence_writer is None:
-                    raise ProjectionValidationError(
-                        "solution evidence writer is unavailable"
+                    raise AnalysisRecoveryError(
+                        "solution evidence writer is unavailable", category='local_storage'
                     )
                 existing = (getattr(self.evidence_writer, 'load_current', lambda *_: None)(question)
                             if self.repair_missing_only else None)
@@ -2030,26 +2052,23 @@ class CombinedQuestionAnalysisModule:
                     question=question,
                 )
         except Exception as exc:
-            detail = _projection_error_detail(exc)
+            failure = _projection_failure(exc, 'evidence_validation' if isinstance(evidence_payload, Mapping)
+                                          else 'criteria_validation')
             self._record_projection_note(
                 operation_id,
                 question.question_id,
                 "criteria_error_detail",
-                detail,
+                failure.detail,
             )
             self.repository.save_projection(
                 operation_id=operation_id,
                 question_id=question.question_id,
                 projection="training_criteria",
                 status="failed",
-                payload={"validation_error": detail},
-                error_category=(
-                    "evidence_validation"
-                    if isinstance(evidence_payload, Mapping)
-                    else "criteria_validation"
-                ),
+                payload={"validation_error": failure.detail},
+                error_category=failure.category,
             )
-            return detail
+            return failure
         criterion_audit = self._publish_criterion_draft(
             question=question,
             draft=draft,
@@ -4481,9 +4500,14 @@ def _required_text(value: object, field_name: str) -> str:
 def _error_category(exc: BaseException) -> str:
     if isinstance(exc, AnalysisRecoveryError):
         return exc.category
+    from backend.schema_migrations import SchemaVersionError
+    if isinstance(exc, (sqlite3.Error, SchemaVersionError, AnalysisConflictError)):
+        return 'local_storage'
     transport = classify_transport_error(exc)
     if transport is not None:
         return transport.value
+    if isinstance(exc, OSError):
+        return 'local_storage'
     text = f"{type(exc).__name__} {exc}".casefold()
     if "rate limit" in text or "ratelimit" in text or "requestbursttoofast" in text:
         return "rate_limit"
@@ -4506,6 +4530,7 @@ def stops_batch_scheduling(category: str) -> bool:
         "cancelled",
         "invalid_request",
         "parameter_incompatible",
+        "local_storage",
     }
 
 

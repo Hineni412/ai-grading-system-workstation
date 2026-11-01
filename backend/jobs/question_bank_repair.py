@@ -780,7 +780,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             groups.setdefault(volumes.get(qid) or '', []).append(qid)
         analysis_result = {'failures': [], 'notes': []}
         # 每个分析册别单独一次标签分析；各组题目互不重叠，按题记录的请求编号不冲突。
-        for volume_id, group in sorted(groups.items()):
+        grouped = sorted(groups.items())
+        for group_index, (volume_id, group) in enumerate(grouped):
             members = set(group)
             child = replace(context, payload={'question_ids': group,
                 'curriculum_volume_id': volume_id, 'repair_missing_only': True,
@@ -792,6 +793,11 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             analysis_result['failures'].extend(part.get('failures', []))
             analysis_result['notes'].extend(part.get('notes', []))
             context.raise_if_cancelled()
+            if any(failure.get('category') == 'local_storage' for failure in part.get('failures', [])):
+                analysis_result['failures'].extend({'question_id': qid, 'category': 'local_storage',
+                    'message': '本地保存失败，后续分析未发送'}
+                    for _, pending in grouped[group_index + 1:] for qid in pending)
+                break
         for failure in analysis_result['failures']:
             question_id = int(failure['question_id'])
             reason = '；'.join(str(failure.get(key) or '').strip()
@@ -811,15 +817,27 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     result['skill_count'] = len(link_ids)
     link_failures: dict[int, str] = {}
     if link_ids:
-        child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
-            'authorization': {'request_limit': min(2 * ((len(link_ids) + 7) // 8),
-                int((payload.get('request_plan') or {}).get('link_requests', 2 * ((len(link_ids) + 7) // 8))))}})
-        link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
-                    data_root=data_root, link_gateway=link_gateway_factory(),
-                    taxonomy_governance=taxonomy_governance)
+        if any(failure.get('category') == 'local_storage' for failure in (analysis_result or {}).get('failures', [])):
+            link_result = {'stop_category': 'local_storage', 'not_sent': link_ids,
+                'not_sent_reasons': [{'question_id': qid, 'reason': 'A 本地保存失败，后续关联未发送'} for qid in link_ids]}
+        else:
+            child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
+                'authorization': {'request_limit': min(2 * ((len(link_ids) + 7) // 8),
+                    int((payload.get('request_plan') or {}).get('link_requests', 2 * ((len(link_ids) + 7) // 8))))}})
+            link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
+                        data_root=data_root, link_gateway=link_gateway_factory(),
+                        taxonomy_governance=taxonomy_governance)
         for failure in (link_result or {}).get('receive_failures', []):
             if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
                 link_failures[int(failure['question_id'])] = str(failure['reason']).strip()
+        for failure in (link_result or {}).get('not_sent_reasons', []):
+            if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
+                link_failures[int(failure['question_id'])] = str(failure['reason']).strip()
+        result['link_stop_category'] = str((link_result or {}).get('stop_category') or '')
+        result['link_not_sent'] = list((link_result or {}).get('not_sent') or [])
+        for question_id in result['link_not_sent']:
+            link_failures.setdefault(int(question_id),
+                f"B 关联未发送（{result['link_stop_category']}）" if result['link_stop_category'] else 'B 关联本次未发送')
     context.raise_if_cancelled()
     final = repair_preview(service, 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],

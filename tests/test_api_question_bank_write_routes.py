@@ -714,6 +714,60 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     channel_questions = tuple(replace(typed_question, question_id=channel_id,
         tagging_context=replace(typed_question.tagging_context, question_text='TEST-渠道故障【探究】'),
         taxonomy_contract=typed_question.taxonomy_contract.to_dict()) for channel_id in channel_ids)
+    # Paid returns survive local schema/disk failures; neither failure asks the model to repair.
+    from unittest.mock import patch
+    from backend.schema_migrations import SchemaVersionError
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    storage_questions = tuple(replace(question, tagging_context=replace(question.tagging_context,
+        question_text='TEST-保存故障【探究】')) for question in _with_type_contracts(
+            QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load(
+                channel_ids, curriculum_volume_id=volume['id']),
+            service.db_path, governance))
+    storage_sends = []
+    def storage_response(**kwargs):
+        sent = request_payload(kwargs['kwargs'])
+        storage_sends.append([item['question_id'] for item in sent['questions']])
+        reply = _deferred_sync_result(sent['questions'][0]['question_id'])
+        reply['results'][0]['question_type_labels'] = {'primary_type_id': knowledge_ids(
+            sent['questions'][0]['candidate_contract']['candidates']['knowledge'])[0],
+            'secondary_type_ids': [], 'proposed_type_name': '', 'reason': 'TEST-主题型'}
+        return SimpleNamespace(output_text=json.dumps(reply))
+    storage_archive = AnalysisResponseArchive(service.data_root)
+    storage_tag_writer = ExistingTagProjectionWriter(write_service=service,
+        tagging_service=SimpleNamespace(taxonomy_governance=governance))
+    def schema_failed(*args, **kwargs):
+        raise SchemaVersionError('TEST-newer-database-schema')
+    storage_gateway = OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=storage_response),
+        model_name='TEST-model', deferred_links=True, response_archive=storage_archive,
+        repair_budget=1)
+    storage_module = CombinedQuestionAnalysisModule(repository=CombinedAnalysisRepository(service.db_path),
+        gateway=storage_gateway, tag_writer=storage_tag_writer, evidence_writer=SimpleNamespace(write=schema_failed))
+    with patch.object(storage_tag_writer, 'write', side_effect=schema_failed):
+        storage_result = storage_module.analyze_work_items(operation_id='TEST-local-schema', work_items=[
+            QuestionAnalysisWorkItem(question=question, analyze_tag=index < 3,
+                                     analyze_solution_evidence=index >= 3)
+            for index, question in enumerate(storage_questions)])
+    assert storage_sends == [[9070]], storage_result
+    assert [item['tag_error_category'] for item in storage_result['items'][:3]] == ['local_storage'] * 3
+    assert [item['criteria_error_category'] for item in storage_result['items'][3:]] == ['local_storage'] * 2
+    storage_operation = storage_result['operation_ids']['tag']
+    assert len(storage_archive.records(storage_operation)) == 1
+    assert storage_archive.records(storage_operation)[0]['state'] == 'received'
+    restored_storage = storage_module.recover_saved_results(operation_id=storage_operation,
+        questions=storage_questions[:1], response_archive=storage_archive)
+    assert restored_storage['remaining'] == []
+    assert restored_storage['model_calls'] == 0 and restored_storage['recovered_question_ids'] == [9070]
+    assert storage_sends == [[9070]]
+    storage_sends.clear()
+    def disk_failed(*args, **kwargs):
+        raise OSError('TEST-disk-save-failed')
+    disk_module = CombinedQuestionAnalysisModule(repository=CombinedAnalysisRepository(service.db_path),
+        gateway=storage_gateway, tag_writer=storage_tag_writer, evidence_writer=SimpleNamespace(write=disk_failed))
+    disk_result = disk_module.analyze(operation_id='TEST-local-disk', questions=storage_questions,
+                                     projection='training_criteria')
+    assert storage_sends == [[9070]]
+    assert [item['criteria_error_category'] for item in disk_result['items']] == ['local_storage'] * 5
+    assert storage_archive.records('TEST-local-disk')[0]['state'] == 'received'
     server_calls = []
     def server_unavailable(batch, **kwargs):
         server_calls.append(batch.question_ids)
@@ -774,15 +828,16 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_gateway=link_rejected, taxonomy_governance=governance)
     assert len(rejected_calls) == 1 and rejected['requests_sent'] == 1
     assert rejected['stop_category'] == 'invalid_request' and rejected['not_sent'] == channel_ids[1:]
-    from backend.jobs.knowledge_link_job import KnowledgeLinkContextLimit
-    def link_over_budget(request):
-        raise KnowledgeLinkContextLimit('TEST-context-budget')
-    blocked = run_knowledge_link_job(context=JobContext(job_id=885, job_type='knowledge_link', payload={
-        'question_ids': channel_ids, 'mode': 'missing_links', 'batch_size': 1}, store=store),
-        question_bank_db_path=service.db_path, data_root=service.data_root,
-        link_gateway=link_over_budget, taxonomy_governance=governance)
-    assert blocked['requests_sent'] == 0 and blocked['questions_failed'] == 0
-    assert blocked['stop_category'] == 'context_budget' and blocked['not_sent'] == channel_ids
+    with patch('backend.jobs.knowledge_link_job.replace_point_links',
+               side_effect=sqlite3.IntegrityError('TEST-FOREIGN KEY constraint failed')):
+        save_failed = run_knowledge_link_job(context=JobContext(job_id=885, job_type='knowledge_link', payload={
+            'question_ids': channel_ids, 'mode': 'missing_links', 'batch_size': 1}, store=store),
+            question_bank_db_path=service.db_path, data_root=service.data_root,
+            link_gateway=flow_link_gateway, taxonomy_governance=governance)
+    assert save_failed['requests_sent'] == 1 and save_failed['repair_requests'] == 0
+    assert save_failed['stop_category'] == 'local_storage' and save_failed['not_sent'] == channel_ids[1:]
+    assert save_failed['receive_failures'][0]['category'] == 'local_storage'
+    assert all(item['reason'] == '本地保存失败，后续关联未发送' for item in save_failed['not_sent_reasons'])
     # 导入接续只创建一个带授权的 B 任务；费用预估变化拒绝提交。
     from backend.jobs.default_handlers import register_default_job_handlers
     from backend.jobs.store import JobStore, TaggingSyncJobRequestConflictError
@@ -971,6 +1026,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert 'knowledge_points' not in item5['no_match']
     assert preview['repairable_count'] == 2
     # 补齐任务仍复核预览：已核对部分不提交，未核对部分（如题型）照常走原流程。
+    def unsent_linking(**kwargs):
+        calls['link'] += 1
+        return {'not_sent': [4], 'stop_category': 'authorization_limit',
+            'not_sent_reasons': [{'question_id': 4, 'category': 'authorization_limit',
+                                 'reason': '费用授权次数已用完，关联未发送'}]}
     result = run_question_bank_repair_job(
         context=JobContext(job_id=902, job_type='question_bank_repair',
                            payload={'question_ids': [4, 5], 'curriculum_volume_id': volume['id'], 'kind': 'all',
@@ -980,12 +1040,25 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         tagging_runner=lambda **kwargs: {
             'failures': [{'question_id': 5, 'message': '分析结果未通过保存检查。',
                           'detail': 'TEST-模型返回缺少题型结果。'}]},
-        link_runner=lambda **kwargs: calls.__setitem__('link', calls['link'] + 1),
+        link_runner=unsent_linking,
         ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
         taxonomy_governance=governance)
     assert calls['link'] == 1 and calls['gateway'] == 1
-    assert next(item['reason'] for item in result['remaining'] if item['id'] == 4) == '缺细项知识点：AI 未给出'
+    assert next(item['reason'] for item in result['remaining'] if item['id'] == 4) == '费用授权次数已用完，关联未发送'
+    assert result['link_not_sent'] == [4] and result['link_stop_category'] == 'authorization_limit'
     assert next(item['reason'] for item in result['remaining'] if item['id'] == 5) == '分析结果未通过保存检查。；TEST-模型返回缺少题型结果。'
+    local_stopped = run_question_bank_repair_job(
+        context=JobContext(job_id=908, job_type='question_bank_repair', payload={
+            'question_ids': [4, 5], 'kind': 'all',
+            'revisions': {str(item['id']): item['revision'] for item in preview['items']}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        tagging_runner=lambda **kwargs: {'failures': [{'question_id': 5, 'category': 'local_storage',
+                                                       'message': 'TEST-本地保存失败'}]},
+        link_runner=lambda **kwargs: pytest.fail('A 本地保存失败后不能派发付费 B'),
+        ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
+        taxonomy_governance=governance)
+    assert local_stopped['link_stop_category'] == 'local_storage' and local_stopped['link_not_sent'] == [4]
+    assert next(item['reason'] for item in local_stopped['remaining'] if item['id'] == 4) == 'A 本地保存失败，后续关联未发送'
     # 请求失败不保存结论：同一题下次仍可重试。
     def failing_gateway(request):
         calls['gateway'] += 1
@@ -1096,7 +1169,6 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         payload = json.loads(sent['input'].split('\n')[-1])
         assert len(payload['candidate_catalogs']) == 2
         assert sent['max_output_tokens'] == 32768 and compact_sends[0]['allow_retry'] is False
-        assert compact_gateway.context_budget['estimated_total_tokens'] <= 262000
         restored = {}
         for ref, catalog in payload['candidate_catalogs'].items():
             rows = []
@@ -1114,19 +1186,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         for source, received_question in zip(compact_request['questions'], payload['questions']):
             assert 'candidates' not in received_question
             assert restored[received_question['candidate_catalog_ref']] == source['candidates']
-        # Re-entering uses the paid receipt, even if the local budget is now smaller.
-        with patch('backend.jobs.knowledge_link_job._LINK_CONTEXT_TOKENS', 1000):
-            assert compact_gateway(compact_request) == {}
+        # Re-entering uses the paid receipt; large inputs are also sent without a local estimate gate.
+        assert compact_gateway(compact_request) == {}
         assert len(compact_sends) == 1
         oversized = {'mode': 'missing_links', 'questions': [
             {'question_id': 9830, 'question_text': '较大题面' * 60000,
              'candidates': candidates, 'parts': []}]}
-        with pytest.raises(KnowledgeLinkContextLimit, match='本批未发送'):
-            compact_gateway(oversized)
-        assert len(compact_sends) == 1
-        # A local refusal creates no sending/unknown receipt and can be sent once after correction.
-        with patch('backend.jobs.knowledge_link_job._LINK_CONTEXT_TOKENS', 1000000):
-            assert compact_gateway(oversized) == {}
+        assert compact_gateway(oversized) == {}
+        assert compact_gateway(oversized) == {}
         assert len(compact_sends) == 2
 
     # Formatting upgrades must not bypass the pre-existing unknown-request lock.

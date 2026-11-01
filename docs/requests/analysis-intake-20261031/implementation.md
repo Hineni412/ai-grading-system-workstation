@@ -2,7 +2,7 @@
 
 用途：记录本次按[实施交接](README.md)完成的代码、合成验证和未执行范围。当前产品规则以 [CONTEXT.md](../../../CONTEXT.md)、[题库与训练](../../product/KNOWLEDGE_AND_TRAINING.md)和[考试阅卷](../../product/GRADING.md)为准。本报告不包含真实题面、学生资料、密钥或模型正文。
 
-本文记录代码交付时的合成验收与当时的授权边界。后续单独授权的[初次 40 题对比](real-model-comparison-20261031.md)、[B 修复后 8 题小批复验](b-context-fix-20261031.md)和[修复后完整 40 题复验](real-model-comparison-after-b-fix-20261031.md)均已执行。当前完整新流程仍未通过：B 关联 16 题后因本地预算停止，24 题未发送。
+本文记录代码交付时的合成验收与当时的授权边界。后续单独授权的[初次 40 题对比](real-model-comparison-20261031.md)、[B 修复后 8 题小批复验](b-context-fix-20261031.md)、[修复后完整 40 题复验](real-model-comparison-after-b-fix-20261031.md)及[24 题重建 A 后补 B](b-followup-comparison-20261101.md)均已执行。本次已移除本地估算拦截并修复保存故障误触发付费修复与未发送原因传递；合并 40 题结果为完成 33 题、完成·待归类 7 题、需处理 0 题。数学判定依据仍有待核对。
 
 ## 交付范围与提交
 

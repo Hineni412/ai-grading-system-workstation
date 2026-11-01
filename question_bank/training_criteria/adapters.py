@@ -42,6 +42,7 @@ from question_bank.solution_evidence.repository import (
 )
 from question_bank.training_criteria.analysis import (
     AnalysisProjection,
+    AnalysisRecoveryError,
     GatewayBatchResponse,
     GatewayResponseParseError,
     GatewayUsage,
@@ -91,7 +92,7 @@ class ExistingTagProjectionWriter:
         analysis = TagAnalysis.from_dict(dict(payload))
         contract = question.taxonomy_snapshot
         if not contract:
-            raise ValueError("question taxonomy snapshot is unavailable")
+            raise AnalysisRecoveryError("question taxonomy snapshot is unavailable", category='local_storage')
         checked = _with_quality(
             AITaggingResult(
                 ok=True,
@@ -228,7 +229,7 @@ class ExistingTagProjectionWriter:
                 raise TaxonomyProjectionReviewRequired(
                     "tag projection requires taxonomy review"
                 )
-            raise ValueError("persisted core tags remain incomplete")
+            raise AnalysisRecoveryError("persisted core tags remain incomplete", category='local_storage')
         return {
             "schema_version": "tag-only-v1",
             "analysis": checked.analysis.to_dict(),
@@ -255,7 +256,7 @@ class ExistingTagProjectionWriter:
             return ()
         validate_question_type_labels(labels, question.taxonomy_contract)
         if active_release_id(self.write_service.db_path) != question.taxonomy_snapshot.knowledge_graph_release_id:
-            raise ValueError("question type release changed before tag persistence")
+            raise AnalysisRecoveryError("question type release changed before tag persistence", category='local_storage')
         from question_bank.current_knowledge import CurrentKnowledgeResolver
         from question_bank.services.question_write_service import sync_question_type_labels
         from question_bank.solution_evidence.part_assessments import load_profiles

@@ -58,6 +58,7 @@ _RETRYABLE_CATEGORIES = {
     "channel_paused",
 }
 _PUBLIC_FAILURE_MESSAGES = {
+    'local_storage': '本地保存或资料状态异常，已停止后续请求；保留原返回供免费接收。',
     'channel_paused': '渠道连续出错，已暂停；本题未发送，可稍后重新分析，不会重复收费。',
     "rate_limit": "模型请求过于频繁，请稍后再试。",
     "timeout": "分析超时，可稍后补齐未完成题目。",
@@ -1018,7 +1019,7 @@ def _run_unified_tagging_analysis(
                     failures.append(
                         _failure(
                             question_id,
-                            "evidence",
+                            'local_storage' if item.get('criteria_error_category') == 'local_storage' else "evidence",
                             detail=str(item.get("criteria_error_detail") or ""),
                         )
                     )
@@ -1200,7 +1201,7 @@ def _combined_public_category(category: str) -> str:
         return "missing_image"
     if normalized in {"training_criteria", "criterionqualityerror"}:
         return "training_criteria"
-    if normalized in {"timeout", "parse", "channel_paused"}:
+    if normalized in {"timeout", "parse", "channel_paused", "local_storage"}:
         return normalized
     return "unknown"
 
