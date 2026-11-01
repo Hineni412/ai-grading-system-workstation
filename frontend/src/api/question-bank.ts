@@ -59,7 +59,7 @@ export interface QuestionRepairPreview {
   key_step_volume_ids: string[]
   criteria_review: { id: number; question_number: string; paper_title: string }[]
   counts: Record<QuestionRepairPart, number>
-  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; attention_reason?: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; revision: string; completion?: QuestionCompletion }[]
+  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; attention_reason?: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; curriculum_volume_id?: string | null; revision: string; completion?: QuestionCompletion }[]
   completion_summary?: QuestionCompletionSummary
   model_name?: string | null
   junior_type_candidate_count?: number
@@ -86,7 +86,14 @@ export function repairRequestPlan(items: QuestionRepairPreview['items']): Analys
     || (item.missing.includes('types') && !item.type_pending_reason && !item.no_match?.types)).map(item => item.id))
   const links = new Set([...analysis, ...eligible.filter(item => (['skills', 'knowledge_points'] as const)
     .some(part => item.missing.includes(part) && !item.no_match?.[part])).map(item => item.id)])
-  return analysisRequestPlan(analysis.size, links.size)
+  const linkGroups = new Map<string, number>()
+  for (const item of eligible) {
+    if (!links.has(item.id)) continue
+    const key = item.curriculum_volume_id ?? ''
+    linkGroups.set(key, (linkGroups.get(key) ?? 0) + 1)
+  }
+  const linkRequests = 2 * [...linkGroups.values()].reduce((sum, group) => sum + Math.ceil(group / 8), 0)
+  return analysisRequestPlan(analysis.size, links.size, linkRequests)
 }
 export function analysisIntakeCostNote(plan: AnalysisRequestPlan): string {
   return `本次最多发送 ${plan.request_limit} 次请求：题目分析不超过 ${plan.analysis_requests} 次，定向修复不超过 ${plan.repair_requests} 次，补关联不超过 ${plan.link_requests} 次。按服务商计费，结果未知时不会自动重发。`

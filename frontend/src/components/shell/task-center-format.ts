@@ -57,6 +57,32 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     || (result.stop_category === 'channel_paused' ? items(result.not_sent) : 0)
   if (notSent > 0) return { label: '渠道已暂停', tone: 'warning',
     note: `渠道连续出错，已暂停；${notSent} 道题未发送，可稍后重新分析，不会重复收费。` }
+  if (job.job_type === 'question_bank_repair'
+    && typeof result.needs_attention_count === 'number' && Number.isFinite(result.needs_attention_count)) {
+    const attention = Math.max(0, Math.trunc(result.needs_attention_count))
+    const awaiting = count(result.awaiting_classification_count)
+    if (attention > 0) return { label: '部分完成', tone: 'warning', note: `仍有 ${attention} 道题需要处理。` }
+    if (awaiting > 0) return { label: '全部完成', tone: 'success',
+      note: `其中 ${awaiting} 道题待归类，已进入分类储备，不需要再次分析。` }
+    return { label: '全部完成', tone: 'success', note: '' }
+  }
+  if (job.job_type === 'knowledge_link') {
+    const linkNotSent = items(result.not_sent)
+    if (linkNotSent > 0) {
+      const stop = String(result.stop_category ?? '')
+      const reason = stop === 'authorization_limit'
+        ? `已达本次确认的请求次数上限，${linkNotSent} 道题的关联未发送。`
+        : ['invalid_request', 'parameter_incompatible', 'authentication'].includes(stop)
+          ? `服务拒绝请求，${linkNotSent} 道题的关联未发送。`
+          : stop === 'local_storage'
+            ? `本地保存失败，${linkNotSent} 道题的关联未发送；已收到的返回可免费接收。`
+            : `${linkNotSent} 道题的关联未发送。`
+      return { label: '部分完成', tone: 'warning', note: `${reason}请到题库“处理结果”查看。` }
+    }
+    const linkFailed = count(result.questions_failed)
+    if (linkFailed > 0) return { label: '部分完成', tone: 'warning',
+      note: `仍有 ${linkFailed} 道题的关联未补上。请到题库“处理结果”查看。` }
+  }
   const classificationTask = ['classification_organize', 'chapter_type_organize', 'question_type_pool'].includes(job.job_type)
   if (classificationTask && result.outcome === 'ready_for_review') {
     return { label: '等待教师核对', tone: 'warning', note: '分类建议已保存，请到题库待处理页逐组确认，确认前不会发布新词。' }
@@ -231,6 +257,9 @@ export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | nul
     return { route: { path: '/question-bank', query: { tab: 'entrance' } }, source: 'question-bank', sessionId: null }
   }
   if (['classification_organize', 'classification_publish', 'chapter_type_organize', 'question_type_pool', 'question_type_pool_publish'].includes(job.job_type)) {
+    return { route: { path: '/question-bank', query: { tab: 'todo' } }, source: 'question-bank', sessionId: null }
+  }
+  if (['question_bank_repair', 'knowledge_link'].includes(job.job_type)) {
     return { route: { path: '/question-bank', query: { tab: 'todo' } }, source: 'question-bank', sessionId: null }
   }
   if (!target) return null

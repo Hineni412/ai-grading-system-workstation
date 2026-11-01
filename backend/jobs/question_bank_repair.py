@@ -714,6 +714,15 @@ def _preview(kind: str, items: list[dict[str, Any]], scanned_count: int, *,
             'junior_type_candidate_count': junior_type_candidate_count}
 
 
+def link_request_bound(items) -> int:
+    """B 请求按册别候选集分批发送，授权按各册别批数之和给出。"""
+    groups: dict[str, int] = {}
+    for item in items:
+        key = str(item.get('curriculum_volume_id') or '')
+        groups[key] = groups.get(key, 0) + 1
+    return 2 * sum((count + 7) // 8 for count in groups.values())
+
+
 def repair_request_plan(items) -> dict[str, int]:
     eligible = [item for item in items if not item.get('blocked_reason')]
     analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}
@@ -721,7 +730,7 @@ def repair_request_plan(items) -> dict[str, int]:
     links = analysis | {item['id'] for item in eligible if any(
         part in item['missing'] and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points'))}
     a, b = len(analysis), len(links)
-    link_requests = 2 * ((b + 7) // 8)
+    link_requests = link_request_bound(item for item in eligible if item['id'] in links)
     return {'analysis_questions': a, 'link_questions': b, 'analysis_requests': a, 'repair_requests': a,
             'link_requests': link_requests, 'request_limit': 2 * a + link_requests}
 
@@ -821,9 +830,11 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             link_result = {'stop_category': 'local_storage', 'not_sent': link_ids,
                 'not_sent_reasons': [{'question_id': qid, 'reason': 'A 本地保存失败，后续关联未发送'} for qid in link_ids]}
         else:
+            link_bound = link_request_bound(
+                item for item in after['items'] if item['id'] in link_ids)
             child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
-                'authorization': {'request_limit': min(2 * ((len(link_ids) + 7) // 8),
-                    int((payload.get('request_plan') or {}).get('link_requests', 2 * ((len(link_ids) + 7) // 8))))}})
+                'authorization': {'request_limit': min(link_bound,
+                    int((payload.get('request_plan') or {}).get('link_requests', link_bound)))}})
             link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
                         data_root=data_root, link_gateway=link_gateway_factory(),
                         taxonomy_governance=taxonomy_governance)
@@ -859,6 +870,11 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     ]
     result['completed_count'] = len(ids) - len(final['items'])
     result['completion_summary'] = final['completion_summary']
-    result['outcome'] = 'partial' if final['items'] else 'complete'
+    final_completion = final.get('completion_by_question') or {}
+    result['needs_attention_count'] = sum(
+        row.get('workflow') == 'needs_attention' for row in final_completion.values())
+    result['awaiting_classification_count'] = sum(
+        row.get('workflow') == 'awaiting_classification' for row in final_completion.values())
+    result['outcome'] = 'partial' if result['needs_attention_count'] else 'complete'
     context.report(1.0, 'question_bank_repair', f"补齐 {result['completed_count']}/{len(ids)} 题")
     return result

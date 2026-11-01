@@ -38,6 +38,7 @@ from .execution_locks import keyed_execution_locks
 _VALID_ROLES = ("direct", "supporting_prerequisite")
 _MAX_DIRECT_LINKS = 3
 _DEFAULT_BATCH_SIZE = 8
+_MAX_LINK_POINTS = 80
 _LINK_REPLY_TOKENS = 32_768
 # Section keys look like kp_bnu24_math_g8_upper_2_2 (volume_chapter_section).
 # Chapter keys stop one segment earlier; leaf keys carry one more segment.
@@ -88,6 +89,27 @@ def _constrain_skill_links(
             seen_direct_skill = True
         out.append(link)
     return out
+
+
+def _link_batches(items, key_of, batch_size, point_limit=_MAX_LINK_POINTS):
+    """Same candidate set per request; split by question count and pending points."""
+    groups: dict[Any, list[dict[str, Any]]] = {}
+    for item in items:
+        groups.setdefault(key_of(item), []).append(item)
+    batches: list[list[dict[str, Any]]] = []
+    for group in groups.values():
+        current: list[dict[str, Any]] = []
+        points = 0
+        for item in group:
+            count = sum(len(part['points']) for part in item['parts'])
+            if current and (len(current) >= batch_size or points + count > point_limit):
+                batches.append(current)
+                current, points = [], 0
+            current.append(item)
+            points += count
+        if current:
+            batches.append(current)
+    return batches
 
 
 def link_request_schema(mode: str = '') -> dict[str, Any]:
@@ -788,19 +810,50 @@ def _run_knowledge_link_job(
     no_match_attempts: list[dict[str, Any]] = []
     linked_questions: set[int] = set()
     consecutive_channel_failures = 0
-    batches = [(work_items[start:start + batch_size], 1) for start in range(0, len(work_items), batch_size)]
+    retry_pool: list[dict[str, Any]] = []
+    if mode == 'missing_links':
+        # 同一请求只发同一候选集：分册目录差异过大时会超出上下文。
+        candidate_keys = {
+            item['question_id']: hashlib.sha256(
+                '\n'.join(sorted(_candidates(item['question_id']))).encode('utf-8')
+            ).hexdigest()
+            for item in work_items
+        }
+        key_of = lambda item: candidate_keys[item['question_id']]
+        round_one = _link_batches(work_items, key_of, batch_size)
+    else:
+        key_of = None
+        round_one = [work_items[start:start + batch_size]
+                     for start in range(0, len(work_items), batch_size)]
+    batches = [(batch, 1) for batch in round_one]
     request_limit = 2 * len(batches)
     authorization = payload.get('authorization') or {}
     if mode == 'missing_links' and 'request_limit' in authorization:
         request_limit = min(request_limit, max(0, int(authorization['request_limit'])))
+
+    def _mark_not_sent(start_index: int, category: str, reason: str) -> None:
+        waiting = [item for pending, _round in batches[start_index:] for item in pending]
+        waiting.extend(retry_pool)
+        for item in waiting:
+            summary['not_sent'].append(item['question_id'])
+            summary['not_sent_reasons'].append({'question_id': item['question_id'],
+                'category': category, 'reason': reason})
+
+    def _end_round_one() -> None:
+        if (mode == 'missing_links' and round_number == 1
+                and batch_index == len(round_one) - 1):
+            batches.extend(
+                (pending, 2)
+                for pending in _link_batches(retry_pool, key_of, batch_size)
+            )
+            retry_pool.clear()
+
+    processed = 0
     for batch_index, (batch, round_number) in enumerate(batches):
-        start = batch_index * batch_size
+        processed += len(batch)
         if mode == 'missing_links' and int(summary['requests_sent']) >= request_limit:
-            for pending, _ in batches[batch_index:]:
-                for item in pending:
-                    summary['not_sent'].append(item['question_id'])
-                    summary['not_sent_reasons'].append({'question_id': item['question_id'],
-                        'category': 'authorization_limit', 'reason': '已达本次确认的请求次数上限，后续关联未发送'})
+            _mark_not_sent(batch_index, 'authorization_limit',
+                '已达本次确认的请求次数上限，后续关联未发送')
             summary['stop_category'] = 'authorization_limit'
             break
         allowed_by_question = {
@@ -820,6 +873,7 @@ def _run_knowledge_link_job(
                     selected.append({**item, 'parts': parts})
             batch = selected
             if not batch:
+                _end_round_one()
                 continue
         request = {
             "graph_release_id": release_id,
@@ -913,7 +967,7 @@ def _run_knowledge_link_job(
                     }
                 )
             context.report(
-                0.05 + 0.85 * (start + len(batch)) / len(work_items),
+                0.05 + 0.85 * min(processed, len(work_items)) / len(work_items),
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
@@ -928,15 +982,12 @@ def _run_knowledge_link_job(
                     'authentication': '服务认证失败，后续关联未发送',
                     'local_storage': '本地保存失败，后续关联未发送',
                 }
-                for pending, _ in batches[batch_index + 1:]:
-                    for item in pending:
-                        summary['not_sent'].append(item['question_id'])
-                        summary['not_sent_reasons'].append({'question_id': item['question_id'],
-                            'category': summary['stop_category'], 'reason': reasons.get(summary['stop_category'],
-                                '原请求结果未知或存档失败，后续关联未发送')})
+                _mark_not_sent(batch_index + 1, summary['stop_category'],
+                    reasons.get(summary['stop_category'], '原请求结果未知或存档失败，后续关联未发送'))
                 # Saving failed or the original send is uncertain. Do not
                 # dispatch another batch under this operation.
                 break
+            _end_round_one()
             continue
         consecutive_channel_failures = 0
         receive_errors = getattr(link_gateway, "receive_errors", None) or {}
@@ -1315,20 +1366,16 @@ def _run_knowledge_link_job(
             _record_link_no_match(no_match_item, 'model_result')
         no_match_attempts.clear()
         if mode == 'missing_links' and summary['stop_category'] == 'local_storage':
-            for pending, _ in batches[batch_index + 1:]:
-                for item in pending:
-                    summary['not_sent'].append(item['question_id'])
-                    summary['not_sent_reasons'].append({'question_id': item['question_id'],
-                        'category': 'local_storage', 'reason': '本地保存失败，后续关联未发送'})
+            _mark_not_sent(batch_index + 1, 'local_storage', '本地保存失败，后续关联未发送')
             break
         if mode == 'missing_links' and round_number == 1:
             retry = [{**item, 'parts': parts} for item in batch if (parts := _pending_links(item))]
-            if retry:
-                batches.append((retry, 2))
+            retry_pool.extend(retry)
+        _end_round_one()
         context.report(
-            0.05 + 0.85 * min(start + batch_size, len(work_items)) / len(work_items),
+            0.05 + 0.85 * min(processed, len(work_items)) / len(work_items),
             "knowledge_link",
-            f"{min(start + batch_size, len(work_items))}/{len(work_items)}",
+            f"{min(processed, len(work_items))}/{len(work_items)}",
         )
 
     if mode == 'missing_links':

@@ -579,12 +579,12 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from backend.jobs.question_bank_repair import run_question_bank_repair_job
     from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
 
-    def _seed_link_question(question_id: int, number: str, *, typed: bool) -> str:
+    def _seed_link_question(question_id: int, number: str, *, typed: bool, paper_id: int = 1) -> str:
         """完整标签、判定资料与一条 sk_ 链接齐备；唯一缺口是知识点关联。"""
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-待补知识点判定点'}]}]}
         with connect(service.db_path) as conn:
-            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) VALUES (?, 1, ?, 'TEST-补挂记忆题', 'TEST-参考答案', 5)", (question_id, number))
+            conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) VALUES (?, ?, ?, 'TEST-补挂记忆题', 'TEST-参考答案', 5)", (question_id, paper_id, number))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'ability', '运算能力', 1.0, 'ai')", (question_id,))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'curriculum_section', 'TEST-章节', 1.0, 'ai')", (question_id,))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'knowledge_point', ?, 1.0, 'ai')",
@@ -883,6 +883,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     cap_item = next(item for item in capped_preview['items'] if item['id'] == 9074)
     from backend.jobs.question_bank_repair import repair_request_plan
     cap_plan = repair_request_plan([cap_item])
+    # B 按册别候选集分批：跨册补齐按各册别批数之和授权。
+    plan_items = [{'id': 1 + index, 'question_number': str(index), 'missing': ['knowledge_points'],
+                   'blocked_reason': '', 'no_match': {},
+                   'curriculum_volume_id': 'v2' if index else 'v1'}
+                  for index in range(4)]
+    assert repair_request_plan(plan_items)['link_requests'] == 4
+    assert repair_request_plan([{**item, 'curriculum_volume_id': 'v1'}
+                                for item in plan_items])['link_requests'] == 2
     with pytest.raises(ApiError) as cap_changed:
         submit_question_repair(QuestionRepairJobRequest(kind='all', question_ids=[9074], revisions={'9074': cap_item['revision']},
             request_plan={**cap_plan, 'request_limit': cap_plan['request_limit'] + 1}, client_request_token='9' * 32),
@@ -972,6 +980,95 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert partial_reason['completion']['workflow'] == 'needs_attention'
     assert partial_reason['attention_reason'] == '第 2 步没有关联技能，也没有说明'
     assert 'skills' not in partial_reason['no_match']
+    # 分批助手：按候选集分组不混批，题数与点数同时封顶，超点数的题单独成批。
+    from backend.jobs.knowledge_link_job import _link_batches
+    def _points_item(key: str, count: int) -> dict:
+        return {'key': key, 'parts': [{'points': [{}] * count}]}
+    keyed = _link_batches([_points_item('a', 1), _points_item('b', 1), _points_item('a', 1)],
+                          lambda item: item['key'], 8)
+    assert [[item['key'] for item in batch] for batch in keyed] == [['a', 'a'], ['b']]
+    sized = _link_batches([_points_item('a', 1) for _ in range(3)], lambda item: item['key'], 2)
+    assert [len(batch) for batch in sized] == [2, 1]
+    pointed = _link_batches([_points_item('a', 50), _points_item('a', 40), _points_item('a', 30)],
+                            lambda item: item['key'], 8)
+    assert [sum(len(part['points']) for part in item['parts'])
+            for batch in pointed for item in batch] == [50, 40, 30]
+    oversize = _link_batches([_points_item('a', 10), _points_item('a', 100), _points_item('a', 10)],
+                             lambda item: item['key'], 8)
+    assert [len(batch) for batch in oversize] == [1, 1, 1]
+    assert oversize[1][0]['parts'][0]['points'] == [{}] * 100
+    # 不同册别的候选集不混入同一请求。
+    g7_volume = curriculum_volume(volume_id='bnu24-math-g7-upper')
+    with connect(service.db_path) as conn:
+        conn.execute("INSERT INTO papers(id,title,grade,semester,textbook_version,import_status) "
+            "VALUES(2,'TEST-七上试卷',?,?,?,'success')",
+            (g7_volume['grade'], g7_volume['semester'], g7_volume['textbook_version']))
+    _seed_link_question(9057, '9057', typed=True)
+    _seed_link_question(9058, '9058', typed=True, paper_id=2)
+    _seed_link_question(9059, '9059', typed=True)
+    mixed_calls = []
+    def mixed_gateway(request):
+        mixed_calls.append(request)
+        return {entry['question_id']: [{'evidence_point_id': point['evidence_point_id'], 'links': [
+            {'fine_term_id': next(candidate['id'] for candidate in entry['candidates']
+                if _is_fine_knowledge_key(candidate['id'])), 'role': 'direct'}], 'no_match_reason': ''}
+            for part in entry['parts'] for point in part['points']] for entry in request['questions']}
+    run_knowledge_link_job(
+        context=JobContext(job_id=886, job_type='knowledge_link',
+            payload={'mode': 'missing_links', 'question_ids': [9057, 9058, 9059]}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=mixed_gateway, taxonomy_governance=governance)
+    assert [[entry['question_id'] for entry in request['questions']] for request in mixed_calls] == [
+        [9057, 9059], [9058]]
+    per_request_sets = [
+        {tuple(sorted(candidate['id'] for candidate in entry['candidates']))
+         for entry in request['questions']}
+        for request in mixed_calls]
+    assert all(len(candidate_sets) == 1 for candidate_sets in per_request_sets)
+    assert per_request_sets[0] != per_request_sets[1]
+    # 同册题目按题数拆成多个首轮批次后，各批遗留的题合并为一次补发。
+    merge_ids = [9051, 9052, 9053, 9054, 9055]
+    for merge_id in merge_ids:
+        _seed_link_question(merge_id, str(merge_id), typed=True)
+    merge_calls = []
+    def merge_gateway(request):
+        merge_calls.append(request)
+        return {entry['question_id']: [{'evidence_point_id': point['evidence_point_id'], 'links': (
+            [] if entry['question_id'] in (9051, 9054) else
+            [{'fine_term_id': next(candidate['id'] for candidate in entry['candidates']
+                if _is_fine_knowledge_key(candidate['id'])), 'role': 'direct'}]),
+            'no_match_reason': ''}
+            for part in entry['parts'] for point in part['points']] for entry in request['questions']}
+    merged = run_knowledge_link_job(
+        context=JobContext(job_id=887, job_type='knowledge_link',
+            payload={'mode': 'missing_links', 'question_ids': merge_ids, 'batch_size': 2}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=merge_gateway, taxonomy_governance=governance)
+    assert [[entry['question_id'] for entry in request['questions']] for request in merge_calls] == [
+        [9051, 9052], [9053, 9054], [9055], [9051, 9054]]
+    assert merge_calls[3]['round'] == 2
+    assert merged['requests_sent'] == 4 and merged['repair_requests'] == 1
+    # 首轮发完达到授权上限：池中补发的题记入未发送。
+    capped_ids = [9081, 9082, 9083, 9084, 9085]
+    for capped_id in capped_ids:
+        _seed_link_question(capped_id, str(capped_id), typed=True)
+    capped_calls = []
+    def capped_gateway(request):
+        capped_calls.append(request)
+        return {entry['question_id']: [{'evidence_point_id': point['evidence_point_id'], 'links': (
+            [] if entry['question_id'] in (9081, 9084) else
+            [{'fine_term_id': next(candidate['id'] for candidate in entry['candidates']
+                if _is_fine_knowledge_key(candidate['id'])), 'role': 'direct'}]),
+            'no_match_reason': ''}
+            for part in entry['parts'] for point in part['points']] for entry in request['questions']}
+    capped = run_knowledge_link_job(
+        context=JobContext(job_id=888, job_type='knowledge_link', payload={'mode': 'missing_links',
+            'question_ids': capped_ids, 'batch_size': 2, 'authorization': {'request_limit': 3}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=capped_gateway, taxonomy_governance=governance)
+    assert len(capped_calls) == 3 and capped['requests_sent'] == 3
+    assert capped['stop_category'] == 'authorization_limit' and capped['not_sent'] == [9081, 9084]
+    assert [item['category'] for item in capped['not_sent_reasons']] == ['authorization_limit'] * 2
     version4 = _seed_link_question(4, '4', typed=True)
     version5 = _seed_link_question(5, '5', typed=False)
     shared_summary = run_knowledge_link_job(
@@ -1059,6 +1156,39 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         taxonomy_governance=governance)
     assert local_stopped['link_stop_category'] == 'local_storage' and local_stopped['link_not_sent'] == [4]
     assert next(item['reason'] for item in local_stopped['remaining'] if item['id'] == 4) == 'A 本地保存失败，后续关联未发送'
+    # 剩余题目全是“完成·待归类”时补齐任务记为完成；仍需处理才是部分完成。
+    awaiting_preview = repair_preview(read_for_chain, 'all', [9041])
+    awaiting_item = next(item for item in awaiting_preview['items'] if item['id'] == 9041)
+    completed_repair = run_question_bank_repair_job(
+        context=JobContext(job_id=911, job_type='question_bank_repair', payload={
+            'question_ids': [9041], 'kind': 'all',
+            'revisions': {'9041': awaiting_item['revision']}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        tagging_runner=lambda **kwargs: pytest.fail('待归类题不再派发分析'),
+        link_runner=lambda **kwargs: pytest.fail('待归类题不再派发关联'),
+        ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
+        taxonomy_governance=governance)
+    assert completed_repair['outcome'] == 'complete'
+    assert completed_repair['awaiting_classification_count'] == 1
+    assert completed_repair['needs_attention_count'] == 0
+    attention_preview = repair_preview(read_for_chain, 'all', [9042])
+    attention_item = next(item for item in attention_preview['items'] if item['id'] == 9042)
+    def unsent_attention(**kwargs):
+        return {'not_sent': [9042], 'stop_category': 'authorization_limit',
+            'not_sent_reasons': [{'question_id': 9042, 'category': 'authorization_limit',
+                                 'reason': '已达本次确认的请求次数上限'}]}
+    partial_repair = run_question_bank_repair_job(
+        context=JobContext(job_id=912, job_type='question_bank_repair', payload={
+            'question_ids': [9042], 'kind': 'all',
+            'revisions': {'9042': attention_item['revision']}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        tagging_runner=lambda **kwargs: {'failures': [], 'notes': []},
+        link_runner=unsent_attention,
+        ai_service_factory=lambda: None, link_gateway_factory=lambda: empty_gateway,
+        taxonomy_governance=governance)
+    assert partial_repair['outcome'] == 'partial'
+    assert partial_repair['needs_attention_count'] == 1
+    assert partial_repair['awaiting_classification_count'] == 0
     # 请求失败不保存结论：同一题下次仍可重试。
     def failing_gateway(request):
         calls['gateway'] += 1
