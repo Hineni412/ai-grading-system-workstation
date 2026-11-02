@@ -22,7 +22,7 @@
 .model-task-routing { grid-area: routing; }
 .model-service-accounts { grid-area: accounts; }
 .settings-backup { grid-area: backup; }
-.settings-storage { grid-area: storage; }
+.settings-storage { grid-area: storage; width: min(100%, 960px); justify-self: start; }
 .settings-originals { grid-area: originals; }
 @container settings-layout (max-width: 1099px) {
   .settings-ai-data > .model-profiles-view > .settings-panel,
