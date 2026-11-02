@@ -278,7 +278,6 @@ class PaperReviewResponse(BaseModel):
     students: int
     classes: dict[str, int]
     small_sample: bool
-    total: int | None
     dimensions: list[dict[str, Any]]
     items: list[dict[str, Any]]
     groups: list[dict[str, Any]]

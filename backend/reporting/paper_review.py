@@ -1,8 +1,6 @@
-"""试卷评价的只读汇总与维度评分。"""
+"""试卷评价的只读汇总与需关注判定。"""
 import statistics as st
 
-WEIGHTS = {"coverage": 20, "time_fit": 10, "distribution": 15,
-           "basic_hits": 30, "discrimination": 15, "independence": 10}
 NAMES = {"coverage": "典型题覆盖", "time_fit": "题量与时间", "distribution": "分数分布",
          "basic_hits": "易错暴露", "discrimination": "题目区分", "independence": "题间独立"}
 HARD_TYPE = 7.0         # 题型常见难度（期中期末该题型各题题库难度中位数）≥7 视为偏难，漏选不扣分
@@ -12,16 +10,15 @@ BASIC_MAX = 4.0         # 题库预估难度 < 4 为基础题
 WEAKER_MARGIN = 0.10    # 建议替换要求候选题型的考前掌握至少低 10 个百分点
 DIFF_SLACK = 1.0        # 替换比较限定候选难度在本节已选题型难度 ±1 内
 
-
-def clamp(v):
-    return max(0.0, min(100.0, v))
-
-
-def ramp(x, zero, full):
-    """x 从 zero 线性到 full 时得分 0→100（zero 可大于 full）。"""
-    if zero == full:
-        return 100.0
-    return clamp(100.0 * (x - zero) / (full - zero))
+# 需关注判定线（当前初值）
+UNFINISHED_ATTENTION = 0.10          # 中档生疑似没做完不少于 10%
+MEAN_LOW, MEAN_HIGH = 0.55, 0.85     # 均分率低于 55% 偏难，高于 85% 偏易
+CEILING_ATTENTION = 0.15             # 得分率不低于 95% 的学生超过 15%
+BASIC_LOW, BASIC_EASY = 0.40, 0.85   # 基础题得分率低于 40% 反常；高于 85% 为送分
+EASY_SHARE_ATTENTION = 0.15          # 送分基础题合计超过全卷 15%
+R_OBJECTIVE, R_OTHER = 0.30, 0.40    # 区分度下限：选择、填空 0.3；解答与合并给分 0.4
+EFFICIENCY_ATTENTION = 0.90          # 选题效率低于 90%
+OBJECTIVE_TYPES = {"choice", "multiple_choice", "fill_blank", "选择题", "多选题", "填空题"}
 
 
 def coverage(items, cov, priors):
@@ -102,10 +99,14 @@ def coverage(items, cov, priors):
                      "band": [round(band[0], 1), round(band[1], 1)] if band else None,
                      "types": rows, "suggestions": suggestions})
     if not den:
-        return None, {"sections": secs, "suggestions": []}
+        return "na", [], {"sections": secs, "suggestions": [], "efficiency": None}
     all_suggestions = sorted((g for s in secs for g in s["suggestions"]),
                              key=lambda g: -(g["in_count"] - g["out_count"]))
-    return round(100 * num / den), {"sections": secs, "suggestions": all_suggestions}
+    efficiency = num / den
+    issues = ([{"text": f"选题效率 {round(efficiency * 100)}%，有 {len(all_suggestions)} 处可换成更常考的题型",
+                "items": []}] if efficiency < EFFICIENCY_ATTENTION else [])
+    return ("attention" if issues else "ok"), issues, {
+        "sections": secs, "suggestions": all_suggestions, "efficiency": round(efficiency, 3)}
 
 
 def time_fit(order, max_by_id, scores_by_student, blank_ids):
@@ -125,49 +126,63 @@ def time_fit(order, max_by_id, scores_by_student, blank_ids):
         tails.append(run)
         unfinished += run >= TAIL_SHARE * full
     share = unfinished / len(mid) if mid else 0.0
-    score = ramp(share, 0.40, 0.05)
     last = order[-1]
-    return round(score), {"mid_students": len(mid), "unfinished": unfinished, "share": round(share, 3),
-                          "last_item": last, "last_item_blank_mid": sum(sid in blank_ids.get(last, ()) for sid in mid)}
+    issues = ([{"text": f"中档生 {unfinished}/{len(mid)} 人疑似没做完", "items": []}]
+              if share >= UNFINISHED_ATTENTION else [])
+    return ("attention" if issues else "ok"), issues, {
+        "mid_students": len(mid), "unfinished": unfinished, "share": round(share, 3),
+        "last_item": last, "last_item_blank_mid": sum(sid in blank_ids.get(last, ()) for sid in mid)}
 
 
 def distribution(totals, full):
     rates = [t / full for t in totals]
     mean, sd = st.fmean(rates), st.pstdev(rates)
-    mean_s = 100.0 if 0.60 <= mean <= 0.80 else (ramp(mean, 0.40, 0.60) if mean < 0.60 else ramp(mean, 0.95, 0.80))
-    sd_s = 100.0 if 0.12 <= sd <= 0.25 else (ramp(sd, 0.05, 0.12) if sd < 0.12 else ramp(sd, 0.40, 0.25))
     ceil = sum(r >= 0.95 for r in rates) / len(rates)
     floor = sum(r < 0.40 for r in rates) / len(rates)
-    ext_s = clamp(100 - 200 * max(0, ceil - 0.10) - 200 * max(0, floor - 0.10))
-    score = (mean_s + sd_s + ext_s) / 3
     bins = [0] * 10
     for r in rates:
         bins[max(0, min(9, int(r * 10 + 1e-9)))] += 1
-    return round(score), {"mean": round(mean, 3), "sd": round(sd, 3), "ceiling_share": round(ceil, 3),
-                          "bins": bins,
-                          "floor_share": round(floor, 3),
-                          "parts": {"mean": round(mean_s), "spread": round(sd_s), "extremes": round(ext_s)}}
+    issues = []
+    if mean < MEAN_LOW:
+        issues.append({"text": f"偏难：均分 {mean:.0%}", "items": []})
+    if mean > MEAN_HIGH:
+        issues.append({"text": f"偏易：均分 {mean:.0%}", "items": []})
+    if ceil > CEILING_ATTENTION:
+        issues.append({"text": f"高分段拉不开：得分率不低于 95% 的学生占 {ceil:.0%}", "items": []})
+    return ("attention" if issues else "ok"), issues, {
+        "mean": round(mean, 3), "sd": round(sd, 3), "ceiling_share": round(ceil, 3),
+        "floor_share": round(floor, 3), "bins": bins}
 
 
 def basic_hits(items):
     basic = [it for it in items if it["predicted_difficulty"] is not None and it["predicted_difficulty"] < BASIC_MAX]
     pts = sum(it["max"] for it in basic)
     if not pts:
-        return None, {"basic_items": [], "hit_items": [], "too_easy": [], "weak": []}
-    hit = [it for it in basic if 0.40 <= it["rate"] <= 0.85 and (it["r_rest"] or 0) >= 0.30]
-    return round(100 * sum(it["max"] for it in hit) / pts), {
+        return "na", [], {"basic_items": [], "hit_items": [], "too_easy": [], "weak": [], "easy_share": 0}
+    hit = [it for it in basic if BASIC_LOW <= it["rate"] <= BASIC_EASY]
+    too_easy = [it for it in basic if it["rate"] > BASIC_EASY]
+    weak = [it for it in basic if it["rate"] < BASIC_LOW]
+    easy_share = round(sum(it["max"] for it in too_easy) / sum(it["max"] for it in items), 3)
+    issues = []
+    if weak:
+        issues.append({"text": "基础题得分率低于 40%：查是否超纲、还没教到或预估偏低",
+                       "items": [it["id"] for it in weak]})
+    if easy_share > EASY_SHARE_ATTENTION:
+        issues.append({"text": f"送分题偏多：得分率高于 85% 的基础题合计占全卷 {easy_share:.0%}",
+                       "items": [it["id"] for it in too_easy]})
+    return ("attention" if issues else "ok"), issues, {
         "basic_items": [it["id"] for it in basic], "hit_items": [it["id"] for it in hit],
-        "too_easy": [it["id"] for it in basic if it["rate"] > 0.85],
-        "weak": [it["id"] for it in basic if it not in hit and it["rate"] <= 0.85]}
+        "too_easy": [it["id"] for it in too_easy], "weak": [it["id"] for it in weak],
+        "easy_share": easy_share}
 
 
 def discrimination(items):
-    def g(r):
-        r = r or 0
-        return 1.0 if r >= 0.4 else 0.8 if r >= 0.3 else 0.4 if r >= 0.2 else 0.0
-    pts = sum(it["max"] for it in items)
-    score = 100 * sum(it["max"] * g(it["r_rest"]) for it in items) / pts
-    return round(score), {"low": [it["id"] for it in items if (it["r_rest"] or 0) < 0.3]}
+    low = [it["id"] for it in items
+           if it["r_rest"] is None or it["r_rest"] < (R_OBJECTIVE if it["type"] in OBJECTIVE_TYPES else R_OTHER)]
+    if all(it["r_rest"] is None for it in items):
+        return "na", [], {"low": low}
+    issues = [{"text": "区分度偏低：查题面或抽查批改", "items": low}] if low else []
+    return ("attention" if issues else "ok"), issues, {"low": low}
 
 
 def _residual(values, rest):
@@ -232,23 +247,19 @@ def _independence_content(questions, rubric, snapshot, bank_map, materials):
         for ep in evidence_parts:
             points.update({p.get("evidence_point_id"): p for p in ep.get("evidence_points", [])
                            if p.get("evidence_point_id") in point_ids})
-        direct, prerequisites = set(), set()
+        direct = set()
         for pid in points:
             for link in (frozen.get("links") or {}).get(pid, []):
                 if link.get("resolution_status") != "resolved" or not link.get("stable_key"):
                     continue
                 if link.get("role") == "direct":
                     direct.add(link["stable_key"])
-                elif link.get("role") == "supporting_prerequisite":
-                    prerequisites.add(link["stable_key"])
         steps = part.get("steps") or []
         targets = [str(p.get("target") or "") for p in points.values()]
         goals = [str(s.get("core_goal") or "") for s in steps]
         context = str(info.question_text or question.get("stem_summary") or info.stem_summary or "")
-        brief = "；".join(dict.fromkeys(t for t in targets or goals if t)) or context
         types = set(material.get("primary") or ()) | set(material.get("secondary") or ())
         items[ref] = {"parent": parent, "types": types, "direct": direct,
-                      "prerequisites": prerequisites, "task": brief[:220],
                       "available": bool(context or points)}
 
         # 每个扣分单位都绑定实际评分点；零分占位步骤不参与分摊。
@@ -320,49 +331,68 @@ def _chains(siblings, scores, complete):
     return flagged
 
 
-def _type_name(key, read_service, cov_names):
-    """题型键的显示名：优先题库现行知识节点短名，退回覆盖小节里的题型名。"""
-    from question_bank.services.question_skill_index import short_node_name
-    resolver = getattr(read_service, "current_knowledge", None) if read_service else None
-    node = resolver.node(key) if resolver else None
-    return short_node_name(str(node.display_name)) if node is not None else cov_names.get(key)
+def _type_name_lookup(bank_path, cov_names):
+    """共同键的显示名查询：第一次需要时才打开题库只读连接建现行知识解析器，
+    题库缺失或解析不可用时退回覆盖小节里的题型名。一次构建只连接一次。"""
+    state = {"checked": False, "resolver": None}
+
+    def resolver():
+        if not state["checked"]:
+            state["checked"] = True
+            import sqlite3
+            from contextlib import closing
+            from question_bank.current_knowledge import (
+                CurrentKnowledgeResolver, CurrentKnowledgeUnavailable)
+            try:
+                if bank_path is not None and bank_path.exists():
+                    with closing(sqlite3.connect(f"{bank_path.resolve().as_uri()}?mode=ro",
+                                                 uri=True)) as conn:
+                        conn.row_factory = sqlite3.Row
+                        state["resolver"] = CurrentKnowledgeResolver.from_connection(conn)
+            except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error):
+                state["resolver"] = None
+        return state["resolver"]
+
+    def name(key):
+        from question_bank.services.question_skill_index import short_node_name
+        active = resolver()
+        node = active.node(key) if active is not None else None
+        return short_node_name(str(node.display_name)) if node is not None else cov_names.get(key)
+
+    return name
 
 
 def independence(questions, siblings, scores, complete, bank_map, materials, type_name,
                  *, rubric=None, snapshot=None):
-    """内容确认后按实际分值扣分；主次题型、逐点关联和成绩仅补充候选与解释。"""
+    """内容确认后按实际分值扣分；已确认题对附共同标签名称与作答联动解释。"""
     content, units = _independence_content(questions, rubric, snapshot, bank_map, materials)
     ids = list(content)
     full = sum(q.max_score for q in questions)
-    detail = {"pairs": [], "review_pairs": [], "linked_other": [], "overlap_points": 0,
-              "share": 0.0, "mean_q3": None, "method": "local_content_v1",
+    detail = {"pairs": [], "overlap_points": 0, "share": 0.0, "method": "local_content_v1",
               "content_items": sum(c["available"] for c in content.values()),
               "total_items": len(ids), "statistics_students": len(complete),
               "missing_items": [ref for ref, c in content.items() if not c["available"]],
               "chains": _chains(siblings, scores, complete)}
     if full <= 0:
-        return None, detail
-
-    # 统计按实际评分项计算。样本不足或无方差时仅缺少统计，内容评分仍保留。
-    q3 = {}
-    if len(complete) >= 10 and len(ids) >= 3:
-        total = [sum(scores[sid].values()) for sid in complete]
-        vectors = {ref: [scores[sid][ref] for sid in complete] for ref in ids}
-        for i, a in enumerate(ids):
-            for b in ids[i + 1:]:
-                rest = [t - va - vb for t, va, vb in zip(total, vectors[a], vectors[b])]
-                q3[frozenset((a, b))] = pearson(_residual(vectors[a], rest), _residual(vectors[b], rest))
-    values = [v for v in q3.values() if v is not None]
-    mean_q3 = st.fmean(values) if values else None
-    detail["mean_q3"] = round(mean_q3, 3) if mean_q3 is not None else None
+        return "na", [], detail
 
     def names(keys):
         return sorted({name for key in keys if (name := type_name(key))})
 
+    def pair_q3(a, b):
+        """残差相关只为已确认题对计算；样本不足或无方差时为 None，不影响内容评分。"""
+        if len(complete) < 10 or len(ids) < 3:
+            return None
+        va = [scores[sid][a] for sid in complete]
+        vb = [scores[sid][b] for sid in complete]
+        rest = [t - x - y for t, x, y in
+                zip((sum(scores[sid].values()) for sid in complete), va, vb)]
+        return pearson(_residual(va, rest), _residual(vb, rest))
+
     def row(a, b):
         ca, cb = content[a], content[b]
         shared = (ca["types"] | ca["direct"]) & (cb["types"] | cb["direct"])
-        return {"a": a, "b": b, "q3": q3.get(frozenset((a, b))), "types": names(shared)}
+        return {"a": a, "b": b, "q3": pair_q3(a, b), "types": names(shared)}
 
     # 精确任务键形成等价组；不再对相似题对做传递合并。
     groups = {}
@@ -374,7 +404,6 @@ def independence(questions, siblings, scores, complete, bank_map, materials, typ
               for g in groups.values() if len({u["item"] for u in g.values()}) > 1]
     groups.sort(key=lambda g: (-g[0]["points"], -len(g[0]["atoms"])))
     used, retained = set(), set()
-    confirmed = set()
     for group in groups:
         available = [u for u in group if not used.intersection(u["atoms"])]
         if len({u["item"] for u in available}) < 2:
@@ -391,31 +420,22 @@ def independence(questions, siblings, scores, complete, bank_map, materials, typ
             if points <= 0:
                 continue
             used.update(counted)
-            confirmed.add(frozenset((keep["item"], repeat["item"])))
             detail["pairs"].append({**row(keep["item"], repeat["item"]),
                                     "a_label": keep["label"], "b_label": repeat["label"],
                                     "points": points, "reason": repeat["reason"]})
-    for i, a in enumerate(ids):
-        for b in ids[i + 1:]:
-            if frozenset((a, b)) in confirmed:
-                continue
-            ca, cb = content[a], content[b]
-            shared = (ca["types"] | ca["direct"]) & (cb["types"] | cb["direct"])
-            metric = q3.get(frozenset((a, b)))
-            if shared:
-                detail["review_pairs"].append({**row(a, b), "a_task": ca["task"], "b_task": cb["task"],
-                    "prerequisites": names(ca["prerequisites"] & cb["prerequisites"]),
-                    "reason": "共同标签仅用于找候选；尚未确认任务等价或新增要求，本次不扣分"})
-            elif metric is not None and mean_q3 is not None and metric - mean_q3 >= 0.20:
-                detail["linked_other"].append({"a": a, "b": b, "q3": metric})
-    priority = lambda pair: (pair["q3"] is None, -(pair["q3"] or 0), pair["a"], pair["b"])
-    detail["review_pairs"].sort(key=priority)
-    detail["linked_other"].sort(key=priority)
-    detail["linked_other"] = detail["linked_other"][:3]
     overlap = sum(p["points"] for p in detail["pairs"])
     share = overlap / full
     detail.update(overlap_points=round(overlap, 4), share=round(share, 4))
-    return round(ramp(share, 0.30, 0.0)), detail
+    if not detail["pairs"]:
+        return "ok", [], detail
+    refs = []
+    for pair in detail["pairs"]:
+        for ref in (pair["a"], pair["b"]):
+            if ref not in refs:
+                refs.append(ref)
+    text = (f"确认重复 {detail['overlap_points']:g} 分：" +
+            "；".join(f"{p['a_label']} 与 {p['b_label']}" for p in detail["pairs"]))
+    return "attention", [{"text": text, "items": refs}], detail
 
 
 def reliability(siblings, scores, complete):
@@ -466,11 +486,9 @@ def evaluate(items, cov, priors, order, max_by_id, scores_by_student, blank_ids,
         "discrimination": discrimination(items),
         "independence": independence,
     }
-    dims = [{"key": k, "name": NAMES[k], "weight": WEIGHTS[k], "score": s, "detail": d}
-            for k, (s, d) in results.items()]
-    used = [d for d in dims if d["score"] is not None]
-    total = round(sum(d["score"] * d["weight"] for d in used) / sum(d["weight"] for d in used)) if used else None
-    return {"total": total, "dimensions": dims}
+    dims = [{"key": k, "name": NAMES[k], "status": s, "issues": i, "detail": d}
+            for k, (s, i, d) in results.items()]
+    return {"dimensions": dims}
 
 
 def pearson(a, b):
@@ -509,8 +527,7 @@ def review_lists(items, dimensions):
             reason = ("区分度略低（靠近误差范围）：可抽查题面或批改" if (item["r_rest"] or 0) >= .3
                       else "难度中等却分不开强弱：查题面或抽查批改")
         else:
-            reason = ("基础题却很少人做对：查是否超纲或还没教到" if item["rate"] < .4
-                      else "基础题分不开强弱")
+            reason = "基础题却很少人做对：查是否超纲或还没教到"
         fix.append({"id": item["id"], "reason": reason})
     keep_items = [item for item in items if item["id"] in basic["hit_items"] and item["id"] not in flagged]
     keep_items.sort(key=lambda item: -(item["errors"][0]["count"] if item["errors"] else item["lost_students"]))
@@ -817,7 +834,7 @@ def _build_paper_review(db, session_id, reports_dir):
     result = {"status": "no_data", "session_id": session_id, "title": data.session_name,
         "graded_at": data.graded_at or None, "full_score": sum(q.max_score for q in questions),
         "students": len(data.students), "classes": dict(Counter(s.class_name for s in data.students)),
-        "small_sample": len(data.students) < 10, "total": None, "dimensions": [], "items": [],
+        "small_sample": len(data.students) < 10, "dimensions": [], "items": [],
         "groups": [], "coverage_types": {}, "unlinked_sections": 0, "reliability": None,
         "review_lists": {"fix": [], "keep": []}}
     if not data.students or not questions:
@@ -878,12 +895,12 @@ def _build_paper_review(db, session_id, reports_dir):
     blank_ids = {q.question_id: {sid for sid, row in records.items() if q.question_id in row and student_cell_status(row[q.question_id]) == "blank"} for q in questions}
     complete = [sid for sid, row in scores.items() if all(q.question_id in row for q in questions)]
     cov_names = {t["key"]: t["name"] for sec in cov for t in sec["types"]}
-    ind_score, ind_detail = independence(
+    ind_status, ind_issues, ind_detail = independence(
         questions, siblings, scores, complete, bank_map, materials,
-        lambda key: _type_name(key, read_service, cov_names), rubric=data.rubric, snapshot=snapshot)
+        _type_name_lookup(bank_path, cov_names), rubric=data.rubric, snapshot=snapshot)
     evaluation = evaluate(items, cov, priors, [q.question_id for q in questions],
                           {q.question_id: q.max_score for q in questions}, scores, blank_ids,
-                          (ind_score, ind_detail))
+                          (ind_status, ind_issues, ind_detail))
     next(d["detail"] for d in evaluation["dimensions"] if d["key"] == "time_fit")["order_inversions"] = \
         order_inversions(questions, siblings, scores, complete)
     result["reliability"] = reliability(siblings, scores, complete)
