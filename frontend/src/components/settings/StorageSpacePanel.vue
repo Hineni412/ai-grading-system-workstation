@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ArchiveRestore, BrushCleaning, ChevronDown } from '@lucide/vue'
 import { Button } from '../ui/button'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import type { StorageOverview } from '../../api/ops'
 import { formatBytes } from '../../lib/format'
 
@@ -86,27 +87,21 @@ function runAction(key: string, label: string) {
 <template>
   <p v-if="storage.unreadable_count" class="settings-note">有 {{ storage.unreadable_count }} 处文件暂时无法读取，空间统计未包含这些文件。</p>
   <div class="settings-space-overview">
-    <div>
-      <p class="settings-space-total">业务数据共 {{ formatBytes(storage.total_bytes) }}</p>
-      <p class="settings-note settings-space-scope">仅统计业务数据，不含程序和开发临时文件。</p>
-    </div>
+    <p class="settings-space-total">业务数据共 {{ formatBytes(storage.total_bytes) }}</p>
     <div class="settings-space-bar" aria-hidden="true"><i v-for="category in storage.categories" :key="category.key" :title="`${category.label} ${formatBytes(category.bytes)}`" :style="{ width: `${storage.total_bytes ? category.bytes / storage.total_bytes * 100 : 0}%`, background: color(category.key) }" /></div>
+    <AppHelpTooltip label="空间统计范围"><p>仅统计业务数据，不含程序和开发临时文件。</p></AppHelpTooltip>
   </div>
   <div class="settings-space-groups">
   <section v-for="group in visibleGroups" :key="group.key" class="settings-space-group">
-    <h3>{{ group.label }} · {{ formatBytes(group.bytes) }}</h3>
+    <h3><span>{{ group.label }}</span><span class="settings-space-group__size">{{ formatBytes(group.bytes) }}</span></h3>
     <div class="settings-space-cards">
       <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ '--storage-category-color': color(category.key) }">
         <div class="settings-space-card__row">
-          <button v-if="category.parts.length" type="button" class="settings-space-card__head" :aria-expanded="Boolean(expanded[category.key])" @click="toggle(category.key)">
+          <button type="button" class="settings-space-card__head" :aria-expanded="Boolean(expanded[category.key])" :aria-controls="`storage-category-${category.key}`" @click="toggle(category.key)">
             <span class="settings-space-card__name">{{ category.label }}</span>
             <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
             <ChevronDown :size="15" :stroke-width="1.8" class="settings-space-card__chevron" :class="{ 'is-open': expanded[category.key] }" aria-hidden="true" />
           </button>
-          <div v-else class="settings-space-card__head is-static">
-            <span class="settings-space-card__name">{{ category.label }}</span>
-            <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
-          </div>
           <Button v-if="action(category.key)" variant="outline" size="icon-sm" type="button"
             :title="action(category.key) === 'originals' ? '腾出空间' : action(category.key) === 'backups' ? '管理备份' : `清理${category.label}`"
             :aria-label="action(category.key) === 'originals' ? '腾出空间' : action(category.key) === 'backups' ? '管理备份' : `清理${category.label}`"
@@ -115,11 +110,13 @@ function runAction(key: string, label: string) {
             <BrushCleaning v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
           </Button>
         </div>
-        <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
-        <div v-if="category.parts.length && expanded[category.key]" class="settings-space-card__parts">
-          <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
-          <div v-if="links(category.key).length" class="settings-space-card__links">
-            <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
+        <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
+          <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
+          <div v-if="category.parts.length" class="settings-space-card__parts">
+            <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
+            <div v-if="links(category.key).length" class="settings-space-card__links">
+              <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
+            </div>
           </div>
         </div>
       </article>
