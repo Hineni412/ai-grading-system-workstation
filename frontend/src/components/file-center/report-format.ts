@@ -29,6 +29,7 @@ export function reportTypeLabel(value: unknown): string {
   if (value === 'score_excel') return '成绩表'
   if (value === 'annotated_original_pdf') return '批注原卷'
   if (value === 'personal_analysis_html') return '学生个人分析报告'
+  if (value === 'review_lesson_html') return '课堂讲评 HTML'
   return '报表文件'
 }
 

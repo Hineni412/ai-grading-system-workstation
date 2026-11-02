@@ -67,14 +67,14 @@ def _run_question_import_job_locked(
 ) -> dict[str, object]:
     request_id = str(context.payload.get("request_id") or "").strip().casefold()
     context.raise_if_cancelled()
-    context.report(0.05, "question_import", "loading")
+    context.report(0.05, "question_import", "正在读取试卷文件。")
     try:
         resource = write_service.load_import_resource(request_id)
     except QuestionImportUploadNotFound:
         raise ValueError("question import request is unavailable") from None
 
     context.raise_if_cancelled()
-    context.report(0.15, "question_import", "importing")
+    context.report(0.15, "question_import", "正在导入题目记录。")
     metadata = _metadata_with_defaults(
         infer_metadata_from_filename(resource.filename),
         context.payload.get("paper_defaults"),
@@ -151,7 +151,7 @@ def _run_question_import_job_locked(
             if item.paper_id is not None and int(item.paper_id) > 0
         }
     )
-    context.report(0.9, "question_import", "indexing")
+    context.report(0.9, "question_import", "正在登记导入结果。")
     failed_count = int(result.failed_files) + len(trash_collisions)
     if trash_collisions:
         outcome = "failed"
@@ -167,7 +167,11 @@ def _run_question_import_job_locked(
             write_service.release_import_upload(
                 resource, archived_source=imported_file.source_file,
             )
-    context.report(1.0, "question_import", outcome)
+    context.report(1.0, "question_import", {
+        "complete": "题目记录已导入。",
+        "partial": "题目记录部分导入，仍有未完成项目。",
+        "failed": "题目记录导入未完成。",
+    }[outcome])
     public_result: dict[str, object] = {
         "request_id": resource.request_id,
         "outcome": outcome,

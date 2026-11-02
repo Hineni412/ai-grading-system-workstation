@@ -36,6 +36,8 @@ const emit = defineEmits<{
 }>()
 
 const uploadMode = ref<'combined' | 'separate'>('combined')
+const replacing = ref(false)
+const showForm = computed(() => !props.source || replacing.value)
 const fileInput = ref<HTMLInputElement | null>(null)
 const answerInput = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
@@ -70,6 +72,7 @@ const workspaceLocked = computed(() => configStore.hasPendingSubmission || activ
 
 function acceptSource(source: ConfigSource): void {
   emit('uploaded', source)
+  replacing.value = false
   selectedFile.value = null
   selectedAnswerFile.value = null
   if (fileInput.value) fileInput.value.value = ''
@@ -132,6 +135,11 @@ function clearFile(): void {
   errorMessage.value = ''
 }
 
+function cancelReplace(): void {
+  clearFile()
+  replacing.value = false
+}
+
 async function submit(): Promise<void> {
   const file = selectedFile.value
   const answerFile = isSeparate.value ? selectedAnswerFile.value : null
@@ -189,13 +197,22 @@ async function submit(): Promise<void> {
     <form v-if="importLayout" class="import-source__form" @submit.prevent="submit">
       <header class="import-section-heading">
         <div><h2>试卷与参考答案</h2><p>先拆分题目，再核对题干和答案是否对应。</p></div>
-        <div class="app-segmented" role="group" aria-label="试卷和答案的文件形式">
+        <div v-if="showForm" class="app-segmented" role="group" aria-label="试卷和答案的文件形式">
           <button type="button" :class="{ 'is-active': !isSeparate }" :aria-pressed="!isSeparate"
             :disabled="uploading || workspaceLocked" @click="setUploadMode('combined')">试卷和答案在一个文件</button>
           <button type="button" :class="{ 'is-active': isSeparate }" :aria-pressed="isSeparate"
             :disabled="uploading || workspaceLocked" @click="setUploadMode('separate')">试卷、答案分两个文件</button>
         </div>
       </header>
+      <div v-if="source && !showForm" class="import-file-summary">
+        <FileText aria-hidden="true" />
+        <div class="import-file-summary__names">
+          <strong>试卷 {{ source.safe_filename }}<template v-if="source.answer_filename"> · 答案 {{ source.answer_filename }}</template></strong>
+          <p>{{ source.questions.length }} 题 · 已对应答案 {{ sourceAnsweredCount }} 题</p>
+        </div>
+        <AppButton variant="ghost" :disabled="uploading || workspaceLocked" @click="replacing = true">更换文件</AppButton>
+      </div>
+      <template v-if="showForm">
       <input ref="fileInput" class="config-source__native-input" type="file" :accept="fileAccept"
         :aria-label="isSeparate ? '选择试卷 DOCX 或 PDF' : '选择 DOCX 或 PDF'" :disabled="uploading || workspaceLocked" @change="onFileChange">
       <input ref="answerInput" class="config-source__native-input" type="file" :accept="fileAccept"
@@ -227,11 +244,13 @@ async function submit(): Promise<void> {
       <footer class="import-actions-bar">
         <p>{{ uploading ? '正在接收文件并拆题，请保持页面打开…' : '这一步读取文件，不启动 AI 分析。' }}</p>
         <div>
+          <AppButton v-if="replacing" variant="ghost" :disabled="uploading" @click="cancelReplace">取消</AppButton>
           <AppButton v-if="selectedFile || selectedAnswerFile" variant="ghost" :disabled="uploading" @click="clearFile">清除选择</AppButton>
-          <AppButton :disabled="uploading" @click="emit('back')">上一步</AppButton>
+          <AppButton v-if="!source" :disabled="uploading" @click="emit('back')">返回</AppButton>
           <AppButton type="submit" variant="primary" :loading="uploading" :disabled="submitDisabled">{{ errorMessage ? '重新上传并拆题' : '上传并拆题' }}</AppButton>
         </div>
       </footer>
+      </template>
     </form>
     <div v-else class="config-source__compact">
       <span

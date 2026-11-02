@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import TSelect from '../components/design-system/AppSelect.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
@@ -218,6 +218,38 @@ const summary = computed(() => {
 const matrixStudents = computed(() => [...visibleStudents.value].sort(
   (left, right) => compareMatrixStudents(left, right),
 ))
+
+const matrixViewport = reactive({ top: 0, height: 680, rowHeight: 58, headerHeight: 60 })
+const matrixRange = computed<{ start: number; end: number }>((previous) => {
+  const size = matrixStudents.value.length
+  if (size <= 40) return { start: 0, end: size }
+  const viewport = matrixViewport
+  const start = Math.min(Math.max(0, Math.floor((viewport.top - viewport.headerHeight) / viewport.rowHeight) - 5), Math.max(0, size - 1))
+  const end = Math.min(size, Math.ceil((viewport.top + viewport.height) / viewport.rowHeight) + 5)
+  return previous?.start === start && previous?.end === end ? previous : { start, end }
+})
+const matrixWindowStudents = computed(() => matrixStudents.value.slice(matrixRange.value.start, matrixRange.value.end))
+let matrixResizeObserver: ResizeObserver | null = null
+function syncMatrixViewport(): void {
+  const element = matrixScroller.value
+  if (!element) return
+  const rowHeight = element.querySelector('tbody tr[data-student-id]')?.getBoundingClientRect().height
+  Object.assign(matrixViewport, {
+    top: element.scrollTop,
+    height: element.clientHeight || 680,
+    rowHeight: rowHeight || matrixViewport.rowHeight,
+    headerHeight: element.querySelector('thead')?.getBoundingClientRect().height || 60,
+  })
+}
+watch(matrixScroller, (element) => {
+  matrixResizeObserver?.disconnect()
+  if (!element) return
+  matrixResizeObserver = new ResizeObserver(syncMatrixViewport)
+  matrixResizeObserver.observe(element)
+  syncMatrixViewport()
+})
+watch(matrixStudents, () => { void nextTick(syncMatrixViewport) }, { flush: 'post' })
+onBeforeUnmount(() => { matrixResizeObserver?.disconnect() })
 
 const matrixQuestions = computed(() => (results.value?.questions ?? []).map((question) => {
   const members = combinedGroups.value.get(question.question_id)
@@ -555,6 +587,7 @@ function formatUpdatedAt(iso: string): string {
 
 function onMatrixScroll(event: Event): void {
   matrixCollapsed.value = (event.target as HTMLElement).scrollTop > 8
+  syncMatrixViewport()
 }
 
 function scrollToTop(): void {
@@ -758,11 +791,11 @@ function focusDrawerClose(event: Event): void {
   void nextTick(() => document.querySelector<HTMLElement>('.results-drawer .app-icon-button[aria-label="关闭"]')?.focus())
 }
 
-function openStudentById(studentId: number): void {
+function openStudentById(studentId: number, itemKey: string | null = null, event?: MouseEvent): void {
   const student = results.value?.students.find(
     (entry) => entry.student_id === studentId,
   )
-  if (student) openStudentDrawer(student)
+  if (student) openStudentDrawer(student, event, itemKey)
 }
 
 function openQuestionInAnalysis(
@@ -837,7 +870,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       </template>
       <template #actions>
         <ReportPipelineButton
-          v-if="sessionStore.selectedSessionId !== null"
+          v-if="sessionStore.selectedSessionId !== null && !(activeTab === 'analysis' && route.query.lesson === '1')"
           :session-id="sessionStore.selectedSessionId"
           :active-job="pipelineJob"
           :import-session="isImportSession"
@@ -878,6 +911,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       :focus-question="analysisFocusQuestion"
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
+      @open-student="openStudentById"
     />
 
     <CauseAnalysisPanel
@@ -1037,7 +1071,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             aria-label="逐题成绩表，可横向滚动"
             @scroll.passive="onMatrixScroll"
           >
-            <table class="app-heat-table results-matrix">
+            <table class="app-heat-table results-matrix" :aria-rowcount="matrixStudents.length + 1">
               <thead>
                 <tr>
                   <th
@@ -1084,7 +1118,11 @@ function closeStudentDrawer(restoreFocus = true): void {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="student in matrixStudents" :key="student.student_id" :class="{'personal-report-highlight': highlightedStudentId === student.student_id}">
+                <tr v-if="matrixRange.start" aria-hidden="true" class="results-matrix__spacer">
+                  <td :colspan="matrixQuestions.length + 2" :style="{ height: `${matrixRange.start * matrixViewport.rowHeight}px` }"></td>
+                </tr>
+                <tr v-for="(student, index) in matrixWindowStudents" :key="student.student_id" :data-student-id="student.student_id"
+                  :aria-rowindex="matrixRange.start + index + 2" :class="{'personal-report-highlight': highlightedStudentId === student.student_id}">
                   <th scope="row" class="results-matrix__identity">
                     <button type="button" @click="openStudentDrawer(student, $event)">
                       <span class="results-matrix__name"><strong>{{ student.student_name }}</strong><em v-if="studentRankText(student)" class="results-matrix__rank" :title="studentRankTitle(student) ?? undefined">{{ studentRankText(student) }}</em></span>
@@ -1133,6 +1171,9 @@ function closeStudentDrawer(restoreFocus = true): void {
                     >—<small>并入组</small></span>
                     <span v-else class="results-matrix__missing">—<small>无记录</small></span>
                   </td>
+                </tr>
+                <tr v-if="matrixRange.end < matrixStudents.length" aria-hidden="true" class="results-matrix__spacer">
+                  <td :colspan="matrixQuestions.length + 2" :style="{ height: `${(matrixStudents.length - matrixRange.end) * matrixViewport.rowHeight}px` }"></td>
                 </tr>
               </tbody>
             </table>
@@ -1207,6 +1248,7 @@ function closeStudentDrawer(restoreFocus = true): void {
 </template>
 
 <style scoped>
+.results-matrix .results-matrix__spacer > td{padding:0;border:0;background:transparent}
 .personal-report-status{display:inline-flex!important;width:26px!important;min-width:26px;height:26px;align-items:center;justify-content:center;vertical-align:top;margin-left:6px;border-radius:5px!important;font-size:var(--font-size-body)!important;padding:0!important}
 .results-matrix tbody .results-matrix__identity > button:not(.personal-report-status){display:inline-grid;width:calc(100% - 32px);vertical-align:top}
 .personal-report-status--current,.personal-report-status--old_prompt{color:var(--color-success)!important;background:var(--color-success-subtle)!important}.personal-report-status--stale{color:var(--color-warning)!important;background:var(--color-warning-subtle)!important}.personal-report-status--missing{color:var(--color-text-muted)!important;background:var(--color-bg-subtle)!important}

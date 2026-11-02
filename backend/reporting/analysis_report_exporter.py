@@ -34,6 +34,7 @@ from backend.answer_regions.answer_region_geometry import (
 )
 from backend.analysis_review_notes import load_session_notes, merge_session_notes
 from backend.error_causes import display_error_category
+from backend.files.storage_ledger import track_storage_paths
 from backend.model_profiles.content_generation import (
     content_generation_public_info,
     resolve_content_generation_settings,
@@ -227,7 +228,8 @@ def record_type_label(
 # ---------------------------------------------------------------------------
 
 
-def build_class_page_data(data: SessionAnalysisData, *, compact: bool = False) -> dict[str, Any]:
+def build_class_page_data(data: SessionAnalysisData, *, compact: bool = False,
+                          include_records: bool = True) -> dict[str, Any]:
     """把班级版装配数据序列化为页面 JSON。
 
     出参形状与前端解码器 frontend/src/api/class-analysis.ts 冻结对齐：
@@ -235,7 +237,8 @@ def build_class_page_data(data: SessionAnalysisData, *, compact: bool = False) -
     - score_distribution.bands 为 {分数段: 人数} 字典；
     - students[].lost[] 为 {question_id, lost_points, record}；
     - questions[].class_rate 恒为数字（无作答记录时 0）。
-    - compact 模式只返回逐题失分名单与归并错因，省略逐人清单和重复错因正文。
+    - compact 模式省略逐人清单；include_records=False 另省略逐题失分名单。
+    - 错因摘要与正文范围由原读取入口分别装配。
     """
     bands = {
         str(band["label"]): int(band["count"]) for band in data.stats["bands"]
@@ -257,13 +260,14 @@ def build_class_page_data(data: SessionAnalysisData, *, compact: bool = False) -
         causes: dict[str, dict[str, Any]] = {}
         for student, record in records_by_question.get(info.question_id, []):
             if compact:
-                records.append({
-                    "student_id": student.student_id,
-                    "student_code": student.student_code,
-                    "student_name": student.student_name,
-                    "class_name": student.class_name,
-                    "score": record.score,
-                })
+                if include_records:
+                    records.append({
+                        "student_id": student.student_id,
+                        "student_code": student.student_code,
+                        "student_name": student.student_name,
+                        "class_name": student.class_name,
+                        "score": record.score,
+                    })
                 # 导入的成绩没有学生作答内容，不按扣分理由归并错因；
                 # 选择题的结构化错因由 apply_cause_results 另行写入。
                 if str(getattr(data, "session_kind", "") or "") == "zhixue_import":
@@ -3150,7 +3154,8 @@ class AnalysisReportGenerator:
                 try:
                     html_text = render_personal_report(self.repositories, data.session_id, student_id,
                                                         self.reports_dir, online=False)
-                    target.write_text(html_text, encoding='utf-8')
+                    with track_storage_paths(self.data_root or self.output_dir, target):
+                        target.write_text(html_text, encoding='utf-8')
                     self.last_personal_files[student_id] = target
                     self.last_personal_summary['generated'] += 1
                 except (OSError, ValueError) as error:
@@ -3166,10 +3171,11 @@ class AnalysisReportGenerator:
                      for item in self.last_personal_missing)
         if not self.last_personal_missing:
             lines.append('无')
-        checklist.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        with track_storage_paths(self.data_root or self.output_dir, checklist):
+            checklist.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         target = self.output_dir / session_export_path_name(data.session_name, '个人分析报告', 'zip',
                     datetime.now().strftime('%Y%m%d_%H%M%S'))
-        with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+        with track_storage_paths(self.data_root or self.output_dir, target), zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
             _write_personal_zip(archive, [*self.last_personal_files.values(), checklist])
         return target
 
@@ -3413,7 +3419,8 @@ class AnalysisReportGenerator:
                             page_assets=display_assets,
                             narrative_saved_at=(personal_store.load(data.session_id, student.student_id) or {}).get("generated_at") if personal_store is not None else None,
                         )
-                        report_path.write_text(html_text, encoding="utf-8")
+                        with track_storage_paths(self.data_root or self.output_dir, report_path):
+                            report_path.write_text(html_text, encoding="utf-8")
                         self.last_personal_files[student.student_id] = report_path
                         self.last_personal_summary["generated" if narrative is not None and not attempt_failed else "failed"] += 1
                     except Exception:
@@ -3451,7 +3458,8 @@ class AnalysisReportGenerator:
         else:
             checklist_lines.append("无")
         checklist_path = staging_subdir / "未生成清单.txt"
-        checklist_path.write_text("\n".join(checklist_lines) + "\n", encoding="utf-8")
+        with track_storage_paths(self.data_root or self.output_dir, checklist_path):
+            checklist_path.write_text("\n".join(checklist_lines) + "\n", encoding="utf-8")
 
         zip_path = self.output_dir / session_export_path_name(
             data.session_name,
@@ -3459,7 +3467,7 @@ class AnalysisReportGenerator:
             "zip",
             timestamp,
         )
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        with track_storage_paths(self.data_root or self.output_dir, zip_path), zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
             _write_personal_zip(archive, [*report_files, checklist_path])
         return zip_path
 
@@ -3501,9 +3509,24 @@ def plan_cause_calls(
         (store.load(int(session_id)) or {}).get("cause_analysis") or {}
     ).get("questions") or {}
     if cause_data is None:
-        cause_data = assemble_cause_data(repositories, int(session_id))
+        cause_data = assemble_session_analysis(repositories, int(session_id), page_only=True)
+    eligible = {
+        record.question_id for student in cause_data.students for record in student.records
+        if record.lost and not (record.teacher_step_reviewed and not record.failed_steps)
+    } & {info.question_id for info in cause_data.questions}
+    pending = {
+        qid for qid in eligible
+        if (regenerate_existing or not isinstance((stored.get(qid) or {}).get("result"), dict))
+        and (retry_failed or not (stored.get(qid) or {}).get("failed"))
+    }
+    if not pending:
+        return {"total_questions": len(eligible), "pending_questions": 0,
+                "call_count": 0, "estimated_tokens": 0}
+    # 只有可能进入整理的题目才准备题面与模型输入；已存成功结果只读状态。
+    cause_data = assemble_cause_data(repositories, int(session_id), include_markup=False)
     sources = build_cause_inputs(
         cause_data,
+        question_ids=pending,
         known_patterns=known_cause_patterns(
             store, question_bank_db_path(repositories.db_path), int(session_id),
         ),
@@ -3571,7 +3594,7 @@ def plan_cause_calls(
                 ) + 12000
             )
     return {
-        "total_questions": len(sources),
+        "total_questions": len(eligible),
         "pending_questions": pending_questions,
         "call_count": call_count + (1 if fresh_name_call_possible else 0),
         "estimated_tokens": estimated_tokens,

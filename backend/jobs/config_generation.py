@@ -805,7 +805,6 @@ def _run_config_generation_job_impl(
         and previous_artifact is not None
         and previous_artifact.bundle.status == "succeeded"
         and not local_quality_retry_refs
-        and not local_only
     ):
         analysis_bundle = previous_artifact.bundle
         evidence_artifact_hash = previous_artifact.content_hash
@@ -1025,7 +1024,7 @@ def _run_config_generation_job_impl(
             ),
             checkpoint=evidence_checkpoint,
         )
-    elif local_only or previous_artifact.bundle.status != "succeeded":
+    elif previous_artifact.bundle.status != "succeeded":
         from backend.llm.diagnostics import JsonlDiagnosticJournal
         context.report(
             0.08,
@@ -1209,8 +1208,8 @@ def _run_config_generation_job_impl(
     if not targeted_mode:
         normalize_new_generated_config_payload(payload)
         if import_mode:
-            from backend.score_import.source_scores import preserve_source_scores
-            payload = preserve_source_scores(payload, confirmed_blocks, document_text)
+            from backend.score_import.source_scores import prepare_import_criteria
+            payload = prepare_import_criteria(payload)
             checkpoint(payload)
     refresh_generated_config_quality_warnings(payload)
     _refresh_quality_repair_state(
@@ -1599,7 +1598,9 @@ def _run_config_generation_job_impl(
                     )
                     if archived.stored_path not in referenced_archives:
                         try:
-                            archived.physical_path.unlink(missing_ok=True)
+                            from backend.files.storage_ledger import track_storage_files
+                            with track_storage_files(archived.physical_path):
+                                archived.physical_path.unlink(missing_ok=True)
                         except OSError:
                             pass
                 raise
@@ -2103,6 +2104,8 @@ def _reused_analysis_items(
                 model_name=str(reused["model_name"] or "question-bank-reuse"),
                 fine_term_links=tuple(reused["fine_term_links"]),
                 operation_id=operation_id,
+                tag_analysis=reused["tag_analysis"],
+                question_type_labels=reused["question_type_labels"],
             )
         except Exception:
             local_id = hashlib.sha256(
@@ -2177,6 +2180,8 @@ def _reused_analysis_items(
                 model_name=str(reused["model_name"] or "question-bank-reuse"),
                 fine_term_links=tuple(reused["fine_term_links"]),
                 operation_id=operation_id,
+                tag_analysis=reused["tag_analysis"],
+                question_type_labels=reused["question_type_labels"],
             )
         except Exception:
             reference = source.source_question_ref

@@ -25,7 +25,7 @@ from typing import Any
 from question_bank.question_types import is_type_key
 from question_bank.services.question_frequency_service import normalize_exam_type
 from question_bank.services.question_skill_index import (
-    short_node_name,
+    _anchor_names, short_node_name,
     skill_anchor_ids,
 )
 from question_bank.services.similar_question_ranker import clean_text, dice, grams
@@ -211,11 +211,8 @@ def _dup_neighbors(
     affected = set(changed) & set(gram_sets)
     for gram in touched_grams:
         affected.update(postings.get(gram, ()))
-    neighbors = {
-        qid: set(adj) & set(gram_sets)
-        for qid, adj in prev["neighbors"].items()
-        if qid in gram_sets
-    }
+    current_ids = set(gram_sets)
+    neighbors = {qid: set(prev['neighbors'].get(qid, ())) & current_ids for qid in gram_sets}
     kept = {
         qid: [gram for gram in grams_set if len(postings[gram]) <= GRAM_POSTING_LIMIT]
         for qid, grams_set in gram_sets.items()
@@ -478,6 +475,7 @@ def _prepare(
     conn: sqlite3.Connection,
     snapshot: dict[str, Any],
     volume: dict[str, Any],
+    *, previous: dict[str, Any] | None = None, changed_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     """期中/期末卷范围、同源卷组、逐题归属与主要技能归一——章节考情与考频共用。"""
     volume_id = str(volume["id"])
@@ -495,96 +493,108 @@ def _prepare(
             label = f"{index}.{label}" if label[:1].isdigit() else label
             section_label[sid] = label
 
-    volume_qids = set(snapshot["volumes"].get(volume_id, ()))
-    raw_paper_q: dict[int, list[int]] = {}
-    for paper_id, members in snapshot["members"].items():
-        selected = sorted(int(qid) for qid in members if int(qid) in volume_qids)
-        if selected:
-            raw_paper_q[int(paper_id)] = selected
-    paper_ids = sorted(raw_paper_q)
-    papers: dict[int, dict[str, Any]] = {}
-    if paper_ids:
-        for row in conn.execute(
-            "SELECT id, title, exam_type, year FROM papers "
-            f"WHERE id IN ({_placeholders(paper_ids)}) AND deleted_at IS NULL "
-            "AND COALESCE(import_status,'')<>'deleted'",
-            paper_ids,
-        ):
-            stage = stage_key.get(normalize_exam_type(row["exam_type"]))
-            if stage:
-                papers[int(row["id"])] = {
-                    "id": int(row["id"]), "title": str(row["title"] or ""),
-                    "stage": stage, "year": _year_of(row["year"]),
-                }
-    paper_ids = [pid for pid in paper_ids if pid in papers]
-    candidate_qids = sorted({qid for pid in paper_ids for qid in raw_paper_q[pid]})
-    questions: dict[int, dict[str, Any]] = {}
-    if candidate_qids:
-        for row in conn.execute(
-            "SELECT id, paper_id, question_number, question_type, difficulty, "
-            f"question_text FROM questions WHERE id IN ({_placeholders(candidate_qids)}) "
-            "AND is_deleted = 0",
-            candidate_qids,
-        ):
-            # 与原卷不在本册期中期末范围内的题不计入（含只通过引用出现的题）。
-            if int(row["paper_id"]) in papers:
-                questions[int(row["id"])] = dict(row)
-    # 卷内题目先按原卷题序（按题号 id），引用出现的题排在后面，与原脚本口径一致。
-    paper_q = {}
-    for pid in paper_ids:
-        originals = [qid for qid in raw_paper_q[pid]
-                     if qid in questions and questions[qid]["paper_id"] == pid]
-        referenced = [qid for qid in raw_paper_q[pid]
-                      if qid in questions and questions[qid]["paper_id"] != pid]
-        paper_q[pid] = originals + referenced
-    from integration.data_generation import question_version_state
-    db_row = conn.execute("PRAGMA database_list").fetchone()
-    db_file = Path(db_row[2]) if db_row is not None and db_row[2] else None
-    state = question_version_state(db_file) if db_file is not None else None
-    versions = {qid: state.versions.get(qid, 0) for qid in questions} if state is not None else None
-    gram_sets, tpl_sets = _gram_tpl_sets(questions, db_file, versions)
-    neighbors = _dup_neighbors(db_file, volume["id"], gram_sets, state)
+    if previous is None:
+        volume_qids = set(snapshot["volumes"].get(volume_id, ()))
+        raw_paper_q: dict[int, list[int]] = {}
+        for paper_id, members in snapshot["members"].items():
+            selected = sorted(int(qid) for qid in members if int(qid) in volume_qids)
+            if selected:
+                raw_paper_q[int(paper_id)] = selected
+        paper_ids = sorted(raw_paper_q)
+        papers: dict[int, dict[str, Any]] = {}
+        if paper_ids:
+            for row in conn.execute(
+                "SELECT id, title, exam_type, year FROM papers "
+                f"WHERE id IN ({_placeholders(paper_ids)}) AND deleted_at IS NULL "
+                "AND COALESCE(import_status,'')<>'deleted'",
+                paper_ids,
+            ):
+                stage = stage_key.get(normalize_exam_type(row["exam_type"]))
+                if stage:
+                    papers[int(row["id"])] = {
+                        "id": int(row["id"]), "title": str(row["title"] or ""),
+                        "stage": stage, "year": _year_of(row["year"]),
+                    }
+        paper_ids = [pid for pid in paper_ids if pid in papers]
+        candidate_qids = sorted({qid for pid in paper_ids for qid in raw_paper_q[pid]})
+        questions: dict[int, dict[str, Any]] = {}
+        if candidate_qids:
+            for row in conn.execute(
+                "SELECT id, paper_id, question_number, question_type, difficulty, "
+                f"question_text FROM questions WHERE id IN ({_placeholders(candidate_qids)}) "
+                "AND is_deleted = 0",
+                candidate_qids,
+            ):
+                # 与原卷不在本册期中期末范围内的题不计入（含只通过引用出现的题）。
+                if int(row["paper_id"]) in papers:
+                    questions[int(row["id"])] = dict(row)
+        # 卷内题目先按原卷题序（按题号 id），引用出现的题排在后面，与原脚本口径一致。
+        paper_q = {}
+        for pid in paper_ids:
+            originals = [qid for qid in raw_paper_q[pid]
+                         if qid in questions and questions[qid]["paper_id"] == pid]
+            referenced = [qid for qid in raw_paper_q[pid]
+                          if qid in questions and questions[qid]["paper_id"] != pid]
+            paper_q[pid] = originals + referenced
+        from integration.data_generation import question_version_state
+        db_row = conn.execute("PRAGMA database_list").fetchone()
+        db_file = Path(db_row[2]) if db_row is not None and db_row[2] else None
+        state = question_version_state(db_file) if db_file is not None else None
+        versions = {qid: state.versions.get(qid, 0) for qid in questions} if state is not None else None
+        gram_sets, tpl_sets = _gram_tpl_sets(questions, db_file, versions)
+        neighbors = _dup_neighbors(db_file, volume["id"], gram_sets, state)
 
-    # 同源卷合并：同阶段内，较小一份卷中至少六成题能在另一份找到近乎相同的题。
-    parent = {pid: pid for pid in paper_ids}
+        # 同源卷合并：同阶段内，较小一份卷中至少六成题能在另一份找到近乎相同的题。
+        parent = {pid: pid for pid in paper_ids}
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
 
-    paper_sets = {pid: set(ids) for pid, ids in paper_q.items()}
-    for index, first in enumerate(paper_ids):
-        for second in paper_ids[index + 1:]:
-            if papers[first]["stage"] != papers[second]["stage"]:
-                continue
-            qa, qb = (first, second) if len(paper_sets[first]) <= len(paper_sets[second]) else (second, first)
-            small, big = paper_sets[qa], paper_sets[qb]
-            if not small:
-                continue
-            hit = sum(1 for qid in small if neighbors[qid] & big)
-            if hit / len(small) >= SAME_SOURCE_SHARE:
-                parent[find(second)] = find(first)
-    groups: dict[int, list[int]] = defaultdict(list)
-    for pid in paper_ids:
-        groups[find(pid)].append(pid)
-    group_of = {pid: root for root, members in groups.items() for pid in members}
-
-    # 同组卷内近乎相同的题只计一次。
-    counted: set[int] = set()
-    for root, members in groups.items():
-        kept: list[int] = []
-        kept_set: set[int] = set()
-        for pid in members:
-            for qid in paper_q[pid]:
-                if neighbors[qid] & kept_set:
+        paper_sets = {pid: set(ids) for pid, ids in paper_q.items()}
+        for index, first in enumerate(paper_ids):
+            for second in paper_ids[index + 1:]:
+                if papers[first]["stage"] != papers[second]["stage"]:
                     continue
-                kept.append(qid)
-                kept_set.add(qid)
-        counted.update(kept)
+                qa, qb = (first, second) if len(paper_sets[first]) <= len(paper_sets[second]) else (second, first)
+                small, big = paper_sets[qa], paper_sets[qb]
+                if not small:
+                    continue
+                hit = sum(1 for qid in small if neighbors[qid] & big)
+                if hit / len(small) >= SAME_SOURCE_SHARE:
+                    parent[find(second)] = find(first)
+        groups: dict[int, list[int]] = defaultdict(list)
+        for pid in paper_ids:
+            groups[find(pid)].append(pid)
+        group_of = {pid: root for root, members in groups.items() for pid in members}
 
-    counted_list = sorted(counted)
+        # 同组卷内近乎相同的题只计一次。
+        counted: set[int] = set()
+        for root, members in groups.items():
+            kept: list[int] = []
+            kept_set: set[int] = set()
+            for pid in members:
+                for qid in paper_q[pid]:
+                    if neighbors[qid] & kept_set:
+                        continue
+                    kept.append(qid)
+                    kept_set.add(qid)
+            counted.update(kept)
+
+    else:
+        volume_qids = set(snapshot['volumes'].get(volume_id, ()))
+        papers = {int(key): value for key, value in previous['papers'].items()}
+        groups = {int(key): value for key, value in previous['groups'].items()}
+        group_of = {int(key): value for key, value in previous['group_of'].items()}
+        counted = set(previous['counted'])
+        tpl_sets = {int(key): frozenset(value) for key, value in previous['tpl_sets'].items()}
+        selected = sorted(counted & set(changed_ids or ()))
+        questions = {int(row['id']): dict(row) for row in conn.execute(
+            'SELECT id,paper_id,question_number,question_type,difficulty FROM questions '
+            f'WHERE id IN ({_placeholders(selected)})', selected)} if selected else {}
+    counted_list = sorted(counted if previous is None else counted & set(changed_ids or ()))
     summary: dict[int, dict[str, Any]] = {}
     if counted_list:
         marks = _placeholders(counted_list)
@@ -599,20 +609,33 @@ def _prepare(
 
     nodes = snapshot["nodes"]
     type_mode = any(is_type_key(key) for key in nodes)
-    primary_types = snapshot.get('primary_types', {})
+    primary_types = dict(snapshot.get('primary_types', {}))
+    if previous is not None:
+        primary_types = {int(key): value for key, value in previous['primary_types'].items()
+                         if int(key) not in changed_ids}
+        primary_types.update(snapshot.get('primary_types', {}))
     if type_mode and not primary_types:
-        for row in conn.execute("SELECT question_id,tag_value FROM question_tags WHERE tag_type='knowledge_point' ORDER BY id"):
+        for row in conn.execute("SELECT question_id,tag_value FROM question_tags WHERE tag_type='knowledge_point' "
+                "AND question_id IN (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(sorted(volume_qids)),)):
             if is_type_key(row[1]) and str(row[1]) in nodes:
                 primary_types.setdefault(int(row[0]), str(row[1]))
+    anchor_names = _anchor_names(volume)
     skill_sections = {
-        key: skill_anchor_ids(node, volume)
+        key: skill_anchor_ids(node, volume, names=anchor_names)
         for key, node in nodes.items()
         if (is_type_key(key) if type_mode else key.startswith("sk_"))
     }
-    by_question = snapshot.get("type_hits", {}) if type_mode else snapshot["by_question"]
-    point_counts = snapshot.get("point_counts") or {}
+    incoming = snapshot.get("type_hits", {}) if type_mode else snapshot["by_question"]
+    by_question = {qid: {key: len(value) for key, value in hits.items()} for qid, hits in incoming.items()}
+    point_counts = dict(snapshot.get("point_counts") or {})
+    if previous is not None:
+        by_question = {**{int(key): value for key, value in previous['by_question'].items()
+                         if int(key) not in changed_ids}, **by_question}
+        point_counts = {**{int(key): value for key, value in previous['point_counts'].items()
+                          if int(key) not in changed_ids}, **point_counts}
 
-    recs: dict[int, dict[str, Any]] = {}
+    recs: dict[int, dict[str, Any]] = ({int(key): value for key, value in previous["recs"].items()}
+                                      if previous is not None else {})
     for qid in counted_list:
         q = questions[qid]
         paper = papers[int(q["paper_id"])]
@@ -644,11 +667,12 @@ def _prepare(
             "direct_chapters": sorted(
                 {section_chapter[x] for x in direct if x in section_chapter}
             ),
-            "skill_hits": {key: len(value) for key, value in hits.items()},
+            "skill_hits": dict(hits),
         }
 
     # 主要技能：优先锚定到该题所属小节的技能，判定点最多者，同数取键小者。
-    for rec in recs.values():
+    for qid in counted_list:
+        rec = recs[qid]
         hits = rec["skill_hits"]
         own = [key for key in hits if rec["section"] in skill_sections.get(key, [])]
         best = primary_types.get(rec["id"]) if type_mode else _primary_skill_key(hits, rec["section"], skill_sections)
@@ -699,10 +723,10 @@ def build_volume_exam_profile(
     conn: sqlite3.Connection,
     snapshot: dict[str, Any],
     volume: dict[str, Any],
-    *, section_ids: frozenset[str] | None = None,
+    *, section_ids: frozenset[str] | None = None, prepared: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[int, tuple[float | None, float | None]]]:
     """同一份准备资料生成本册章节考情和逐题考频。"""
-    prep = _prepare(conn, snapshot, volume)
+    prep = prepared if prepared is not None else _prepare(conn, snapshot, volume)
     volume_id = prep["volume_id"]
     section_label = prep["section_label"]
     papers = prep["papers"]
@@ -939,10 +963,7 @@ def _exam_frequency(
         )
     }
     for qid, row in extra_rows.items():
-        hits = {
-            key: len(value)
-            for key, value in by_question.get(qid, {}).items()
-        }
+        hits = dict(by_question.get(qid, {}))
         try:
             difficulty = float(row["difficulty"])
         except (TypeError, ValueError):

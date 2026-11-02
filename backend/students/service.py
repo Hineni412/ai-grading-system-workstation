@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import sqlite3
 from dataclasses import dataclass
+from math import isnan
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -190,9 +191,7 @@ class StudentDeleteResult:
 
 
 def _clean_text(value: Any) -> str:
-    import pandas as pd
-
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    if value is None or (isinstance(value, float) and isnan(value)):
         return ""
     return str(value).strip()
 

@@ -437,13 +437,27 @@ def exact_identity_map(conn: Any, *, data_root: Path,
     ).fetchone() is not None
     index_columns = ", idx.content_key AS indexed_key" if has_index else ""
     index_join = " LEFT JOIN question_content_index idx ON idx.question_id=q.id" if has_index else ""
+    question_columns = "q.id" if has_index else "q.*"
     rows = []
     for batch in ([None] if ids is None else [ids[i:i + 500] for i in range(0, len(ids), 500)]):
         condition = "" if batch is None else " AND q.id IN (" + ",".join("?" for _ in batch) + ")"
-        rows.extend(conn.execute("SELECT q.*" + index_columns + """ FROM questions q
+        rows.extend(conn.execute("SELECT " + question_columns + index_columns + """ FROM questions q
                            LEFT JOIN papers p ON p.id=q.paper_id""" + index_join + """
                            WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'"""
                            + condition + " ORDER BY q.id", batch or []).fetchall())
+    if has_index:
+        # Saved identities need no stem/answer/image fields. Load full rows only
+        # for the original computation fallback, then retain the selected order.
+        missing = [int(row["id"]) for row in rows if not str(row["indexed_key"] or "")
+                   .removeprefix("exam-original:").startswith(EXACT_QUESTION_KEY_PREFIX)]
+        full_rows = {}
+        for offset in range(0, len(missing), 500):
+            batch = missing[offset:offset + 500]
+            marks = ",".join("?" for _ in batch)
+            full_rows.update((int(row["id"]), dict(row)) for row in conn.execute(
+                f"SELECT * FROM questions WHERE id IN ({marks})", batch))
+        rows = [dict(full_rows[int(row["id"])], indexed_key=row["indexed_key"])
+                if int(row["id"]) in full_rows else row for row in rows]
     cache: dict[str, str] = {}
     result: dict[int, str] = {}
     for row in rows:
@@ -624,6 +638,63 @@ def uncertain_image_candidates(conn: Any, sources: Sequence[Any]) -> dict[str, i
     return {reference: matches[key] for reference, key in targets.items() if key in matches}
 
 
+def stored_reusable_fields(
+    db_path: str | Path,
+    question_id: int,
+    *,
+    connection: Any = None,
+) -> dict[str, Any]:
+    """Read reusable question products, without student observations or paper identity."""
+    from question_bank.current_knowledge import CurrentKnowledgeResolver
+    from question_bank.models.tag_schema import TagAnalysis
+    from question_bank.question_types import is_type_key
+    from question_bank.services.error_pattern_service import _stale_prediction, preferred_active_patterns
+    from question_bank.services.question_read_service import _analysis_from_question
+
+    with connect(db_path, external_connection=connection) as conn:
+        row = conn.execute("SELECT id,difficulty,reason FROM questions WHERE id=? AND is_deleted=0",
+                           (int(question_id),)).fetchone()
+        if row is None:
+            raise ValueError("canonical question is unavailable")
+        question = dict(row)
+        question['tags'] = [dict(tag) for tag in conn.execute(
+            "SELECT * FROM question_tags WHERE question_id=? ORDER BY id", (int(question_id),))]
+        analysis, _ = _analysis_from_question(question)
+        payload = analysis.to_dict()
+        payload['part_features'] = [
+            {**json.loads(str(feature['features_json'])), 'part_id': str(feature['part_id'])}
+            for feature in conn.execute(
+                "SELECT part_id,features_json FROM question_part_difficulty_features "
+                "WHERE question_id=? AND is_active=1 ORDER BY id", (int(question_id),))
+        ]
+        payload['predicted_error_patterns'] = [
+            {key: str(pattern[key] or '') for key in
+             ('category', 'pattern', 'explanation', 'trigger_kind', 'trigger_value')}
+            for pattern in preferred_active_patterns([dict(row) for row in conn.execute(
+                "SELECT * FROM question_error_patterns WHERE question_id=? "
+                "AND status IN ('candidate','confirmed') ORDER BY id", (int(question_id),))
+                if not _stale_prediction(conn, row)])
+        ]
+        resolver = CurrentKnowledgeResolver.from_connection(conn)
+        primary = list(dict.fromkeys(
+            target.stable_key for tag in question['tags'] if tag['tag_type'] == 'knowledge_point'
+            for target in resolver.resolve(tag['tag_value']) if is_type_key(target.stable_key)))
+        secondary = list(dict.fromkeys(
+            target.stable_key for tag in question['tags'] if tag['tag_type'] == 'secondary_type'
+            for target in resolver.resolve(tag['tag_value']) if is_type_key(target.stable_key)))
+        if len(primary) > 1:
+            raise ValueError("canonical question has multiple primary types")
+        labels = ({'primary_type_id': primary[0], 'secondary_type_ids': secondary,
+                   'proposed_type_name': '', 'reason': ''} if primary else None)
+        return {
+            'tag_analysis': TagAnalysis.from_dict(payload).to_dict(),
+            'question_type_labels': labels,
+            'fine_term_links': tuple(
+                {'fine_term_id': key, 'fine_term_name': resolver.node(key).display_name}
+                for key in (*primary, *secondary)),
+        }
+
+
 def reusable_analysis(
     db_path: str | Path,
     *,
@@ -697,12 +768,14 @@ def reusable_analysis(
         }
         for link in seen_links.values()
     )
+    fields = stored_reusable_fields(database, int(bank_question_id))
     return {
         "evidence": evidence,
         "evidence_payload": model_payload,
         "model_name": str(latest.get("model_name") or "")
         or "question-bank-reuse",
-        "fine_term_links": fine_term_links,
+        "fine_term_links": (*fine_term_links, *fields.pop('fine_term_links')),
+        **fields,
     }
 
 

@@ -118,9 +118,9 @@ async function loadExam() {
   const currentGeneration = ++generation
   const overviewRequest = workbenchStore.loadOverview(id, curriculumScope.selectedVolumeId)
   const readinessRequest = id !== null ? loadReadiness(id) : Promise.resolve()
+  if (id !== null) void loadAnalysis(id)
   await overviewRequest
   if (disposed || generation !== currentGeneration) return
-  if (id !== null && ['ready', 'stale-error'].includes(workbenchStore.overviewState)) void loadAnalysis(id)
   await readinessRequest
 }
 watch(() => sessionStore.selectedSessionId, id => {

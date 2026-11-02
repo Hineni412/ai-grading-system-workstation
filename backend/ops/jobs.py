@@ -84,69 +84,73 @@ def _backup_candidates(
 
 def prune_backups(paths: Any) -> int:
     """Keep the newest restore point, database coverage and required owners."""
-    journal = OpsOperationJournal(Path(paths.ops_state_dir))
-    if journal.pending_exists():
-        return 0
-    candidates = _backup_candidates(Path(paths.backups_dir))
-    freed = 0
-    retained_databases: set[str] = set()
-    for index, (_stamp, _name, path) in enumerate(candidates):
-        try:
-            manifest = backup_manifest(path)
-            if manifest is None:
-                with zipfile.ZipFile(path) as archive:
-                    members = archive.namelist()
-            else:
-                members = manifest["files"]
-            databases = {name for name in members if name.startswith("user_data/databases/") and name.endswith(".db")}
-            # A newer backup of one database cannot replace the other database's
-            # last restore point. Ordinary grading backups include both.
-            if index < BACKUP_KEEP or not databases.issubset(retained_databases):
-                retained_databases.update(databases)
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.backups_dir)):
+        journal = OpsOperationJournal(Path(paths.ops_state_dir))
+        if journal.pending_exists():
+            return 0
+        candidates = _backup_candidates(Path(paths.backups_dir))
+        freed = 0
+        retained_databases: set[str] = set()
+        for index, (_stamp, _name, path) in enumerate(candidates):
+            try:
+                manifest = backup_manifest(path)
+                if manifest is None:
+                    with zipfile.ZipFile(path) as archive:
+                        members = archive.namelist()
+                else:
+                    members = manifest["files"]
+                databases = {name for name in members if name.startswith("user_data/databases/") and name.endswith(".db")}
+                # A newer backup of one database cannot replace the other database's
+                # last restore point. Ordinary grading backups include both.
+                if index < BACKUP_KEEP or not databases.issubset(retained_databases):
+                    retained_databases.update(databases)
+                    continue
+                if backup_dependents(Path(paths.backups_dir), path.name):
+                    retained_databases.update(databases)
+                    continue
+                size = path.stat().st_size
+                path.unlink()
+            except (OSError, BackupDependencyError, zipfile.BadZipFile):
                 continue
-            if backup_dependents(Path(paths.backups_dir), path.name):
-                retained_databases.update(databases)
-                continue
-            size = path.stat().st_size
-            path.unlink()
-        except (OSError, BackupDependencyError, zipfile.BadZipFile):
-            continue
-        freed += size
-    return freed
+            freed += size
+        return freed
 
 
 def delete_backup(paths: Any, filename: str) -> int:
     """Delete one backup zip by name; returns freed bytes."""
-    name = str(filename)
-    if name != Path(name).name or not (_BACKUP_NAME.fullmatch(name) or _DATABASE_SNAPSHOT_NAME.fullmatch(name)):
-        raise ValueError("backup filename is invalid")
-    journal = OpsOperationJournal(Path(paths.ops_state_dir))
-    with OpsOperationLock(Path(paths.ops_state_dir), timeout_seconds=2).acquire():
-        if journal.pending_exists():
-            raise OpsOperationBusy("another ops operation is pending")
-        target = Path(paths.backups_dir) / name
-        if target.is_symlink() or not target.is_file():
-            raise FileNotFoundError(name)
-        dependents = backup_dependents(Path(paths.backups_dir), name)
-        if dependents:
-            raise BackupDependencyError("其他备份仍需要这份文件：" + "、".join(dependents))
-        if name.endswith(".db"):
-            wal = target.with_name(name + "-wal")
-            if wal.exists() and wal.stat().st_size:
-                raise BackupDependencyError("数据库副本还有未合并的写入，请关闭占用后再处理。")
-        size = target.stat().st_size
-        target.unlink()
-        if name.endswith(".db"):
-            for suffix in ("-wal", "-shm"):
-                companion = target.with_name(name + suffix)
-                if companion.is_file() and not companion.is_symlink():
-                    try:
-                        companion_size = companion.stat().st_size
-                        companion.unlink()
-                        size += companion_size
-                    except OSError:
-                        pass
-        return size
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.backups_dir)):
+        name = str(filename)
+        if name != Path(name).name or not (_BACKUP_NAME.fullmatch(name) or _DATABASE_SNAPSHOT_NAME.fullmatch(name)):
+            raise ValueError("backup filename is invalid")
+        journal = OpsOperationJournal(Path(paths.ops_state_dir))
+        with OpsOperationLock(Path(paths.ops_state_dir), timeout_seconds=2).acquire():
+            if journal.pending_exists():
+                raise OpsOperationBusy("another ops operation is pending")
+            target = Path(paths.backups_dir) / name
+            if target.is_symlink() or not target.is_file():
+                raise FileNotFoundError(name)
+            dependents = backup_dependents(Path(paths.backups_dir), name)
+            if dependents:
+                raise BackupDependencyError("其他备份仍需要这份文件：" + "、".join(dependents))
+            if name.endswith(".db"):
+                wal = target.with_name(name + "-wal")
+                if wal.exists() and wal.stat().st_size:
+                    raise BackupDependencyError("数据库副本还有未合并的写入，请关闭占用后再处理。")
+            size = target.stat().st_size
+            target.unlink()
+            if name.endswith(".db"):
+                for suffix in ("-wal", "-shm"):
+                    companion = target.with_name(name + suffix)
+                    if companion.is_file() and not companion.is_symlink():
+                        try:
+                            companion_size = companion.stat().st_size
+                            companion.unlink()
+                            size += companion_size
+                        except OSError:
+                            pass
+            return size
 
 
 def register_ops_job_handlers(manager: JobManager, *, paths: Any) -> None:
@@ -173,57 +177,64 @@ def register_ops_job_handlers(manager: JobManager, *, paths: Any) -> None:
 
 
 def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
-    parameters = _validate_online_payload(context, OpsOperation.BACKUP, paths)
-    reason = str(parameters.get("reason") or "")
-    if not reason:
-        raise ValueError("backup reason is required")
-    with (
-        OpsOperationLock(Path(paths.ops_state_dir)).acquire(
-            cancel_check=context.raise_if_cancelled
-        ),
-        keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
-    ):
-        context.report(0.05, "ops_backup", "preparing")
-        output_root = Path(paths.backups_dir)
-        output_root.mkdir(parents=True, exist_ok=True)
-        filename = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}.zip"
-        destination = output_root / filename
-        if destination.exists():
-            raise FileExistsError("backup destination already exists")
-        with tempfile.TemporaryDirectory(
-            dir=output_root,
-            prefix=f".job-{context.job_id}-",
-        ) as staging_value:
-            staging_root = Path(staging_value)
-            archive_path = staging_root / "backup.zip"
-            scopes = list(parameters.get("scopes") or [])
-            entries = _backup_entries(paths, staging_root, scopes=scopes)
-            if parameters.get("full"):
-                write_complete_backup(entries, archive_path, backups_dir=output_root)
-                # write_complete_backup returns the destination path, not the
-                # incremental writer's stats dict — report the same keys.
-                with zipfile.ZipFile(archive_path) as written:
-                    written_count = len(written.namelist())
-                storage = {"reused_files": 0, "stored_files": written_count,
-                           "file_count": written_count}
-            else:
-                storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
-            with materialized_backup(archive_path, backups_dir=output_root) as complete:
-                _validate_zip(complete, paths=paths)
-            context.report(0.9, "ops_backup", "ready_to_publish")
-            context.raise_if_cancelled()
-            os.replace(archive_path, destination)
-        prune_backups(paths)
-        context.report(1.0, "ops_backup", "published")
-        return {
-            "operation_id": str(context.payload["operation_id"]),
-            "operation": OpsOperation.BACKUP.value,
-            "outcome": "published",
-            "filename": filename,
-            "file_path": str(destination),
-            "file_count": len(entries),
-            **storage,
-        }
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.backups_dir)):
+        parameters = _validate_online_payload(context, OpsOperation.BACKUP, paths)
+        reason = str(parameters.get("reason") or "")
+        if not reason:
+            raise ValueError("backup reason is required")
+        with (
+            OpsOperationLock(Path(paths.ops_state_dir)).acquire(
+                cancel_check=context.raise_if_cancelled
+            ),
+            keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
+        ):
+            context.report(0.05, "ops_backup", "preparing")
+            output_root = Path(paths.backups_dir)
+            output_root.mkdir(parents=True, exist_ok=True)
+            filename = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}.zip"
+            destination = output_root / filename
+            if destination.exists():
+                raise FileExistsError("backup destination already exists")
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_199:
+                with tempfile.TemporaryDirectory(
+                    dir=output_root,
+                    prefix=f".job-{context.job_id}-",
+                ) as staging_value:
+                    _storage_lifecycle_199.enter_context(track_storage_files(_StoragePath(staging_value)))
+                    staging_root = Path(staging_value)
+                    archive_path = staging_root / "backup.zip"
+                    scopes = list(parameters.get("scopes") or [])
+                    entries = _backup_entries(paths, staging_root, scopes=scopes)
+                    if parameters.get("full"):
+                        write_complete_backup(entries, archive_path, backups_dir=output_root)
+                        # write_complete_backup returns the destination path, not the
+                        # incremental writer's stats dict — report the same keys.
+                        with zipfile.ZipFile(archive_path) as written:
+                            written_count = len(written.namelist())
+                        storage = {"reused_files": 0, "stored_files": written_count,
+                                   "file_count": written_count}
+                    else:
+                        storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
+                    with materialized_backup(archive_path, backups_dir=output_root) as complete:
+                        _validate_zip(complete, paths=paths)
+                    context.report(0.9, "ops_backup", "ready_to_publish")
+                    context.raise_if_cancelled()
+                    os.replace(archive_path, destination)
+            prune_backups(paths)
+            context.report(1.0, "ops_backup", "published")
+            return {
+                "operation_id": str(context.payload["operation_id"]),
+                "operation": OpsOperation.BACKUP.value,
+                "outcome": "published",
+                "filename": filename,
+                "file_path": str(destination),
+                "file_count": len(entries),
+                **storage,
+            }
 
 
 def run_ops_transfer_export_job(
@@ -231,53 +242,60 @@ def run_ops_transfer_export_job(
     context: JobContext,
     paths: Any,
 ) -> dict[str, object]:
-    parameters = _validate_online_payload(
-        context,
-        OpsOperation.TRANSFER_EXPORT,
-        paths,
-    )
-    scope = str(parameters.get("scope") or "")
-    if scope not in {"lean", "full"}:
-        raise ValueError("export scope is invalid")
-    with (
-        OpsOperationLock(Path(paths.ops_state_dir)).acquire(
-            cancel_check=context.raise_if_cancelled
-        ),
-        keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
-    ):
-        context.report(0.05, "ops_transfer_export", "preparing")
-        output_root = Path(paths.outputs_dir) / "ops"
-        output_root.mkdir(parents=True, exist_ok=True)
-        filename = (
-            f"data_export_{scope}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_"
-            f"{context.job_id}.zip"
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.ops_outputs_dir)):
+        parameters = _validate_online_payload(
+            context,
+            OpsOperation.TRANSFER_EXPORT,
+            paths,
         )
-        destination = output_root / filename
-        with tempfile.TemporaryDirectory(
-            dir=output_root,
-            prefix=f".job-{context.job_id}-",
-        ) as staging_value:
-            staging_root = Path(staging_value)
-            archive_path = staging_root / "export.zip"
-            entries = _transfer_export_entries(
-                paths,
-                staging_root,
-                scope=scope,
+        scope = str(parameters.get("scope") or "")
+        if scope not in {"lean", "full"}:
+            raise ValueError("export scope is invalid")
+        with (
+            OpsOperationLock(Path(paths.ops_state_dir)).acquire(
+                cancel_check=context.raise_if_cancelled
+            ),
+            keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
+        ):
+            context.report(0.05, "ops_transfer_export", "preparing")
+            output_root = Path(paths.outputs_dir) / "ops"
+            output_root.mkdir(parents=True, exist_ok=True)
+            filename = (
+                f"data_export_{scope}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_"
+                f"{context.job_id}.zip"
             )
-            write_complete_backup(entries, archive_path, backups_dir=Path(paths.backups_dir))
-            _validate_zip(archive_path, paths=paths)
-            context.report(0.9, "ops_transfer_export", "ready_to_publish")
-            context.raise_if_cancelled()
-            os.replace(archive_path, destination)
-        context.report(1.0, "ops_transfer_export", "published")
-        return {
-            "operation_id": str(context.payload["operation_id"]),
-            "operation": OpsOperation.TRANSFER_EXPORT.value,
-            "outcome": "published",
-            "filename": filename,
-            "file_path": str(destination),
-            "file_count": len(entries),
-        }
+            destination = output_root / filename
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_264:
+                with tempfile.TemporaryDirectory(
+                    dir=output_root,
+                    prefix=f".job-{context.job_id}-",
+                ) as staging_value:
+                    _storage_lifecycle_264.enter_context(track_storage_files(_StoragePath(staging_value)))
+                    staging_root = Path(staging_value)
+                    archive_path = staging_root / "export.zip"
+                    entries = _transfer_export_entries(
+                        paths,
+                        staging_root,
+                        scope=scope,
+                    )
+                    write_complete_backup(entries, archive_path, backups_dir=Path(paths.backups_dir))
+                    _validate_zip(archive_path, paths=paths)
+                    context.report(0.9, "ops_transfer_export", "ready_to_publish")
+                    context.raise_if_cancelled()
+                    os.replace(archive_path, destination)
+            context.report(1.0, "ops_transfer_export", "published")
+            return {
+                "operation_id": str(context.payload["operation_id"]),
+                "operation": OpsOperation.TRANSFER_EXPORT.value,
+                "outcome": "published",
+                "filename": filename,
+                "file_path": str(destination),
+                "file_count": len(entries),
+            }
 
 
 def create_safety_backup(
@@ -287,43 +305,50 @@ def create_safety_backup(
     operation_id: str,
     archive_names: Iterable[str],
 ) -> Path:
-    output_root = Path(paths.backups_dir)
-    output_root.mkdir(parents=True, exist_ok=True)
-    filename = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}.zip"
-    destination = output_root / filename
-    if destination.exists():
-        filename = (
-            f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}_"
-            f"{operation_id[:8]}.zip"
-        )
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.backups_dir)):
+        output_root = Path(paths.backups_dir)
+        output_root.mkdir(parents=True, exist_ok=True)
+        filename = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}.zip"
         destination = output_root / filename
-    try:
-        with tempfile.TemporaryDirectory(
-            dir=output_root,
-            prefix=f".safety-{operation_id}-",
-        ) as staging_value:
-            staging_root = Path(staging_value)
-            archive_path = staging_root / "safety.zip"
-            entries = _safety_backup_entries(
-                paths,
-                staging_root,
-                archive_names=archive_names,
+        if destination.exists():
+            filename = (
+                f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}_"
+                f"{operation_id[:8]}.zip"
             )
-            if entries:
-                reused = _reusable_automatic_backup(output_root, entries)
-                if reused is not None:
-                    return reused
-            write_complete_backup(entries, archive_path, backups_dir=output_root)
-            _validate_zip(
-                archive_path,
-                paths=paths,
-                required_members={str(entry.arc_name) for entry in entries},
-            )
-            os.replace(archive_path, destination)
-    except Exception as exc:
-        destination.unlink(missing_ok=True)
-        raise OpsPreBackupFailed("preparation safety backup failed") from exc
-    return destination
+            destination = output_root / filename
+        try:
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_311:
+                with tempfile.TemporaryDirectory(
+                    dir=output_root,
+                    prefix=f".safety-{operation_id}-",
+                ) as staging_value:
+                    _storage_lifecycle_311.enter_context(track_storage_files(_StoragePath(staging_value)))
+                    staging_root = Path(staging_value)
+                    archive_path = staging_root / "safety.zip"
+                    entries = _safety_backup_entries(
+                        paths,
+                        staging_root,
+                        archive_names=archive_names,
+                    )
+                    if entries:
+                        reused = _reusable_automatic_backup(output_root, entries)
+                        if reused is not None:
+                            return reused
+                    write_complete_backup(entries, archive_path, backups_dir=output_root)
+                    _validate_zip(
+                        archive_path,
+                        paths=paths,
+                        required_members={str(entry.arc_name) for entry in entries},
+                    )
+                    os.replace(archive_path, destination)
+        except Exception as exc:
+            destination.unlink(missing_ok=True)
+            raise OpsPreBackupFailed("preparation safety backup failed") from exc
+        return destination
 
 
 def _reusable_automatic_backup(
@@ -443,107 +468,109 @@ def _run_offline_prepare(
     operation: OpsOperation,
     backup_reason: str,
 ) -> dict[str, object]:
-    parameters = _validate_online_payload(context, operation, paths)
-    operation_id = str(context.payload.get("operation_id") or "")
-    journal = OpsOperationJournal(Path(paths.ops_state_dir))
-    with (
-        OpsOperationLock(Path(paths.ops_state_dir)).acquire(
-            cancel_check=context.raise_if_cancelled
-        ),
-        keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
-    ):
-        if journal.pending_exists():
-            from .journal import OpsOperationBusy
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.ops_state_dir) / "operations" / str(context.payload.get("operation_id", ""))):
+        parameters = _validate_online_payload(context, operation, paths)
+        operation_id = str(context.payload.get("operation_id") or "")
+        journal = OpsOperationJournal(Path(paths.ops_state_dir))
+        with (
+            OpsOperationLock(Path(paths.ops_state_dir)).acquire(
+                cancel_check=context.raise_if_cancelled
+            ),
+            keyed_execution_locks(["ops-write"], cancel_check=context.raise_if_cancelled),
+        ):
+            if journal.pending_exists():
+                from .journal import OpsOperationBusy
 
-            raise OpsOperationBusy("another ops operation is pending")
-        operation_root = Path(paths.ops_state_dir) / "operations" / operation_id
-        staging_root = operation_root / "staging"
-        try:
-            if operation is OpsOperation.RESTORE:
-                source = Path(paths.backups_dir) / str(parameters["backup_filename"])
-                with materialized_backup(source) as complete:
-                    extract_validated_zip(
-                        complete, staging_root,
-                        policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
-                        allowed_roots={"user_data", "config", "logs"},
+                raise OpsOperationBusy("another ops operation is pending")
+            operation_root = Path(paths.ops_state_dir) / "operations" / operation_id
+            staging_root = operation_root / "staging"
+            try:
+                if operation is OpsOperation.RESTORE:
+                    source = Path(paths.backups_dir) / str(parameters["backup_filename"])
+                    with materialized_backup(source) as complete:
+                        extract_validated_zip(
+                            complete, staging_root,
+                            policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
+                            allowed_roots={"user_data", "config", "logs"},
+                        )
+                    validate_staged_databases(
+                        staging_root,
+                        migration_dirs=migration_directories(paths),
                     )
-                validate_staged_databases(
-                    staging_root,
-                    migration_dirs=migration_directories(paths),
-                )
-            elif operation is OpsOperation.TRANSFER_IMPORT:
-                source = (
-                    Path(paths.ops_state_dir)
-                    / "uploads"
-                    / f"{parameters['upload_id']}.zip"
-                )
-                with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
-                    extract_validated_zip(
-                        complete, staging_root,
-                        policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
-                        allowed_roots={"user_data", "config"},
+                elif operation is OpsOperation.TRANSFER_IMPORT:
+                    source = (
+                        Path(paths.ops_state_dir)
+                        / "uploads"
+                        / f"{parameters['upload_id']}.zip"
                     )
-                validate_staged_databases(
-                    staging_root,
-                    migration_dirs=migration_directories(paths),
+                    with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
+                        extract_validated_zip(
+                            complete, staging_root,
+                            policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
+                            allowed_roots={"user_data", "config"},
+                        )
+                    validate_staged_databases(
+                        staging_root,
+                        migration_dirs=migration_directories(paths),
+                    )
+                else:
+                    staging_root.mkdir(parents=True, exist_ok=True)
+                    OpsWriteService(paths, plan_store=OpsPlanStore()).migration_previews(
+                        str(parameters["target"])
+                    )
+                context.raise_if_cancelled()
+                context.report(
+                    0.1,
+                    f"ops_{operation.value}_prepare",
+                    "creating_safety_backup",
                 )
-            else:
-                staging_root.mkdir(parents=True, exist_ok=True)
-                OpsWriteService(paths, plan_store=OpsPlanStore()).migration_previews(
-                    str(parameters["target"])
+                replacement_names = _prepared_replacement_names(
+                    operation=operation,
+                    parameters=parameters,
+                    staging_root=staging_root,
                 )
-            context.raise_if_cancelled()
-            context.report(
-                0.1,
-                f"ops_{operation.value}_prepare",
-                "creating_safety_backup",
-            )
-            replacement_names = _prepared_replacement_names(
-                operation=operation,
-                parameters=parameters,
-                staging_root=staging_root,
-            )
-            preparation_backup = create_safety_backup(
-                paths=paths,
-                reason=backup_reason,
-                operation_id=operation_id,
-                archive_names=replacement_names,
-            )
-            context.raise_if_cancelled()
-            created_at = datetime.now().astimezone().isoformat(timespec="seconds")
-            manifest = OpsOperationManifest(
-                operation_id=operation_id,
-                operation=operation.value,
-                parameters=parameters,
-                resource_fingerprint=(
-                    OpsWriteService(
-                        paths,
-                        plan_store=OpsPlanStore(),
-                    ).migration_files_fingerprint(str(parameters["target"]))
-                    if operation is OpsOperation.MIGRATION
-                    else str(context.payload["resource_fingerprint"])
-                ),
-                staging_root=str(staging_root),
-                preparation_backup=str(preparation_backup),
-                created_at=created_at,
-            )
-            journal.prepare(manifest)
-        except Exception:
-            if operation_root.exists():
-                import shutil
+                preparation_backup = create_safety_backup(
+                    paths=paths,
+                    reason=backup_reason,
+                    operation_id=operation_id,
+                    archive_names=replacement_names,
+                )
+                context.raise_if_cancelled()
+                created_at = datetime.now().astimezone().isoformat(timespec="seconds")
+                manifest = OpsOperationManifest(
+                    operation_id=operation_id,
+                    operation=operation.value,
+                    parameters=parameters,
+                    resource_fingerprint=(
+                        OpsWriteService(
+                            paths,
+                            plan_store=OpsPlanStore(),
+                        ).migration_files_fingerprint(str(parameters["target"]))
+                        if operation is OpsOperation.MIGRATION
+                        else str(context.payload["resource_fingerprint"])
+                    ),
+                    staging_root=str(staging_root),
+                    preparation_backup=str(preparation_backup),
+                    created_at=created_at,
+                )
+                journal.prepare(manifest)
+            except Exception:
+                if operation_root.exists():
+                    import shutil
 
-                shutil.rmtree(operation_root, ignore_errors=True)
-            raise
-        context.report(1.0, f"ops_{operation.value}_prepare", "restart_required")
-        result = {
-            "operation_id": operation_id,
-            "operation": operation.value,
-            "outcome": "prepared_restart_required",
-            "backup_filename": preparation_backup.name,
-        }
-        if operation is OpsOperation.MIGRATION:
-            result["target"] = str(parameters["target"])
-        return result
+                    shutil.rmtree(operation_root, ignore_errors=True)
+                raise
+            context.report(1.0, f"ops_{operation.value}_prepare", "restart_required")
+            result = {
+                "operation_id": operation_id,
+                "operation": operation.value,
+                "outcome": "prepared_restart_required",
+                "backup_filename": preparation_backup.name,
+            }
+            if operation is OpsOperation.MIGRATION:
+                result["target"] = str(parameters["target"])
+            return result
 
 
 def _validate_online_payload(

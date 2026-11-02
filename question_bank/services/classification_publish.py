@@ -25,6 +25,9 @@ def _candidate(base, field, groups, *, release_id, revision):
     source = 'classification:' + release_id
     for group in groups:
         gid = group['id']
+        if group['action'] == 'not_applicable':
+            key_map[gid] = ''
+            continue
         if group['action'] == 'existing':
             key_map[gid] = group['target_id']
             continue
@@ -112,6 +115,8 @@ def _candidate(base, field, groups, *, release_id, revision):
 
 def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping[str, Any],
         groups: Sequence[Mapping[str, Any]], source_job_id: int, on_candidate) -> dict[str, Any]:
+    if groups and all(group['action'] == 'not_applicable' for group in groups):
+        return _publish_skill_reviews(db_path, data_root, prepared, groups, source_job_id)
     from question_bank.services.question_write_service import sync_question_type_labels, refresh_derived_ownership_tags_many
     from question_bank.solution_evidence.knowledge_links import (load_point_links, inherit_release_links_many,
         replace_point_links, refresh_question_scope_summary_many, materialize_release_links)
@@ -120,7 +125,7 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
     ids = sorted({units[mid]['question_id'] for g in groups for mid in g['members']})
     base_id = prepared['base_release_id']
     excluded, kept_groups = [], []
-    with connect(db_path) as conn:
+    with connect(db_path, data_root=data_root) as conn:
         conn.execute('BEGIN IMMEDIATE')
         active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
         if active is None or str(active[0]) != base_id:
@@ -175,7 +180,12 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
             for mid in group['members']:
                 unit = units[mid]
                 qid, pid = unit['question_id'], unit['point_id']
-                if field == 'types':
+                if group['action'] == 'not_applicable':
+                    from question_bank.solution_evidence.knowledge_links import review_skill_requirement
+                    review_skill_requirement(conn, question_id=qid,
+                        evidence_version_id=current[qid]['evidence_version_id'],
+                        point_reasons={pid: group['reason']}, source_reference=f'classification:{source_job_id}')
+                elif field == 'types':
                     has_type = any(is_type_key(str(r[0])) for r in conn.execute(
                         "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'", (qid,)))
                     if not has_type:
@@ -209,3 +219,38 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
         if conn.execute('PRAGMA foreign_key_check').fetchone() is not None:
             raise ClassificationReserveInvalid('分类发布引用校验失败，修改已回退')
     return summary
+
+
+def _publish_skill_reviews(db_path, data_root, prepared, groups, source_job_id):
+    """A point review changes no vocabulary, so it needs no standard release."""
+    from question_bank.solution_evidence.knowledge_links import reviewed_skill_points, review_skill_requirement
+    if prepared['field'] != 'skills':
+        raise ClassificationReserveInvalid('只有关键步骤可以审定为无需独立技能')
+    units = {unit['id']: unit for unit in prepared['payload']['items']}
+    ids = sorted({units[mid]['question_id'] for group in groups for mid in group['members']})
+    excluded, accepted = [], set()
+    with connect(db_path, data_root=data_root) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        current = pool_question_snapshot(db_path, data_root, ids, connection=conn)
+        reviews = reviewed_skill_points(conn, ids)
+        for group in groups:
+            for mid in group['members']:
+                unit = units[mid]
+                qid, pid = unit['question_id'], unit['point_id']
+                before = prepared['question_snapshots'].get(str(qid), prepared['question_snapshots'].get(qid, {}))
+                now = current.get(qid, {})
+                already = (now.get('available') and now.get('evidence_version_id') == before.get('evidence_version_id')
+                    and reviews.get(now.get('evidence_version_id'), {}).get(pid) == group['reason'])
+                protected = conn.execute("SELECT 1 FROM evidence_point_knowledge_links "
+                    "WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (now.get('evidence_version_id'),)).fetchone()
+                if not already and (now != before or protected):
+                    excluded.append({'id': qid, 'reason': '题目、判定资料或教师确认的关联已变化'})
+                    continue
+                if not already:
+                    review_skill_requirement(conn, question_id=qid, evidence_version_id=now['evidence_version_id'],
+                        point_reasons={pid: group['reason']}, source_reference=f'classification:{source_job_id}')
+                accepted.add(qid)
+    return {'outcome': 'published', 'source_job_id': int(source_job_id),
+        'release_id': prepared['base_release_id'], 'field': 'skills', 'published_count': 0,
+        'confirmed_count': len(groups), 'assigned_count': len(accepted), 'excluded': excluded,
+        'published_groups': [], 'model_calls': 0}

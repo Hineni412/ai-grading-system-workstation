@@ -332,7 +332,10 @@ def save_question_rich_content(
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     compressed = gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
     write_bytes_atomic(output_path, compressed)
-    _legacy_rich_content_path(question_id, root).unlink(missing_ok=True)
+    from backend.files.storage_ledger import track_storage_files
+    legacy = _legacy_rich_content_path(question_id, root)
+    with track_storage_files(legacy):
+        legacy.unlink(missing_ok=True)
     return output_path
 
 

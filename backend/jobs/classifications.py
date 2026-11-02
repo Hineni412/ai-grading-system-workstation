@@ -23,7 +23,7 @@ def run_classification_job(*, context, read_service, taxonomy_suggestions, ai_se
     if state.get('input_fingerprint') and state['input_fingerprint'] != payload['input_fingerprint']:
         raise ClassificationReserveInvalid('本次任务的整理范围发生变化')
     if state.get('status') == 'received':
-        return _save_proposal(context, path, state, state['prepared'], state['response'])
+        return _save_proposal(context, path, state, state['prepared'], state['response'], read_service=read_service)
     if state.get('status') in {'ready_for_review', 'published', 'dismissed', 'completed'}:
         return state.get('result', {})
     if state.get('status') in {'running', 'outcome_unknown', 'failed'}:
@@ -47,10 +47,10 @@ def run_classification_job(*, context, read_service, taxonomy_suggestions, ai_se
         raise ClassificationReserveInvalid('整理请求的结果未知，本次不会自动重发。') from exc
     state.update(status='received', response=raw)
     write_json_atomic(path, state)
-    return _save_proposal(context, path, state, prepared, raw)
+    return _save_proposal(context, path, state, prepared, raw, read_service=read_service)
 
 
-def _save_proposal(context, path, state, prepared, raw):
+def _save_proposal(context, path, state, prepared, raw, *, read_service):
     try:
         groups = validate_classification_result(raw, prepared['payload'])
     except Exception:
@@ -58,6 +58,8 @@ def _save_proposal(context, path, state, prepared, raw):
         write_json_atomic(path, state)
         raise
     has_proposals = any(group['action'] != 'keep' for group in groups)
+    from question_bank.services.classification_reserve import defer_reviewed_reserves
+    defer_reviewed_reserves(read_service, prepared, groups, context.job_id)
     result = {'outcome': 'ready_for_review' if has_proposals else 'no_suggestions', 'field': prepared['field'], 'label': prepared['label'],
         'job_id': int(context.job_id), 'base_release_id': prepared['base_release_id'],
         'question_count': prepared['question_count'], 'model_calls': 1, 'retryable': False, 'groups': groups}

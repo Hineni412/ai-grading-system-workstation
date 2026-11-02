@@ -242,7 +242,13 @@ def _delete_files(data_root: Path, session_id: int, receipt: dict[str, Any], can
 
 
 def release_session_scans(db: Any, data_root: Path, session_id: int) -> dict[str, Any]:
-    with session_lifecycle_guard(session_id):
+    from backend.files.storage_ledger import track_storage_paths
+    with session_lifecycle_guard(session_id), track_storage_paths(
+        data_root, data_root / "exams" / f"session_{session_id}",
+        data_root / "templates" / f"session_{session_id}" / "template-versions",
+        data_root / "annotated" / f"session_{session_id}",
+        data_root / "cache" / "annotated_pages" / f"session_{session_id}",
+    ):
         candidates, release, kept = _candidates(db, data_root, session_id)
         receipt = _receipt(data_root, session_id)
         if receipt["state"] == "complete" and release:
@@ -392,8 +398,14 @@ def _remove_empty_dirs(directory: Path, data_root: Path) -> None:
 
 
 def clear_session_originals(db: Any, data_root: Path, session_id: int, *, clear_crop_cache: Callable[[], int]) -> dict[str, Any]:
+    from backend.files.storage_ledger import track_storage_paths
     db = as_grading_repositories(db)
-    with session_lifecycle_guard(session_id):
+    with session_lifecycle_guard(session_id), track_storage_paths(
+        data_root, data_root / "exams" / f"session_{session_id}",
+        data_root / "templates" / f"session_{session_id}" / "template-versions",
+        data_root / "annotated" / f"session_{session_id}",
+        data_root / "cache" / "annotated_pages" / f"session_{session_id}",
+    ):
         receipt = _receipt(data_root, session_id)
         if receipt["state"] == "cleared":
             return {"originals_state": "cleared", "freed_bytes": 0, "deleted_files": 0, "kept_unrendered": 0}
@@ -568,6 +580,7 @@ def storage_overview(data_root: Path) -> dict[str, Any]:
 
 
 def clear_legacy_annotations(db: Any, data_root: Path) -> dict[str, int]:
+    from backend.files.storage_ledger import track_storage_paths
     db = as_grading_repositories(db)
     freed = count = 0
     legacy_root = data_root / "annotated"
@@ -581,7 +594,9 @@ def clear_legacy_annotations(db: Any, data_root: Path) -> dict[str, int]:
                     if match and entry.is_dir(follow_symlinks=False) and not Path(entry.path).is_junction():
                         session_ids.add(int(match[1]))
     for sid in sorted(session_ids):
-        with session_lifecycle_guard(sid), get_answer_region_session_lock(cache_root / f"session_{sid}"):
+        with session_lifecycle_guard(sid), get_answer_region_session_lock(cache_root / f"session_{sid}"), track_storage_paths(
+            data_root, legacy_root / f"session_{sid}", cache_root / f"session_{sid}",
+        ):
             shared = _collect_other_session_references(db, sid, data_root)
             db.reviews.clear_session_annotation_paths(sid)
             for directory, matches in (

@@ -118,7 +118,9 @@ class OriginalPaperExporter:
             _save_images_as_pdf(page_images, pdf_path)
             return pdf_path
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(work_dir):
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     def _import_page_images(
         self, session_id: int, results: list[dict[str, Any]],
@@ -560,16 +562,18 @@ def _safe_name(value: str) -> str:
 
 
 def _save_images_as_pdf(image_paths: list[Path], output_path: Path) -> None:
-    if not image_paths:
-        raise ValueError("没有可写入 PDF 的原卷页面。")
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(output_path):
+        if not image_paths:
+            raise ValueError("没有可写入 PDF 的原卷页面。")
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    import fitz
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        import fitz
 
-    with fitz.open() as document:
-        for image_path in image_paths:
-            with Image.open(image_path) as image:
-                width, height = image.size
-            page = document.new_page(width=width * 72 / 200, height=height * 72 / 200)
-            page.insert_image(page.rect, filename=str(image_path))
-        document.save(output_path)
+        with fitz.open() as document:
+            for image_path in image_paths:
+                with Image.open(image_path) as image:
+                    width, height = image.size
+                page = document.new_page(width=width * 72 / 200, height=height * 72 / 200)
+                page.insert_image(page.rect, filename=str(image_path))
+            document.save(output_path)

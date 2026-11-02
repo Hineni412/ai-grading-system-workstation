@@ -1045,7 +1045,10 @@ class JsonlDiagnosticJournal:
         unclassified = 0
         temporary_paths: list[Path] = []
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _path_lock(self.path):
+        from backend.files.storage_ledger import track_storage_files
+        with _path_lock(self.path), track_storage_files(*(
+            path.with_name(f".{path.name}.rewrite.tmp") for path in self._read_paths()
+        )):
             try:
                 for path in self._read_paths():
                     if not path.exists():

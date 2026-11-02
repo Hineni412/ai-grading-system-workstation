@@ -230,7 +230,7 @@ def _save_unassigned_reviews(db_path: Path, data_root: Path, organize_job_id: in
     # 每题按其分析册别读取（全部试卷共用一个新题型储备）。
     loaded = load_inputs_by_volume(db_path, data_root, question_ids)
     typed = _with_type_contracts(loaded, db_path, junior_ids=set(question_ids))
-    with connect(db_path) as conn:
+    with connect(db_path, data_root=data_root) as conn:
         for question in typed:
             saved = snapshots.get(question.question_id)
             qrow = conn.execute(

@@ -9,6 +9,7 @@ export const REPORT_TYPES = [
   'score_excel',
   'annotated_original_pdf',
   'personal_analysis_html',
+  'review_lesson_html',
 ] as const
 
 export type ReportType = (typeof REPORT_TYPES)[number]

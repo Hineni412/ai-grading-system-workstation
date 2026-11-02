@@ -548,9 +548,13 @@ def _write_generated_json_atomic(path: Path, payload: dict[str, Any]) -> None:
             json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(temporary, path):
+            os.replace(temporary, path)
     finally:
         try:
-            temporary.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(temporary):
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass

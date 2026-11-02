@@ -120,6 +120,9 @@ describe('ConfigSaveResult', () => {
   })
 
   it('reconciles a lost save response against the authoritative editor before retry', async () => {
+    // Imported exams skip scoring by default; this teacher explicitly opens
+    // the existing criteria editor to change an answer.
+    window.history.replaceState(null, '', '/sessions?stage=editor')
     const timeout = new ApiError({ kind: 'timeout', status: null, code: 'request_timeout',
       message: 'timeout', details: {}, requestId: 'safe', retryable: false })
     const unknown = editor()
@@ -129,6 +132,8 @@ describe('ConfigSaveResult', () => {
     const loader = vi.fn(async () => authoritative)
     const mounted = await mountView({ saver: vi.fn(async () => { throw timeout }), loader,
       initialEditor: unknown, originalScores: true })
+    mounted.host.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')!.click()
+    await nextTick()
     const answer = mounted.host.querySelector<HTMLTextAreaElement>('[aria-label="Q12 P1 S1 标准答案"]')!
     answer.value = '本地答案'
     answer.dispatchEvent(new Event('change', { bubbles: true }))
@@ -243,4 +248,5 @@ describe('ConfigSaveResult', () => {
 beforeEach(() => {
   document.body.innerHTML = ''
   localStorage.clear()
+  window.history.replaceState(null, '', '/sessions')
 })

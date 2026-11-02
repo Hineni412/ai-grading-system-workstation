@@ -1,0 +1,25 @@
+{
+  "type": "design",
+  "designSystems": [],
+  "primaryDesignSystem": null,
+  "assets": {
+    "考后讲评一站式服务": {
+      "versions": [
+        {
+          "path": "index.html",
+          "createdAt": "2026-10-31T07:17:20.447Z",
+          "status": "needs-review",
+          "subtitle": "合成数据交互原型，供教师评审"
+        },
+        {
+          "path": "v2/index.html",
+          "createdAt": "2026-10-31T08:57:00.076Z",
+          "status": "needs-review",
+          "subtitle": "真实数据只读原型：题目联系、原卷插入与 HTML 导出"
+        }
+      ]
+    }
+  },
+  "createdAt": "2026-10-31T07:17:20.470Z",
+  "updatedAt": "2026-10-31T08:57:00.082Z"
+}

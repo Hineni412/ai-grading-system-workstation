@@ -324,7 +324,9 @@ def _save_rgb_image(image: Image.Image, output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if image.mode != "RGB":
         image = image.convert("RGB")
-    image.save(output_path, quality=95)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(output_path):
+        image.save(output_path, quality=95)
 
 
 def _load_font(size: int = 18) -> ImageFont.ImageFont:

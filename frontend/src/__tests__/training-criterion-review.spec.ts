@@ -281,6 +281,14 @@ describe('training criterion review', () => {
       question_count: 2,
       repairable_count: 0,
       counts: { tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0 },
+      todo_counts: { criteria: 0, source: items.length, no_link: 0, pool: 0, ai: 0 },
+      repair_step_counts: { analysis: 0, types: 0, types_junior: 0, knowledge_points: 0, skills: 0 },
+      completion_summary: { question_count: 2, complete_count: 2 - items.length,
+        awaiting_classification_count: 0, needs_attention_count: items.length,
+        basic_complete_count: 2 - items.length, training_ready_count: 2 - items.length,
+        diagnostics_pending_count: 0, diagnostics_unmatched_count: 0,
+        classification_matched_count: 2 - items.length, classification_unmatched_count: 0,
+        classification_pending_count: items.length },
       items,
     })
     vi.spyOn(classificationApi, 'overview').mockResolvedValue({ fields: [], question_count: 0,
@@ -288,9 +296,14 @@ describe('training criterion review', () => {
     const item1 = repairItem(1, '1')
     const item2 = repairItem(2, '2')
     let saved = false
-    const previewSpy = vi.spyOn(questionBankApi, 'repairPreview')
-      .mockImplementation(() => Promise.resolve(
-        previewPayload(saved ? [item2] : [item1, item2]) as never))
+    vi.spyOn(questionBankApi, 'repairSummary').mockImplementation(() => Promise.resolve({
+      ...previewPayload(saved ? [item2] : [item1, item2]), items: [],
+    } as never))
+    vi.spyOn(questionBankApi, 'repairPage').mockImplementation((_lane, page) => {
+      const items = saved ? [item2] : [item1, item2]
+      return Promise.resolve({ ...previewPayload(items), items: items.slice((page - 1) * 20, page * 20),
+        page, page_size: 20, page_total: items.length } as never)
+    })
     vi.spyOn(questionBankApi, 'listQuestions').mockResolvedValue({ items: [], total: 0 } as never)
     vi.spyOn(questionBankApi, 'getQuestion').mockImplementation((id) => Promise.resolve({
       id,
@@ -368,6 +381,5 @@ describe('training criterion review', () => {
       expect(bank.selectedQuestionId).toBe(2)
     })
     expect(host.querySelector('.qb-todo-row.is-selected')?.textContent).toContain('TEST-试卷2')
-    expect(previewSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })

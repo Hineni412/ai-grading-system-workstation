@@ -199,6 +199,8 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert result["deleted_files"] == 1
     assert not old_copy.exists() and recent_copy.is_file() and failed_copy.is_file()
     assert (journal.operations_root / old_id / "status.json").is_file()
+    from backend.files.storage_ledger import initialize_storage_ledger
+    initialize_storage_ledger(cleanup_root, app.dependency_overrides[get_grading_db]())
     categories = {item["key"]: item for item in client.get("/api/ops/storage").json()["categories"]}
     assert categories["grading_database"]["bytes"] == core.stat().st_size
     assert "bank_database" in categories
@@ -438,6 +440,12 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
                     "user_data/config/keep.txt": b"restored",
                     "user_data/config/new.txt": b"new",
                     "config/taxonomy-governance/state.json": b'{"decision":"restored"}',
+                    "user_data/runtime_state/storage.sqlite3": b"TEST-old-file-facts",
+                    "user_data/runtime_state/storage.sqlite3-journal": b"TEST-old-journal",
+                    "user_data/runtime_state/storage.sqlite3-wal": b"TEST-old-wal",
+                    "user_data/runtime_state/storage.sqlite3-shm": b"TEST-old-shm",
+                    "user_data/runtime_state/storage.incomplete": b"TEST-old-marker",
+                    "user_data/runtime_state/storage.sqlite3.notes": b"TEST-keep-unrelated-file",
                 },
             )
         worker.join(3)
@@ -474,6 +482,8 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
 
     assert (paths.config_dir / "keep.txt").read_text(encoding="utf-8") == "restored"
     assert (paths.config_dir / "new.txt").read_text(encoding="utf-8") == "new"
+    assert {path.name for path in (paths.data_root / "runtime_state").iterdir()} == {"storage.sqlite3.notes"}
+    assert (paths.data_root / "runtime_state/storage.sqlite3.notes").read_bytes() == b"TEST-keep-unrelated-file"
     assert paths.taxonomy_state_path.read_text(encoding="utf-8") == '{"decision":"restored"}'
     assert (paths.taxonomy_state_path.parent / "api_profiles.json").read_text() == "secret"
     assert (paths.config_dir / "unlisted.txt").read_text(

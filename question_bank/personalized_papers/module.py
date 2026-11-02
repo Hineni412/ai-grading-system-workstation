@@ -346,46 +346,51 @@ class PersonalizedPaperModule:
             self.artifact_root.mkdir(parents=True, exist_ok=True)
             temp_root = self.artifact_root / ".tmp"
             temp_root.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(
-                prefix=f"{clean_id[:12]}-",
-                dir=temp_root,
-                ignore_cleanup_errors=True,
-            ) as temporary:
-                temporary_path = Path(temporary)
-                uploaded = temporary_path / "reviewed.docx"
-                received_hash = _copy_upload(
-                    reviewed_docx,
-                    uploaded,
-                    limit=MAX_REVIEW_DOCX_BYTES,
-                )
-                try:
-                    inspect_docx(
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_349:
+                with tempfile.TemporaryDirectory(
+                    prefix=f"{clean_id[:12]}-",
+                    dir=temp_root,
+                    ignore_cleanup_errors=True,
+                ) as temporary:
+                    _storage_lifecycle_349.enter_context(track_storage_files(_StoragePath(temporary)))
+                    temporary_path = Path(temporary)
+                    uploaded = temporary_path / "reviewed.docx"
+                    received_hash = _copy_upload(
+                        reviewed_docx,
                         uploaded,
-                        paper_instance_id=clean_id,
-                        task_item_codes=tuple(
-                            str(item["task_item_code"]) for item in items
-                        ),
-                        question_snapshots=tuple(
-                            _mapping(item["question_snapshot"])
-                            for item in items
-                        ),
+                        limit=MAX_REVIEW_DOCX_BYTES,
                     )
-                except PaperRenderError as exc:
-                    raise PaperInvalid(
-                        "reviewed DOCX no longer matches the paper"
-                    ) from exc
-                reviewed_relative = self._relative_artifact(
-                    clean_id,
-                    f"reviewed-v{int(row['series_version'])}-{received_hash[:12]}.docx",
-                )
-                return self._convert_and_commit_frozen(
-                    row,
-                    source_docx=uploaded,
-                    reviewed_relative=reviewed_relative,
-                    reviewed_hash=received_hash,
-                    publish_source=True,
-                    command=command,
-                )
+                    try:
+                        inspect_docx(
+                            uploaded,
+                            paper_instance_id=clean_id,
+                            task_item_codes=tuple(
+                                str(item["task_item_code"]) for item in items
+                            ),
+                            question_snapshots=tuple(
+                                _mapping(item["question_snapshot"])
+                                for item in items
+                            ),
+                        )
+                    except PaperRenderError as exc:
+                        raise PaperInvalid(
+                            "reviewed DOCX no longer matches the paper"
+                        ) from exc
+                    reviewed_relative = self._relative_artifact(
+                        clean_id,
+                        f"reviewed-v{int(row['series_version'])}-{received_hash[:12]}.docx",
+                    )
+                    return self._convert_and_commit_frozen(
+                        row,
+                        source_docx=uploaded,
+                        reviewed_relative=reviewed_relative,
+                        reviewed_hash=received_hash,
+                        publish_source=True,
+                        command=command,
+                    )
 
     def _freeze_rendered(
         self,
@@ -445,144 +450,149 @@ class PersonalizedPaperModule:
         self.artifact_root.mkdir(parents=True, exist_ok=True)
         temp_root = self.artifact_root / ".tmp"
         temp_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f"{clean_id[:12]}-",
-            dir=temp_root,
-            ignore_cleanup_errors=True,
-        ) as temporary:
-            temporary_path = Path(temporary)
-            converted = temporary_path / "converted.pdf"
-            render_info: dict[str, Any] = {
-                "renderer": "docx",
-                "fallback_reason": None,
-                "scratch_page_added": False,
-            }
-            if not publish_source:
-                # 直接出卷：优先本机 LaTeX 排版正文；任何失败回退 DOCX 转换，
-                # 出卷永不被 LaTeX 问题阻断，回退原因如实记录。
-                try:
-                    if not self.latex_compiler.available:
-                        raise LatexRenderError("no tectonic engine is available")
-                    tex_source = render_training_tex(
-                        snapshot,
-                        data_root=self.data_root,
-                    )
-                    self.latex_compiler.compile(tex_source, converted)
-                    item_count = len(snapshot.get("items") or ())
-                    if lone_tail_question(converted, item_count):
-                        # 末页只剩一道题：作答区每题少 1 行、再少 2 行重排，
-                        # 取第一份末页不再只有一道题或页数更少的结果。
-                        original_pages = pdf_page_count(converted)
-                        for reduction in (1, 2):
-                            retry = temporary_path / f"tail-{reduction}.pdf"
-                            self.latex_compiler.compile(
-                                render_training_tex(
-                                    snapshot,
-                                    data_root=self.data_root,
-                                    answer_line_reduction=reduction,
-                                ),
-                                retry,
-                            )
-                            if (not lone_tail_question(retry, item_count)
-                                    or pdf_page_count(retry) < original_pages):
-                                converted = retry
-                                render_info["tail_compaction"] = reduction
-                                break
-                    render_info["renderer"] = "latex"
-                except (
-                    LatexRenderError,
-                    OSError,
-                    subprocess.SubprocessError,
-                ) as exc:
-                    render_info["fallback_reason"] = (
-                        f"{type(exc).__name__}: {exc}"[:200]
-                    )
+        from contextlib import ExitStack as _StorageExitStack
+        from pathlib import Path as _StoragePath
+        from backend.files.storage_ledger import track_storage_files
+        with _StorageExitStack() as _storage_lifecycle_448:
+            with tempfile.TemporaryDirectory(
+                prefix=f"{clean_id[:12]}-",
+                dir=temp_root,
+                ignore_cleanup_errors=True,
+            ) as temporary:
+                _storage_lifecycle_448.enter_context(track_storage_files(_StoragePath(temporary)))
+                temporary_path = Path(temporary)
+                converted = temporary_path / "converted.pdf"
+                render_info: dict[str, Any] = {
+                    "renderer": "docx",
+                    "fallback_reason": None,
+                    "scratch_page_added": False,
+                }
+                if not publish_source:
+                    # 直接出卷：优先本机 LaTeX 排版正文；任何失败回退 DOCX 转换，
+                    # 出卷永不被 LaTeX 问题阻断，回退原因如实记录。
+                    try:
+                        if not self.latex_compiler.available:
+                            raise LatexRenderError("no tectonic engine is available")
+                        tex_source = render_training_tex(
+                            snapshot,
+                            data_root=self.data_root,
+                        )
+                        self.latex_compiler.compile(tex_source, converted)
+                        item_count = len(snapshot.get("items") or ())
+                        if lone_tail_question(converted, item_count):
+                            # 末页只剩一道题：作答区每题少 1 行、再少 2 行重排，
+                            # 取第一份末页不再只有一道题或页数更少的结果。
+                            original_pages = pdf_page_count(converted)
+                            for reduction in (1, 2):
+                                retry = temporary_path / f"tail-{reduction}.pdf"
+                                self.latex_compiler.compile(
+                                    render_training_tex(
+                                        snapshot,
+                                        data_root=self.data_root,
+                                        answer_line_reduction=reduction,
+                                    ),
+                                    retry,
+                                )
+                                if (not lone_tail_question(retry, item_count)
+                                        or pdf_page_count(retry) < original_pages):
+                                    converted = retry
+                                    render_info["tail_compaction"] = reduction
+                                    break
+                        render_info["renderer"] = "latex"
+                    except (
+                        LatexRenderError,
+                        OSError,
+                        subprocess.SubprocessError,
+                    ) as exc:
+                        render_info["fallback_reason"] = (
+                            f"{type(exc).__name__}: {exc}"[:200]
+                        )
+                        try:
+                            with _PDF_CONVERSION_LOCK:
+                                converter.convert(source_docx, converted)
+                        except (
+                            OSError,
+                            subprocess.SubprocessError,
+                            PaperRenderError,
+                        ) as convert_exc:
+                            raise PaperRenderUnavailable(
+                                "reviewed DOCX could not be converted to PDF"
+                            ) from convert_exc
+                else:
                     try:
                         with _PDF_CONVERSION_LOCK:
                             converter.convert(source_docx, converted)
-                    except (
-                        OSError,
-                        subprocess.SubprocessError,
-                        PaperRenderError,
-                    ) as convert_exc:
+                    except (OSError, subprocess.SubprocessError, PaperRenderError) as exc:
                         raise PaperRenderUnavailable(
                             "reviewed DOCX could not be converted to PDF"
-                        ) from convert_exc
-            else:
-                try:
-                    with _PDF_CONVERSION_LOCK:
-                        converter.convert(source_docx, converted)
-                except (OSError, subprocess.SubprocessError, PaperRenderError) as exc:
-                    raise PaperRenderUnavailable(
-                        "reviewed DOCX could not be converted to PDF"
-                    ) from exc
-            with _PDF_FINALIZE_LOCK:
-                pages = pdf_page_count(converted)
-                if not publish_source and pages % 2 == 1:
-                    # 直接出卷按一张 A4 双面印制：奇数页时追加演算草稿区。
-                    # 教师上传的审阅稿保持原来的版面。
-                    padded = temporary_path / "padded.pdf"
-                    append_scratch_page(converted, padded, identity_font_buffer=identity_font_buffer)
-                    converted = padded
+                        ) from exc
+                with _PDF_FINALIZE_LOCK:
                     pages = pdf_page_count(converted)
-                    render_info["scratch_page_added"] = True
-            final_budget = _paper_budget(
-                items,
-                context_window_tokens=int(
-                    _mapping(snapshot["budget"])[
-                        "context_window_tokens"
-                    ]
-                ),
-                page_count=pages,
-                page_count_is_estimate=False,
-            )
-            if final_budget["status"] != "ready":
-                raise PaperBudgetExceeded(final_budget)
-            stamped = temporary_path / "frozen.pdf"
-            with _PDF_FINALIZE_LOCK:
-                page_rows = stamp_frozen_pdf(
-                    converted,
-                    stamped,
-                    paper_instance_id=clean_id,
-                    series_version=int(row["series_version"]),
-                    student_name=str(row["student_name_snapshot"] or ""),
-                    student_code=str(row["student_code_snapshot"] or ""),
-                    class_id=str(row["class_id_snapshot"] or ""),
-                    layout_version=str(row["layout_version"]),
-                    identity_font_buffer=identity_font_buffer,
+                    if not publish_source and pages % 2 == 1:
+                        # 直接出卷按一张 A4 双面印制：奇数页时追加演算草稿区。
+                        # 教师上传的审阅稿保持原来的版面。
+                        padded = temporary_path / "padded.pdf"
+                        append_scratch_page(converted, padded, identity_font_buffer=identity_font_buffer)
+                        converted = padded
+                        pages = pdf_page_count(converted)
+                        render_info["scratch_page_added"] = True
+                final_budget = _paper_budget(
+                    items,
+                    context_window_tokens=int(
+                        _mapping(snapshot["budget"])[
+                            "context_window_tokens"
+                        ]
+                    ),
+                    page_count=pages,
+                    page_count_is_estimate=False,
                 )
-            pdf_hash = _file_sha256(stamped)
-            pdf_relative = self._relative_artifact(
-                clean_id,
-                f"frozen-v{int(row['series_version'])}-{pdf_hash[:12]}.pdf",
-            )
-            pdf_final = self._absolute_artifact(pdf_relative)
-            if publish_source:
-                _atomic_publish(
-                    source_docx,
-                    self._absolute_artifact(reviewed_relative),
+                if final_budget["status"] != "ready":
+                    raise PaperBudgetExceeded(final_budget)
+                stamped = temporary_path / "frozen.pdf"
+                with _PDF_FINALIZE_LOCK:
+                    page_rows = stamp_frozen_pdf(
+                        converted,
+                        stamped,
+                        paper_instance_id=clean_id,
+                        series_version=int(row["series_version"]),
+                        student_name=str(row["student_name_snapshot"] or ""),
+                        student_code=str(row["student_code_snapshot"] or ""),
+                        class_id=str(row["class_id_snapshot"] or ""),
+                        layout_version=str(row["layout_version"]),
+                        identity_font_buffer=identity_font_buffer,
+                    )
+                pdf_hash = _file_sha256(stamped)
+                pdf_relative = self._relative_artifact(
+                    clean_id,
+                    f"frozen-v{int(row['series_version'])}-{pdf_hash[:12]}.pdf",
                 )
-            _atomic_publish(stamped, pdf_final)
-            try:
-                return self._commit_frozen(
-                    row=row,
-                    command=command,
-                    budget=final_budget,
-                    reviewed_relative=reviewed_relative,
-                    reviewed_hash=reviewed_hash,
-                    pdf_relative=pdf_relative,
-                    pdf_hash=pdf_hash,
-                    pages=page_rows,
-                    render_info=render_info,
-                )
-            except Exception:
-                relatives = (
-                    (reviewed_relative, pdf_relative)
-                    if publish_source
-                    else (pdf_relative,)
-                )
-                self._remove_unreferenced(clean_id, relatives)
-                raise
+                pdf_final = self._absolute_artifact(pdf_relative)
+                if publish_source:
+                    _atomic_publish(
+                        source_docx,
+                        self._absolute_artifact(reviewed_relative),
+                    )
+                _atomic_publish(stamped, pdf_final)
+                try:
+                    return self._commit_frozen(
+                        row=row,
+                        command=command,
+                        budget=final_budget,
+                        reviewed_relative=reviewed_relative,
+                        reviewed_hash=reviewed_hash,
+                        pdf_relative=pdf_relative,
+                        pdf_hash=pdf_hash,
+                        pages=page_rows,
+                        render_info=render_info,
+                    )
+                except Exception:
+                    relatives = (
+                        (reviewed_relative, pdf_relative)
+                        if publish_source
+                        else (pdf_relative,)
+                    )
+                    self._remove_unreferenced(clean_id, relatives)
+                    raise
 
     def get(self, paper_instance_id: str) -> dict[str, Any]:
         clean_id = _identifier(paper_instance_id, "paper_instance_id")
@@ -1261,13 +1271,18 @@ class PersonalizedPaperModule:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             temporary_root = self.artifact_root / ".tmp"
             temporary_root.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(
-                prefix=f"batch-{clean_id[:12]}-", dir=temporary_root,
-                ignore_cleanup_errors=True,
-            ) as temporary:
-                staged = Path(temporary) / "papers.zip"
-                self._write_review_bundle(staged, manifest_path, manifest["items"])
-                _atomic_publish(staged, path)
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_1264:
+                with tempfile.TemporaryDirectory(
+                    prefix=f"batch-{clean_id[:12]}-", dir=temporary_root,
+                    ignore_cleanup_errors=True,
+                ) as temporary:
+                    _storage_lifecycle_1264.enter_context(track_storage_files(_StoragePath(temporary)))
+                    staged = Path(temporary) / "papers.zip"
+                    self._write_review_bundle(staged, manifest_path, manifest["items"])
+                    _atomic_publish(staged, path)
         if not path.is_file():
             raise PaperArtifactNotFound(kind)
         return path, media_type
@@ -1331,7 +1346,9 @@ class PersonalizedPaperModule:
                 )
             if path.stat().st_mtime_ns != modified_ns:
                 return False
-            path.unlink()
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(path):
+                path.unlink()
             return True
         except (OSError, PersonalizedPaperError, ValueError, TypeError, KeyError,
                 sqlite3.Error, zipfile.BadZipFile):
@@ -1362,48 +1379,53 @@ class PersonalizedPaperModule:
         destination = self._absolute_artifact(relative)
         temporary_root = self.artifact_root / ".tmp"
         temporary_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f"frozen-batch-{batch_run_id[:12]}-",
-            dir=temporary_root,
-            ignore_cleanup_errors=True,
-        ) as temporary:
-            staged = Path(temporary) / "frozen-papers.zip"
-            used_names: set[str] = set()
-            frozen_manifest: list[dict[str, Any]] = []
-            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for item in instances:
-                    source, _ = self._artifact_path_ready(
-                        str(item["paper_instance_id"]),
-                        "frozen-pdf",
-                    )
-                    stem = _safe_filename(
-                        str(item.get("student_name") or item.get("student_code") or item["student_id"])
-                    )
-                    stable = _safe_filename(str(item.get("student_code") or item["student_id"]))
-                    candidate = f"{stem}-{stable}-个性化训练卷-V{item['series_version']}.pdf"
-                    suffix = 2
-                    while candidate.casefold() in used_names:
-                        candidate = f"{stem}-{stable}-个性化训练卷-V{item['series_version']}-{suffix}.pdf"
-                        suffix += 1
-                    used_names.add(candidate.casefold())
-                    archive.write(source, candidate)
-                    frozen_manifest.append({
-                        "paper_instance_id": item["paper_instance_id"],
-                        "student_id": item["student_id"],
-                        "student_code": item.get("student_code"),
-                        "student_name": item.get("student_name"),
-                        "class_id": item.get("class_id"),
-                        "series_version": item["series_version"],
-                        "page_count": len(item["pages"]),
-                        "frozen_pdf_sha256": item["frozen_pdf_sha256"],
-                    })
-                archive.writestr("frozen-manifest.json", _json({
-                    "schema_version": "personalized-paper-frozen-batch-v1",
-                    "batch_run_id": batch_run_id,
-                    "created_at": self.clock().isoformat(),
-                    "items": frozen_manifest,
-                }))
-            _atomic_publish(staged, destination)
+        from contextlib import ExitStack as _StorageExitStack
+        from pathlib import Path as _StoragePath
+        from backend.files.storage_ledger import track_storage_files
+        with _StorageExitStack() as _storage_lifecycle_1367:
+            with tempfile.TemporaryDirectory(
+                prefix=f"frozen-batch-{batch_run_id[:12]}-",
+                dir=temporary_root,
+                ignore_cleanup_errors=True,
+            ) as temporary:
+                _storage_lifecycle_1367.enter_context(track_storage_files(_StoragePath(temporary)))
+                staged = Path(temporary) / "frozen-papers.zip"
+                used_names: set[str] = set()
+                frozen_manifest: list[dict[str, Any]] = []
+                with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for item in instances:
+                        source, _ = self._artifact_path_ready(
+                            str(item["paper_instance_id"]),
+                            "frozen-pdf",
+                        )
+                        stem = _safe_filename(
+                            str(item.get("student_name") or item.get("student_code") or item["student_id"])
+                        )
+                        stable = _safe_filename(str(item.get("student_code") or item["student_id"]))
+                        candidate = f"{stem}-{stable}-个性化训练卷-V{item['series_version']}.pdf"
+                        suffix = 2
+                        while candidate.casefold() in used_names:
+                            candidate = f"{stem}-{stable}-个性化训练卷-V{item['series_version']}-{suffix}.pdf"
+                            suffix += 1
+                        used_names.add(candidate.casefold())
+                        archive.write(source, candidate)
+                        frozen_manifest.append({
+                            "paper_instance_id": item["paper_instance_id"],
+                            "student_id": item["student_id"],
+                            "student_code": item.get("student_code"),
+                            "student_name": item.get("student_name"),
+                            "class_id": item.get("class_id"),
+                            "series_version": item["series_version"],
+                            "page_count": len(item["pages"]),
+                            "frozen_pdf_sha256": item["frozen_pdf_sha256"],
+                        })
+                    archive.writestr("frozen-manifest.json", _json({
+                        "schema_version": "personalized-paper-frozen-batch-v1",
+                        "batch_run_id": batch_run_id,
+                        "created_at": self.clock().isoformat(),
+                        "items": frozen_manifest,
+                    }))
+                _atomic_publish(staged, destination)
         with connect(self.db_path) as connection:
             connection.execute(
                 """
@@ -1463,17 +1485,24 @@ class PersonalizedPaperModule:
         bundle_path = destination_root / "papers.zip"
         temporary_root = self.artifact_root / ".tmp"
         temporary_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f"batch-{batch_run_id[:12]}-",
-            dir=temporary_root,
-            ignore_cleanup_errors=True,
-        ) as temporary:
-            staged_manifest = Path(temporary) / "manifest.json"
-            staged_manifest.write_text(_json(manifest), encoding="utf-8")
-            staged_bundle = Path(temporary) / "papers.zip"
-            self._write_review_bundle(staged_bundle, staged_manifest, instances)
-            _atomic_publish(staged_manifest, manifest_path)
-            _atomic_publish(staged_bundle, bundle_path)
+        from contextlib import ExitStack as _StorageExitStack
+        from pathlib import Path as _StoragePath
+        from backend.files.storage_ledger import track_storage_files
+        with _StorageExitStack() as _storage_lifecycle_1468:
+            with tempfile.TemporaryDirectory(
+                prefix=f"batch-{batch_run_id[:12]}-",
+                dir=temporary_root,
+                ignore_cleanup_errors=True,
+            ) as temporary:
+                _storage_lifecycle_1468.enter_context(track_storage_files(_StoragePath(temporary)))
+                staged_manifest = Path(temporary) / "manifest.json"
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(staged_manifest):
+                    staged_manifest.write_text(_json(manifest), encoding="utf-8")
+                staged_bundle = Path(temporary) / "papers.zip"
+                self._write_review_bundle(staged_bundle, staged_manifest, instances)
+                _atomic_publish(staged_manifest, manifest_path)
+                _atomic_publish(staged_bundle, bundle_path)
         return {
             "bundle": f"/api/training/paper-batches/{batch_run_id}/files/bundle" if instances else None,
             "manifest": f"/api/training/paper-batches/{batch_run_id}/files/manifest",
@@ -1985,19 +2014,24 @@ class PersonalizedPaperModule:
         temp_root = self.artifact_root / ".tmp"
         temp_root.mkdir(parents=True, exist_ok=True)
         try:
-            with tempfile.TemporaryDirectory(
-                prefix=f"{paper_instance_id[:12]}-",
-                dir=temp_root,
-                ignore_cleanup_errors=True,
-            ) as temporary:
-                staged = Path(temporary) / "review.docx"
-                formula_fallbacks = render_review_docx(
-                    snapshot,
-                    data_root=self.data_root,
-                    output_path=staged,
-                )
-                review_hash = _file_sha256(staged)
-                _atomic_publish(staged, destination)
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_1992:
+                with tempfile.TemporaryDirectory(
+                    prefix=f"{paper_instance_id[:12]}-",
+                    dir=temp_root,
+                    ignore_cleanup_errors=True,
+                ) as temporary:
+                    _storage_lifecycle_1992.enter_context(track_storage_files(_StoragePath(temporary)))
+                    staged = Path(temporary) / "review.docx"
+                    formula_fallbacks = render_review_docx(
+                        snapshot,
+                        data_root=self.data_root,
+                        output_path=staged,
+                    )
+                    review_hash = _file_sha256(staged)
+                    _atomic_publish(staged, destination)
             rendered_snapshot = dict(snapshot)
             rendered_snapshot["formula_fallbacks"] = list(formula_fallbacks)
             with connect(self.db_path) as connection:
@@ -2415,7 +2449,10 @@ class PersonalizedPaperModule:
             if relative in referenced:
                 continue
             try:
-                self._absolute_artifact(relative).unlink(missing_ok=True)
+                from backend.files.storage_ledger import track_storage_files
+                path = self._absolute_artifact(relative)
+                with track_storage_files(path):
+                    path.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -2518,24 +2555,26 @@ def _copy_upload(
     *,
     limit: int,
 ) -> str:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    received = 0
-    with destination.open("wb") as target:
-        while True:
-            chunk = source.read(1024 * 1024)
-            if not chunk:
-                break
-            received += len(chunk)
-            if received > limit:
-                raise PaperInvalid("reviewed DOCX exceeds the size limit")
-            digest.update(chunk)
-            target.write(chunk)
-        target.flush()
-        os.fsync(target.fileno())
-    if received <= 0:
-        raise PaperInvalid("reviewed DOCX is empty")
-    return digest.hexdigest()
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        received = 0
+        with destination.open("wb") as target:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                received += len(chunk)
+                if received > limit:
+                    raise PaperInvalid("reviewed DOCX exceeds the size limit")
+                digest.update(chunk)
+                target.write(chunk)
+            target.flush()
+            os.fsync(target.fileno())
+        if received <= 0:
+            raise PaperInvalid("reviewed DOCX is empty")
+        return digest.hexdigest()
 
 
 def _frozen_word_blocks(
@@ -2568,22 +2607,25 @@ def _frozen_word_blocks(
 
 
 def _atomic_write_bytes(destination: Path, payload: bytes) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.is_file():
-        if _file_sha256(destination) != hashlib.sha256(payload).hexdigest():
-            raise PaperInvalid("frozen asset hash collision")
-        return
-    temporary = destination.with_name(
-        f".{destination.name}.{secrets.token_hex(8)}.tmp"
-    )
-    try:
-        with temporary.open("xb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        replace_with_retry(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(destination) as storage_temporary:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_file():
+            if _file_sha256(destination) != hashlib.sha256(payload).hexdigest():
+                raise PaperInvalid("frozen asset hash collision")
+            return
+        temporary = destination.with_name(
+            f".{destination.name}.{secrets.token_hex(8)}.tmp"
+        )
+        storage_temporary.append(temporary)
+        try:
+            with temporary.open("xb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            replace_with_retry(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 

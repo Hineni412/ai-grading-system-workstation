@@ -211,7 +211,9 @@ def run_scan_analysis(
                 scan_batch_id,
                 scan_upload_revision,
             )
-            os.replace(temporary_path, output_path)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(temporary_path, output_path):
+                os.replace(temporary_path, output_path)
             temporary_path = None
             if report is not None:
                 # Publishing is the atomic commit point. A cancellation that arrives
@@ -224,7 +226,9 @@ def run_scan_analysis(
                 )
     finally:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(temporary_path):
+                temporary_path.unlink(missing_ok=True)
 
     return {
         "session_id": session_id,

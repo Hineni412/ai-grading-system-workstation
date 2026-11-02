@@ -4,7 +4,6 @@ import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
-import StatusBadge from '@/components/design-system/StatusBadge.vue'
 import { FileText, Table2, ScanLine } from '@lucide/vue'
 
 import { computed, ref, watch } from 'vue'
@@ -122,7 +121,6 @@ async function renameDraft(): Promise<void> {
             <TOption value="zhixue_import" label="导入成绩" title="导入已有考试成绩" />
           </TSelect>
         </label>
-        <StatusBadge v-else tone="neutral" label="已有成绩导入" />
       </header>
       <div class="import-draft__fields">
         <label>考试名称
@@ -141,7 +139,7 @@ async function renameDraft(): Promise<void> {
             required :disabled="busy || sessionStore.currentSession !== null">
         </label>
       </div>
-      <div class="import-materials">
+      <div v-if="!sessionStore.currentSession" class="import-materials">
         <h3>这次需要准备的材料</h3>
         <div class="import-facts">
           <div><FileText aria-hidden="true" /><div><strong>试卷与参考答案</strong><p>Word（.docx）或 PDF，可合并或分开。</p></div></div>
@@ -150,14 +148,15 @@ async function renameDraft(): Promise<void> {
         </div>
       </div>
       <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
-      <footer class="import-actions-bar">
-        <p>下一步：上传本次试卷与参考答案</p>
-        <div>
+      <footer class="import-sticky-bar">
+        <p class="import-sticky-bar__status">下一步：上传本次试卷与参考答案</p>
+        <div class="import-sticky-bar__actions">
           <AppButton v-if="isDirty" type="submit" variant="primary"
             :loading="busy" :disabled="!name.trim() || (!sessionStore.currentSession && !examDate)">
             {{ sessionStore.currentSession ? '保存考试信息' : '创建草稿并继续' }}
           </AppButton>
-          <AppButton v-if="sessionStore.currentSession" :disabled="busy || isDirty" @click="emit('continue')">继续上传试卷</AppButton>
+          <AppButton v-if="sessionStore.currentSession" :variant="isDirty ? 'secondary' : 'primary'"
+            :disabled="busy || isDirty" @click="emit('continue')">继续上传试卷</AppButton>
         </div>
       </footer>
     </form>

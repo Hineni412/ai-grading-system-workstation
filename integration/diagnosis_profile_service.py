@@ -24,6 +24,7 @@ from integration.data_generation import (
 from integration.evidence_scope import EvidenceScopeResolver
 from integration.persistent_entries import persistent_entry_store
 from integration.question_tag_projection_service import (
+    ProjectedQuestionTags,
     QuestionTagProjection,
     QuestionTagProjectionService,
 )
@@ -32,6 +33,7 @@ from question_bank.current_knowledge import (
     CurrentKnowledgeUnavailable,
 )
 from question_bank.mastery.current import (
+    CurrentMastery,
     CurrentMasteryCalculator,
     CURRENT_MASTERY_PARAMETERS,
     aggregate_current_mastery,
@@ -181,6 +183,13 @@ class DiagnosisProfileService:
         exam_scope: Mapping[str, Any],
     ) -> DiagnosisSnapshot:
         return self.build_tag_profiles(scope=scope, exam_scope=exam_scope)
+
+    def build_assembly_profiles(self, *, scope, exam_scope) -> DiagnosisSnapshot:
+        """Keep every observed target and source; omit unused prior-only rows."""
+        published = self.read_semester_profile(
+            scope=scope, exam_scope=exam_scope, include_unobserved=False)
+        return (published if published is not None
+                else self.build_profiles(scope=scope, exam_scope=exam_scope))
 
     def build_summary_profiles(self, *, scope, exam_scope) -> DiagnosisSnapshot:
         """Internal overview/graph input; detailed evidence still uses build_profiles."""
@@ -386,7 +395,8 @@ class DiagnosisProfileService:
         return payload
 
     def read_semester_profile(self, *, scope, exam_scope, view_kind="diagnosis",
-                              include_source_details=True, resolver=None):
+                              include_source_details=True, resolver=None, include_unobserved=True,
+                              prepared=None):
         """Select saved students, then aggregate their already fitted results."""
         if exam_scope.get("mode") != "semester" or not exam_scope.get("curriculum_volume_id"):
             return None
@@ -407,9 +417,29 @@ class DiagnosisProfileService:
             metadata["warnings"] = _unique(warnings)
             return [str(student["id"]) for student in students]
 
-        saved = self._read_semester_publication(lambda store, revision: store.read_profile(
-            str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
-            view_kind=view_kind), volume_id=str(exam_scope["curriculum_volume_id"]))
+        if prepared is None:
+            saved = self._read_semester_publication(lambda store, revision: store.read_profile(
+                str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
+                view_kind=view_kind, include_unobserved=include_unobserved,
+                include_mastery=include_unobserved or view_kind != "diagnosis"),
+                volume_id=str(exam_scope["curriculum_volume_id"]))
+        else:
+            # The publish job already holds these exact students and fit. Use
+            # the same selector and aggregation without a save/decode round trip.
+            from integration.semester_mastery_store import _profile_header
+            population, values = prepared
+            result = _profile_header(population)
+            selected = select(result)
+            students = {str(student["student_id"]): student for student in population["students"]}
+            result["students"] = [students[student] for student in selected]
+            if not include_unobserved:
+                result["students"] = [{**student, "weak_points": [point for point in student["weak_points"]
+                    if point.get("source_question_refs") or (point.get("evidence_count") or 0) > 0]}
+                    for student in result["students"]]
+            allowed = set(selected)
+            mastery = {key: value for key, value in sorted(values.items())
+                       if key[0] in allowed and value.observation_count > 0}
+            saved = result, mastery if include_unobserved or view_kind != "diagnosis" else None
         if saved is None:
             return None
         result, mastery = saved
@@ -424,7 +454,27 @@ class DiagnosisProfileService:
         resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
                     if self.question_bank_connection is not None else resolver
                     or CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
-        aggregated = aggregate_current_mastery(mastery)
+        if mastery is None:
+            # Assembly needs the group summary. Student points already contain
+            # these fitted fields; matching still reads full selected values.
+            fields = ("evidence_count", "effective_weight", "parameter_version",
+                      "direct_evidence_count", "interval_low", "interval_high",
+                      "tier", "observation_count", "full_correct_count")
+            values = {}
+            for student in result["students"]:
+                for point in student["weak_points"]:
+                    if point.get("mastery") is None:
+                        continue
+                    if any(field not in point for field in fields):
+                        return self.read_semester_profile(scope=scope, exam_scope=exam_scope,
+                            include_source_details=include_source_details, resolver=resolver)
+                    values[(str(student["student_id"]), str(point["knowledge_key"]))] = CurrentMastery(
+                        stable_key=point["knowledge_key"], display_name=point["knowledge_point"],
+                        status="available", value=point["mastery"],
+                        **{field: point[field] for field in fields})
+            aggregated = aggregate_current_mastery(dict(sorted(values.items())))
+        else:
+            aggregated = aggregate_current_mastery(mastery)
         self.latest_aggregated_mastery = dict(aggregated)
         result["group_weak_points"] = self._group_mastery_payload(result["students"], aggregated, resolver=resolver)
         for point in result["group_weak_points"]:
@@ -572,8 +622,9 @@ class DiagnosisProfileService:
         scope: Mapping[str, Any],
         exam_scope: Mapping[str, Any],
         include_source_details: bool = True,
+        prepared=None,
     ) -> tuple[DiagnosisSnapshot, dict[str, Any]]:
-        resolved = EvidenceScopeResolver(self.db).resolve(
+        resolved = prepared["resolved"] if prepared is not None else EvidenceScopeResolver(self.db).resolve(
             scope=scope,
             exam_scope=exam_scope,
         )
@@ -599,13 +650,15 @@ class DiagnosisProfileService:
                 for session_id in values
             ),
         ]))
-        projection_by_session = self._tag_projections(evidence_session_ids)
-        evidence_rows = self._projected_tag_evidence(
-            student_ids=student_ids,
-            session_ids=evidence_session_ids,
-            projection_by_session=projection_by_session,
-        )
-        cause_index = self._error_cause_index(evidence_session_ids) if include_source_details else {}
+        if prepared is None:
+            projection_by_session = self._tag_projections(evidence_session_ids)
+            evidence_rows = self._projected_tag_evidence(
+                student_ids=student_ids, session_ids=evidence_session_ids,
+                projection_by_session=projection_by_session)
+            cause_index = self._error_cause_index(evidence_session_ids) if include_source_details else {}
+        else:
+            projection_by_session = prepared["projections"]
+            evidence_rows, cause_index = prepared["diagnosis_rows"], prepared["causes"]
         selected_session_ids = set(session_ids)
         evidence_rows = [
             row for row in evidence_rows
@@ -824,19 +877,18 @@ class DiagnosisProfileService:
                 raise CurrentKnowledgeUnavailable(
                     "current knowledge resolver is unavailable"
                 )
-            mastery_profile = {
-                "scope": {"student_ids": student_ids},
-                "exam_scope": dict(exam_scope),
-                "students": student_profiles,
-                "_mastery_session_times": self.mastery_session_times(
-                    exam_scope=exam_scope
-                ),
-            }
-            from question_bank.mastery.model import build_exam_observations
-            mastery_profile["_mastery_population"] = (set(student_ids) == {str(s["id"]) for s in self.db.students.list_students()})
-            mastery_profile["_mastery_observations"] = build_exam_observations(evidence_rows, resolver, mastery_profile["_mastery_session_times"])
             selected_students = set(student_ids)
-            per_student_mastery = self.semester_mastery(mastery_profile, allowed_student_ids=selected_students)
+            if prepared is None:
+                mastery_profile = {
+                    "scope": {"student_ids": student_ids}, "exam_scope": dict(exam_scope),
+                    "students": student_profiles,
+                    "_mastery_session_times": self.mastery_session_times(exam_scope=exam_scope)}
+                from question_bank.mastery.model import build_exam_observations
+                mastery_profile["_mastery_population"] = (selected_students == {str(s["id"]) for s in self.db.students.list_students()})
+                mastery_profile["_mastery_observations"] = build_exam_observations(evidence_rows, resolver, mastery_profile["_mastery_session_times"])
+                per_student_mastery = self.semester_mastery(mastery_profile, allowed_student_ids=selected_students)
+            else:
+                per_student_mastery = {key: value for key, value in prepared["mastery"].items() if key[0] in selected_students}
             self._merge_current_mastery(
                 student_profiles,
                 per_student_mastery,
@@ -1392,6 +1444,7 @@ class DiagnosisProfileService:
             published = SemesterMasteryStore(self.question_bank_db_path).read_assembly(
                 volume_id, source_revision(self, volume_id), datetime.now(UTC),
                 session_ids=[int(s["id"]) for s in sessions], student_ids=students,
+                include_sources=True, include_error_details=False,
             )
             if published is None or published[1]:
                 self.stale_semester_publication = True
@@ -1404,15 +1457,29 @@ class DiagnosisProfileService:
                     "target_kind": chapter_target_kind(resolver, volume_id),
                     "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
         ids = [int(s["id"]) for s in sessions]
-        projections = self._tag_projections(ids)
+        sources = published[0][2] if published is not None and not published[1] else {}
+        projections = {}
+        for sid in ids:
+            rubric = self.db.results._load_session_rubric(sid)
+            refs = list(iter_effective_rubric_item_refs(rubric))
+            saved = sources.get(str(sid), {})
+            if all(saved.get(qid, {}).get("direct_keys")
+                   for qid, _parent, _question, _item in refs):
+                projections[sid] = QuestionTagProjection(tuple(
+                    ProjectedQuestionTags(item_ref=qid, parent_ref=parent,
+                        bank_question_id=saved[qid]["bank_question_id"],
+                        tags={"knowledge_point": tuple(saved[qid]["direct_keys"])})
+                    for qid, parent, _question, _item in refs))
+            else:
+                projections.update(self._tag_projections([sid]))
         if self.materialized_mastery:
-            cause_availability, causes = published[0]
+            cause_availability, causes = published[0][:2]
         else:
             causes = self._error_cause_index(ids)
             cause_availability = self._compute_assembly_cause_availability_index(ids)
         rows = self.db.results.get_active_assessment_rows(
             student_ids=[int(s) for s in students], session_ids=ids,
-            include_diagnostics=False)
+            include_diagnostics=False, include_assessment_state=False)
         score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid)['score'] for sid in ids}
         by_item: dict[tuple[int, str], dict[str, Any]] = {}
         for row in rows:
@@ -1769,6 +1836,7 @@ class DiagnosisProfileService:
         session_ids: Iterable[int],
         projection_by_session: Mapping[int, QuestionTagProjection],
         include_diagnostics: bool = True,
+        assessment_rows=None,
     ) -> list[dict[str, Any]]:
         # The repository's empty filter means all exams. Here the resolved
         # range is explicit, and training evidence is merged separately.
@@ -1781,11 +1849,9 @@ class DiagnosisProfileService:
             for item in projection.items
         }
         extra = {} if include_diagnostics else {"include_diagnostics": False}
-        rows = self.db.results.get_active_assessment_evidence(
-            student_ids=tuple(student_ids),
-            session_ids=session_ids,
-            **extra,
-        )
+        rows = (self.db.results.get_active_assessment_evidence(
+            student_ids=tuple(student_ids), session_ids=session_ids, **extra)
+            if assessment_rows is None else assessment_rows)
         from backend.scan_grading.grading_completeness import combined_scoring_groups
 
         combined_members: dict[int, dict[str, str]] = {}

@@ -172,7 +172,12 @@ async function reload() {
     }
   } catch { if (!controller.signal.aborted) facetsError.value = '题数暂时无法读取' }
 }
-watch([selectionKey, () => props.index, () => bank.readRevision, () => route.query.tab], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
+watch([
+  selectionKey, () => props.index, () => bank.readRevision, () => route.query.tab,
+  // 旧位置清理后筛选值可能不变，仍需接着读取题目与题数。
+  () => route.query.tagDim, () => route.query.tag, () => route.query.section,
+  () => route.query.scope, () => route.query.topic,
+], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
 watch(filters, () => {
   bank.clearSelection()
   void bank.selectQuestion(null)

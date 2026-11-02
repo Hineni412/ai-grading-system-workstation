@@ -49,46 +49,48 @@ class AnswerRegionDraftService:
         regions: list[dict[str, Any]],
         expected_revision: int | None = None,
     ) -> Path:
-        draft = {
-            "schema_version": _SCHEMA_VERSION,
-            "session_id": session_id,
-            "template_fingerprint": template_fingerprint,
-            "revision": revision,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "regions": regions,
-        }
-        if not _is_valid_draft(draft):
-            raise ValueError("invalid answer region draft")
-        serialized = json.dumps(draft, ensure_ascii=False, indent=2)
-        with self._lock:
-            if expected_revision is not None:
-                current = self.load(expected_session_id=session_id)
-                if current.status == "incompatible":
-                    raise DraftTemplateMismatchError("answer region draft belongs to another session")
-                if current.status == "corrupt":
-                    raise ValueError("saved answer region draft cannot be read")
-                current_revision = (
-                    int(current.draft.get("revision", 0))
-                    if current.status == "compatible" and current.draft is not None
-                    else 0
-                )
-                if current_revision != int(expected_revision):
-                    raise DraftRevisionConflictError(
-                        "answer region draft revision changed"
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.draft_path, self.temp_path):
+            draft = {
+                "schema_version": _SCHEMA_VERSION,
+                "session_id": session_id,
+                "template_fingerprint": template_fingerprint,
+                "revision": revision,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "regions": regions,
+            }
+            if not _is_valid_draft(draft):
+                raise ValueError("invalid answer region draft")
+            serialized = json.dumps(draft, ensure_ascii=False, indent=2)
+            with self._lock:
+                if expected_revision is not None:
+                    current = self.load(expected_session_id=session_id)
+                    if current.status == "incompatible":
+                        raise DraftTemplateMismatchError("answer region draft belongs to another session")
+                    if current.status == "corrupt":
+                        raise ValueError("saved answer region draft cannot be read")
+                    current_revision = (
+                        int(current.draft.get("revision", 0))
+                        if current.status == "compatible" and current.draft is not None
+                        else 0
                     )
-                if int(revision) <= current_revision:
-                    raise ValueError("answer region draft revision must advance")
-            self.draft_path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                self.temp_path.write_text(serialized, encoding="utf-8")
-            except BaseException:
+                    if current_revision != int(expected_revision):
+                        raise DraftRevisionConflictError(
+                            "answer region draft revision changed"
+                        )
+                    if int(revision) <= current_revision:
+                        raise ValueError("answer region draft revision must advance")
+                self.draft_path.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    self.temp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            self.temp_path.replace(self.draft_path)
-        return self.draft_path
+                    self.temp_path.write_text(serialized, encoding="utf-8")
+                except BaseException:
+                    try:
+                        self.temp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                self.temp_path.replace(self.draft_path)
+            return self.draft_path
 
     def load(
         self, *, expected_template_fingerprint: str | None = None,
@@ -110,9 +112,11 @@ class AnswerRegionDraftService:
             return DraftLoadResult(status="compatible", draft=draft)
 
     def discard(self) -> None:
-        with self._lock:
-            self.draft_path.unlink(missing_ok=True)
-            self.temp_path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.draft_path, self.temp_path):
+            with self._lock:
+                self.draft_path.unlink(missing_ok=True)
+                self.temp_path.unlink(missing_ok=True)
 
 
 def legacy_template_path_hash(revision: str) -> str:

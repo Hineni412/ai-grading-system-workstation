@@ -808,7 +808,7 @@ def build_paper_review(db, session_id, reports_dir):
 def _build_paper_review(db, session_id, reports_dir):
     from collections import Counter
     from backend.class_analysis import (
-        ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs,
+        ClassAnalysisStateStore, assemble_cause_data, display_cause_inputs,
         apply_cause_results,
     )
     from backend.error_patterns import session_bank_map
@@ -845,10 +845,11 @@ def _build_paper_review(db, session_id, reports_dir):
     option_only = is_import_session_data_root(infer_data_root(db.db_path), session_id)
     causes = {}
     if has_saved_causes:
-        sources = build_cause_inputs(data)
+        sources = display_cause_inputs(data, state)
         page = {'questions': [{'question_id': question.question_id} for question in data.questions]}
         apply_cause_results(page, data, sources, state, session_id=session_id,
-                            question_bank_path=bank_path, option_only=option_only)
+                            question_bank_path=bank_path, option_only=option_only,
+                            include_evidence_details=False)
         causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
     materials = _bank_materials(bank_path, bank_map.values())
     data_root = infer_data_root(db.db_path)

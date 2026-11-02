@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,14 @@ class ResultRepository:
     @property
     def session(self) -> RepositorySession:
         return self._session
+
+    def has_student_annotation_paths(self, session_id: int, student_id: int) -> bool:
+        return self.session.connection.execute(
+            "SELECT 1 FROM annotated_results a JOIN session_results r ON r.id=a.result_id "
+            "WHERE r.session_id=? AND r.student_id=? AND "
+            "(COALESCE(a.annotated_front_path,'')<>'' OR COALESCE(a.annotated_back_path,'')<>'') LIMIT 1",
+            (session_id, student_id),
+        ).fetchone() is not None
 
     def save_session_result(
         self,
@@ -280,9 +289,9 @@ class ResultRepository:
         ).fetchone()
         return row is not None
 
-    def get_session_results(self, session_id: int) -> list[dict[str, Any]]:
+    def get_session_results(self, session_id: int, *, include_raw_json: bool = True) -> list[dict[str, Any]]:
         rows = self.session.connection.execute(
-            """
+            f"""
             SELECT
                 sr.id AS result_id,
                 sr.student_id,
@@ -297,7 +306,7 @@ class ResultRepository:
                 sr.ai_student_score,
                 sr.needs_human_review,
                 sr.graded_at,
-                sr.raw_json
+                {'sr.raw_json' if include_raw_json else 'NULL'} AS raw_json
             FROM session_results sr
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
@@ -619,6 +628,7 @@ class ResultRepository:
         student_ids: list[int],
         session_ids: list[int],
         include_diagnostics: bool = True,
+        include_assessment_state: bool = True,
     ) -> list[dict[str, Any]]:
         diagnostic_columns = """
                 sd.knowledge_ids, sd.deduction_reason, sd.error_category,
@@ -628,7 +638,27 @@ class ResultRepository:
                 ep.front_image, ep.back_image, sd.id AS detail_id,
                 sr.graded_at,
         """ if include_diagnostics else ""
+        params: list[Any] = []
+        lock_table = "teacher_score_locks"
+        lock_prefix = ""
+        if not include_assessment_state:
+            lock_filters = []
+            for column, values in (("session_id", session_ids), ("student_id", student_ids)):
+                if values:
+                    lock_filters.append(f"{column} IN (SELECT value FROM json_each(?))")
+                    params.append(json.dumps([int(value) for value in values]))
+            where = " AND ".join(lock_filters) or "1 = 1"
+            # The persisted lock index starts with session and scan batch.
+            # Materialize this request's scope once so SQLite can join by
+            # session/student/question without rescanning a session per detail.
+            lock_table = "selected_assessment_locks"
+            lock_prefix = f"""WITH {lock_table} AS MATERIALIZED (
+                SELECT session_id, student_id, question_id, score_awarded,
+                       max_score, scan_batch_id, revision
+                FROM teacher_score_locks WHERE {where}
+            )"""
         query = f"""
+            {lock_prefix}
             SELECT
                 sr.session_id,
                 gs.session_name,
@@ -645,12 +675,11 @@ class ResultRepository:
             JOIN grading_sessions gs ON gs.id = sr.session_id
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
-            LEFT JOIN teacher_score_locks tsl
+            LEFT JOIN {lock_table} tsl
                 ON tsl.session_id = sr.session_id AND tsl.student_id = sr.student_id
                 AND tsl.question_id = sd.question_id
             WHERE COALESCE(gs.is_deleted, 0) = 0
         """
-        params: list[Any] = []
         if student_ids:
             placeholders = ",".join("?" for _ in student_ids)
             query += f" AND sr.student_id IN ({placeholders})"
@@ -661,6 +690,11 @@ class ResultRepository:
             params.extend(int(value) for value in session_ids)
         query += " ORDER BY sr.session_id, sr.student_id, sd.id"
         rows = self.session.connection.execute(query, params).fetchall()
+        if not include_assessment_state:
+            return [
+                _detail_row_with_secondary_errors(dict(row)) if include_diagnostics else dict(row)
+                for row in rows
+            ]
         result = []
         metadata_by_result = {}
         teacher_reviews_by_result = {}
@@ -1161,9 +1195,13 @@ class ResultRepositoryGateway:
         *,
         scan_batch_id: str | None = None,
     ) -> int:
-        with self._sessions.session() as session:
+        with self._sessions.session() as session, ExitStack() as storage_lifecycle:
             with session.transaction(immediate=True):
-                return ResultRepository(session).save_session_result(
+                repository = ResultRepository(session)
+                if repository.has_student_annotation_paths(session_id, student_id):
+                    from backend.files.storage_ledger import track_storage_reference_update
+                    storage_lifecycle.enter_context(track_storage_reference_update(self._sessions))
+                return repository.save_session_result(
                     session_id,
                     student_id,
                     paper_id,
@@ -1180,7 +1218,7 @@ class ResultRepositoryGateway:
         *,
         scan_batch_id: str | None = None,
     ) -> int | None:
-        with self._sessions.session() as session:
+        with self._sessions.session() as session, ExitStack() as storage_lifecycle:
             with session.transaction(immediate=True):
                 repository = ResultRepository(session)
                 if not repository.current_assignment_matches(
@@ -1189,6 +1227,9 @@ class ResultRepositoryGateway:
                     paper_id,
                 ):
                     return None
+                if repository.has_student_annotation_paths(session_id, student_id):
+                    from backend.files.storage_ledger import track_storage_reference_update
+                    storage_lifecycle.enter_context(track_storage_reference_update(self._sessions))
                 result_id = repository.save_session_result(
                     session_id,
                     student_id,
@@ -1203,9 +1244,9 @@ class ResultRepositoryGateway:
                 )
                 return result_id
 
-    def get_session_results(self, session_id: int) -> list[dict[str, Any]]:
+    def get_session_results(self, session_id: int, *, include_raw_json: bool = True) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
-            return ResultRepository(session).get_session_results(session_id)
+            return ResultRepository(session).get_session_results(session_id, include_raw_json=include_raw_json)
 
     def get_result_details(self, result_id: int) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
@@ -1285,12 +1326,14 @@ class ResultRepositoryGateway:
         student_ids: list[int],
         session_ids: list[int],
         include_diagnostics: bool = True,
+        include_assessment_state: bool = True,
     ) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_active_assessment_rows(
                 student_ids=student_ids,
                 session_ids=session_ids,
                 include_diagnostics=include_diagnostics,
+                include_assessment_state=include_assessment_state,
             )
 
     def get_active_error_point_rows(

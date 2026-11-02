@@ -7,6 +7,8 @@
 | 需要查什么 | 入口 | 使用范围 |
 |---|---|---|
 | 尚未完成的功能与验证 | [待办](open-items.md) | 当前未完成事项的集中入口 |
+| 学生个人知识图谱 | [教师版原型](student-knowledge-map-prototype-20261031/README.md)、[全项目依据核查](knowledge-relations-evidence-audit-20261031.md)、[知识点关系入库与三个场景](knowledge-only-relations-import-plan-20261031.md) | 2,370 条知识点声明与 7,762 条定位已备份后入库，批次未启用；主图、详情和训练入口有独立原型，正式页面和新题自动维护待接入 |
+| 考后讲评 | [重设计原型](review-lesson-redo-20261102/README.md)、[旧版原型](post-exam-review-prototype-20261031/README.md) | 重设计（分档题卡、逐步揭示、真实与预测错因卡）已接入成绩中心，当前规则以阅卷产品文档为准；旧版按知识模块编排的原型与正式实现已被替代，仅留作对比 |
 | 中考题跨学期候选 | [调整前调查](entrance-cross-term-source-20261027.md)、[当前规则](../product/KNOWLEDGE_AND_TRAINING.md#深圳中考参照) | 调查中的参照硬门槛已改为排序与提示；实际选题仍受资料、已学范围、目标、难度和原题排除限制 |
 | 题型与知识标准 | [其他册题型来源与草稿](other-volume-question-types-20261020/README.md)、[九年级目录核查](g9-bnu2024-source-check-20261015.md)、[标签与自动题型方案](question-bank-labels-and-auto-types-plan-20261008.md) | 来源与候选保留；已实现部分以产品文档为准，标准发布与真实重打另行授权 |
 | 关键步骤词表 | [词表与修订资料](key-step-vocabulary-20261020/README.md)、[八下候选](g8-lower-key-step-seed-research-20261011.md)、[八上审查](g8-upper-key-step-audit-20261011.md) | 保留定义、来源和教师审阅依据；历史版本号不表示当前活动标准 |
@@ -16,10 +18,10 @@
 | 八下试卷批量处理 | [问题清单](baxia-paper-processing-issues-20261031.md)、[确认方案](baxia-ab-e-repair-proposal-20261031.md)、[程序交付](baxia-ab-e-implementation-20261031.md)、[527 道原因核查](baxia-527-cause-review-20261031.md)、[误拦与结果简化](baxia-guard-and-results-20261031.md)、[分析入库规则与实施交接](analysis-intake-20261031/README.md) | 误拦、难度接收和处理结果展示已修复；两步分析、一次定向修复、截边界、渠道暂停、前置技能回退及费用上限已实现。候选共享和紧凑格式保留，已按新授权移除 B 本地估算拦截，保存故障不再触发付费修复，主任务保留未发送原因。[24 题续验](analysis-intake-20261031/b-followup-comparison-20261101.md)完成，实际 25 次请求；合并两份 40 题后为完成 33、完成·待归类 7、需处理 0，数学依据仍有待核对。正式两题答案曾按前次授权修正，本轮正式题库不改。426 题补关联与 32 题修复、词表及跨学期移动、考试路径拆分仍待另行授权，均未执行 |
 | 试卷提取与导入样本 | [提取评估](paper-extraction-evaluation-20261024.md)、[提取验证](paper-extraction-implementation-20261024.md)、[月考复验](monthly-flow-reverification-20261024.md) | 保留格式样本和验证边界；当前导入流程见阅卷文档 |
 | 推荐算法与向量实验 | [方法调查](training-recommendation-performance-options-20261004.md)、[向量实验](vector-similarity-experiment-20261001.md) | 尚未接入的候选方法；不代表默认推荐已使用向量模型 |
-| 性能剩余空间 | [首次刷新口径](backend-first-refresh-performance-investigation-20261003.md)、[学期重复计算调查](semester-mastery-s4-investigation-20261025.md)、[增量更新取舍](incremental-updates-3-5-20261025.md) | 按相同输入复测；区分已实施规则、旧测量和未实施选项 |
+| 性能剩余空间 | [网页报告](first-refresh-backend-plan-20261031.html)、[报告原稿](first-refresh-backend-plan-20261031.md)、[首次刷新口径](backend-first-refresh-performance-investigation-20261003.md)、[学期重复计算调查](semester-mastery-s4-investigation-20261025.md)、[增量更新取舍](incremental-updates-3-5-20261025.md) | 第三轮首刷走查结束，性能未全部达半秒。A页评估半秒目标与后续投入顺序，建议尚未改变验收标准；G页列初始记录变化百分比，注明条件差异与缺失值，变化不等同纯代码收益 |
 | 性能研究背景 | [提速调研](training-speed-research-20261018.md)、[候选方案](backend-next-performance-plan-20261018.md)、[热点试验](training-two-hotspots-evaluation-20261010.md) | 历史建议与撤回试验供比较；不作为当前实现说明或性能承诺 |
 | 学情内存与原卷空间 | [归档与内存设计](learning-memory-and-answer-page-archive-20261029.md)、[空间调查](settings-space-investigation-20261011.md)、[备份清理依据](older-backup-inventory-20261011.md) | 包含只读测量与尚未实施的复核后压缩方案；当前保留、备份与清理规则见存储策略 |
-| 原型与视觉取舍 | [组卷](assembly-workbench-prototype-20261012/README.md)、[已有成绩导入](existing-exam-import-prototype-20261022/README.md)、[中考统一版](entrance-profile-unified-20261026/README.md)、[错因分析](cause-analysis-redesign-prototype-20261027/README.md)、[题库待处理与 AI 入口](question-bank-todo-redesign-20261029/README.md)、[出训练重设计](training-page-redesign-prototype-20261028/README.md)、[界面选型](ui-visual-directions-20261027.md) | 使用合成或示例数据，不接真实业务；正式界面以样式文档和当前代码为准 |
+| 原型与视觉取舍 | [组卷](assembly-workbench-prototype-20261012/README.md)、[已有成绩导入](existing-exam-import-prototype-20261022/README.md)、[导入流程重设计](import-flow-redesign-prototype-20261102/README.md)、[中考统一版](entrance-profile-unified-20261026/README.md)、[错因分析](cause-analysis-redesign-prototype-20261027/README.md)、[题库待处理与 AI 入口](question-bank-todo-redesign-20261029/README.md)、[出训练重设计](training-page-redesign-prototype-20261028/README.md)、[界面选型](ui-visual-directions-20261027.md) | 使用合成或示例数据，不接真实业务；正式界面以样式文档和当前代码为准 |
 | 已放弃的分数段页面 | [原型结论](knowledge-band-prototype-20261027/README.md) | 不做正式版；训练页的分数范围筛选已覆盖对应选人需求 |
 
 ## 历史记录

@@ -628,7 +628,9 @@ def _save_related_image(
         if not output_path.exists():
             if register_created_file is not None:
                 register_created_file(output_path)
-            output_path.write_bytes(blob)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(output_path):
+                output_path.write_bytes(blob)
     saved_images[cache_key] = str(output_path)
     return saved_images[cache_key]
 

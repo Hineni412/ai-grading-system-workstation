@@ -9,13 +9,14 @@ import pytest
 from backend.config_workspace.publish import load_editor_config
 from backend.config_workspace.deferred_analysis import DeferredAnalysisArtifact, DeferredAnalysisArtifactStore
 from backend.jobs.manager import JobContext
-from backend.jobs.question_bank_sync import _adopt_deferred_analysis_with_links, run_session_question_bank_sync_job
+from backend.jobs.question_bank_sync import _adopt_deferred_analysis_with_links, run_deferred_question_bank_intake, run_session_question_bank_sync_job
 from backend.jobs.store import JobStore
 from backend.repositories.db_manager import DBManager
 from question_bank.database.schema import connect, initialize_database
 from question_bank.models.question import QuestionCreate
 from tests.current_knowledge_support import install_current_knowledge
 from question_bank.services.question_write_service import QuestionBankWriteService
+from question_bank.services.question_read_service import QuestionBankReadService
 from tests.question_bank_support import QuestionBankTestStore
 from question_bank.solution_evidence import SolutionEvidenceRepository
 from question_bank.training_criteria import ConfigQuestionAnalysisSource, GatewayBatchResponse, DeferredAnalysisFailure, DeferredCombinedQuestionAnalysisModule, question_analysis_input_from_config_source
@@ -333,6 +334,12 @@ def _run_deferred_adoption(
     question_bank_db = tmp_path / "data" / "databases" / "question_bank.db"
     initialize_database(question_bank_db)
     install_current_knowledge(question_bank_db)
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    volume = curriculum_volume(volume_id="bnu24-math-g7-upper")
+    with connect(question_bank_db) as connection:
+        connection.execute("INSERT INTO papers(id,title,grade,semester,textbook_version,import_status) "
+                           "VALUES(1,'TEST-考试入库',?,?,?,'success')",
+                           (volume['grade'], volume['semester'], volume['textbook_version']))
     source_question = question_analysis_input_from_config_source(
         {
             "question_id": "Q1",
@@ -498,7 +505,7 @@ def _run_deferred_adoption(
             question_ids = [
                 int(
                     connection.execute(
-                        "\n                        INSERT INTO questions (\n                            question_number, question_type, question_text,\n                            answer_text, source_file\n                        ) VALUES (?, 'choice', ?, 'B', 'paper.docx')\n                        ",
+                        "\n                        INSERT INTO questions (\n                            paper_id, question_number, question_type, question_text,\n                            answer_text, source_file\n                        ) VALUES (1, ?, 'choice', ?, 'B', 'paper.docx')\n                        ",
                         (number, f"{number} + 1 = ?"),
                     ).lastrowid
                 )
@@ -531,6 +538,74 @@ def _run_deferred_adoption(
         taxonomy_governance=governance,
         analysis_artifact_root=artifact_root,
     )
+    # A later paper can reuse this result despite different parser text.
+    # Import must receive the saved canonical identity before it inserts rows.
+    reused_artifact = replace(artifact, bundle=replace(bundle, items=(
+        replace(bundle.items[0], reused_from_question_id=imported_ids[0], tag_analysis={}),
+    )))
+    reuse_targets = list(imported_ids)
+    def reused_import_runner(**kwargs):
+        assert kwargs['context'].payload['confirmed_duplicates'] == {'1': imported_ids[0]}
+        return {'outcome': 'complete', 'successful_question_ids': reuse_targets,
+                'failed_count': 0, 'failed_question_ids': [], 'retryable': False}
+    reused = run_deferred_question_bank_intake(
+        context=context, session_id=session_id, artifact=reused_artifact,
+        source_filename='TEST-reused-paper.docx', source_content=b'TEST-reused-paper',
+        question_bank_db_path=question_bank_db, data_root=tmp_path / 'data',
+        ai_service_factory=lambda: _DeferredAdoptionTaggingService(governance),
+        taxonomy_governance=governance, question_import_runner=reused_import_runner,
+    )
+    # Legacy fine terms are not current third-level knowledge. Keep the stored
+    # products, but do not treat reuse as permission to bypass the quality gate.
+    assert reused['outcome'] == 'partial'
+    assert reused['failed_question_ids'] == imported_ids
+    with connect(question_bank_db) as connection:
+        assert connection.execute('SELECT count(*) FROM questions').fetchone()[0] == 1
+        assert connection.execute('SELECT count(*) FROM question_solution_evidence_versions').fetchone()[0] == 1
+        assert connection.execute('SELECT count(*) FROM training_criterion_versions').fetchone()[0] == 1
+        # An already imported paper can contain an older, separate record
+        # for the same source position. Continue by adopting the saved
+        # analysis there; neither another question nor a model call is needed.
+        duplicate_id = connection.execute(
+            "INSERT INTO questions(paper_id,question_number,question_type,question_text,source_file) "
+            "VALUES(1,'1','choice','1 + 1 = ?','TEST-older-import.docx')"
+        ).lastrowid
+        fresh_id = connection.execute(
+            "INSERT INTO questions(paper_id,question_number,question_type,question_text,source_file) "
+            "VALUES(1,'2','choice','1 + 1 = ?','TEST-older-import.docx')"
+        ).lastrowid
+    # A non-reused question saves first. Reading canonical labels later in the
+    # same paper must not depend on a display projection awaiting publication.
+    fresh_item = replace(bundle.items[0], source_question_ref='Q2', analysis_question_id=2,
+        solution_evidence=replace(bundle.items[0].solution_evidence, question_id=2),
+        solution_evidence_payload={**bundle.items[0].solution_evidence_payload, 'question_id': 2})
+    reused_artifact = replace(reused_artifact, bundle=replace(reused_artifact.bundle,
+        items=(fresh_item, reused_artifact.bundle.items[0]),
+        source_fingerprints=(*bundle.source_fingerprints, ('Q2', bundle.source_fingerprints[0][1]))))
+    reuse_targets[:] = [fresh_id, duplicate_id]
+    recovered = run_deferred_question_bank_intake(
+        context=context, session_id=session_id, artifact=reused_artifact,
+        source_filename='TEST-older-import.docx', source_content=b'TEST-older-import',
+        question_bank_db_path=question_bank_db, data_root=tmp_path / 'data',
+        ai_service_factory=lambda: _DeferredAdoptionTaggingService(governance),
+        taxonomy_governance=governance, question_import_runner=reused_import_runner,
+    )
+    assert recovered['outcome'] == 'partial'
+    assert recovered['tagged_count'] == recovered['criteria_count'] == 2
+    assert set(recovered['failed_question_ids']) == {fresh_id, duplicate_id}
+    with connect(question_bank_db) as connection:
+        assert connection.execute('SELECT count(*) FROM questions').fetchone()[0] == 3
+    assert SolutionEvidenceRepository(question_bank_db).latest(duplicate_id)['evidence']['parts'][0]['canonical_answer'] == 'B'
+    recovered_question = QuestionBankReadService(question_bank_db, data_root=tmp_path / 'data').get_question(duplicate_id)
+    assert float(recovered_question['difficulty']) == 1.5
+    assert any(tag['tag_type'] == 'ability' and tag['tag_value'] == '运算能力' for tag in recovered_question['tags'])
+    # A paper without an answer appendix uses its saved current evidence answer.
+    # Reopening the repair list must not ask the teacher to supply it again.
+    assert not recovered_question['answer_text']
+    from backend.jobs.question_bank_repair import repair_preview
+    reopened = repair_preview(QuestionBankReadService(question_bank_db, data_root=tmp_path / 'data'),
+                              'all', [duplicate_id])
+    assert not any(item['blocked_kind'] == 'source' for item in reopened['items']), reopened
     return (
         result,
         gateway,
@@ -540,9 +615,153 @@ def _run_deferred_adoption(
     )
 
 
+def _run_typed_duplicate_recovery(tmp_path: Path) -> None:
+    """A saved native type must survive both new reuse and old checkpoint recovery."""
+    from types import SimpleNamespace
+    from backend.jobs.config_generation import _reused_analysis_items
+    from question_bank.current_knowledge import CurrentFineTermResolver, CurrentKnowledgeResolver
+    from question_bank.question_types import is_type_key
+    from question_bank.services.ai_tagging_service import AITaggingService
+    from question_bank.services.duplicate_analysis_copy_service import reusable_analysis
+    from question_bank.services.predicted_error_patterns import record_predicted_patterns
+    from question_bank.services.standard_difficulty import save_assessment, question_content_fingerprint
+    from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
+    from question_bank.solution_evidence.normalization import normalize_model_solution_evidence
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    from question_bank.taxonomy.governance import TaxonomyGovernance
+    from question_bank.training_criteria import QuestionAnalysisInputLoader
+    from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
+    from question_bank.training_criteria.combined_analysis import DeferredCombinedAnalysisBundle, reused_analysis_item
+
+    root = tmp_path / 'TEST-typed-reuse'
+    database = root / 'databases' / 'question_bank.db'
+    initialize_database(database)
+    install_current_knowledge(database, taxonomy_revision=11)
+    resolver = CurrentKnowledgeResolver.from_active_database(database)
+    types = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)][:2]
+    knowledge = resolver.node('kp_bnu24_math_g8_upper_1_1_1')
+    volume = curriculum_volume(volume_id='bnu24-math-g8-upper')
+    governance = TaxonomyGovernance(state_path=root / 'TEST-taxonomy.json', knowledge_graph_db_path=database)
+    tagging = AITaggingService(env={}, taxonomy_governance=governance)
+    with connect(database, data_root=root) as conn:
+        conn.execute("INSERT INTO papers(id,title,grade,semester,textbook_version,import_status) "
+                     "VALUES(1,'TEST-同题复用',?,?,?,'success')",
+                     (volume['grade'], volume['semester'], volume['textbook_version']))
+        conn.executemany("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) "
+                         "VALUES(?,1,?,'TEST-选择正确选项 A.1 B.2 C.3','B','choice')", ((1, '1'), (2, '6')))
+        conn.executemany("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(1,?,?,'taxonomy')",
+                         (('ability', '运算能力'), ('knowledge_point', types[0]), ('secondary_type', types[1])))
+        record_predicted_patterns(conn, 1, [{'pattern': 'TEST-旧预测', 'category': '计算错误',
+            'explanation': 'TEST-没有按顺序运算', 'trigger_kind': 'wrong_answer', 'trigger_value': '3'}])
+        conn.execute("INSERT INTO question_error_patterns(question_id,category,pattern,explanation,trigger_kind,"
+            "trigger_value,status,source,occurrences_json) "
+            "VALUES(1,'计算错误','TEST-误算结果','TEST-已确认错法','wrong_answer','3','confirmed','ai_pre_analysis',?)",
+            (json.dumps([{'student_id': 'TEST-student', 'session_id': 99}]),))
+    loader = QuestionAnalysisInputLoader(db_path=database, data_root=root)
+    canonical, target = loader.load([1, 2], curriculum_volume_id=volume['id'])
+    raw = _deferred_sync_result(1)['results'][0]
+    raw['solution_evidence'].update(schema_version='question-solution-evidence-v2', question_id=1)
+    raw['solution_evidence']['parts'][0]['evidence_points'][0]['fine_term_links'] = [{
+        'fine_term_id': knowledge.stable_key, 'fine_term_name': knowledge.display_name, 'role': 'direct'}]
+    normalized = normalize_model_solution_evidence(raw['solution_evidence'], question_id=1,
+        question_type='choice', taxonomy_contract={})
+    evidence = QuestionSolutionEvidence.from_model_dict(normalized.payload, question_id=1,
+        source_content_hash=solution_evidence_source_content_hash(canonical),
+        resolver=CurrentFineTermResolver(resolver))
+    evidence_repo = SolutionEvidenceRepository(database, data_root=root)
+    evidence_repo.save(evidence, source_kind='import', source_reference='TEST-canonical', created_by='test')
+    with connect(database, data_root=root) as conn:
+        save_assessment(conn, question_id=1, part_features=raw['tag_analysis']['part_features'],
+            content_fingerprint=question_content_fingerprint(canonical), model_name='TEST-reuse')
+        original_tags = [tuple(row) for row in conn.execute('SELECT * FROM question_tags WHERE question_id=1 ORDER BY id')]
+        original_evidence = [tuple(row) for row in conn.execute('SELECT * FROM question_solution_evidence_versions WHERE question_id=1')]
+    item = _reused_analysis_items(database, data_root=root,
+        sources=(ConfigQuestionAnalysisSource('Q6', target),), operation_id='TEST-typed-reuse',
+        decisions=(SimpleNamespace(question_id='Q6', bank_match='same', bank_question_id=1),))['Q6']
+    labels = {'primary_type_id': types[0], 'secondary_type_ids': [types[1]], 'proposed_type_name': '', 'reason': ''}
+    assert item.question_type_labels == labels
+    restored = type(item).from_checkpoint_dict(item.to_checkpoint_dict(), resolver=CurrentFineTermResolver(resolver))
+    assert restored.question_type_labels == labels and restored.reused_from_question_id == 1
+    assert restored.tag_analysis == item.tag_analysis
+    assert restored.tag_analysis['part_features'][0]['computation'] == 1
+    assert restored.tag_analysis['predicted_error_patterns'][0]['pattern'] == 'TEST-误算结果'
+    # Existing v7 checkpoints contain no type labels or whole-question tags.
+    reused = reusable_analysis(database, bank_question_id=1, target_question=target, data_root=root)
+    legacy = reused_analysis_item(source=ConfigQuestionAnalysisSource('Q6', target), bank_question_id=1,
+        evidence=reused['evidence'], evidence_payload=reused['evidence_payload'], model_name='TEST-reuse',
+        fine_term_links=reused['fine_term_links'], operation_id='TEST-legacy-reuse')
+    assert legacy.to_checkpoint_dict()['schema_version'].endswith('-v7')
+    bundle = DeferredCombinedAnalysisBundle(operation_id='TEST-legacy-reuse', curriculum_volume_id=volume['id'],
+        items=(legacy,), source_fingerprints=(('Q6', legacy.source_content_hash),))
+    artifact = DeferredAnalysisArtifact(artifact_id='a' * 32, session_id=1, source_id='b' * 32,
+        source_revision='c' * 64, curriculum_volume_id=volume['id'], bundle=bundle, content_hash='d' * 64)
+    result = _adopt_deferred_analysis_with_links(artifact=artifact, session_id=1,
+        question_bank_db_path=database, data_root=root, links={'Q6': {'bank_question_id': 2}},
+        ai_service_factory=lambda: tagging, taxonomy_governance=governance)
+    assert result['outcome'] == 'complete', result
+    assert result['tagged_count'] == result['evidence_count'] == result['criteria_count'] == 1
+    saved = QuestionBankReadService(database, data_root=root).get_question(2)
+    assert saved['labels']['primary_type']['key'] == types[0]
+    assert [entry['key'] for entry in saved['labels']['secondary_types']] == [types[1]]
+    assert any(tag['tag_type'] == 'ability' and tag['tag_value'] == '运算能力' for tag in saved['tags'])
+    assert float(saved['difficulty']) == 1.5
+    assert evidence_repo.latest(2)['evidence']['parts'][0]['canonical_answer'] == 'B'
+    copied_point = evidence_repo.latest(2)['evidence']['parts'][0]['evidence_points'][0]
+    assert {link['fine_term_id'] for link in copied_point['fine_term_links']} == {knowledge.stable_key, types[0]}
+    with connect(database, data_root=root) as conn:
+        assert conn.execute("SELECT pattern,occurrences_json FROM question_error_patterns WHERE question_id=2").fetchone()[:] == ('TEST-误算结果', '[]')
+        assert [tuple(row) for row in conn.execute('SELECT * FROM question_tags WHERE question_id=1 ORDER BY id')] == original_tags
+        assert [tuple(row) for row in conn.execute('SELECT * FROM question_solution_evidence_versions WHERE question_id=1')] == original_evidence
+
+    # A saved answer/type is insufficient when the required fine knowledge is empty.
+    with connect(database, data_root=root) as conn:
+        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) "
+                     "SELECT 3,paper_id,'7',question_text,answer_text,question_type FROM questions WHERE id=2")
+    incomplete_payload = json.loads(json.dumps(legacy.solution_evidence_payload))
+    incomplete_payload['parts'][0]['evidence_points'][0]['fine_term_links'] = []
+    incomplete = replace(legacy, source_question_ref='Q7', solution_evidence_payload=incomplete_payload,
+        solution_evidence=QuestionSolutionEvidence.from_model_dict(incomplete_payload,
+            question_id=legacy.analysis_question_id, source_content_hash=legacy.source_content_hash,
+            resolver=CurrentFineTermResolver(resolver)))
+    incomplete_artifact = replace(artifact, bundle=replace(bundle, items=(incomplete,),
+        source_fingerprints=(('Q7', incomplete.source_content_hash),)))
+    blocked = _adopt_deferred_analysis_with_links(artifact=incomplete_artifact, session_id=1,
+        question_bank_db_path=database, data_root=root, links={'Q7': {'bank_question_id': 3}},
+        ai_service_factory=lambda: tagging, taxonomy_governance=governance)
+    assert blocked['outcome'] == 'partial', blocked
+    assert blocked['successful_question_ids'] == []
+    assert blocked['failed_question_ids'] == [3]
+    assert blocked['adoption_results'][0]['missing_required_fields'] == ['knowledge_points']
+    from backend.exam_intake import classify_intake_result, persist_intake_result, exam_intake_blocks_progress
+    classified = classify_intake_result({**blocked, 'imported_count': 1})
+    assert classified['complete'] is False and classified['category'] == 'required_analysis_incomplete'
+    assert '第7题' in classified['message'] and '细项知识点' in classified['message']
+    db, session_id, *_ = _configured_session(root / 'TEST-blocked-session')
+    persist_intake_result(db, session_id, classified)
+    assert exam_intake_blocks_progress(db.sessions.get_grading_session(session_id))
+    # Continue for free after the missing relation has been supplied in the bank.
+    from question_bank.solution_evidence.knowledge_links import replace_point_links
+    saved_evidence = evidence_repo.latest(3)
+    saved_version = saved_evidence['evidence_version_id']
+    saved_point_id = saved_evidence['evidence']['parts'][0]['evidence_points'][0]['evidence_point_id']
+    with connect(database, data_root=root) as conn:
+        replace_point_links(conn, evidence_version_id=saved_version, question_id=3,
+            graph_release_id=resolver.release_id, source_reference='TEST-local-fill', data_root=root,
+            points=[{'part_id': 'part-1', 'evidence_point_id': saved_point_id, 'links': [
+                {'term_id': key, 'stable_key': key, 'role': 'direct'}
+                for key in (knowledge.stable_key,)]}])
+    continued = _adopt_deferred_analysis_with_links(artifact=incomplete_artifact, session_id=1,
+        question_bank_db_path=database, data_root=root, links={'Q7': {'bank_question_id': 3}},
+        ai_service_factory=lambda: tagging, taxonomy_governance=governance)
+    assert continued['outcome'] == 'complete', json.dumps(continued['adoption_results'], ensure_ascii=False)
+    assert continued['successful_question_ids'] == [3]
+    assert evidence_repo.latest(3)['evidence_version_id'] == saved_version
+
+
 def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     tmp_path: Path,
 ) -> None:
+    _run_typed_duplicate_recovery(tmp_path)
     # 考试配置仍向网关提供完整知识候选，题库开关不改变默认请求。
     from types import SimpleNamespace
     from question_bank.training_criteria.adapters import OpenAICombinedAnalysisGateway
@@ -563,16 +782,16 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
         _run_deferred_adoption(tmp_path)
     )
 
-    assert result["outcome"] == "complete", result
+    assert result["outcome"] == "partial", result
     assert result["tagged_count"] == 1
     assert result["evidence_count"] == 1
     assert result["criteria_count"] == 1
     assert result["taxonomy_review_count"] == 0
     assert result["taxonomy_review_question_ids"] == []
-    assert result["retryable"] is False
-    assert result["analysis_artifact_consumed"] is True
+    assert result["retryable"] is True
+    assert result.get("analysis_artifact_consumed", False) is False
     assert gateway.calls == [(1,)]
-    saved = QuestionBankTestStore(question_bank_db).get_question(imported_ids[0])
+    saved = QuestionBankReadService(question_bank_db, data_root=tmp_path / 'data').get_question(imported_ids[0])
     assert saved is not None
     assert float(saved["difficulty"]) == 1.5  # Formula from features, no legacy model score.
     # 整题知识点改由判定点关联派生，模型标签只带能力等维度。
@@ -609,7 +828,7 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     criterion_payload = load_stored_json(criterion["criteria_json"])
     assert criterion_payload["points"][0]["target"] == "给出正确或等价答案"
     assert criterion_payload["points"][0]["observable_evidence"] == "B"
-    assert not artifact_path.exists()
+    assert artifact_path.exists()
 
     # Receive-time feature details survive taxonomy normalization. The saved
     # numeric outliers are clamped once and retain their correction through saves.
@@ -661,8 +880,14 @@ def test_deferred_adoption_isolates_unreadable_questions_without_new_model_calls
     database = tmp_path / 'TEST-deferred-isolation.db'
     initialize_database(database)
     install_current_knowledge(database)
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    volume = curriculum_volume(volume_id='bnu24-math-g7-upper')
+    with connect(database) as conn:
+        conn.execute("INSERT INTO papers(id,title,grade,semester,textbook_version,import_status) "
+            "VALUES(1,'TEST-来源隔离',?,?,?,'success')",
+            (volume['grade'], volume['semester'], volume['textbook_version']))
     question_ids = [QuestionBankTestStore(database).add_question(
-        QuestionCreate(question_number=str(index), question_text=f'{index} + 1 = ?',
+        QuestionCreate(paper_id=1, question_number=str(index), question_text=f'{index} + 1 = ?',
             answer_text='B', question_type='choice')) for index in (1, 2)]
     sources = tuple(ConfigQuestionAnalysisSource(f'Q{index}',
         question_analysis_input_from_config_source({
@@ -690,9 +915,9 @@ def test_deferred_adoption_isolates_unreadable_questions_without_new_model_calls
         taxonomy_governance=_PassThroughTaxonomyGovernance())
     assert result['outcome'] == 'partial'
     assert result['requested_count'] == 2
-    assert result['successful_question_ids'] == question_ids[:1]
-    assert result['failed_question_ids'] == [damaged_id]
-    assert result['failed_count'] == 1
+    assert result['successful_question_ids'] == []
+    assert result['failed_question_ids'] == question_ids
+    assert result['failed_count'] == 2
     assert result['tagged_count'] == result['evidence_count'] == result['criteria_count'] == 1
     assert result['failures'][0]['reason_code'] == 'rich_content_invalid_json'
     assert result['adoption_results'][1]['input_error_code'] == 'rich_content_invalid_json'

@@ -2,7 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption, OptionGroup as TOptionGroup, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   knowledgeLeafLabel,
@@ -60,6 +60,14 @@ watch(() => store.selectedQuestionId, (id) => {
 }, { immediate: true })
 onBeforeUnmount(() => controller.abort())
 const points = computed(() => evidence.value?.available ? evidence.value.evidence?.parts.flatMap((part) => part.evidence_points) ?? [] : [])
+const evidenceAnswer = computed(() => {
+  if (!evidence.value?.available || !evidence.value.evidence) return ''
+  const parts = evidence.value.evidence.parts
+  return parts.map(part => {
+    const answer = (part.response_mode === 'exact_objective' ? part.canonical_answer : part.full_answer).trim()
+    return answer && parts.length > 1 ? `${part.label || part.part_id}\n${answer}` : answer
+  }).filter(Boolean).join('\n\n')
+})
 function mappedPatterns(pointId: string) {
   if (points.value.filter(point => point.evidence_point_id === pointId).length !== 1) return []
   return (store.detail?.error_patterns ?? []).filter(item => item.trigger_kind === 'step' && item.trigger_value === pointId)
@@ -89,13 +97,14 @@ const tagRows = computed(() => {
 })
 const pointsSection = ref<HTMLElement | null>(null)
 const propertyEditor = ref<HTMLDetailsElement | null>(null)
-function openPointsEditor() {
+async function openPointsEditor() {
   editing.value = true
-  pointsSection.value?.scrollIntoView({ block: 'start' })
+  await nextTick()
+  pointsSection.value?.querySelector('header')?.scrollIntoView({ block: 'center' })
 }
 function openPropertyEditor() {
   if (propertyEditor.value) propertyEditor.value.open = true
-  propertyEditor.value?.scrollIntoView({ block: 'start' })
+  propertyEditor.value?.querySelector('summary')?.scrollIntoView({ block: 'center' })
 }
 const showPatterns = computed(() => Boolean(
   wrongOptionRows.value.length || otherPatterns.value.length || patternEdit.value || patternError.value || patternMessage.value,
@@ -530,7 +539,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
           <div class="qb-expanded-main">
           <div class="qb-expanded-stem">
             <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" media-mode="detail" />
-            <details class="qb-answer-section"><summary>答案与解析</summary><QuestionContentRenderer :blocks="store.detail.rich_content.answer_blocks" :fallback="store.detail.answer_text" empty-label="暂未录入答案或解析" image-alt="答案配图" media-mode="detail" /></details>
+            <details class="qb-answer-section"><summary>答案与解析</summary><p v-if="!store.detail.answer_text?.trim() && !store.detail.rich_content.answer_blocks.length && evidenceAnswer" class="qb-help">原卷未附独立答案，以下显示已保存判定资料中的参考答案。</p><QuestionContentRenderer :blocks="store.detail.rich_content.answer_blocks" :fallback="store.detail.answer_text?.trim() || evidenceAnswer" empty-label="暂未录入答案或解析" image-alt="答案配图" media-mode="detail" /></details>
             <div class="qb-expanded-links">
               <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="ghost" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
               <slot name="similar" />

@@ -260,84 +260,86 @@ def write_reports(
     retention_candidates: list[RetentionCandidate],
 ) -> Path:
     out_dir = project_root / "user_data" / "reports" / "storage_audit"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    json_path = out_dir / f"audit_{timestamp}.json"
-    duplicates_csv_path = out_dir / f"duplicates_{timestamp}.csv"
-    retention_csv_path = out_dir / f"retention_candidates_{timestamp}.csv"
-    summary_path = out_dir / "latest_summary.md"
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(project_root / "user_data", out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        json_path = out_dir / f"audit_{timestamp}.json"
+        duplicates_csv_path = out_dir / f"duplicates_{timestamp}.csv"
+        retention_csv_path = out_dir / f"retention_candidates_{timestamp}.csv"
+        summary_path = out_dir / "latest_summary.md"
 
-    totals = directory_totals(records)
-    tracked = tracked_user_data_files(project_root)
-    payload = {
-        "generated_at": timestamp,
-        "file_count": len(records),
-        "total_bytes": sum(record.size for record in records),
-        "directory_totals": totals,
-        "duplicate_group_count": len(groups),
-        "duplicate_file_count": sum(group.count for group in groups),
-        "recoverable_bytes": sum(group.recoverable_bytes for group in groups),
-        "tracked_user_data_files": tracked,
-        "retention_candidates": [asdict(candidate) for candidate in retention_candidates],
-        "duplicates": [asdict(group) for group in groups],
-    }
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        totals = directory_totals(records)
+        tracked = tracked_user_data_files(project_root)
+        payload = {
+            "generated_at": timestamp,
+            "file_count": len(records),
+            "total_bytes": sum(record.size for record in records),
+            "directory_totals": totals,
+            "duplicate_group_count": len(groups),
+            "duplicate_file_count": sum(group.count for group in groups),
+            "recoverable_bytes": sum(group.recoverable_bytes for group in groups),
+            "tracked_user_data_files": tracked,
+            "retention_candidates": [asdict(candidate) for candidate in retention_candidates],
+            "duplicates": [asdict(group) for group in groups],
+        }
+        json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    with duplicates_csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["sha256", "count", "size_mb", "recoverable_mb", "category", "paths"])
-        for group in groups:
-            writer.writerow(
-                [
-                    group.sha256,
-                    group.count,
-                    round(group.size / 1024 / 1024, 3),
-                    round(group.recoverable_bytes / 1024 / 1024, 3),
-                    group.category,
-                    " | ".join(group.paths),
-                ]
-            )
+        with duplicates_csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["sha256", "count", "size_mb", "recoverable_mb", "category", "paths"])
+            for group in groups:
+                writer.writerow(
+                    [
+                        group.sha256,
+                        group.count,
+                        round(group.size / 1024 / 1024, 3),
+                        round(group.recoverable_bytes / 1024 / 1024, 3),
+                        group.category,
+                        " | ".join(group.paths),
+                    ]
+                )
 
-    with retention_csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["reason", "size_mb", "age_days", "path"])
-        for candidate in retention_candidates:
-            writer.writerow(
-                [
-                    candidate.reason,
-                    round(candidate.size / 1024 / 1024, 3),
-                    candidate.age_days,
-                    candidate.path,
-                ]
-            )
+        with retention_csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["reason", "size_mb", "age_days", "path"])
+            for candidate in retention_candidates:
+                writer.writerow(
+                    [
+                        candidate.reason,
+                        round(candidate.size / 1024 / 1024, 3),
+                        candidate.age_days,
+                        candidate.path,
+                    ]
+                )
 
-    summary_lines = [
-        "# Storage Audit Summary",
-        "",
-        f"- Files scanned: {len(records)}",
-        f"- Total size MB: {sum(record.size for record in records) / 1024 / 1024:.2f}",
-        f"- Duplicate groups: {len(groups)}",
-        f"- Duplicate files: {sum(group.count for group in groups)}",
-        f"- Estimated recoverable MB: {sum(group.recoverable_bytes for group in groups) / 1024 / 1024:.2f}",
-        f"- Retention candidates: {len(retention_candidates)}",
-        f"- Tracked user_data files: {len(tracked)}",
-        "",
-        "## Largest Directories",
-        "",
-    ]
-    for category, size in list(totals.items())[:10]:
-        summary_lines.append(f"- `{category}`: {size / 1024 / 1024:.2f} MB")
-    summary_lines.extend(
-        [
+        summary_lines = [
+            "# Storage Audit Summary",
             "",
-            f"JSON report: `{json_path.name}`",
-            f"Duplicate CSV: `{duplicates_csv_path.name}`",
-            f"Retention CSV: `{retention_csv_path.name}`",
+            f"- Files scanned: {len(records)}",
+            f"- Total size MB: {sum(record.size for record in records) / 1024 / 1024:.2f}",
+            f"- Duplicate groups: {len(groups)}",
+            f"- Duplicate files: {sum(group.count for group in groups)}",
+            f"- Estimated recoverable MB: {sum(group.recoverable_bytes for group in groups) / 1024 / 1024:.2f}",
+            f"- Retention candidates: {len(retention_candidates)}",
+            f"- Tracked user_data files: {len(tracked)}",
+            "",
+            "## Largest Directories",
             "",
         ]
-    )
-    summary_path.write_text("\n".join(summary_lines), encoding="utf-8")
-    return summary_path
+        for category, size in list(totals.items())[:10]:
+            summary_lines.append(f"- `{category}`: {size / 1024 / 1024:.2f} MB")
+        summary_lines.extend(
+            [
+                "",
+                f"JSON report: `{json_path.name}`",
+                f"Duplicate CSV: `{duplicates_csv_path.name}`",
+                f"Retention CSV: `{retention_csv_path.name}`",
+                "",
+            ]
+        )
+        summary_path.write_text("\n".join(summary_lines), encoding="utf-8")
+        return summary_path
 
 
 def main() -> int:

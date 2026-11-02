@@ -87,7 +87,7 @@ class QuestionBankPublicationAdapter:
         moved_assets: list[str] = []
         moved_sidecars: list[str] = []
         receipt: PublishReceipt | None = None
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 concurrent = self._existing_receipt_in_connection(conn, snapshot)
@@ -341,7 +341,7 @@ class QuestionBankPublicationAdapter:
         from question_bank.services.duplicate_analysis_copy_service import (
             copy_duplicate_analysis,
         )
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             links = [conn.execute("SELECT duplicate_of_question_id FROM question_duplicate_links WHERE question_id=?",
                                   (item.bank_question_id,)).fetchone() for item in receipt.questions]
         for item, link in zip(receipt.questions, links):
@@ -364,7 +364,7 @@ class QuestionBankPublicationAdapter:
             raise DocumentPipelineConflict("publication manifest operation mismatch")
         self._validate_manifest(manifest)
         self._assert_schema_available()
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             row = conn.execute(
                 """
                 SELECT state, source_revision, snapshot_revision, receipt_json
@@ -456,7 +456,7 @@ class QuestionBankPublicationAdapter:
             return "published"
 
     def _existing_receipt(self, snapshot: DocumentSnapshot) -> PublishReceipt | None:
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             return self._existing_receipt_in_connection(conn, snapshot)
 
     def _existing_receipt_in_connection(
@@ -578,7 +578,9 @@ class QuestionBankPublicationAdapter:
                         f"immutable publication asset hash mismatch: {final.name}"
                     )
                 if staged.is_file():
-                    staged.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(staged):
+                        staged.unlink()
                 continue
             if not staged.is_file():
                 if allow_missing:
@@ -591,7 +593,9 @@ class QuestionBankPublicationAdapter:
                     "staged publication asset failed hash validation"
                 )
             final.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, final)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staged, final):
+                os.replace(staged, final)
             if sha256_bytes(final.read_bytes()) != expected_hash:
                 raise DocumentPipelineValidationError(
                     "published asset failed hash validation"
@@ -661,7 +665,9 @@ class QuestionBankPublicationAdapter:
                     continue
                 payload = self._read_json(path)
                 if payload.get("operation_id") == operation_id:
-                    path.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(path):
+                        path.unlink()
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
 
@@ -681,13 +687,15 @@ class QuestionBankPublicationAdapter:
                 if path.parent.resolve() not in allowed_parents or digest not in path.name:
                     continue
                 if path.is_file():
-                    path.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(path):
+                        path.unlink()
             except (OSError, ValueError):
                 continue
 
     def _assert_schema_available(self) -> None:
         try:
-            with connect(self.db_path) as conn:
+            with connect(self.db_path, data_root=self.data_root) as conn:
                 row = conn.execute(
                     """
                     SELECT 1 FROM sqlite_master
@@ -746,7 +754,9 @@ class QuestionBankPublicationAdapter:
                 "publication staging path is not controlled"
             )
         if staging.is_dir():
-            shutil.rmtree(staging)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging):
+                shutil.rmtree(staging)
         elif staging.exists():
             raise DocumentPipelineValidationError(
                 "publication staging path is not a directory"
@@ -908,53 +918,59 @@ class QuestionBankPublicationAdapter:
 
     @staticmethod
     def _copy_content_addressed(source: Path, destination: Path, expected_hash: str) -> None:
-        if destination.is_file():
-            if sha256_bytes(destination.read_bytes()) != expected_hash:
-                raise DocumentPipelineConflict(
-                    f"content-addressed publication asset hash mismatch: {destination.name}"
-                )
-            return
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            prefix=f".{destination.name}-",
-            suffix=".tmp",
-            dir=destination.parent,
-            delete=False,
-        ) as handle:
-            staging = Path(handle.name)
-        try:
-            shutil.copyfile(source, staging)
-            if sha256_bytes(staging.read_bytes()) != expected_hash:
-                raise DocumentPipelineValidationError("publication asset failed hash validation")
-            os.replace(staging, destination)
-        finally:
-            if staging.exists():
-                staging.unlink()
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(destination) as storage_temporary:
+            if destination.is_file():
+                if sha256_bytes(destination.read_bytes()) != expected_hash:
+                    raise DocumentPipelineConflict(
+                        f"content-addressed publication asset hash mismatch: {destination.name}"
+                    )
+                return
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{destination.name}-",
+                suffix=".tmp",
+                dir=destination.parent,
+                delete=False,
+            ) as handle:
+                staging = Path(handle.name)
+                storage_temporary.append(staging)
+            try:
+                shutil.copyfile(source, staging)
+                if sha256_bytes(staging.read_bytes()) != expected_hash:
+                    raise DocumentPipelineValidationError("publication asset failed hash validation")
+                os.replace(staging, destination)
+            finally:
+                if staging.exists():
+                    staging.unlink()
 
     @staticmethod
     def _write_json(path: Path, payload: Mapping[str, object]) -> None:
-        encoded = json.dumps(
-            payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            prefix=f".{path.name}-",
-            suffix=".tmp",
-            dir=path.parent,
-            delete=False,
-        ) as handle:
-            staging = Path(handle.name)
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            os.replace(staging, path)
-        finally:
-            if staging.exists():
-                staging.unlink()
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path) as storage_temporary:
+            encoded = json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{path.name}-",
+                suffix=".tmp",
+                dir=path.parent,
+                delete=False,
+            ) as handle:
+                staging = Path(handle.name)
+                storage_temporary.append(staging)
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.replace(staging, path)
+            finally:
+                if staging.exists():
+                    staging.unlink()
 
     @staticmethod
     def _read_json(path: Path) -> dict:

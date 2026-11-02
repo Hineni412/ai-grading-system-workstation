@@ -537,6 +537,7 @@ class TrainingCriterionModule:
         reason: str,
         expected_revision: int | None = None,
         parent_version_id: str | None = None,
+        external_connection=None,
     ) -> dict[str, Any]:
         normalized = _normalize_draft(question, draft)
         source = _source_kind(source_kind)
@@ -562,8 +563,10 @@ class TrainingCriterionModule:
             criteria_payload.get("solution_evidence") or {}
         ).get("version_id")
         criteria_hash = _sha256(criteria_json)
-        with connect(self.db_path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        owns_connection = external_connection is None
+        with connect(self.db_path, data_root=self.data_root, external_connection=external_connection) as connection:
+            if owns_connection:
+                connection.execute("BEGIN IMMEDIATE")
             head = _head(connection, question.question_id)
             current_revision = int(head["revision"]) if head else 0
             if (
@@ -596,6 +599,7 @@ class TrainingCriterionModule:
                     connection,
                     question.question_id,
                     version_id,
+                    commit=owns_connection,
                 )
 
             head = _head(connection, question.question_id)
@@ -616,8 +620,9 @@ class TrainingCriterionModule:
                     created_by=actor, connection=connection, replacing_criterion_id=replacement_id,
                 )
                 if head is None:
-                    connection.commit()
-                    return self.read(question)
+                    if owns_connection:
+                        connection.commit()
+                    return self.read_many((question,), connection=connection)[question.question_id]
             parent_id = (
                 str(parent_version_id or "").strip().casefold()
                 or current_id
@@ -671,7 +676,8 @@ class TrainingCriterionModule:
                        event_type="edited" if source == "teacher_manual" else "proposed",
                        actor_ref=actor, reason=clean_reason, from_status=current["status"],
                        to_status="proposed", revision=next_revision)
-                return self._workspace_after_commit(connection, question.question_id, current_id)
+                return self._workspace_after_commit(connection, question.question_id, current_id,
+                                                     commit=owns_connection)
 
             version_number = int(
                 connection.execute(
@@ -810,6 +816,8 @@ class TrainingCriterionModule:
                 to_status="proposed",
                 revision=next_revision,
             )
+            if not owns_connection:
+                return self._workspace_query(connection, question.question_id)
         return self._workspace(question.question_id)
 
     def edit(
@@ -844,7 +852,7 @@ class TrainingCriterionModule:
         if question.question_id != command.question_id:
             raise ValueError("criterion review belongs to another question")
         self._sync_source(question)
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             head = _head(connection, command.question_id)
             current_revision = int(head["revision"]) if head is not None else 0
@@ -1047,7 +1055,7 @@ class TrainingCriterionModule:
                 "input_fingerprint": fingerprint,
             }
         )
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 """
@@ -1112,11 +1120,11 @@ class TrainingCriterionModule:
         return self.get_backfill_run(run_id), True
 
     def get_backfill_run(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             return self._backfill(connection, run_id)
 
     def claim_backfill(self, run_id: str) -> tuple[int, ...]:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             run = connection.execute(
                 """
@@ -1181,7 +1189,7 @@ class TrainingCriterionModule:
         version_id: str | None = None,
         error_category: str = "",
     ) -> None:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             cursor = connection.execute(
                 """
                 UPDATE training_criterion_backfill_items
@@ -1205,7 +1213,7 @@ class TrainingCriterionModule:
                 )
 
     def complete_backfill(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             statuses = [
                 str(row["status"])
@@ -1232,7 +1240,7 @@ class TrainingCriterionModule:
         return self.get_backfill_run(run_id)
 
     def cancel_backfill(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
@@ -1257,7 +1265,7 @@ class TrainingCriterionModule:
         return self.get_backfill_run(run_id)
 
     def recover_interrupted_backfills(self) -> int:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             runs = connection.execute(
                 """
@@ -1291,7 +1299,7 @@ class TrainingCriterionModule:
         return len(runs)
 
     def recover_backfill(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path) as connection:
+        with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
             run = connection.execute(
                 """
@@ -1409,8 +1417,10 @@ class TrainingCriterionModule:
         connection,
         question_id: int,
         _version_id: str,
+        *, commit: bool = True,
     ) -> dict[str, Any]:
-        connection.commit()
+        if commit:
+            connection.commit()
         return self._workspace_query(connection, question_id)
 
     @staticmethod

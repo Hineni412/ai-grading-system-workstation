@@ -65,7 +65,9 @@ def archive_source_bytes(
         )
         _atomic_write_bytes(destination, content)
         if _sha256_file(destination) != digest:
-            destination.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_paths
+            with track_storage_paths(root, destination):
+                destination.unlink(missing_ok=True)
             raise OSError("archived source hash verification failed")
         return _result(destination, root, digest, False)
 
@@ -100,20 +102,21 @@ def _archive_from_path(
         if reused is not None:
             return _result(reused, root, digest, True)
         destination = _available_destination(destination_dir, source.stem, suffix, digest)
-        fd, temp_name = tempfile.mkstemp(
-            prefix=".source-paper-",
-            suffix=".tmp",
-            dir=destination_dir,
-        )
-        os.close(fd)
-        temp_path = Path(temp_name)
-        try:
-            shutil.copy2(source, temp_path)
-            if _sha256_file(temp_path) != digest:
-                raise OSError("archived source hash verification failed")
-            os.replace(temp_path, destination)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(root, destination) as temporary_paths:
+            fd, temp_name = tempfile.mkstemp(
+                prefix=".source-paper-", suffix=".tmp", dir=destination_dir,
+            )
+            os.close(fd)
+            temp_path = Path(temp_name)
+            temporary_paths.append(temp_path)
+            try:
+                shutil.copy2(source, temp_path)
+                if _sha256_file(temp_path) != digest:
+                    raise OSError("archived source hash verification failed")
+                os.replace(temp_path, destination)
+            finally:
+                temp_path.unlink(missing_ok=True)
         return _result(destination, root, digest, False)
 
 
@@ -219,19 +222,8 @@ def _result(path: Path, root: Path, digest: str, reused: bool) -> ArchivedSource
 
 
 def _atomic_write_bytes(destination: Path, content: bytes) -> None:
-    fd, temp_name = tempfile.mkstemp(
-        prefix=".source-paper-",
-        suffix=".tmp",
-        dir=destination.parent,
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, destination)
-    finally:
-        Path(temp_name).unlink(missing_ok=True)
+    from question_bank.atomic_files import write_bytes_atomic
+    write_bytes_atomic(destination, content)
 
 
 __all__ = [

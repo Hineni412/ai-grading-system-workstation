@@ -42,7 +42,8 @@ class ReportRepository:
             return None
         return str(row["rubric_path"])
 
-    def session_report_snapshot(self, session_id: int) -> SessionReportSnapshot:
+    def session_report_snapshot(self, session_id: int, *, include_answer_evidence: bool = True,
+                                evidence_question_ids: tuple[str, ...] | None = None) -> SessionReportSnapshot:
         connection = self._session.connection
         session_row = connection.execute(
             """
@@ -52,8 +53,36 @@ class ReportRepository:
             """,
             (int(session_id),),
         ).fetchone()
+        raw_payload = "sr.raw_json" if include_answer_evidence else (
+            "CASE WHEN json_valid(sr.raw_json) THEN "
+            "json_remove(sr.raw_json, '$.detail_metadata', '$.grading_details') ELSE sr.raw_json END"
+        )
+        raw_params: list[Any] = []
+        if include_answer_evidence and evidence_question_ids is not None:
+            from backend.question_id_contract import question_id_coordinates
+            parents = {coords[0] for qid in evidence_question_ids if (coords := question_id_coordinates(qid)) is not None}
+            if parents:
+                # 前问证据沿用同一大题的小问。其他题目的作答正文留在数据库。
+                keys = connection.execute("""SELECT DISTINCT m.key FROM session_results sr,
+                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{}' END, '$.detail_metadata') m
+                    WHERE sr.session_id=? UNION
+                    SELECT DISTINCT json_extract(d.value, '$.question_id') FROM session_results sr,
+                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{}' END, '$.grading_details') d
+                    WHERE sr.session_id=? AND d.type='object'""", (int(session_id), int(session_id))).fetchall()
+                selected_keys = sorted({str(row[0]) for row in keys
+                    if (coords := question_id_coordinates(row[0])) is not None and coords[0] in parents})
+                raw_payload = """CASE WHEN json_valid(sr.raw_json) THEN json_set(
+                    json_remove(sr.raw_json, '$.detail_metadata', '$.grading_details'),
+                    '$.detail_metadata', json((SELECT json_group_object(m.key, json(m.value))
+                        FROM json_each(sr.raw_json, '$.detail_metadata') m
+                        WHERE m.type='object' AND m.key IN (SELECT value FROM json_each(?)))),
+                    '$.grading_details', json((SELECT json_group_array(json(d.value))
+                        FROM json_each(sr.raw_json, '$.grading_details') d
+                        WHERE d.type='object' AND json_extract(d.value, '$.question_id')
+                            IN (SELECT value FROM json_each(?))))) ELSE sr.raw_json END"""
+                raw_params = [json.dumps(selected_keys), json.dumps(selected_keys)]
         result_rows = connection.execute(
-            """
+            f"""
             SELECT
                 sr.id AS result_id,
                 sr.student_id,
@@ -65,13 +94,13 @@ class ReportRepository:
                 sr.ai_student_score,
                 sr.needs_human_review,
                 sr.graded_at,
-                sr.raw_json
+                {raw_payload} AS raw_json
             FROM session_results sr
             JOIN students s ON s.id = sr.student_id
             WHERE sr.session_id = ?
             ORDER BY sr.id ASC
             """,
-            (int(session_id),),
+            (*raw_params, int(session_id)),
         ).fetchall()
         attendance_rows = connection.execute(
             """
@@ -234,11 +263,14 @@ class ReportRepositoryGateway:
         session_id: int,
         *,
         question_bank_path: Path | None = None,
+        include_answer_evidence: bool = True,
+        evidence_question_ids: tuple[str, ...] | None = None,
     ) -> SessionReportSnapshot:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
                 snapshot = ReportRepository(session).session_report_snapshot(
-                    session_id
+                    session_id, include_answer_evidence=include_answer_evidence,
+                    evidence_question_ids=evidence_question_ids,
                 )
         backfill: dict[str, list[dict[str, str]]] = {}
         assessments: dict[str, dict[str, Any]] = {}

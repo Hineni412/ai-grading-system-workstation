@@ -100,7 +100,12 @@ def should_include_export_path(path: Path, source_root: Path, arc_root: str, sco
     if path.name.lower() in SENSITIVE_FILE_NAMES:
         return False
 
+    from update_tools.backup_core import _is_storage_ledger_member
     lower_parts = tuple(part.lower() for part in rel_parts)
+    if arc_root == "user_data" and _is_storage_ledger_member(Path("user_data").joinpath(*rel_parts)):
+        # File facts belong to this data root and are maintained by its writes.
+        # Import/restore must not replace the open local ledger with another snapshot.
+        return False
     if (
         arc_root == "user_data"
         and lower_parts
@@ -168,13 +173,15 @@ def create_export_zip_bytes(entries: list[ExportEntry]) -> bytes:
 
 
 def write_export_zip(entries: list[ExportEntry], destination: Path) -> Path:
-    output = Path(destination)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for entry in entries:
-            validate_export_entry(entry)
-            zf.write(entry.source_path, entry.arc_name)
-    return output
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(destination):
+        output = Path(destination)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for entry in entries:
+                validate_export_entry(entry)
+                zf.write(entry.source_path, entry.arc_name)
+        return output
 
 
 def ensure_controlled_path(path: Path, source_root: Path) -> None:

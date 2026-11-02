@@ -90,8 +90,10 @@ def classify_intake_result(result: Mapping[str, Any] | None) -> dict[str, Any]:
     tagged = max(0, int(payload.get("tagged_count") or 0))
     criteria = max(0, int(payload.get("criteria_count") or 0))
     incomplete = max(0, int(payload.get("analysis_incomplete_count") or 0))
+    field_failures = [item for item in payload.get('failures') or []
+                      if isinstance(item, Mapping) and item.get('reason_code') == 'required_analysis_incomplete']
     retryable = bool(payload.get("retryable", True))
-    if outcome == "complete" and not failed_ids and incomplete == 0:
+    if outcome == "complete" and not failed_ids and incomplete == 0 and not field_failures:
         category = "complete"
         state = "ready"
         message = "试卷已完整分析并写入题库判定点。"
@@ -100,6 +102,18 @@ def classify_intake_result(result: Mapping[str, Any] | None) -> dict[str, Any]:
         category = str(payload.get("failure_code") or "import_failed")
         state = "failed"
         message = "试卷未能写入题库；当前不能赋分、标定题框或开始批改。"
+    elif field_failures:
+        category = 'required_analysis_incomplete'
+        state = 'partial'
+        fields = {'tags': '标签与难度', 'evidence': '判定点', 'criteria': '训练判定',
+                  'types': '主题型或无匹配理由', 'knowledge_points': '细项知识点',
+                  'skills': '关键步骤关联或无匹配理由'}
+        problems = []
+        for item in field_failures:
+            number = str(item.get('source_question_ref') or item.get('question_id')).removeprefix('Q')
+            missing = '、'.join(fields.get(key, str(key)) for key in item.get('missing_required_fields') or [])
+            problems.append(f"第{number}题：缺{missing}" if missing else f"第{number}题：{item['message']}")
+        message = '；'.join(problems) + '。已有资料已保留，补齐前不能赋分、标定题框或开始批改。'
     elif incomplete:
         category = "analysis_incomplete"
         state = "partial"

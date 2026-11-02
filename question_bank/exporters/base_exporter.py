@@ -161,34 +161,43 @@ $""" + clean_latex + r"""$
 \end{document}
 """
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir_path = Path(tmpdir)
-        tex_file = tmpdir_path / "temp.tex"
-        tex_file.write_text(tex_template, encoding="utf-8")
+    from contextlib import ExitStack as _StorageExitStack
+    from pathlib import Path as _StoragePath
+    from backend.files.storage_ledger import track_storage_files
+    with _StorageExitStack() as _storage_lifecycle_164:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _storage_lifecycle_164.enter_context(track_storage_files(_StoragePath(tmpdir)))
+            tmpdir_path = Path(tmpdir)
+            tex_file = tmpdir_path / "temp.tex"
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(tex_file):
+                tex_file.write_text(tex_template, encoding="utf-8")
 
-        res = subprocess.run(
-            ["pdflatex", "-interaction=nonstopmode", "temp.tex"],
-            cwd=str(tmpdir_path),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        if res.returncode != 0:
-            return False
+            res = subprocess.run(
+                ["pdflatex", "-interaction=nonstopmode", "temp.tex"],
+                cwd=str(tmpdir_path),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+            if res.returncode != 0:
+                return False
 
-        pdf_file = tmpdir_path / "temp.pdf"
-        if not pdf_file.exists():
-            return False
+            pdf_file = tmpdir_path / "temp.pdf"
+            if not pdf_file.exists():
+                return False
 
-        # Convert PDF to PNG using PyMuPDF (fitz)
-        import fitz
-        with fitz.open(pdf_file) as doc:
-            page = doc[0]
-            zoom = dpi / 72.0
-            mat = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=mat)
-            pix.save(str(output_path))
-            return True
+            # Convert PDF to PNG using PyMuPDF (fitz)
+            import fitz
+            with fitz.open(pdf_file) as doc:
+                page = doc[0]
+                zoom = dpi / 72.0
+                mat = fitz.Matrix(zoom, zoom)
+                pix = page.get_pixmap(matrix=mat)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(output_path):
+                    pix.save(str(output_path))
+                return True
 
 
 def _render_via_matplotlib(latex_str: str, output_path: Path, dpi: int) -> bool:

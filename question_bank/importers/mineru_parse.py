@@ -870,7 +870,9 @@ def _ocr_answer_regions(
                         pixmap=pixmap,
                     )
                 ocr_path = answers_pdf.parent / "answer_regions.pdf"
-                document.save(ocr_path, garbage=3, deflate=True)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(ocr_path):
+                    document.save(ocr_path, garbage=3, deflate=True)
             finally:
                 document.close()
             result = _run_mineru(ocr_path)
@@ -897,7 +899,9 @@ def _save_answer_crop(page: object, region: object, path: Path) -> None:
     clip = _region_clip(page, region)
     pixmap = page.get_pixmap(matrix=fitz.Matrix(4.0, 4.0), clip=clip)
     path.parent.mkdir(parents=True, exist_ok=True)
-    pixmap.save(str(path))
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path):
+        pixmap.save(str(path))
 
 
 def _answers_from_regions(

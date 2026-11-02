@@ -4,7 +4,7 @@ import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
-import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
+import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {fetchStudents} from '../../api/students'
 import {defaultPaperRules,fetchAssemblyAddability,fetchAssemblyQuickDraft,type AssemblyAddabilityVerdict,type AssemblyExamQuestion,type AssemblyQuestion,type AssemblyContext} from '../../api/assembly'
 import {knowledgeLeafLabel} from '../../api/question-bank'
@@ -20,6 +20,7 @@ import {assemblyBasketOpen} from '../../composables/assembly-basket'
 import '../../styles/class-assembly.css'
 const props=defineProps<{initialSkill?:string}>(), emit=defineEmits<{edit:[]}>()
 const assembly=useAssemblyStore(), assistant=useAssemblyAssistantStore(), curriculum=useCurriculumScopeStore()
+const pageController=new AbortController()
 const classes=ref<string[]>([]), rosterReady=ref(false), scopeMessage=ref(''), actionMessage=ref('')
 const showAllSkills=ref(false), originalExpanded=ref(false), expanded=ref(new Set<number>()), similar=ref(new Map<number,AssemblyQuestion[]>())
 const needChapters=ref<string[]>([]), uncoveredOnly=ref(false), noskillOpen=ref(true), outOpen=ref(false)
@@ -143,7 +144,7 @@ function difficultyRelation(d:number|null|undefined){const b=originalDifficulty.
 const candidatePool=computed(()=>(assistant.result?.candidates??[]).filter(c=>!relative.value||difficultyRelation(c.difficulty)===relative.value))
 const candidates=computed(()=>candidatePool.value.slice(0,relative.value?relativeLimit.value:assistant.visibleCount).flatMap(c=>{const question=questionMap.value.get(c.question_id);return question?[{...c,question}]:[]}))
 let relativeSerial=0
-async function loadRelative(){const n=++relativeSerial;relativeLoading.value=true;try{const items=await assistant.previewsFor(candidatePool.value.slice(0,relativeLimit.value).map(c=>c.question_id));if(n===relativeSerial)relativeQuestions.value=items}catch{if(n===relativeSerial)actionMessage.value='筛选题目暂时无法读取，请重试。'}finally{if(n===relativeSerial)relativeLoading.value=false}}
+async function loadRelative(){const n=++relativeSerial;relativeLoading.value=true;try{const items=await assistant.previewsFor(candidatePool.value.slice(0,relativeLimit.value).map(c=>c.question_id),pageController.signal);if(n===relativeSerial)relativeQuestions.value=items}catch{if(n===relativeSerial)actionMessage.value='筛选题目暂时无法读取，请重试。'}finally{if(n===relativeSerial)relativeLoading.value=false}}
 watch([relative,()=>assistant.result,originalDifficulty],()=>{relativeQuestions.value=[];relativeLimit.value=12;if(relative.value)void loadRelative();else{relativeSerial++;relativeLoading.value=false}})
 async function moreCandidates(){if(relative.value){relativeLimit.value+=12;await loadRelative()}else await assistant.loadMore()}
 const hasMore=computed(()=>relative.value?relativeLimit.value<candidatePool.value.length:assistant.hasMore)
@@ -197,7 +198,7 @@ watch(()=>[addabilityIds.value.join(','),addabilityBasis.value,busy.value],()=>{
  if(busy.value)return
  addabilityTimer=setTimeout(async()=>{const pending=addabilityIds.value.filter(id=>!addabilityBase.value.includes(id))
   if(!pending.length){if(n===addabilitySerial)addability.value=new Map();return}
-  try{const r=await fetchAssemblyAddability({order_ids:[...addabilityBase.value],candidate_ids:pending,rules:{...rules.value},class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id})
+  try{const r=await fetchAssemblyAddability({order_ids:[...addabilityBase.value],candidate_ids:pending,rules:{...rules.value},class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id},pageController.signal)
    if(n!==addabilitySerial)return
    const next=new Map(addability.value);for(const item of r.items)next.set(item.question_id,item);addability.value=next;addabilityVerdictBasis.value=addabilityBasis.value
   }catch{if(n===addabilitySerial){addability.value=new Map();addabilityVerdictBasis.value=''}}},150)})
@@ -260,8 +261,8 @@ function switchSource(id:number){const source=sources.value[id]
 function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more[open]').forEach(d=>{if(!(d instanceof HTMLElement))return;d.removeAttribute('open')})}
 function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
 async function keys(e:KeyboardEvent){if(e.key==='Escape'){closePops();return}if(e.ctrlKey||e.metaKey||e.altKey||(e.target instanceof Element&&e.target.closest('input,select,textarea,[contenteditable]')))return;if(e.key.toLowerCase()==='b'){basketOpen.value=!basketOpen.value;return}const d=e.key.toLowerCase()==='w'?-1:e.key.toLowerCase()==='s'?1:0;if(!d)return;e.preventDefault();const list=needFlat.value;const i=list.findIndex(item=>itemId(item)===selectedId.value);const item=list[Math.max(0,Math.min(list.length-1,i+d))];if(item)await selectItem(item);await nextTick();leftList.value?.querySelector('.is-selected')?.scrollIntoView?.({block:'nearest'})}
-onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{classes.value=[...new Set((await fetchStudents()).flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult)await assistant.loadExams()}catch{actionMessage.value='班级名册暂时无法读取，请重试。'}})
-onUnmounted(()=>{window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
+onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{const students=await fetchStudents(pageController.signal);if(pageController.signal.aborted)return;classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult||assistant.examState!=='ready')await assistant.loadExams();if(!pageController.signal.aborted&&assistant.result&&assistant.isStale)await assistant.search(true)}catch{if(!pageController.signal.aborted)actionMessage.value='班级名册暂时无法读取，请重试。'}})
+onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;relativeSerial++;window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
 </script>
 
 <template>

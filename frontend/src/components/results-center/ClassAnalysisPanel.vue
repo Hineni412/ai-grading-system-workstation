@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -43,12 +43,31 @@ const props = defineProps<{
   importSession?: boolean
 }>()
 
+const emit = defineEmits<{
+  openStudent: [studentId: number, itemKey: string, event: MouseEvent]
+}>()
+
 const IMPORT_CHOICE_TYPES = new Set(['choice', 'single_choice'])
 
 type QuestionRecord = ClassAnalysisQuestion['records'][number]
 
 const route = useRoute()
 const router = useRouter()
+const ReviewLessonWorkspace = defineAsyncComponent(() => import('./ReviewLessonWorkspace.vue'))
+const lessonOpen = computed(() => route.query.lesson === '1')
+function openLesson(): void {
+  void router.push({ query: { ...route.query, tab: 'analysis', lesson: '1', class: selectedClass.value,
+    ...(props.sessionId === null ? {} : { session: String(props.sessionId) }),
+    ...(selectedQuestionId.value ? { question: selectedQuestionId.value } : {}) } })
+}
+function closeLesson(): void {
+  const query = { ...route.query }
+  delete query.lesson
+  void router.replace({ query })
+}
+function changeLessonClass(className: string): void {
+  void router.push({ query: { ...route.query, class: className } })
+}
 const jobStore = useJobStore()
 const resultsStore = useResultsCenterStore()
 const analysis = ref<ClassAnalysisResponse | null>(null)
@@ -58,6 +77,9 @@ const sortMode = ref<'rate' | 'type' | 'step'>('rate')
 const selectedStepKey = ref<string | null>(null)
 const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
+const questionDetail = ref<ClassAnalysisQuestion | null>(null)
+const questionDetailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+let questionController: AbortController | null = null
 let loadGeneration = 0
 let loadController: AbortController | null = null
 const expandedBands = ref(new Set<string>())
@@ -108,7 +130,9 @@ const causeStatusText = computed(() => {
   return '已结合现有作答整理；展开可核对本题表现、作答与批语。同一学生同类只计一次，不同类可重复出现。'
 })
 const diagnosticQuestions = computed(() => {
-  const questions = data.value?.questions ?? []
+  const questions = (data.value?.questions ?? []).map((question) => (
+    question.question_id === questionDetail.value?.question_id ? questionDetail.value : question
+  ))
   return questions.map((question) => {
       const sub = subQuestionLabelFor(question.question_id, question.stem_summary, questions)
       const limits = [0, Number((question.max_score / 3).toFixed(2)), Number((question.max_score * 2 / 3).toFixed(2)), question.max_score]
@@ -151,7 +175,7 @@ const diagnosticQuestions = computed(() => {
       }).filter((section) => section.causes.length)
       return {
         ...question,
-        // 人均丢分＝本题满分减人均得分，仅用于显示和题型分组汇总。
+        // 本题满分减人均得分，仅用于题型分组排序。
         avgLoss: typeof question.class_avg === 'number'
           ? question.max_score - question.class_avg
           : null,
@@ -214,16 +238,12 @@ const listGroups = computed(() => {
   if (sortMode.value === 'type' && typeGroups.value !== null) {
     return typeGroups.value.map((group) => ({
       key: `type:${group.name}`,
-      header: `${group.name} · ${group.questions.length} 题 · 人均丢 ${formatScore(group.lossSum)} 分`,
+      header: `${group.name} · ${group.questions.length} 题`,
       questions: group.questions,
     }))
   }
   return [{ key: 'all', header: null, questions: sortedQuestions.value }]
 })
-
-function avgLossText(value: number | null): string {
-  return value === null ? '—' : formatScore(Number(value.toFixed(1)))
-}
 
 const hotspots = computed(() => data.value?.step_diagnosis?.hotspots ?? [])
 const expandedRepeatedStep = ref<string | null>(null)
@@ -290,6 +310,29 @@ watch(selectedQuestionId, async (questionId) => {
   await nextTick()
   listRowFor(questionId)?.scrollIntoView?.({ block: 'nearest' })
 })
+
+watch(
+  [selectedQuestionId, selectedClass, () => props.sessionId, analysis, lessonOpen],
+  async ([questionId, className, sessionId]) => {
+    questionController?.abort()
+    questionDetail.value = null
+    questionDetailState.value = 'idle'
+    if (questionId === null || sessionId === null || analysis.value === null || lessonOpen.value) return
+    const controller = new AbortController()
+    questionController = controller
+    questionDetailState.value = 'loading'
+    try {
+      const response = await classAnalysisApi.getClassAnalysis(
+        sessionId, controller.signal, className, 'summary', questionId,
+      )
+      if (controller.signal.aborted) return
+      questionDetail.value = response.data?.questions.find((question) => question.question_id === questionId) ?? null
+      questionDetailState.value = questionDetail.value ? 'ready' : 'error'
+    } catch {
+      if (!controller.signal.aborted) questionDetailState.value = 'error'
+    }
+  },
+)
 
 function onListKeydown(event: KeyboardEvent): void {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -362,30 +405,17 @@ function reviewTargetFor(questionId: string, record: QuestionRecord): {
     : null
 }
 
-function openStudentReview(questionId: string, record: QuestionRecord): void {
-  const sessionId = props.sessionId
+function openStudentReview(questionId: string, record: QuestionRecord, event: MouseEvent): void {
   const target = reviewTargetFor(questionId, record)
-  const question = diagnosticQuestions.value.find((entry) => entry.question_id === questionId)
-  if (sessionId === null || target === null || question === undefined) return
-  resultsStore.setReviewNavigation({
-    sessionId,
-    studentIds: [...new Set(question.scoreBands
-      .flatMap((band) => band.records)
-      .map((entry) => entry.student_id)
-      .filter((id): id is number => id !== undefined))],
-  })
-  void router.push({
-    path: '/grading',
-    query: {
-      session: String(sessionId),
-      scope: 'all',
-      question: questionId,
-      item: target.reviewItemId,
-      student: String(target.student.student_id),
-      entry: 'results',
-    },
-  })
+  if (props.sessionId === null || target === null) return
+  selectQuestion(questionId)
+  emit('openStudent', target.student.student_id, target.reviewItemId, event)
 }
+
+// 复核抽屉保存后，父页面先使摘要过期，再按当前题和班级重取诊断。
+watch(() => resultsStore.results, (value, previous) => {
+  if (value !== null && previous !== null && value.session_id === props.sessionId) void load()
+}, { flush: 'post' })
 
 watch(
   () => props.sessionId,
@@ -418,6 +448,7 @@ watch(
 )
 
 async function load(): Promise<void> {
+  if (lessonOpen.value) return
   const sessionId = props.sessionId
   const generation = ++loadGeneration
   loadController?.abort()
@@ -431,9 +462,11 @@ async function load(): Promise<void> {
   const requestedClass = selectedClass.value
   const cached = cachedClassAnalysis(sessionId, requestedClass)
   if (cached) {
-    // 先复用总览侧缓存的数据立即出表，再静默重取最新结果。
+    // 总览和题目导航共用摘要；详情按所选题单独读取。
     analysis.value = cached
     loadState.value = 'ready'
+    void ensureTracked(cached.active_job_id)
+    return
   } else {
     loadState.value = 'loading'
     expandedBands.value = new Set()
@@ -442,7 +475,7 @@ async function load(): Promise<void> {
   }
   errorMessage.value = ''
   try {
-    const next = await classAnalysisApi.getClassAnalysis(sessionId, controller.signal, requestedClass, 'summary')
+    const next = await classAnalysisApi.getClassAnalysis(sessionId, controller.signal, requestedClass, 'overview')
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
     rememberClassAnalysis(sessionId, requestedClass, next)
     analysis.value = next
@@ -457,9 +490,12 @@ async function load(): Promise<void> {
   }
 }
 
+watch(lessonOpen, (open) => { if (!open) void load() })
+
 onBeforeUnmount(() => {
   loadGeneration += 1
   loadController?.abort()
+  questionController?.abort()
 })
 
 async function ensureTracked(id: number | null): Promise<void> {
@@ -621,7 +657,10 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
 
 
 <template>
-  <section class="class-analysis" aria-label="试题诊断">
+  <ReviewLessonWorkspace v-if="lessonOpen && props.sessionId !== null" :session-id="props.sessionId"
+    :class-name="selectedClass" :class-names="analysis?.class_names" :focus-question="selectedQuestionId"
+    @close="closeLesson" @change-class="changeLessonClass" />
+  <section v-show="!lessonOpen" class="class-analysis" aria-label="试题诊断">
       <StatePanel
         v-if="props.sessionId === null"
         kind="empty"
@@ -643,6 +682,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
             > · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template>
           </p>
           <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
+          <AppButton v-if="data" size="small" data-testid="open-review-lesson" @click="openLesson">编排讲评</AppButton>
           </div>
           <p v-if="data?.step_diagnosis" class="class-analysis__step-scope" data-testid="step-diagnosis-scope">
             有逐步记录 {{ data.step_diagnosis.students }} 人 · 教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条 ·
@@ -719,7 +759,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     @click="selectKeyStep(hotspot.key)">
                     <span class="class-analysis__list-head"><strong>{{ hotspot.name }}</strong><span>{{ hotspotRate(hotspot.independent, hotspot.observed) }}</span></span>
                     <span class="class-analysis__ratebar class-analysis__ratebar--low" aria-hidden="true"><i :style="{ width: hotspotRate(hotspot.independent, hotspot.observed) }"></i></span>
-                    <span class="class-analysis__list-stem">独立失分 {{ hotspot.independent }}/{{ hotspot.observed }} 人 · {{ hotspot.questions.length }} 题</span>
+                    <span class="class-analysis__list-meta">独立失分 {{ hotspot.independent }}/{{ hotspot.observed }} 人 · {{ hotspot.questions.length }} 题</span>
                   </button>
                   <div class="key-step-repeats" data-testid="key-step-repeats">
                     <button
@@ -768,24 +808,23 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                           title="这几题合起来给一个总分"
                         >合并</i>
                       </strong>
-                      <span class="class-analysis__list-rate">{{ formatPercent(question.class_rate) }}</span>
+                      <span class="class-analysis__list-rate">得分率 {{ formatPercent(question.class_rate) }}</span>
+                    </span>
+                    <span
+                      v-if="sortMode !== 'type' || question.subIndex !== null"
+                      class="class-analysis__list-topic"
+                    >
+                      <template v-if="question.subIndex !== null">第 {{ question.subIndex }} 小问<template v-if="sortMode !== 'type'"> · </template></template>
+                      <template v-if="sortMode !== 'type'">{{ question.primary_type || '未关联题型' }}</template>
+                    </span>
+                    <span class="class-analysis__list-meta">
+                      <span>满分 {{ formatScore(question.max_score) }} 分</span>
                     </span>
                     <span
                       class="class-analysis__ratebar"
                       :class="`class-analysis__ratebar--${rateTone(question.class_rate)}`"
                       aria-hidden="true"
                     ><i :style="{ width: formatPercent(question.class_rate) }"></i></span>
-                    <span class="class-analysis__list-stem">
-                      <span class="class-analysis__list-loss">人均丢 {{ avgLossText(question.avgLoss) }} 分 · </span>
-                      <template v-if="question.subIndex !== null">第 {{ question.subIndex }} 小问</template>
-                      <QuestionHtmlBlock
-                        v-else-if="question.stem_summary"
-                        :text="question.stem_summary"
-                        inline
-                        typeset-text
-                      />
-                      <template v-else>—</template>
-                    </span>
                   </button>
                 </template>
               </div>
@@ -796,7 +835,9 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 <strong>{{ selectedHotspot.name }}</strong><span>独立失分 {{ selectedHotspot.independent }} / {{ selectedHotspot.observed }} 人</span>
                 <span v-if="selectedHotspot.confirmed_ai">其中 {{ selectedHotspot.confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
               </header>
-              <div class="class-analysis__detail-columns">
+              <StatePanel v-if="questionDetailState === 'loading'" kind="loading" compact title="正在读取本题诊断…" />
+              <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题诊断暂时无法读取，请重新选择题目。" />
+              <div v-else-if="questionDetailState === 'ready'" class="class-analysis__detail-columns">
                 <section class="class-analysis__outcome-section key-step__questions" aria-label="涉及的步骤">
                   <h3>涉及的步骤</h3>
                   <button v-for="row in hotspotQuestions" :key="`${row.questionId}:${row.step.step_id}`" type="button"
@@ -870,6 +911,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   embedded
                   :import-session="importSession"
                   :step-stats="selectedQuestion.key_steps"
+                  :available-step-keys="hotspots.map(hotspot => hotspot.key)"
                   @select-key-step="selectKeyStep"
                   class="class-analysis__embedded-panel"
                 />
@@ -922,7 +964,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
                               ? '查看该生本题作答'
                               : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
-                            @click="openStudentReview(selectedQuestion.question_id, record)"
+                            @click="openStudentReview(selectedQuestion.question_id, record, $event)"
                           >
                             <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
                             <b v-if="record.score !== null && record.score > 0">{{ formatScore(record.score) }} 分</b>
@@ -950,7 +992,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
                               ? '查看该生本题作答'
                               : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
-                            @click="openStudentReview(selectedQuestion.question_id, record)"
+                            @click="openStudentReview(selectedQuestion.question_id, record, $event)"
                           >
                             <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
                             <b>{{ formatScore(record.score) }} 分</b>

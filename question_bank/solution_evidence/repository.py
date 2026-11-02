@@ -421,7 +421,7 @@ class SolutionEvidenceRepository:
         stored_payload.pop("whole_question_classification", None)
         payload_json = _canonical_json(stored_payload)
         owns_connection = connection is None
-        with (connect(self.db_path) if owns_connection else nullcontext(connection)) as connection:
+        with (connect(self.db_path, data_root=self.data_root) if owns_connection else nullcontext(connection)) as connection:
             if owns_connection:
                 connection.execute("BEGIN IMMEDIATE")
             existing_reference = connection.execute(

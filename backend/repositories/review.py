@@ -1207,9 +1207,11 @@ class ReviewRepositoryGateway:
         self._sessions = sessions
 
     def clear_session_annotation_paths(self, session_id: int, *, legacy_root: Path | None = None) -> None:
-        with self._sessions.session() as session:
-            with session.transaction():
-                ReviewRepository(session).clear_session_annotation_paths(session_id, legacy_root=legacy_root)
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction():
+                    ReviewRepository(session).clear_session_annotation_paths(session_id, legacy_root=legacy_root)
 
     def list_teacher_score_locks(
         self,
@@ -1394,14 +1396,16 @@ class ReviewRepositoryGateway:
         annotated_front_path: str | None,
         annotated_back_path: str | None,
     ) -> dict[str, Any] | None:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                return ReviewRepository(session).upsert_annotated_result(
-                    session_id,
-                    result_id,
-                    annotated_front_path,
-                    annotated_back_path,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    return ReviewRepository(session).upsert_annotated_result(
+                        session_id,
+                        result_id,
+                        annotated_front_path,
+                        annotated_back_path,
+                    )
 
     def get_annotated_result(
         self,

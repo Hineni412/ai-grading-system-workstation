@@ -189,6 +189,10 @@ const reportDefinitions: Array<{
     title: '学生个人分析报告',
     description: '在线查看个人报告；AI 部分由成绩中心「AI 整理」生成。导出复用已生成内容，不调用模型。',
   },
+  {
+    type: 'review_lesson_html', kind: '离线 HTML', title: '课堂讲评课件',
+    description: '在试题诊断中编排讲评，内嵌题面、公式与所选错答原卷。导出不调用模型。',
+  },
 ]
 
 const historyOpen = ref(new Set<ReportType>())
@@ -201,7 +205,7 @@ function toggleHistory(type: ReportType): void {
 }
 
 const liveJobs = computed(() => Object.values(jobStore.jobs)
-  .filter((job) => job.job_type === 'report_export' && job.payload.session_id === sessionStore.selectedSessionId)
+  .filter((job) => ['report_export', 'review_lesson_export'].includes(job.job_type) && job.payload.session_id === sessionStore.selectedSessionId)
   .sort((left, right) => right.id - left.id))
 
 function liveJobFor(type: ReportType): JobResponse | null {
@@ -281,6 +285,11 @@ function reportJobs(type: ReportType): ReportHistoryJob[] {
 }
 
 async function generateReport(type: ReportType, forceRegenerate = false): Promise<void> {
+  if (type === 'review_lesson_html') {
+    await router.push({ path: '/results', query: { tab: 'analysis', lesson: '1', class: '',
+      ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) } })
+    return
+  }
   if (type === 'score_excel') {
     openExcelSettings(forceRegenerate)
     return

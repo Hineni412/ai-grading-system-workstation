@@ -339,14 +339,20 @@ class QuestionDocumentPipeline:
         ) as handle:
             staging = Path(handle.name)
         try:
-            document.save(staging)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging):
+                document.save(staging)
             errors = validate_docx(staging)
             if errors:
                 raise DocumentPipelineValidationError("; ".join(errors))
-            os.replace(staging, output)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging, output):
+                os.replace(staging, output)
         finally:
             if staging.exists():
-                staging.unlink()
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(staging):
+                    staging.unlink()
         artifact_hash = sha256_bytes(output.read_bytes())
         return ExportReceipt(
             operation_id=snapshot.operation_id,
@@ -914,10 +920,14 @@ class QuestionDocumentPipeline:
             handle.flush()
             os.fsync(handle.fileno())
         try:
-            os.replace(staging, path)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging, path):
+                os.replace(staging, path)
         finally:
             if staging.exists():
-                staging.unlink()
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(staging):
+                    staging.unlink()
 
 
 __all__ = [

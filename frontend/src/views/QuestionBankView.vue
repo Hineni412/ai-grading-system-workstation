@@ -19,11 +19,10 @@ import ChapterExamProfile from '../components/question-bank/ChapterExamProfile.v
 import ExamReferencePanel from '../components/question-bank/ExamReferencePanel.vue'
 import PaperTags from '../components/question-bank/PaperTags.vue'
 import QuestionRepairDialog from '../components/question-bank/QuestionRepairDialog.vue'
-import { groupTodoItems, todoManualKinds } from '../components/question-bank/repair-workflow'
 
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { questionBankApi, type QuestionBankListItem, type QuestionBankPaper, type QuestionSkillIndex, type QuestionRepairKind } from '../api/question-bank'
+import { questionBankApi, type QuestionBankListItem, type QuestionBankPaper, type QuestionSkillIndex, type QuestionRepairKind, type QuestionRepairPreview } from '../api/question-bank'
 import PaperLibrary from '../components/question-bank/PaperLibrary.vue'
 import { useJobStore } from '../stores/jobs'
 import { useQuestionBankStore } from '../stores/question-bank'
@@ -77,18 +76,27 @@ const library = ref<InstanceType<typeof PaperLibrary> | null>(null)
 const repairOpen = ref(false)
 const repairKind = ref<QuestionRepairKind>('all')
 function openRepair(kind: QuestionRepairKind = 'all') { repairKind.value = kind; repairOpen.value = true }
-const repairPreview = computed(() => bank.repairPreviews.get('all') ?? null)
-const todoGroups = computed(() => groupTodoItems(repairPreview.value))
-const manualTodoCount = computed(() => todoManualKinds.reduce((sum, kind) => sum + todoGroups.value.counts[kind], 0))
-const todoCount = computed(() => repairPreview.value ? repairPreview.value.completion_summary?.needs_attention_count
-  ?? todoGroups.value.ai.length + manualTodoCount.value : null)
+const repairPreview = ref<QuestionRepairPreview | null>(null)
+const summaryLoading = ref(false)
+let summaryController: AbortController | null = null
+const manualTodoCount = computed(() => ['criteria', 'source', 'no_link'].reduce((sum, kind) =>
+  sum + (repairPreview.value?.todo_counts?.[kind as 'criteria' | 'source' | 'no_link'] ?? 0), 0))
+const todoCount = computed(() => repairPreview.value?.completion_summary?.needs_attention_count ?? null)
 const todoReviewCount = computed(() => repairPreview.value?.classification_review_count ?? 0)
 const todoHint = computed(() => {
-  if (todoCount.value === null) return bank.repairPreviewLoading.has('all') ? '正在读取全部试卷的处理结果' : '处理结果暂未读到，点击查看'
-  return `全部试卷：需处理 ${todoCount.value} 题，可补齐资料 ${todoGroups.value.ai.length} 题，需人工核对 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议可确认`
+  if (todoCount.value === null) return summaryLoading.value ? '正在读取全部试卷的处理结果' : '处理结果暂未读到，点击查看'
+  return `全部试卷：需处理 ${todoCount.value} 题，可补齐资料 ${repairPreview.value?.todo_counts?.ai ?? 0} 题，需人工核对 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议可确认`
 })
-function prefetchRepairPreview() {
-  void bank.loadRepairPreview('all').catch(() => {})
+async function prefetchRepairPreview() {
+  summaryController?.abort()
+  const controller = new AbortController()
+  summaryController = controller
+  summaryLoading.value = true
+  try {
+    const value = await questionBankApi.repairSummary(controller.signal)
+    if (!controller.signal.aborted) repairPreview.value = value
+  } catch { if (!controller.signal.aborted) repairPreview.value = null }
+  finally { if (!controller.signal.aborted) summaryLoading.value = false }
 }
 watch(() => scope.selectedVolumeId, () => { repairOpen.value = false }, { immediate: true })
 watch(() => bank.readRevision, prefetchRepairPreview)
@@ -111,7 +119,10 @@ async function loadIndex() {
 watch(() => scope.selectedVolumeId, (value, previous) => { index.value = value ? bank.skillIndexes.get(value) ?? null : null; if (previous && value !== previous) void bank.selectQuestion(null); void loadIndex() }, { immediate: true })
 watch(() => bank.papers, () => void loadIndex())
 watch(() => bank.readRevision, () => void loadIndex())
-onBeforeUnmount(() => indexController?.abort())
+watch(tab, value => {
+  if (value !== 'entrance' && scope.selectedVolumeId && !index.value) void loadIndex()
+})
+onBeforeUnmount(() => { indexController?.abort(); summaryController?.abort() })
 function setTab(next: BankTab) { void bank.selectQuestion(null); void router.push({ query: { ...route.query, tab: next, question: undefined } }) }
 function openSkill(key: string) {
   void bank.selectQuestion(null)

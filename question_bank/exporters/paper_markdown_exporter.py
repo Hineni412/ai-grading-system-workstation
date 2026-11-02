@@ -92,7 +92,9 @@ def export_question_paper_markdown(
     output = output_root / (
         f"{_safe_filename(clean_title)}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.md"
     )
-    output.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(output):
+        output.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return output
 
 

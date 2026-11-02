@@ -4,26 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
 
 def _freeze(value: object) -> object:
-    if isinstance(value, Mapping):
+    # This receives json.loads output: only dict/list/scalar values remain.
+    if type(value) is dict:
         return MappingProxyType(
             {str(key): _freeze(item) for key, item in value.items()}
         )
-    if isinstance(value, Sequence) and not isinstance(
-        value,
-        (str, bytes, bytearray),
-    ):
+    if type(value) is list:
         return tuple(_freeze(item) for item in value)
     return value
 
 
 def _thaw(value: object) -> Any:
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
     if isinstance(value, Mapping):
         return {str(key): _thaw(item) for key, item in value.items()}
     if isinstance(value, tuple):
@@ -43,15 +43,15 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
         question_id = int(self.question_id)
         if isinstance(self.question_id, bool) or question_id <= 0:
             raise ValueError("taxonomy snapshot question_id must be positive")
-        payload = _thaw(self._payload)
-        if not isinstance(payload, dict):
+        payload = self._payload
+        if not isinstance(payload, Mapping):
             raise TypeError("taxonomy snapshot payload must be a mapping")
-        serialized = json.dumps(
-            payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        try:
+            serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":"))
+        except TypeError:
+            serialized = json.dumps(_thaw(payload), ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":"))
         normalized = json.loads(serialized)
         revision = normalized.get("taxonomy_revision", 0)
         if isinstance(revision, bool):
@@ -64,16 +64,13 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
             ) from exc
         if normalized_revision < 0:
             raise ValueError("taxonomy snapshot revision must not be negative")
-        if "taxonomy_revision" in normalized:
+        if "taxonomy_revision" in normalized and type(revision) is not int:
             normalized["taxonomy_revision"] = normalized_revision
-        serialized = json.dumps(
-            normalized,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+            serialized = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":"))
         object.__setattr__(self, "question_id", question_id)
-        object.__setattr__(self, "_payload", _freeze(normalized))
+        frozen = _freeze(normalized)
+        object.__setattr__(self, "_payload", frozen)
         object.__setattr__(
             self,
             "content_hash",
@@ -121,6 +118,14 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
         if not isinstance(values, tuple):
             return ()
         return tuple(str(value) for value in values if str(value).strip())
+
+    def candidate_items(self, dimension: str) -> tuple[Mapping[str, Any], ...]:
+        """Borrow immutable candidates for validation without copying the catalogue."""
+        candidates = self._payload.get("candidates")
+        if not isinstance(candidates, Mapping):
+            return ()
+        values = candidates.get(dimension, ())
+        return values if isinstance(values, tuple) else ()
 
     def to_dict(self) -> dict[str, Any]:
         return _thaw(self._payload)

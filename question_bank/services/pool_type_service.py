@@ -263,7 +263,7 @@ def publish_pool_types(*, db_path: Path, data_root: Path, base_release_id: str,
     assigned: list[int] = []
     excluded: list[dict[str, Any]] = []
     dropped_types: list[dict[str, Any]] = []
-    with connect(db_path) as conn:
+    with connect(db_path, data_root=data_root) as conn:
         conn.execute('BEGIN IMMEDIATE')
         active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
         if active is None or str(active[0]) != base_release_id:
@@ -369,7 +369,7 @@ def apply_existing_type_assignments(*, db_path, data_root, base, assignments, sn
     from question_bank.knowledge_graph_release.loader import load_taxonomy_catalog_for_release
     resolver = CurrentKnowledgeResolver(base, load_taxonomy_catalog_for_release(base))
     matched = 0
-    with connect(db_path) as conn:
+    with connect(db_path, data_root=data_root) as conn:
         conn.execute('BEGIN IMMEDIATE')
         active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
         if not active or str(active[0]) != base.release_id:

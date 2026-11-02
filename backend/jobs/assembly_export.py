@@ -84,54 +84,63 @@ def run_assembly_export_job(
         exporter = docx_exporter if export_format == "docx" else markdown_exporter
     published: Path | None = None
     record = None
-    with tempfile.TemporaryDirectory(
-        dir=workspace.exports_root,
-        prefix=f".job-{context.job_id}-",
-    ) as staging_value:
-        staging_root = Path(staging_value)
-        staged = Path(
-            exporter(
-                Path(question_bank_db_path),
-                list(draft.order_ids),
-                staging_root,
-                title=title,
-                include_answer=draft.include_answer,
-                grouped_by_type=draft.layout_mode == "grouped_by_type",
-                header_text=draft.header_text or None,
-                sections=sections if draft.layout_mode == "sections" else None,
-                **({"check_cancelled": context.raise_if_cancelled} if export_format == "pdf" else {}),
-            )
-        )
-        try:
-            staged.resolve(strict=True).relative_to(staging_root.resolve(strict=True))
-        except (FileNotFoundError, ValueError) as exc:
-            raise ValueError(
-                "assembly export must stay inside the job staging directory"
-            ) from exc
-        expected_suffix = {"docx": ".docx", "markdown": ".md", "pdf": ".pdf"}[export_format]
-        if staged.suffix.casefold() != expected_suffix or not staged.is_file():
-            raise ValueError("assembly exporter did not create the requested file")
-
-        context.report(0.9, "assembly_export", staged.name)
-        context.raise_if_cancelled()
-        published = workspace.exports_root / (
-            f"{staged.stem}_job-{context.job_id}{staged.suffix}"
-        )
-        os.replace(staged, published)
-        try:
-            record = workspace.create_record(
-                AssemblyRecordCreate(
+    from contextlib import ExitStack as _StorageExitStack
+    from pathlib import Path as _StoragePath
+    from backend.files.storage_ledger import track_storage_files
+    with _StorageExitStack() as _storage_lifecycle_87:
+        with tempfile.TemporaryDirectory(
+            dir=workspace.exports_root,
+            prefix=f".job-{context.job_id}-",
+        ) as staging_value:
+            _storage_lifecycle_87.enter_context(track_storage_files(_StoragePath(staging_value)))
+            staging_root = Path(staging_value)
+            staged = Path(
+                exporter(
+                    Path(question_bank_db_path),
+                    list(draft.order_ids),
+                    staging_root,
                     title=title,
-                    draft=draft,
-                    output_path=published,
-                    export_format=export_format,
-                    question_type_summary=_question_type_summary(question_rows),
-                    source=source,
+                    include_answer=draft.include_answer,
+                    grouped_by_type=draft.layout_mode == "grouped_by_type",
+                    header_text=draft.header_text or None,
+                    sections=sections if draft.layout_mode == "sections" else None,
+                    **({"check_cancelled": context.raise_if_cancelled} if export_format == "pdf" else {}),
                 )
             )
-        except BaseException:
-            published.unlink(missing_ok=True)
-            raise
+            try:
+                staged.resolve(strict=True).relative_to(staging_root.resolve(strict=True))
+            except (FileNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    "assembly export must stay inside the job staging directory"
+                ) from exc
+            expected_suffix = {"docx": ".docx", "markdown": ".md", "pdf": ".pdf"}[export_format]
+            if staged.suffix.casefold() != expected_suffix or not staged.is_file():
+                raise ValueError("assembly exporter did not create the requested file")
+
+            context.report(0.9, "assembly_export", staged.name)
+            context.raise_if_cancelled()
+            published = workspace.exports_root / (
+                f"{staged.stem}_job-{context.job_id}{staged.suffix}"
+            )
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staged, published):
+                os.replace(staged, published)
+            try:
+                record = workspace.create_record(
+                    AssemblyRecordCreate(
+                        title=title,
+                        draft=draft,
+                        output_path=published,
+                        export_format=export_format,
+                        question_type_summary=_question_type_summary(question_rows),
+                        source=source,
+                    )
+                )
+            except BaseException:
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(published):
+                    published.unlink(missing_ok=True)
+                raise
 
     draft_cleared = workspace.clear_if_revision(draft.revision)
     return {

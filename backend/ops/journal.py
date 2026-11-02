@@ -122,28 +122,30 @@ class OpsOperationJournal:
             return record.manifest
 
     def cancel_pending(self, operation_id: str) -> dict[str, object]:
-        with self._lock:
-            pending_id = self._read_pending_id()
-            if pending_id != operation_id:
-                raise OpsOperationNotFound("operation not found")
-            record = self._load_record(operation_id)
-            if record.status != "restart_required":
-                raise OpsOperationBusy("operation has already started applying")
-            staging = self._controlled_staging(record.manifest)
-            if staging.exists():
-                shutil.rmtree(staging)
-            cancelled = OpsOperationRecord(
-                manifest=record.manifest,
-                status="cancelled",
-                result_code="cancelled_before_apply",
-                updated_at=_utc_now(),
-            )
-            self._write_status(
-                self._operation_root(operation_id) / "status.json",
-                cancelled,
-            )
-            self.pending_path.unlink()
-            return self._public(cancelled)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.operations_root, self.pending_path):
+            with self._lock:
+                pending_id = self._read_pending_id()
+                if pending_id != operation_id:
+                    raise OpsOperationNotFound("operation not found")
+                record = self._load_record(operation_id)
+                if record.status != "restart_required":
+                    raise OpsOperationBusy("operation has already started applying")
+                staging = self._controlled_staging(record.manifest)
+                if staging.exists():
+                    shutil.rmtree(staging)
+                cancelled = OpsOperationRecord(
+                    manifest=record.manifest,
+                    status="cancelled",
+                    result_code="cancelled_before_apply",
+                    updated_at=_utc_now(),
+                )
+                self._write_status(
+                    self._operation_root(operation_id) / "status.json",
+                    cancelled,
+                )
+                self.pending_path.unlink()
+                return self._public(cancelled)
 
     def load_public(self, operation_id: str) -> dict[str, object]:
         with self._lock:
@@ -202,26 +204,28 @@ class OpsOperationJournal:
         Operation records stay; failed operations keep their staging for
         manual recovery.
         """
-        with self._lock:
-            if not self.operations_root.exists():
-                return
-            for operation_root in self.operations_root.iterdir():
-                if (
-                    operation_root.name == keep_operation_id
-                    or not operation_root.is_dir()
-                ):
-                    continue
-                try:
-                    record = self._load_record(operation_root.name)
-                except OpsJournalError:
-                    continue
-                if record.status not in {"applied", "rolled_back", "cancelled"}:
-                    continue
-                staging = self._controlled_staging(record.manifest)
-                if staging.is_symlink() or staging.is_junction():
-                    continue
-                if staging.is_dir():
-                    shutil.rmtree(staging, ignore_errors=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.operations_root):
+            with self._lock:
+                if not self.operations_root.exists():
+                    return
+                for operation_root in self.operations_root.iterdir():
+                    if (
+                        operation_root.name == keep_operation_id
+                        or not operation_root.is_dir()
+                    ):
+                        continue
+                    try:
+                        record = self._load_record(operation_root.name)
+                    except OpsJournalError:
+                        continue
+                    if record.status not in {"applied", "rolled_back", "cancelled"}:
+                        continue
+                    staging = self._controlled_staging(record.manifest)
+                    if staging.is_symlink() or staging.is_junction():
+                        continue
+                    if staging.is_dir():
+                        shutil.rmtree(staging, ignore_errors=True)
 
     def mark_applied(self, operation_id: str) -> None:
         self._mark_terminal(operation_id, "applied", "applied")
@@ -233,20 +237,22 @@ class OpsOperationJournal:
         self._mark_terminal(operation_id, "failed", result_code)
 
     def _mark_terminal(self, operation_id: str, status: str, result_code: str) -> None:
-        with self._lock:
-            record = self._load_record(operation_id)
-            updated = OpsOperationRecord(
-                manifest=record.manifest,
-                status=status,
-                result_code=result_code,
-                updated_at=_utc_now(),
-            )
-            self._write_status(
-                self._operation_root(operation_id) / "status.json",
-                updated,
-            )
-            if self.pending_path.exists() and self._read_pending_id() == operation_id:
-                self.pending_path.unlink()
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.pending_path):
+            with self._lock:
+                record = self._load_record(operation_id)
+                updated = OpsOperationRecord(
+                    manifest=record.manifest,
+                    status=status,
+                    result_code=result_code,
+                    updated_at=_utc_now(),
+                )
+                self._write_status(
+                    self._operation_root(operation_id) / "status.json",
+                    updated,
+                )
+                if self.pending_path.exists() and self._read_pending_id() == operation_id:
+                    self.pending_path.unlink()
 
     def _load_record(self, operation_id: str) -> OpsOperationRecord:
         operation_root = self._operation_root(operation_id)
@@ -362,21 +368,24 @@ class OpsOperationJournal:
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary_value = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-    )
-    temporary = Path(temporary_value)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path) as storage_temporary:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary_value = tempfile.mkstemp(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        )
+        temporary = Path(temporary_value)
+        storage_temporary.append(temporary)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict[str, Any]:

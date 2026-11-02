@@ -114,30 +114,38 @@ def build_archive_actions(data_root: Path, *, now_timestamp: float | None = None
     return actions
 
 
-def apply_hardlink(action: DedupeAction) -> None:
+def apply_hardlink(action: DedupeAction, *, data_root: Path | None = None) -> None:
+    from backend.files.storage_ledger import track_storage_files, track_storage_paths
     temp_path = action.duplicate.with_suffix(action.duplicate.suffix + ".dedupe_tmp")
-    if temp_path.exists():
+    changes = (track_storage_paths(data_root, action.duplicate, temp_path) if data_root is not None
+               else track_storage_files(action.duplicate, temp_path))
+    with changes:
+        if temp_path.exists():
+            temp_path.unlink()
+        action.duplicate.rename(temp_path)
+        try:
+            os.link(action.canonical, action.duplicate)
+        except Exception:
+            temp_path.rename(action.duplicate)
+            raise
         temp_path.unlink()
-    action.duplicate.rename(temp_path)
-    try:
-        os.link(action.canonical, action.duplicate)
-    except Exception:
-        temp_path.rename(action.duplicate)
-        raise
-    temp_path.unlink()
 
 
-def apply_archive(action: ArchiveAction) -> None:
-    action.archive_path.parent.mkdir(parents=True, exist_ok=True)
-    if action.archive_path.exists():
-        raise FileExistsError(f"Archive already exists: {action.archive_path}")
-    with zipfile.ZipFile(action.archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        if action.source.is_file():
-            archive.write(action.source, action.source.name)
-        else:
-            for item in sorted(action.source.rglob("*")):
-                if item.is_file():
-                    archive.write(item, item.relative_to(action.source.parent).as_posix())
+def apply_archive(action: ArchiveAction, *, data_root: Path | None = None) -> None:
+    from backend.files.storage_ledger import track_storage_files, track_storage_paths
+    changes = (track_storage_paths(data_root, action.archive_path) if data_root is not None
+               else track_storage_files(action.archive_path))
+    with changes:
+        action.archive_path.parent.mkdir(parents=True, exist_ok=True)
+        if action.archive_path.exists():
+            raise FileExistsError(f"Archive already exists: {action.archive_path}")
+        with zipfile.ZipFile(action.archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            if action.source.is_file():
+                archive.write(action.source, action.source.name)
+            else:
+                for item in sorted(action.source.rglob("*")):
+                    if item.is_file():
+                        archive.write(item, item.relative_to(action.source.parent).as_posix())
 
 
 def _print_actions(dedupe_actions: list[DedupeAction], archive_actions: list[ArchiveAction]) -> None:
@@ -207,7 +215,10 @@ def finalize_archived_pages(data_root: Path, session_id: int, *, ops_state_dir: 
 
     updated = 0
     db_path = data_root / "databases" / "grading_system.db"
-    with OpsOperationLock(ops_state_dir).acquire():
+    from backend.files.storage_ledger import track_storage_paths
+    with OpsOperationLock(ops_state_dir).acquire(), track_storage_paths(
+        data_root, receipt_path.parent, data_root / "cache" / "page_archive" / f"session_{session_id}",
+    ):
         with closing(sqlite3.connect(db_path)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             for item in items:
@@ -281,6 +292,58 @@ def _pages_command(args, data_root: Path) -> dict:
             ops_state_dir=args.ops_state_dir or data_root / "runtime_state" / "ops", apply=args.apply_pages)
 
 
+def initialize_file_statistics(data_root: Path, *, apply: bool = False) -> dict:
+    """Explicit offline initialization; never part of startup or page reads."""
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+    from backend.files.storage_ledger import initialize_storage_ledger, ledger_path
+    from backend.files.session_originals import _overview_entries
+    from backend.repositories.access import as_grading_repositories
+    from backend.repositories.db_manager import DBManager
+
+    root = Path(data_root).resolve()
+    target = ledger_path(root)
+    count = total = path_bytes = unreadable = 0
+    def failed() -> None:
+        nonlocal unreadable
+        unreadable += 1
+    for parts, size in _overview_entries(str(root), on_unreadable=failed):
+        count += 1
+        total += size
+        path_bytes += len("/".join(parts).encode("utf-8"))
+    result = {"operation": "initialize_storage_ledger", "target": str(target),
+              "apply": apply, "requires_application_stopped": True,
+              "source_files": count, "source_bytes": total, "unreadable_count": unreadable,
+              "estimated_index_bytes": max(32768, 3 * path_bytes + count * 256),
+              "existing_ledger": target.exists(), "backup": None,
+              "original_files_and_core_databases": "read_only"}
+    if not apply:
+        return {**result, "status": "preview", "next_step": "关闭应用并确认全部写入钩子接通后，添加 --apply 初始化。"}
+    if unreadable:
+        raise ValueError("存在不可读目录，不能把空间台账初始化为完整状态。")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.with_suffix(".incomplete").touch(exist_ok=True)
+    if target.exists():
+        backup = root / "backups" / f"storage-ledger_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}" / "storage.before.sqlite3"
+        backup.parent.mkdir(parents=True, exist_ok=False)
+        with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as source:
+            with closing(sqlite3.connect(backup)) as destination:
+                source.backup(destination)
+        result["backup"] = str(backup)
+    path = root / "databases" / "grading_system.db"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        db = as_grading_repositories(DBManager(path, external_connection=connection))
+        try:
+            count = initialize_storage_ledger(root, db)
+        except Exception as exc:
+            return {**result, "status": "failed", "error_type": type(exc).__name__,
+                    "original_files_and_core_databases": "unchanged",
+                    "recovery": "保留备份和未完成台账；修复原因后重试初始化。回退只涉及本台账，原业务数据未改写。"}
+    return {**result, "status": "initialized", **count}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Dry-run-first storage maintenance.")
     parser.add_argument("--root", default=".", help="Project root")
@@ -295,10 +358,22 @@ def main() -> int:
     parser.add_argument("--finalize-pages-session", type=int)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--ops-state-dir", type=Path)
+    parser.add_argument("--storage-ledger", action="store_true", help="Preview offline file-statistics initialization")
+    parser.add_argument("--data-root", type=Path, help="Explicit data root for this maintenance operation")
     args = parser.parse_args()
 
     project_root = Path(args.root).resolve()
-    data_root = project_root / "user_data"
+    data_root = args.data_root.resolve() if args.data_root else project_root / "user_data"
+    if args.storage_ledger:
+        import json
+        try:
+            result = initialize_file_statistics(data_root, apply=args.apply)
+        except Exception as exc:
+            result = {"status": "failed", "error_type": type(exc).__name__,
+                      "original_files_and_core_databases": "unchanged",
+                      "recovery": "保留台账备份与未完成标记；修复原因后重新预演或初始化。"}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["status"] != "failed" else 1
     if args.finalize_pages_session is not None:
         import json
         result = finalize_archived_pages(
@@ -323,12 +398,12 @@ def main() -> int:
 
     if args.apply_hardlinks:
         for action in dedupe_actions:
-            apply_hardlink(action)
+            apply_hardlink(action, data_root=data_root)
         print(f"Applied hardlink actions: {len(dedupe_actions)}")
 
     if args.apply_archives:
         for action in archive_actions:
-            apply_archive(action)
+            apply_archive(action, data_root=data_root)
         print(f"Created archives: {len(archive_actions)}")
 
     return 0

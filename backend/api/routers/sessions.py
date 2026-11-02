@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,6 @@ from backend.api.dependencies import (
     get_question_bank_db_path,
     get_question_bank_read_service,
     get_session_repository,
-    get_taxonomy_governance,
     get_taxonomy_suggestion_service,
     get_upload_config_dir,
     get_scan_grading_workspace,
@@ -70,7 +70,7 @@ from backend.repositories.sessions import (
     SessionNameConflict,
     SessionRepositoryGateway,
 )
-from question_bank.services.question_read_service import QuestionBankReadService
+from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_volume,
     infer_curriculum_volume_from_text,
@@ -672,14 +672,19 @@ def session_question_bank_status(
     session_id: int,
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     service: QuestionBankReadService = Depends(get_question_bank_read_service),
-    taxonomy_governance: Any = Depends(get_taxonomy_governance),
     taxonomy_suggestions: Any = Depends(get_taxonomy_suggestion_service),
 ) -> SessionQuestionBankAnalysisStatus:
     _require_session(sessions, session_id)
-    proposal_page = taxonomy_governance.list_proposals(status="pending")
-    proposal_page = taxonomy_suggestions.contextualize_proposal_page(
-        proposal_page
-    )
+
+    def question_refs(question_ids: Sequence[int]) -> list[dict[str, Any]]:
+        # Keep the full reader's boundary and its existing count fallback.
+        if len(question_ids) > 500:
+            raise ValueError("At most 500 question IDs are supported")
+        return service.list_question_refs(QuestionReadFilters(
+            question_ids=tuple(question_ids), page_size=500,
+        )).items
+
+    proposal_page = taxonomy_suggestions.proposal_summary(question_ref_loader=question_refs)
     pending_taxonomy_count = int(
         proposal_page.get("counts", {}).get("pending", 0)
     )

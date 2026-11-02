@@ -134,95 +134,97 @@ class TemplateUploadService:
         session_dir: Path,
         version_path: Path,
     ) -> TemplateUploadResult:
-        with get_answer_region_session_lock(session_dir):
-            session = db.sessions.get_grading_session(int(session_id))
-            if session is None:
-                raise TemplateUploadError("grading session is missing")
-            rubric = _load_json(
-                resolve_stored_file_path(
-                    session.get("rubric_path"),
-                    search_roots=[session_dir, self.templates_dir, Path(db.db_path).parent],
-                )
-            )
-            answer_key = _load_json(
-                resolve_stored_file_path(
-                    session.get("answer_key_path"),
-                    search_roots=[session_dir, self.templates_dir, Path(db.db_path).parent],
-                )
-            )
-            with TemporaryDirectory(prefix="template-upload-", dir=session_dir) as raw_temp_dir:
-                temp_dir = Path(raw_temp_dir)
-                package_dir = temp_dir / "package"
-                package_dir.mkdir()
-                front_temp = package_dir / "template_front_from_pdf_page.jpg"
-                back_temp = package_dir / "template_back_from_pdf_page.jpg"
-                manifest_temp = package_dir / "template_upload_manifest.json"
-                document = self._open_pdf(pdf_bytes)
-                try:
-                    if document.page_count < 2:
-                        raise TemplateUploadError("template PDF must contain at least two pages")
-                    front_index = 0 if first_page_role == "front" else 1
-                    back_index = 1 if first_page_role == "front" else 0
-                    front_size = _render_page(document, front_index, front_temp)
-                    back_size = _render_page(document, back_index, back_temp)
-                finally:
-                    document.close()
-
-                # The identity hashes the stored template path strings of the
-                # final version directory, not the image contents.
-                front_path = version_path / front_temp.name
-                back_path = version_path / back_temp.name
-                fingerprint = AnswerRegionDraftService(session_dir).template_revision(
-                    front_path, back_path
-                )
-                _write_manifest(
-                    manifest_temp,
-                    first_page_role=first_page_role,
-                    template_fingerprint=fingerprint,
-                    front_size=front_size,
-                    back_size=back_size,
-                )
-                try:
-                    mapping_package = create_template_mapping_package(
-                        front_temp,
-                        back_temp,
-                        rubric=rubric,
-                        answer_key=answer_key,
-                        output_dir=package_dir,
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.templates_dir.parent, self.templates_dir / f"session_{session_id}"):
+            with get_answer_region_session_lock(session_dir):
+                session = db.sessions.get_grading_session(int(session_id))
+                if session is None:
+                    raise TemplateUploadError("grading session is missing")
+                rubric = _load_json(
+                    resolve_stored_file_path(
+                        session.get("rubric_path"),
+                        search_roots=[session_dir, self.templates_dir, Path(db.db_path).parent],
                     )
-                except (TypeError, ValueError) as exc:
-                    raise TemplateUploadError("saved scoring config cannot build a template") from exc
-                mapping_sources = {
-                    "ai_analysis_path": Path(mapping_package["paths"]["raw_path"]),
-                    "template_config_path": Path(mapping_package["paths"]["config_path"]),
-                    "regions_path": Path(mapping_package["paths"]["regions_path"]),
-                }
-                version_path.parent.mkdir(parents=True, exist_ok=True)
-                package_dir.replace(version_path)
-                mapping_targets = {
-                    key: version_path / path.name for key, path in mapping_sources.items()
-                }
-                template_id = db.templates.activate_session_template(
-                    int(session_id),
-                    front_template_path=str(front_path),
-                    back_template_path=str(back_path),
-                    ai_analysis_path=str(mapping_targets["ai_analysis_path"]),
-                    template_config_path=str(mapping_targets["template_config_path"]),
-                    regions_path=str(mapping_targets["regions_path"]),
                 )
-                template = db.templates.get_session_template(int(session_id))
-                if template is None:
-                    raise RuntimeError("template activation failed")
-            return TemplateUploadResult(
-                session_id=int(session_id),
-                template_id=template_id,
-                template_fingerprint=fingerprint,
-                first_page_role=first_page_role,
-                front=TemplatePage(front_path, *front_size),
-                back=TemplatePage(back_path, *back_size),
-                is_confirmed=bool(template.get("is_confirmed")),
-                regions_snapshot_pending=bool(template.get("regions_snapshot_pending")),
-            )
+                answer_key = _load_json(
+                    resolve_stored_file_path(
+                        session.get("answer_key_path"),
+                        search_roots=[session_dir, self.templates_dir, Path(db.db_path).parent],
+                    )
+                )
+                with TemporaryDirectory(prefix="template-upload-", dir=session_dir) as raw_temp_dir:
+                    temp_dir = Path(raw_temp_dir)
+                    package_dir = temp_dir / "package"
+                    package_dir.mkdir()
+                    front_temp = package_dir / "template_front_from_pdf_page.jpg"
+                    back_temp = package_dir / "template_back_from_pdf_page.jpg"
+                    manifest_temp = package_dir / "template_upload_manifest.json"
+                    document = self._open_pdf(pdf_bytes)
+                    try:
+                        if document.page_count < 2:
+                            raise TemplateUploadError("template PDF must contain at least two pages")
+                        front_index = 0 if first_page_role == "front" else 1
+                        back_index = 1 if first_page_role == "front" else 0
+                        front_size = _render_page(document, front_index, front_temp)
+                        back_size = _render_page(document, back_index, back_temp)
+                    finally:
+                        document.close()
+
+                    # The identity hashes the stored template path strings of the
+                    # final version directory, not the image contents.
+                    front_path = version_path / front_temp.name
+                    back_path = version_path / back_temp.name
+                    fingerprint = AnswerRegionDraftService(session_dir).template_revision(
+                        front_path, back_path
+                    )
+                    _write_manifest(
+                        manifest_temp,
+                        first_page_role=first_page_role,
+                        template_fingerprint=fingerprint,
+                        front_size=front_size,
+                        back_size=back_size,
+                    )
+                    try:
+                        mapping_package = create_template_mapping_package(
+                            front_temp,
+                            back_temp,
+                            rubric=rubric,
+                            answer_key=answer_key,
+                            output_dir=package_dir,
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise TemplateUploadError("saved scoring config cannot build a template") from exc
+                    mapping_sources = {
+                        "ai_analysis_path": Path(mapping_package["paths"]["raw_path"]),
+                        "template_config_path": Path(mapping_package["paths"]["config_path"]),
+                        "regions_path": Path(mapping_package["paths"]["regions_path"]),
+                    }
+                    version_path.parent.mkdir(parents=True, exist_ok=True)
+                    package_dir.replace(version_path)
+                    mapping_targets = {
+                        key: version_path / path.name for key, path in mapping_sources.items()
+                    }
+                    template_id = db.templates.activate_session_template(
+                        int(session_id),
+                        front_template_path=str(front_path),
+                        back_template_path=str(back_path),
+                        ai_analysis_path=str(mapping_targets["ai_analysis_path"]),
+                        template_config_path=str(mapping_targets["template_config_path"]),
+                        regions_path=str(mapping_targets["regions_path"]),
+                    )
+                    template = db.templates.get_session_template(int(session_id))
+                    if template is None:
+                        raise RuntimeError("template activation failed")
+                return TemplateUploadResult(
+                    session_id=int(session_id),
+                    template_id=template_id,
+                    template_fingerprint=fingerprint,
+                    first_page_role=first_page_role,
+                    front=TemplatePage(front_path, *front_size),
+                    back=TemplatePage(back_path, *back_size),
+                    is_confirmed=bool(template.get("is_confirmed")),
+                    regions_snapshot_pending=bool(template.get("regions_snapshot_pending")),
+                )
 
     def load_current(
         self,
@@ -432,7 +434,9 @@ def _render_page(document: fitz.Document, page_index: int, output_path: Path) ->
     page = document.load_page(page_index)
     pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-    image.save(output_path, format="JPEG", quality=90)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(output_path):
+        image.save(output_path, format="JPEG", quality=90)
     return int(pixmap.width), int(pixmap.height)
 
 
@@ -451,8 +455,12 @@ def _write_manifest(
         "image_sizes": {"front": list(front_size), "back": list(back_size)},
     }
     temp_path = path.with_suffix(".json.tmp")
-    temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp_path.replace(path)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(temp_path):
+        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(temp_path, path):
+        temp_path.replace(path)
 
 
 def _generated_page_orientation(

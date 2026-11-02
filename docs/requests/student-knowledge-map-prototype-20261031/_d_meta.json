@@ -1,0 +1,47 @@
+{
+  "type": "design",
+  "designSystems": [],
+  "primaryDesignSystem": null,
+  "assets": {
+    "教师版个人知识图谱": {
+      "versions": [
+        {
+          "path": "directory-map.html",
+          "createdAt": "2026-10-31T07:03:04.203Z",
+          "status": "changes-requested",
+          "subtitle": "旧目录式 A/B/C 布局，保留作对照",
+          "viewport": {
+            "width": 670,
+            "height": 704
+          }
+        },
+        {
+          "path": "index.html",
+          "createdAt": "2026-10-31T08:51:17.104Z",
+          "status": "needs-review",
+          "subtitle": "A 关系原型 · 整式—方程—函数 · 15 节点与 20 条候选关系",
+          "viewport": {
+            "width": 660,
+            "height": 704
+          }
+        }
+      ]
+    },
+    "知识关系可行性评估": {
+      "versions": [
+        {
+          "path": "relationship-assessment.html",
+          "createdAt": "2026-10-31T07:50:43.002Z",
+          "status": "needs-review",
+          "subtitle": "六册节点核查、关系含义与后续训练建议；尚未实现",
+          "viewport": {
+            "width": 1280,
+            "height": 720
+          }
+        }
+      ]
+    }
+  },
+  "createdAt": "2026-10-31T07:03:04.219Z",
+  "updatedAt": "2026-10-31T08:51:17.120Z"
+}

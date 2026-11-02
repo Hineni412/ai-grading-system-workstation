@@ -228,6 +228,7 @@ class AITaggingService:
     def taxonomy_contracts(
         self,
         contexts: Mapping[int, TaggingContext],
+        *, knowledge_ids: Mapping[int, set[str]] | None = None,
     ) -> dict[int, dict[str, Any]]:
         if self._frozen_taxonomy_contract is not None:
             return {
@@ -240,7 +241,7 @@ class AITaggingService:
         }
         planner = getattr(self.taxonomy_governance, "prompt_contracts", None)
         if callable(planner):
-            planned = planner(prompt_contexts)
+            planned = planner(prompt_contexts, **({'knowledge_ids': knowledge_ids} if knowledge_ids else {}))
             return {
                 int(question_id): dict(contract)
                 for question_id, contract in planned.items()
@@ -829,10 +830,10 @@ def _mock_analysis(context: TaggingContext) -> TagAnalysis:
 def _resolve_prompt_contract(
     taxonomy_contract: Mapping[str, Any] | None,
     context: TaggingContext | None = None,
-) -> dict[str, Any]:
+) -> Mapping[str, Any]:
     if taxonomy_contract is not None:
         if isinstance(taxonomy_contract, QuestionTaxonomySnapshot):
-            return taxonomy_contract.to_dict()
+            return taxonomy_contract
         return dict(taxonomy_contract)
     prompt_context = _taxonomy_context(context) if context is not None else None
     return dict(get_taxonomy_governance().prompt_contract(prompt_context))
@@ -964,7 +965,8 @@ def _system_prompt(
     taxonomy_contract: Mapping[str, Any] | None = None,
 ) -> str:
     contract = _resolve_prompt_contract(taxonomy_contract)
-    contract_json = json.dumps(contract, ensure_ascii=False, separators=(",", ":"))
+    contract_json = json.dumps(contract.to_dict() if isinstance(contract, QuestionTaxonomySnapshot) else contract,
+                               ensure_ascii=False, separators=(",", ":"))
     pattern_categories = ", ".join(predicted_pattern_categories())
     return f"""
     你负责分析初中数学题。只返回符合指定结构的一个 JSON 对象。
@@ -1122,10 +1124,10 @@ def _contract_candidates(
 ) -> list[dict[str, str]]:
     if contract is None:
         return []
-    candidates = contract.get("candidates")
-    if not isinstance(candidates, Mapping):
+    candidates = None if isinstance(contract, QuestionTaxonomySnapshot) else contract.get("candidates")
+    if not isinstance(contract, QuestionTaxonomySnapshot) and not isinstance(candidates, Mapping):
         return []
-    raw_items = candidates.get(dimension)
+    raw_items = contract.candidate_items(dimension) if isinstance(contract, QuestionTaxonomySnapshot) else candidates.get(dimension)
     if not isinstance(raw_items, Sequence) or isinstance(
         raw_items, (str, bytes, bytearray)
     ):

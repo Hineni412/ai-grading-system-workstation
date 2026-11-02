@@ -242,7 +242,9 @@ def split_colored_answer_layers(
         work_dir.mkdir(parents=True, exist_ok=True)
         student_path = work_dir / "student.pdf"
         answers_path = work_dir / "answers.pdf"
-        student.save(student_path, garbage=3, deflate=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(student_path):
+            student.save(student_path, garbage=3, deflate=True)
         student.close()
 
         # 答案版：擦掉所有非答案色文字 span，只留答案色。
@@ -252,7 +254,9 @@ def split_colored_answer_layers(
                 if not is_answer_span(span):
                     page.add_redact_annot(span["bbox"], fill=(1, 1, 1))
             page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
-        answers.save(answers_path, garbage=3, deflate=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(answers_path):
+            answers.save(answers_path, garbage=3, deflate=True)
         answers.close()
 
         return ColoredLayers(

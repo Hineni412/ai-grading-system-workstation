@@ -1688,7 +1688,7 @@
   color: var(--color-danger);
 }
 
-/* 试题诊断：左侧题目列表 + 右侧选中题详情 */
+/* 试题诊断：紧凑目录，题面优先分配宽度，统计列限宽。 */
 .class-analysis__body {
   display: flex;
   align-items: flex-start;
@@ -1701,7 +1701,7 @@
   top: var(--space-3);
   flex: none;
   flex-direction: column;
-  width: 300px;
+  width: 264px;
   max-height: calc(100vh - 140px);
   padding: var(--space-2);
   gap: var(--space-2);
@@ -1737,6 +1737,17 @@
 .class-analysis__sort button[aria-pressed='true'] {
   background: var(--primary);
   color: var(--card);
+}
+
+.class-analysis__sort button:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.class-analysis__sort button:focus-visible,
+.class-analysis__list-row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 
 .class-analysis__list-items {
@@ -1778,8 +1789,15 @@
   gap: var(--space-2);
 }
 
+.class-analysis__list-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .class-analysis__list-rate {
+  flex: none;
   color: var(--muted-foreground);
+  font-size: var(--font-size-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1790,13 +1808,22 @@
   margin-right: 0;
 }
 
-.class-analysis__list-stem {
-  display: block;
-  overflow: hidden;
+.class-analysis__list-topic {
+  color: var(--foreground);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.class-analysis__list-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
   color: var(--muted-foreground);
   font-size: var(--font-size-caption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .class-analysis__hotspot-row {
@@ -1892,13 +1919,15 @@
 
 .class-analysis__detail-columns {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: var(--space-4);
 }
 
 @media (min-width: 1280px) {
   .class-analysis__detail-columns {
-    grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 32%, 380px);
+    column-gap: var(--space-6);
   }
 }
 
@@ -2420,18 +2449,13 @@ button.class-analysis__score-chip:focus-visible {
   color: var(--color-text-secondary);
 }
 
-/* 试题诊断：题型分组头、人均丢分与高频错法汇总 */
+/* 试题诊断：题型分组头与高频错法汇总 */
 .class-analysis__group-head {
   flex: none;
   padding: var(--space-1) var(--space-2) 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
-}
-
-.class-analysis__list-loss {
-  color: var(--color-text-primary);
-  font-variant-numeric: tabular-nums;
 }
 
 

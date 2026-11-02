@@ -15,6 +15,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 
 
 _VALUE_PREFIX = b"SMV1\0"
+_KEY_STEP_EVIDENCE = "key-step-evidence-v1:"
 
 
 def _value_contexts(blob):
@@ -27,6 +28,43 @@ def _read_value(blob, contexts):
     index, body = pickle.loads(blob[len(_VALUE_PREFIX):])
     key, name, version = contexts[index]
     return CurrentMastery(key, name, *body[:4], version, *body[4:])
+
+
+def _student_blob(student):
+    """Keep unused prior-only points packed until a full diagnosis needs them."""
+    observed, unobserved = [], []
+    for index, point in enumerate(student["weak_points"]):
+        if point.get("source_question_refs") or (point.get("evidence_count") or 0) > 0:
+            observed.append(point)
+        else:
+            unobserved.append((index, point))
+    payload = student
+    if unobserved:
+        payload = {**student, "weak_points": observed,
+            "_unobserved_weak_points": encode_stored_blob(
+                pickle.dumps(unobserved, pickle.HIGHEST_PROTOCOL))}
+    return encode_stored_blob(pickle.dumps(payload, pickle.HIGHEST_PROTOCOL))
+
+
+def _student_profile(blob, *, include_unobserved):
+    student = pickle.loads(stored_blob(blob))
+    packed = student.pop("_unobserved_weak_points", None)
+    if packed is not None:
+        if include_unobserved:
+            for index, point in pickle.loads(stored_blob(packed)):
+                student["weak_points"].insert(index, point)
+    elif not include_unobserved:
+        # Compatibility input: old publications stored every point together.
+        student["weak_points"] = [point for point in student["weak_points"]
+            if point.get("source_question_refs") or (point.get("evidence_count") or 0) > 0]
+    return student
+
+
+def _profile_header(result):
+    header = {key: value for key, value in result.items() if key != "students"}
+    header["_student_index"] = [{"id": student["student_id"], "student_code": student["student_code"],
+        "name": student["student_name"], "class_name": student["class_id"]} for student in result["students"]]
+    return header
 
 
 @functools.cache
@@ -48,19 +86,35 @@ def _code_identity() -> str:
     return digest.hexdigest()
 
 
-def source_revision(service, volume_id=None, *, live=False) -> str:
-    from integration.diagnosis_profile_service import _dir_generation, _path_generation, _QB_VERSION_DOMAINS
+def source_revision(service, volume_id=None) -> str:
+    from integration.diagnosis_profile_service import _dir_generation, _QB_VERSION_DOMAINS
 
-    identity = (None if live else service.cache_identity) or (
-        *_path_generation(service.grading_db_path),
-        *_path_generation(service.question_bank_db_path, _QB_VERSION_DOMAINS),
-    )
+    # Publications survive processes. Read durable domain revisions from the
+    # same pinned connections as the evidence, never a monitor's local commits.
+    identity = []
+    with ExitStack() as stack:
+        for path, domains, connection in (
+            (service.grading_db_path, ("results",),
+             service.db._connect() if hasattr(service, "db") else None),
+            (service.question_bank_db_path, _QB_VERSION_DOMAINS,
+             getattr(service, "question_bank_connection", None)),
+        ):
+            if connection is None:
+                connection = stack.enter_context(closing(sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro", uri=True)))
+            elif path == service.grading_db_path:
+                connection = stack.enter_context(closing(connection))
+            versions = dict(connection.execute(
+                "SELECT domain,version FROM data_versions WHERE domain IN "
+                "(SELECT value FROM json_each(?))", (json.dumps(domains),)))
+            identity.append((str(path.resolve()),
+                             [(domain, int(versions.get(domain, 0))) for domain in domains]))
     files = []
     for path in (service.grading_db_path, service.question_bank_db_path):
         stat = path.stat()
         files.append((stat.st_dev, stat.st_ino))
     causes = _dir_generation(service.data_root / "reports" / ".class_analysis")
-    observed = json.dumps(("semester-mastery-v1", identity, files, causes,
+    observed = json.dumps(("semester-mastery-v3", identity, files, causes,
                            _code_identity()), separators=(",", ":"))
     if volume_id is None:
         return observed
@@ -236,7 +290,8 @@ class SemesterMasteryStore:
                 "WHERE volume_id=? ORDER BY student_id,stable_key", (volume_id,))}
             return values, tuple(row[1:5])
 
-    def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind):
+    def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind,
+                     include_unobserved=True, include_mastery=True):
         """Read selected students and their mastery from one published transaction."""
         column = "profile_blob" if view_kind == "diagnosis" else "overview_blob"
         with closing(self._connect()) as connection:
@@ -249,30 +304,35 @@ class SemesterMasteryStore:
             if row is None or row[0] is None:
                 return None
             stale = tuple(row[1:4]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
-            contexts = _value_contexts(row[4])
+            contexts = _value_contexts(row[4]) if include_mastery else ()
             metadata = pickle.loads(stored_blob(row[0]))
             selected = select_students(metadata)
             ids = json.dumps(selected)
-            students = {str(student): pickle.loads(stored_blob(blob)) for student, blob in connection.execute(
+            students = {}
+            for student, blob in connection.execute(
                 "SELECT student_id,result_blob FROM semester_mastery_students "
                 "WHERE volume_id=? AND view_kind=? AND student_id IN (SELECT value FROM json_each(?))",
-                (volume_id, view_kind, ids))}
+                (volume_id, view_kind, ids)):
+                students[str(student)] = _student_profile(
+                    blob, include_unobserved=include_unobserved)
             mastery = {(str(student), str(key)): _read_value(blob, contexts) for student, key, blob in connection.execute(
                 "SELECT student_id,stable_key,result_blob FROM semester_mastery_values "
                 "WHERE volume_id=? AND observation_count>0 "
                 "AND student_id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY student_id,stable_key", (volume_id, ids))}
+                "ORDER BY student_id,stable_key", (volume_id, ids))} if include_mastery else None
             # Student blobs already contain every target, including priors.
             # Only observed values participate in aggregate_current_mastery.
             metadata["students"] = [students[student] for student in selected]
             return (metadata, mastery), stale
 
-    def read_assembly(self, volume_id, revision, as_of, *, session_ids, student_ids):
+    def read_assembly(self, volume_id, revision, as_of, *, session_ids, student_ids,
+                      include_sources=False, include_error_details=True):
         """Read the published cause projection for the requested exam/student scope."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
+            source_column = ",profile_blob" if include_sources else ""
             row = connection.execute(
-                "SELECT source_revision,natural_week,parameter_version,assembly_ready "
+                "SELECT source_revision,natural_week,parameter_version,assembly_ready " + source_column + " "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
             ).fetchone()
             if row is None or not row[3]:
@@ -294,18 +354,54 @@ class SemesterMasteryStore:
                     "ORDER BY session_id,question_id,student_id", (volume_id, sessions, students)):
                 availability[(int(sid), str(qid))]["reasons_by_student"][int(student)] = reason
             errors = {}
-            for sid, student, qid, kind, category, pattern, status, step, steps in connection.execute(
-                    "SELECT session_id,student_id,question_id,kind,category,pattern,pattern_status,step_id,step_ids_json "
+            columns = ("kind,category,pattern,pattern_status,step_id,step_ids_json"
+                       if include_error_details else "category")
+            distinct = "" if include_error_details else "DISTINCT "
+            order = "record_order" if include_error_details else "category"
+            for error_row in connection.execute(
+                    f"SELECT {distinct}session_id,student_id,question_id,{columns} "
                     "FROM semester_assembly_error_records "
                     "WHERE volume_id=? AND session_id IN (SELECT value FROM json_each(?)) "
                     "AND student_id IN (SELECT value FROM json_each(?)) "
-                    "ORDER BY session_id,student_id,question_id,record_order",
+                    f"ORDER BY session_id,student_id,question_id,{order}",
                     (volume_id, sessions, students)):
-                errors.setdefault((int(sid), int(student), str(qid)), []).append({
-                    "kind": kind, "category": category, "pattern": pattern,
-                    "pattern_status": status, "step_id": step, "step_ids": json.loads(steps),
-                })
-            return (availability, errors), stale
+                sid, student, qid = error_row[:3]
+                if include_error_details:
+                    kind, category, pattern, status, step, steps = error_row[3:]
+                    record = {"kind": kind, "category": category, "pattern": pattern,
+                              "pattern_status": status, "step_id": step, "step_ids": json.loads(steps)}
+                else:
+                    record = {"category": error_row[3]}
+                errors.setdefault((int(sid), int(student), str(qid)), []).append(record)
+            result = (availability, errors)
+            if include_sources:
+                profile = pickle.loads(stored_blob(row[4])) if row[4] is not None else {}
+                result = (*result, profile.get("_exam_source_metadata") or {})
+            return result, stale
+
+    def read_key_step_evidence(self, volume_id, revision, as_of, select_students):
+        """Read the small scope index and only selected students' point records."""
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT p.source_revision,p.natural_week,p.parameter_version,r.content "
+                "FROM semester_mastery_publications p JOIN semester_mastery_responses r USING(volume_id) "
+                "WHERE p.volume_id=? AND r.request_key=?",
+                (volume_id, _KEY_STEP_EVIDENCE)).fetchone()
+            if row is None:
+                return None
+            stale = tuple(row[:3]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+            metadata = pickle.loads(stored_blob(row[3]))
+            selected = set(select_students(metadata))
+            metadata["students"] = [student for student in metadata["students"]
+                                    if str(student["student_id"]) in selected]
+            metadata["rows"] = {
+                str(key)[len(_KEY_STEP_EVIDENCE):]: pickle.loads(stored_blob(blob))
+                for key, blob in connection.execute(
+                    "SELECT request_key,content FROM semester_mastery_responses "
+                    "WHERE volume_id=? AND request_key IN (SELECT value FROM json_each(?))",
+                    (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
+            return metadata, stale
 
     def read_response(self, volume_id, request_key, revision, as_of):
         """((content, validity), stale) like read/read_profile, or None."""
@@ -327,27 +423,6 @@ class SemesterMasteryStore:
                 return None
             return (stored_blob(saved[0]), saved[1]), stale
 
-    def save_responses(self, volume_id, revision, as_of, rows):
-        """Save only for the still-current publication and classified semester target."""
-        with closing(self._connect(writable=True)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            expected = (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
-            row = connection.execute(
-                "SELECT p.source_revision,p.natural_week,p.parameter_version,"
-                "u.source_revision,u.natural_week,u.parameter_version "
-                "FROM semester_mastery_publications p "
-                "JOIN semester_mastery_updates u USING(volume_id) "
-                "WHERE p.volume_id=?", (volume_id,)).fetchone()
-            if row is None or tuple(row[:3]) != expected or tuple(row[3:]) != expected:
-                return False
-            connection.executemany(
-                "INSERT OR REPLACE INTO semester_mastery_responses "
-                "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
-                ((volume_id, str(key), validity, sqlite3.Binary(encode_stored_blob(content)))
-                 for key, validity, content in rows),
-            )
-        return True
-
     def publication_identity(self, volume_id):
         """(source_revision, natural_week, parameter_version, published_at) or None."""
         with closing(self._connect()) as connection:
@@ -365,8 +440,11 @@ class SemesterMasteryStore:
                 "WHERE p.volume_id IS NULL OR u.source_revision<>p.source_revision "
                 "OR u.natural_week<>p.natural_week OR u.parameter_version<>p.parameter_version "
                 "OR p.assembly_ready=0 OR p.value_contexts_blob IS NULL "
-                "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id) "
-                "ORDER BY u.volume_id")]
+                "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id "
+                "AND r.validity<>'key-step-evidence') "
+                "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id "
+                "AND r.request_key=?) "
+                "ORDER BY u.volume_id", (_KEY_STEP_EVIDENCE,))]
 
     def volumes(self):
         with closing(self._connect()) as connection:
@@ -374,7 +452,7 @@ class SemesterMasteryStore:
                 "SELECT volume_id FROM semester_mastery_updates ORDER BY volume_id")]
 
     def publish(self, volume_id, revision, as_of, values, *, profile, overview, assembly_data,
-                mastery_inputs=None, reused_from=None):
+                mastery_inputs=None, reused_from=None, key_step_data=None, page_responses=()):
         # Retain reused values only while their publication is still current.
         # Values, student views and publication identity stay in one transaction.
         with closing(self._connect(writable=True)) as connection, connection:
@@ -408,11 +486,7 @@ class SemesterMasteryStore:
             connection.execute("DELETE FROM semester_mastery_responses WHERE volume_id=?", (volume_id,))
             metadata = []
             for kind, result in (("diagnosis", profile), ("overview", overview)):
-                students = result["students"]
-                header = {key: value for key, value in result.items() if key != "students"}
-                header["_student_index"] = [{"id": s["student_id"], "student_code": s["student_code"],
-                    "name": s["student_name"], "class_name": s["class_id"]} for s in students]
-                metadata.append(encode_stored_blob(pickle.dumps(header, pickle.HIGHEST_PROTOCOL)))
+                metadata.append(encode_stored_blob(pickle.dumps(_profile_header(result), pickle.HIGHEST_PROTOCOL)))
             connection.execute(
                 "INSERT INTO semester_mastery_publications "
                 "(volume_id,source_revision,natural_week,parameter_version,profile_blob,overview_blob,fit_inputs_blob,"
@@ -424,10 +498,28 @@ class SemesterMasteryStore:
                 "published_at=datetime('now')", (volume_id, *expected, *metadata,
                     encode_stored_blob(pickle.dumps(mastery_inputs, pickle.HIGHEST_PROTOCOL)), contexts_blob),
             )
+            if key_step_data is not None:
+                fields = ("student_id", "student_name", "student_code", "class_id")
+                header = {"sessions": key_step_data["sessions"],
+                          "students": [{field: student[field] for field in fields}
+                                       for student in key_step_data["students"]],
+                          "score_profiles": profile["scope"].get("student_score_profiles") or {}}
+                records = [("", header), *key_step_data["rows"].items()]
+                connection.executemany(
+                    "INSERT INTO semester_mastery_responses "
+                    "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
+                    ((volume_id, _KEY_STEP_EVIDENCE + str(student), "key-step-evidence",
+                      sqlite3.Binary(encode_stored_blob(pickle.dumps(value, pickle.HIGHEST_PROTOCOL))))
+                     for student, value in records))
+            connection.executemany(
+                "INSERT INTO semester_mastery_responses "
+                "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
+                ((volume_id, str(key), validity, sqlite3.Binary(encode_stored_blob(content)))
+                 for key, validity, content in page_responses))
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 connection.executemany(
                     "INSERT INTO semester_mastery_students (volume_id,view_kind,student_id,result_blob) VALUES(?,?,?,?)",
-                    ((volume_id, kind, student["student_id"], encode_stored_blob(pickle.dumps(student, pickle.HIGHEST_PROTOCOL)))
+                    ((volume_id, kind, student["student_id"], _student_blob(student))
                      for student in result["students"]),
                 )
             if not keep_values:

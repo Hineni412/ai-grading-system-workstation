@@ -493,34 +493,37 @@ class AnswerRegionCommitService:
 
 
 def _atomic_write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    serialized = json.dumps(data, ensure_ascii=False, indent=2)
-    file_descriptor, temp_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-    )
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as temp_file:
-            temp_file.write(serialized)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-        if path.name.startswith("regions_confirmed_"):
-            _publish_exclusively(temp_path, path, data)
-        else:
-            os.replace(temp_path, path)
-    except BaseException:
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path) as storage_temporary:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(data, ensure_ascii=False, indent=2)
+        file_descriptor, temp_name = tempfile.mkstemp(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        )
+        temp_path = Path(temp_name)
+        storage_temporary.append(temp_path)
         try:
-            os.close(file_descriptor)
-        except OSError:
-            pass
-        raise
-    finally:
-        try:
-            temp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            with os.fdopen(file_descriptor, "w", encoding="utf-8") as temp_file:
+                temp_file.write(serialized)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            if path.name.startswith("regions_confirmed_"):
+                _publish_exclusively(temp_path, path, data)
+            else:
+                os.replace(temp_path, path)
+        except BaseException:
+            try:
+                os.close(file_descriptor)
+            except OSError:
+                pass
+            raise
+        finally:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _publish_exclusively(temp_path: Path, destination: Path, data: object) -> None:
@@ -601,7 +604,9 @@ def _restore_workflow_if_owned(
     if previous_exists:
         _atomic_write_json(path, previous)
     else:
-        path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path):
+            path.unlink(missing_ok=True)
 
 
 def _draft_marker(draft_path: Path) -> tuple[int, int] | None:

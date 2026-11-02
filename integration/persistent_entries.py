@@ -184,66 +184,69 @@ class PersistentEntryStore:
             _expected_path: Path | None = None) -> None:
         path = _expected_path if _expected_path is not None else self.entry_path(key)
         temporary: Path | None = None
-        try:
-            envelope = {"key": key, "change_stamp": signature, "payload": payload}
-            if self._compact:
-                envelope["storage_version"] = 1
-            raw = pickle.dumps(envelope, pickle.HIGHEST_PROTOCOL)
-            with self._lock:
-                memo = self._saved.get(str(path))
-                if memo is not None:
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path) as storage_temporary:
+            try:
+                envelope = {"key": key, "change_stamp": signature, "payload": payload}
+                if self._compact:
+                    envelope["storage_version"] = 1
+                raw = pickle.dumps(envelope, pickle.HIGHEST_PROTOCOL)
+                with self._lock:
+                    memo = self._saved.get(str(path))
+                    if memo is not None:
+                        try:
+                            current = _file_state(path)
+                        except OSError:
+                            current = None
+                        if current == memo[0] and signature == memo[1] and raw == memo[2]:
+                            self._saved.move_to_end(str(path))
+                            return
+                # Do this once on a changed write, outside the lock. Hot reads
+                # retain the original payload bytes and never decompress again.
+                data = raw
+                if self._compact and len(raw) >= 4096:
+                    packed = pickle.dumps(payload, pickle.HIGHEST_PROTOCOL)
+                    candidate = pickle.dumps(
+                        {"key": key, "change_stamp": signature, "storage_version": 1,
+                         "payload_zlib": zlib.compress(packed, level=1)},
+                        pickle.HIGHEST_PROTOCOL,
+                    )
+                    if len(candidate) * 10 <= len(raw) * 9:
+                        data = candidate
+                with self._lock:
+                    if _expected_state is not None and _file_state(path) != _expected_state:
+                        return  # A request replaced this entry during maintenance.
+                    self._dir.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=self._dir, delete=False) as saved:
+                        temporary = Path(saved.name)
+                        storage_temporary.append(temporary)
+                        saved.write(data)
+                    os.replace(temporary, path)
+                    self._drop_snapshots(str(path))
                     try:
-                        current = _file_state(path)
+                        file_state = _file_state(path)
+                        previous = self._saved.pop(str(path), None)
+                        if previous is not None:
+                            self._saved_bytes -= len(previous[2])
+                        if len(raw) <= self._snapshot_max_bytes:
+                            self._saved[str(path)] = (file_state, signature, raw)
+                            self._saved_bytes += len(raw)
+                        while (len(self._saved) > _SAVED_LIMIT
+                               or self._saved_bytes > self._snapshot_max_bytes):
+                            self._saved_bytes -= len(self._saved.popitem(last=False)[1][2])
                     except OSError:
-                        current = None
-                    if current == memo[0] and signature == memo[1] and raw == memo[2]:
-                        self._saved.move_to_end(str(path))
-                        return
-            # Do this once on a changed write, outside the lock. Hot reads
-            # retain the original payload bytes and never decompress again.
-            data = raw
-            if self._compact and len(raw) >= 4096:
-                packed = pickle.dumps(payload, pickle.HIGHEST_PROTOCOL)
-                candidate = pickle.dumps(
-                    {"key": key, "change_stamp": signature, "storage_version": 1,
-                     "payload_zlib": zlib.compress(packed, level=1)},
-                    pickle.HIGHEST_PROTOCOL,
-                )
-                if len(candidate) * 10 <= len(raw) * 9:
-                    data = candidate
-            with self._lock:
-                if _expected_state is not None and _file_state(path) != _expected_state:
-                    return  # A request replaced this entry during maintenance.
-                self._dir.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=self._dir, delete=False) as saved:
-                    temporary = Path(saved.name)
-                    saved.write(data)
-                os.replace(temporary, path)
-                self._drop_snapshots(str(path))
-                try:
-                    file_state = _file_state(path)
-                    previous = self._saved.pop(str(path), None)
-                    if previous is not None:
-                        self._saved_bytes -= len(previous[2])
-                    if len(raw) <= self._snapshot_max_bytes:
-                        self._saved[str(path)] = (file_state, signature, raw)
-                        self._saved_bytes += len(raw)
-                    while (len(self._saved) > _SAVED_LIMIT
-                           or self._saved_bytes > self._snapshot_max_bytes):
-                        self._saved_bytes -= len(self._saved.popitem(last=False)[1][2])
-                except OSError:
-                    removed = self._saved.pop(str(path), None)
-                    if removed is not None:
-                        self._saved_bytes -= len(removed[2])
-                self._evict(keep=path)
-        except (OSError, pickle.PickleError, zlib.error):
-            pass  # Saving a derived cache must not fail the request.
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                        removed = self._saved.pop(str(path), None)
+                        if removed is not None:
+                            self._saved_bytes -= len(removed[2])
+                    self._evict(keep=path)
+            except (OSError, pickle.PickleError, zlib.error):
+                pass  # Saving a derived cache must not fail the request.
+            finally:
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def maintain(self, is_current: Callable[[Any, Any], bool | None], *,
                  can_continue: Callable[[], bool] = lambda: True,
@@ -277,7 +280,9 @@ class PersistentEntryStore:
                         if _file_state(path) != state:
                             continue
                         if not dry_run:
-                            path.unlink()
+                            from backend.files.storage_ledger import track_storage_files
+                            with track_storage_files(path):
+                                path.unlink()
                             self._drop_snapshots(str(path))
                             previous = self._saved.pop(str(path), None)
                             if previous is not None:
@@ -320,7 +325,9 @@ class PersistentEntryStore:
                     continue
                 try:
                     item_size = item.stat().st_size
-                    item.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(item):
+                        item.unlink()
                     self._drop_snapshots(str(item))
                     removed = self._saved.pop(str(item), None)
                     if removed is not None:

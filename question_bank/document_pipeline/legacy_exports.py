@@ -98,7 +98,9 @@ def save_validated_legacy_export(
     ) as handle:
         staging = Path(handle.name)
     try:
-        document.save(staging)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(staging):
+            document.save(staging)
         validation_errors = validate_docx(staging)
         if validation_errors:
             raise ValueError("; ".join(validation_errors))
@@ -132,12 +134,16 @@ def save_validated_legacy_export(
             fallbacks=fallback_items,
             validation_errors=(),
         )
-        os.replace(staging, output)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(staging, output):
+            os.replace(staging, output)
         _atomic_write_json(export_receipt_path(output), asdict(receipt))
         return receipt
     finally:
         if staging.exists():
-            staging.unlink()
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging):
+                staging.unlink()
 
 
 def load_legacy_export_receipt(artifact_path: str | Path) -> ExportReceipt:
@@ -190,10 +196,14 @@ def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     try:
-        os.replace(staging, path)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(staging, path):
+            os.replace(staging, path)
     finally:
         if staging.exists():
-            staging.unlink()
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(staging):
+                staging.unlink()
 
 
 __all__ = [

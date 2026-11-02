@@ -671,16 +671,16 @@ def validate_evidence_fine_terms(
     if not links:
         return
 
-    raw_candidates = taxonomy_contract.get("candidates")
-    knowledge = (
-        raw_candidates.get("knowledge")
-        if isinstance(raw_candidates, Mapping)
-        else None
-    )
+    from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
+    if isinstance(taxonomy_contract, QuestionTaxonomySnapshot):
+        knowledge = taxonomy_contract.candidate_items("knowledge")
+    else:
+        raw_candidates = taxonomy_contract.get("candidates")
+        knowledge = raw_candidates.get("knowledge") if isinstance(raw_candidates, Mapping) else None
     candidates: dict[str, set[str]] = {}
     non_linkable: set[str] = set()
     allowed_roles: dict[str, set[str]] = {}
-    for raw in (knowledge if isinstance(knowledge, list) else []):
+    for raw in (knowledge if isinstance(knowledge, (list, tuple)) else []):
         if not isinstance(raw, Mapping):
             continue
         term_id = str(raw.get("id") or "").strip()
@@ -691,11 +691,11 @@ def validate_evidence_fine_terms(
         if usage in {"retrieval_only", "do_not_use_as_knowledge"}:
             non_linkable.add(term_id)
         roles = raw.get("allowed_roles")
-        if isinstance(roles, list):
+        if isinstance(roles, (list, tuple)):
             allowed_roles[term_id] = {str(value) for value in roles}
         names = {name}
         aliases = raw.get("aliases")
-        if isinstance(aliases, list):
+        if isinstance(aliases, (list, tuple)):
             names.update(str(item).strip() for item in aliases if str(item).strip())
         candidates.setdefault(term_id, set()).update(
             _normalize_term_name(item) for item in names

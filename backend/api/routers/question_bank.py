@@ -1759,12 +1759,19 @@ def _pool_review_job_id(manager: JobManager, data_root: Path) -> int | None:
 @router.get('/repair-preview', responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
 def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
-        manager: JobManager = Depends(get_job_manager)) -> Response:
+        manager: JobManager = Depends(get_job_manager), *,
+        response_mode: Literal['full', 'summary', 'page'] = 'full',
+        lane: Literal['manual', 'ai', 'criteria', 'source', 'no_link', 'pool', 'complete'] | None = None,
+        step: Literal['analysis', 'types', 'types_junior', 'knowledge_points', 'skills'] | None = None,
+        page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)) -> Response:
     # 全部试卷共用一份逐题结论；旧页面传来的 curriculum_volume_id 不影响结果。
     try:
-        preview_data = repair_preview(service, kind)
+        preview_data = repair_preview(service, kind, response_mode=response_mode,
+                                      lane=lane, page=page, page_size=page_size, step=step)
     except ValueError as exc:
         raise ApiError(422, 'repair_scope_invalid', str(exc)) from exc
+    except QuestionBankSnapshotError as exc:
+        _raise_question_snapshot_api_error(exc)
     preview_data['type_review_jobs'] = _pool_review_jobs(manager, service.data_root)
     preview_data['pool_review_job_id'] = (preview_data['type_review_jobs'][0]['job_id']
                                           if preview_data['type_review_jobs'] else None)
@@ -1790,7 +1797,10 @@ def submit_question_repair(body: QuestionRepairJobRequest,
             raise ApiError(409, 'repair_request_conflict', '本次请求编号已用于其他补齐清单')
         return _job_response(existing)
     # 提交时只核对已保存的逐题结论；付费前任务再按题现场核对。
-    rows = stored_repair_rows(service)
+    try:
+        rows = stored_repair_rows(service, ids)
+    except QuestionBankSnapshotError as exc:
+        raise ApiError(409, 'repair_preview_changed', '题库处理结果尚未更新，请先完成题库资料维护。') from exc
     if any(qid not in rows or rows[qid]['blocked_reason'] or rows[qid]['revision'] != revisions[str(qid)]
            for qid in ids):
         raise ApiError(409, 'repair_preview_changed', '题目或缺失部分已变化，请重新查看补齐清单')
@@ -1818,18 +1828,19 @@ def _pool_input_fingerprint(pool_items: Mapping[int, Mapping[str, Any]]) -> str:
     return sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def _recover_classification_receipt(job, manager, data_root):
+def _recover_classification_receipt(job, manager, service):
     if job.status not in {'failed', 'cancelled'}:
         return job
     from backend.jobs.classifications import classification_state_path, _save_proposal
-    path = classification_state_path(data_root, job.id)
+    path = classification_state_path(service.data_root, job.id)
     if not path.is_file():
         return job
     state = json.loads(path.read_text(encoding='utf-8'))
     if state.get('status') == 'received':
         from backend.jobs.manager import JobContext
         context = JobContext(job_id=job.id, job_type=job.job_type, payload=job.payload, store=manager.store)
-        result = _save_proposal(context, path, state, state['prepared'], state['response'])
+        result = _save_proposal(context, path, state, state['prepared'], state['response'],
+            read_service=service)
     elif state.get('status') in {'ready_for_review', 'completed'}:
         result = state['result']
     else:
@@ -1883,7 +1894,7 @@ def organize_classification_reserve(body: ClassificationOrganizeRequest,
     if original:
         if original.payload.get('input_fingerprint') != body.input_fingerprint or original.payload.get('field') != body.field:
             raise ApiError(409, 'classification_request_conflict', '本次请求编号已用于其他整理清单')
-        return _job_response(_recover_classification_receipt(original, manager, service.data_root))
+        return _job_response(_recover_classification_receipt(original, manager, service))
     pending = manager.store.find_latest_job_by_payload(job_type='classification_organize',
         payload_equals={'field': body.field}, statuses=('queued', 'running', 'succeeded'))
     if pending and (pending.status in {'queued', 'running'} or pending.result.get('outcome') == 'ready_for_review'):
@@ -1891,7 +1902,7 @@ def organize_classification_reserve(body: ClassificationOrganizeRequest,
     saved = manager.store.find_latest_job_by_payload(job_type='classification_organize',
         payload_equals={'input_fingerprint': body.input_fingerprint})
     if saved:
-        return _job_response(_recover_classification_receipt(saved, manager, service.data_root))
+        return _job_response(_recover_classification_receipt(saved, manager, service))
     try:
         value = prepare_reserve(service, suggestions, body.field, body.item_keys)
         if value['input_fingerprint'] != body.input_fingerprint:

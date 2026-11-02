@@ -744,6 +744,27 @@ class ReviewApplicationService:
                 )
         return items
 
+    def ai_review_summary(
+        self,
+        session_id: int,
+        session: dict[str, Any],
+        *,
+        manual_context: dict[str, Any] | None = None,
+    ) -> dict[str, int]:
+        """Count the same AI-review items as list_questions without question models."""
+        question_ids: set[str] = set()
+        item_count = 0
+        for item in self.list_items(
+            session_id,
+            session,
+            manual_context=manual_context,
+            include_evidence=False,
+        ):
+            if item.score_status == "ai_review":
+                question_ids.add(item.question_id)
+                item_count += 1
+        return {"question_count": len(question_ids), "item_count": item_count}
+
     def list_questions(
         self,
         session_id: int,

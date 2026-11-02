@@ -228,70 +228,72 @@ def render_pdf_to_standard_pages(
     delete_source_pdf: bool = False,
     page_prepared: Callable[[int, int], None] | None = None,
 ) -> list[PageRecord]:
-    try:
-        import fitz  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("缺少 PyMuPDF，无法读取 PDF。请先安装 pymupdf。") from exc
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(render_root):
+        try:
+            import fitz  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("缺少 PyMuPDF，无法读取 PDF。请先安装 pymupdf。") from exc
 
-    pdf_path = Path(pdf_path)
-    render_root = Path(render_root)
-    if not pdf_path.exists():
-        raise FileNotFoundError(pdf_path)
+        pdf_path = Path(pdf_path)
+        render_root = Path(render_root)
+        if not pdf_path.exists():
+            raise FileNotFoundError(pdf_path)
 
-    source_size = pdf_path.stat().st_size
-    source_hash = _sha1_file(pdf_path)
-    safe_stem = _safe_pdf_stem(pdf_path)
-    output_dir = render_root / safe_stem
-    output_dir.mkdir(parents=True, exist_ok=True)
-    previous_manifest = _read_standard_page_manifest(output_dir)
-    force_render = bool(previous_manifest) and bool(previous_manifest.get("enhance_images")) != bool(enhance_images)
+        source_size = pdf_path.stat().st_size
+        source_hash = _sha1_file(pdf_path)
+        safe_stem = _safe_pdf_stem(pdf_path)
+        output_dir = render_root / safe_stem
+        output_dir.mkdir(parents=True, exist_ok=True)
+        previous_manifest = _read_standard_page_manifest(output_dir)
+        force_render = bool(previous_manifest) and bool(previous_manifest.get("enhance_images")) != bool(enhance_images)
 
-    records: list[PageRecord] = []
-    doc = fitz.open(pdf_path)
-    try:
-        for page_index in range(doc.page_count):
-            image_path = output_dir / f"page_{page_index + 1:03d}.jpg"
-            if force_render or not image_path.exists():
-                page = doc.load_page(page_index)
-                pix = page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
-                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                try:
-                    if enhance_images:
-                        image = enhance_for_ai(image)
-                    image.save(image_path, format="JPEG", quality=STANDARD_PAGE_QUALITY, optimize=True)
-                finally:
-                    image.close()
-            records.append(
-                PageRecord(
-                    image_path=image_path,
-                    source_file=pdf_path.name,
-                    page_number=page_index + 1,
-                    enhanced_image_path=image_path if enhance_images else None,
+        records: list[PageRecord] = []
+        doc = fitz.open(pdf_path)
+        try:
+            for page_index in range(doc.page_count):
+                image_path = output_dir / f"page_{page_index + 1:03d}.jpg"
+                if force_render or not image_path.exists():
+                    page = doc.load_page(page_index)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
+                    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    try:
+                        if enhance_images:
+                            image = enhance_for_ai(image)
+                        image.save(image_path, format="JPEG", quality=STANDARD_PAGE_QUALITY, optimize=True)
+                    finally:
+                        image.close()
+                records.append(
+                    PageRecord(
+                        image_path=image_path,
+                        source_file=pdf_path.name,
+                        page_number=page_index + 1,
+                        enhanced_image_path=image_path if enhance_images else None,
+                    )
                 )
-            )
-            if page_prepared is not None:
-                page_prepared(page_index + 1, doc.page_count)
-        page_count = doc.page_count
-    finally:
-        doc.close()
+                if page_prepared is not None:
+                    page_prepared(page_index + 1, doc.page_count)
+            page_count = doc.page_count
+        finally:
+            doc.close()
 
-    manifest = {
-        "source_pdf_name": pdf_path.name,
-        "source_pdf_size": source_size,
-        "source_pdf_sha1": source_hash,
-        "page_count": page_count,
-        "rendered_at": datetime.now().isoformat(timespec="seconds"),
-        "render_scale": PDF_RENDER_SCALE,
-        "page_quality": STANDARD_PAGE_QUALITY,
-        "enhance_images": bool(enhance_images),
-        "enhancer_version": ENHANCER_VERSION if enhance_images else None,
-    }
-    (output_dir / STANDARD_PAGE_MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        manifest = {
+            "source_pdf_name": pdf_path.name,
+            "source_pdf_size": source_size,
+            "source_pdf_sha1": source_hash,
+            "page_count": page_count,
+            "rendered_at": datetime.now().isoformat(timespec="seconds"),
+            "render_scale": PDF_RENDER_SCALE,
+            "page_quality": STANDARD_PAGE_QUALITY,
+            "enhance_images": bool(enhance_images),
+            "enhancer_version": ENHANCER_VERSION if enhance_images else None,
+        }
+        (output_dir / STANDARD_PAGE_MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    if delete_source_pdf:
-        pdf_path.unlink(missing_ok=True)
+        if delete_source_pdf:
+            pdf_path.unlink(missing_ok=True)
 
-    return records
+        return records
 
 
 class Scanner:

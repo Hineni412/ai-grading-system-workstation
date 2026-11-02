@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -408,6 +409,34 @@ class DeferredCombinedAnalysisItem:
         if not actual or actual != self.curriculum_volume_id:
             raise ValueError("deferred adoption curriculum volume does not match")
 
+    def with_reused_fields(
+        self, question: QuestionAnalysisInput, *, tag_analysis: Mapping[str, Any],
+        question_type_labels: Mapping[str, Any] | None,
+        fine_term_links: Sequence[Mapping[str, Any]] = (),
+    ) -> DeferredCombinedAnalysisItem:
+        """Keep canonical fields and their per-point type copies together on recovery."""
+        candidates = {candidate.fine_term_id: candidate for candidate in self.knowledge_candidates}
+        candidates.update((str(link['fine_term_id']), DeferredKnowledgeCandidate(
+            fine_term_id=str(link['fine_term_id']), fine_term_name=str(link['fine_term_name'])))
+            for link in fine_term_links)
+        payload = dict(self.solution_evidence_payload)
+        evidence = self.solution_evidence
+        if question_type_labels is not None:
+            contract = {**_candidate_contract(tuple(candidates.values())), 'question_type_mode': True}
+            normalized = normalize_question_type_result(
+                replace(question, taxonomy_contract=contract),
+                {'question_type_labels': question_type_labels, 'solution_evidence': payload},
+            )
+            payload = normalized['solution_evidence']
+            evidence = QuestionSolutionEvidence.from_model_dict(
+                payload, question_id=self.analysis_question_id,
+                source_content_hash=self.source_content_hash, resolver=UnmappedFineTermResolver(),
+            )
+        return replace(self, tag_analysis=dict(tag_analysis),
+                       knowledge_candidates=tuple(candidates.values()),
+                       question_type_labels=question_type_labels,
+                       solution_evidence_payload=payload, solution_evidence=evidence)
+
     def to_dict(self) -> dict[str, Any]:
         payload = {
             "schema_version": "deferred-combined-analysis-item-v4",
@@ -618,28 +647,30 @@ def reused_analysis_item(
     model_name: str,
     fine_term_links: Sequence[Mapping[str, Any]],
     operation_id: str,
+    tag_analysis: Mapping[str, Any] | None = None,
+    question_type_labels: Mapping[str, Any] | None = None,
 ) -> DeferredCombinedAnalysisItem:
     """Build a completed bundle item from a canonical bank question's analysis.
 
     The caller has already proven the source is an exact duplicate, so this
-    factory only re-anchors the stored evidence payload and derives the
-    governed candidate snapshot from the evidence's own links; the durable
-    item still passes the normal contract validation.
+    factory retains its saved fields and derives the governed candidate
+    snapshot from the evidence and type labels. The durable item still
+    passes the normal contract validation.
     """
     source_hash = solution_evidence_source_content_hash(source.question)
     if evidence.question_id != int(source.question.question_id):
         raise ValueError("reused evidence question id does not match")
     if evidence.source_content_hash != source_hash:
         raise ValueError("reused evidence source hash does not match")
-    candidates = tuple(
+    candidates = tuple({str(link['fine_term_id']):
         DeferredKnowledgeCandidate(
             fine_term_id=str(link.get("fine_term_id") or ""),
             fine_term_name=str(link.get("fine_term_name") or ""),
         )
         for link in fine_term_links
         if isinstance(link, Mapping)
-    )
-    return DeferredCombinedAnalysisItem(
+    }.values())
+    item = DeferredCombinedAnalysisItem(
         source_question_ref=source.source_question_ref,
         analysis_question_id=int(source.question.question_id),
         source_content_hash=source_hash,
@@ -671,6 +702,10 @@ def reused_analysis_item(
         model_name=model_name,
         operation_id=operation_id,
         reused_from_question_id=int(bank_question_id),
+    )
+    return item.with_reused_fields(
+        source.question, tag_analysis=tag_analysis or item.tag_analysis,
+        question_type_labels=question_type_labels,
     )
 
 
@@ -2268,6 +2303,7 @@ class DeferredCombinedProjectionWriter:
         taxonomy_governance: Any | None = None,
         criterion_module: Any | None = None,
         question_type_writer: Any | None = None,
+        connection=None,
     ) -> None:
         self.tag_writer = tag_writer
         self.mapping_repository = mapping_repository
@@ -2275,6 +2311,25 @@ class DeferredCombinedProjectionWriter:
         self.taxonomy_governance = taxonomy_governance
         self.criterion_module = criterion_module
         self.question_type_writer = question_type_writer
+        self.connection = connection
+        self._evidence_terms: dict[tuple, dict[str, Any]] = {}
+
+    @contextmanager
+    def _write_phase(self):
+        """Keep failed fields recoverable inside the paper's shared transaction."""
+        if self.connection is None:
+            yield
+            return
+        self.connection.execute('SAVEPOINT deferred_projection')
+        try:
+            yield
+        except TaxonomyProjectionReviewRequired:
+            raise
+        except BaseException:
+            self.connection.execute('ROLLBACK TO deferred_projection')
+            raise
+        finally:
+            self.connection.execute('RELEASE deferred_projection')
 
     def _publish_criterion(
         self,
@@ -2288,67 +2343,69 @@ class DeferredCombinedProjectionWriter:
         if self.criterion_module is None:
             return {"status": "not_requested"}
         try:
-            draft = (
-                criteria_from_confirmed_rubric(
-                    question=question,
-                    rubric_question=confirmed_rubric,
-                    answer_key=confirmed_answer,
-                )
-                if confirmed_rubric is not None
-                else training_criteria_from_solution_evidence(
-                    evidence,
-                    question=question,
-                )
-            )
-            source_kind = (
-                "confirmed_rubric_adapter"
-                if confirmed_rubric is not None
-                else "combined_model"
-            )
-            workspace = self.criterion_module.propose(
-                question=question,
-                draft=draft,
-                source_kind=source_kind,
-                source_reference=training_criterion_source_reference(
-                    question.question_id,
-                    draft,
-                ),
-                actor_ref=(
-                    "system:confirmed-rubric-adapter"
+            with self._write_phase():
+                draft = (
+                    criteria_from_confirmed_rubric(
+                        question=question,
+                        rubric_question=confirmed_rubric,
+                        answer_key=confirmed_answer,
+                    )
                     if confirmed_rubric is not None
-                    else f"model:{str(model_name or 'combined-analysis')}"
-                ),
-                reason=(
-                    "由已确认评分依据本地生成训练判定点"
+                    else training_criteria_from_solution_evidence(
+                        evidence,
+                        question=question,
+                    )
+                )
+                source_kind = (
+                    "confirmed_rubric_adapter"
                     if confirmed_rubric is not None
-                    else "联合题目解析自动发布训练判定点"
-                ),
-            )
-            current = (
-                workspace.get("current_version")
-                if isinstance(workspace, Mapping)
-                else None
-            )
-            quality_status = (
-                str(current.get("quality_status") or "")
-                if isinstance(current, Mapping)
-                else ""
-            )
-            return {
-                "status": (
-                    "succeeded" if quality_status == "passed" else "needs_review"
-                ),
-                "version_id": (
-                    str(current.get("version_id") or "")
+                    else "combined_model"
+                )
+                workspace = self.criterion_module.propose(
+                    question=question,
+                    draft=draft,
+                    source_kind=source_kind,
+                    source_reference=training_criterion_source_reference(
+                        question.question_id,
+                        draft,
+                    ),
+                    actor_ref=(
+                        "system:confirmed-rubric-adapter"
+                        if confirmed_rubric is not None
+                        else f"model:{str(model_name or 'combined-analysis')}"
+                    ),
+                    reason=(
+                        "由已确认评分依据本地生成训练判定点"
+                        if confirmed_rubric is not None
+                        else "联合题目解析自动发布训练判定点"
+                    ),
+                    **({"external_connection": self.connection} if self.connection is not None else {}),
+                )
+                current = (
+                    workspace.get("current_version")
+                    if isinstance(workspace, Mapping)
+                    else None
+                )
+                quality_status = (
+                    str(current.get("quality_status") or "")
                     if isinstance(current, Mapping)
                     else ""
-                ),
-                "quality_codes": (
-                    list(current.get("quality_codes") or [])
-                    if isinstance(current, Mapping)
-                    else []
-                ),
-            }
+                )
+                return {
+                    "status": (
+                        "succeeded" if quality_status == "passed" else "needs_review"
+                    ),
+                    "version_id": (
+                        str(current.get("version_id") or "")
+                        if isinstance(current, Mapping)
+                        else ""
+                    ),
+                    "quality_codes": (
+                        list(current.get("quality_codes") or [])
+                        if isinstance(current, Mapping)
+                        else []
+                    ),
+                }
         except Exception as exc:
             return {
                 "status": "failed",
@@ -2510,12 +2567,13 @@ class DeferredCombinedProjectionWriter:
         taxonomy_review_required = False
         taxonomy_retry_required = False
         try:
-            self.tag_writer.write(
-                question,
-                item.tag_analysis,
-                model_name=item.model_name,
-                operation_id=item.operation_id,
-            )
+            with self._write_phase():
+                self.tag_writer.write(
+                    question,
+                    item.tag_analysis,
+                    model_name=item.model_name,
+                    operation_id=item.operation_id,
+                )
         except TaxonomyProjectionReviewRequired:
             tag_status = "needs_taxonomy_review"
         except Exception:
@@ -2531,57 +2589,61 @@ class DeferredCombinedProjectionWriter:
             and str(suggestion.get("action") or "") == "applied"
         ):
             try:
-                self.question_type_writer.apply(
-                    question,
-                    QuestionTypeSuggestion(
-                        question_type=str(
-                            suggestion.get("suggested_type") or ""
+                with self._write_phase():
+                    self.question_type_writer.apply(
+                        question,
+                        QuestionTypeSuggestion(
+                            question_type=str(
+                                suggestion.get("suggested_type") or ""
+                            ),
+                            reason=str(suggestion.get("reason") or ""),
+                            essay_subtype=(
+                                str(suggestion.get("suggested_subtype") or "")
+                                or None
+                            ),
                         ),
-                        reason=str(suggestion.get("reason") or ""),
-                        essay_subtype=(
-                            str(suggestion.get("suggested_subtype") or "")
-                            or None
-                        ),
-                    ),
-                    model_name=item.model_name,
-                    operation_id=item.operation_id,
-                )
+                        model_name=item.model_name,
+                        operation_id=item.operation_id,
+                    )
             except Exception:
                 LOGGER.exception(
                     "deferred question-type suggestion apply failed: %s",
                     item.source_question_ref,
                 )
         try:
-            binding = self._bind_adoption_evidence(
-                item,
-                question=question,
-                link=link,
-            )
-            taxonomy_proposal_ids = binding.proposal_ids
-            taxonomy_review_required = binding.review_required
-            taxonomy_retry_required = binding.retry_required
-            evidence_version_id = self.evidence_repository.save(
-                binding.evidence,
-                source_kind="combined_model",
-                source_reference=(
-                    f"deferred-linked:{item.operation_id}:"
-                    f"{item.source_question_ref}:"
-                    f"{binding.evidence.content_hash}"
-                ),
-                created_by=(
-                    f"model:{item.model_name or 'unknown'};"
-                    f"linked-by:{link.confirmed_by}"
-                ),
-            )
+            with self._write_phase():
+                binding = self._bind_adoption_evidence(
+                    item,
+                    question=question,
+                    link=link,
+                )
+                taxonomy_proposal_ids = binding.proposal_ids
+                taxonomy_review_required = binding.review_required
+                taxonomy_retry_required = binding.retry_required
+                evidence_version_id = self.evidence_repository.save(
+                    binding.evidence,
+                    **({"connection": self.connection} if self.connection is not None else {}),
+                    source_kind="combined_model",
+                    source_reference=(
+                        f"deferred-linked:{item.operation_id}:"
+                        f"{item.source_question_ref}:"
+                        f"{binding.evidence.content_hash}"
+                    ),
+                    created_by=(
+                        f"model:{item.model_name or 'unknown'};"
+                        f"linked-by:{link.confirmed_by}"
+                    ),
+                )
         except Exception:
             evidence_error = "evidence_validation"
         else:
             evidence_status = "succeeded"
             if item.question_type_labels is not None:
-                self.tag_writer.write_question_type_labels(
-                    question, item.question_type_labels, model_name=item.model_name,
-                    operation_id=item.operation_id,
-                )
+                with self._write_phase():
+                    self.tag_writer.write_question_type_labels(
+                        question, item.question_type_labels, model_name=item.model_name,
+                        operation_id=item.operation_id,
+                    )
             criterion_audit = self._publish_criterion(
                 binding.evidence,
                 question=question,
@@ -2637,6 +2699,15 @@ class DeferredCombinedProjectionWriter:
         payload = item.evidence_payload_for_taxonomy_retry(
             question_id=question.question_id
         )
+        revision = question.taxonomy_contract.get('knowledge_catalog_revision')
+        path = getattr(self.taxonomy_governance, 'state_path', None)
+        stamp = path.stat().st_mtime_ns if path is not None and path.is_file() else None
+        terms_key = revision, stamp
+        if terms_key not in self._evidence_terms:
+            snapshot = (self.taxonomy_governance.snapshot(knowledge_catalog_revision=revision)
+                        if revision is not None else self.taxonomy_governance.snapshot())
+            self._evidence_terms[terms_key] = {str(term['id']): term
+                for term in snapshot.get('terms_by_dimension', {}).get('knowledge', [])}
         convergence = converge_evidence_terms(
             payload,
             taxonomy_contract=question.taxonomy_contract,
@@ -2645,6 +2716,7 @@ class DeferredCombinedProjectionWriter:
             model_name=item.model_name,
             operation_id=item.operation_id,
             persist_proposals=True,
+            terms_by_id=self._evidence_terms[terms_key],
         )
         evidence = QuestionSolutionEvidence.from_model_dict(
             convergence.payload,

@@ -76,7 +76,10 @@ _GOVERNANCE_LOCK = threading.Lock()
 
 def _governance_for(db_path: Path) -> TaxonomyGovernance:
     """One long-lived governance per state file and question-bank database."""
-    state_path = get_taxonomy_governance().state_path
+    current = get_taxonomy_governance()
+    state_path = current.state_path
+    if current.knowledge_graph_db_path.resolve() == Path(db_path).resolve():
+        return current
     key = (str(state_path), str(db_path))
     with _GOVERNANCE_LOCK:
         if key not in _GOVERNANCE_BY_DB:
@@ -191,14 +194,17 @@ def _repair_model_name() -> str | None:
 
 
 def repair_preview(service: QuestionBankReadService, kind: str,
-                   question_ids: list[int] | None = None) -> dict[str, Any]:
+                   question_ids: list[int] | None = None, *,
+                   response_mode: str = 'full', lane: str | None = None,
+                   page: int = 1, page_size: int = 20, step: str | None = None) -> dict[str, Any]:
     """全部试卷的补齐清单：指定题目时现场核对，否则读取已保存的逐题结论。"""
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
     if question_ids is not None:
         preview = _compute_repair_preview(service, kind, question_ids)
     else:
-        preview = _preview_kind(stored_repair_preview(service), kind)
+        preview = stored_repair_preview(service, kind=kind, response_mode=response_mode,
+                                        lane=lane, page=page, page_size=page_size, step=step)
     preview['model_name'] = _repair_model_name()
     return preview
 
@@ -206,19 +212,23 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准发布新版本或本规则变化时全部重算；词表状态或修订号变化
 # 不触发重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 8
+REPAIR_ROW_RULES = 10
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
 CREATE TABLE IF NOT EXISTS question_repair_row (
     question_id INTEGER PRIMARY KEY,
     version TEXT NOT NULL,
-    item TEXT
+    item TEXT,
+    summary TEXT,
+    canonical_item TEXT
 );
 CREATE TABLE IF NOT EXISTS repair_row_basis (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     basis TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS repair_row_lane ON question_repair_row(
+    json_extract(item, '$.lane'), question_id);
 """
 _REPAIR_ROW_LOCK = threading.Lock()
 
@@ -229,16 +239,18 @@ def _repair_basis(conn) -> str:
                              default=str, ensure_ascii=False).encode()).hexdigest()
 
 
-def _repair_row_tokens(conn) -> dict[int, str]:
+def _repair_row_tokens(conn, question_ids=None) -> dict[int, str]:
     """每题的重算标记：题目版本 + 决定分析册别与中考身份的试卷资料。"""
     from question_bank.services.question_skill_index import load_skill_inventory
-    inventory = load_skill_inventory(conn)
+    inventory = load_skill_inventory(conn, question_ids, include_nodes=False)
     entrance = inventory['entrance_ids']
     tokens = {}
+    restriction = '' if question_ids is None else ' WHERE q.id IN (SELECT value FROM json_each(?))'
+    parameters = () if question_ids is None else (json.dumps(sorted(question_ids)),)
     for qid, version, *paper in conn.execute(
             "SELECT q.id, COALESCE(v.version, 0), p.grade, p.semester, p.textbook_version, "
             "p.exam_type, p.title FROM questions q JOIN papers p ON p.id=q.paper_id "
-            "LEFT JOIN question_versions v ON v.question_id=q.id"):
+            "LEFT JOIN question_versions v ON v.question_id=q.id" + restriction, parameters):
         if int(qid) in inventory['questions']:
             paper_key = sha256(json.dumps([*paper, int(qid) in entrance], default=str,
                                           ensure_ascii=False).encode()).hexdigest()[:16]
@@ -246,22 +258,51 @@ def _repair_row_tokens(conn) -> dict[int, str]:
     return tokens
 
 
-def refresh_repair_rows(service: QuestionBankReadService) -> Path:
-    """Bring the stored per-question repair rows up to date; return the store path."""
+def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[int] | None = None) -> Path:
+    """Maintain repair rows after source writes; ordinary reads never call this."""
     from question_bank.services.question_projection import projection_path
+    from question_bank.services.question_read_service import _taxonomy_generation_token
     db = service.db_path
     path = projection_path(db, service.data_root)
+    taxonomy_generation = json.dumps(_taxonomy_generation_token(), ensure_ascii=False)
     with _REPAIR_ROW_LOCK:
         with _read_connection(db) as conn:
             basis = _repair_basis(conn)
-            versions = _repair_row_tokens(conn)
+            source = [basis, int(conn.execute(
+                "SELECT version FROM data_versions WHERE domain='materials'").fetchone()[0]),
+                int(conn.execute("SELECT version FROM data_versions WHERE domain='materials_global'").fetchone()[0])]
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as store:
-            store.execute("PRAGMA journal_mode=WAL")
+            if store.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+                store.execute("PRAGMA journal_mode=WAL")
             store.executescript(_REPAIR_SCHEMA)
+            columns = {row[1] for row in store.execute('PRAGMA table_info(question_repair_row)')}
+            layout_ready = {'summary', 'canonical_item'} <= columns
+            if layout_ready:
+                layout_ready = store.execute(
+                    'SELECT 1 FROM question_repair_row WHERE summary IS NULL LIMIT 1').fetchone() is None
+            for column in ('summary', 'canonical_item'):
+                if column not in columns:
+                    store.execute(f'ALTER TABLE question_repair_row ADD COLUMN {column} TEXT')
             state = store.execute("SELECT basis FROM repair_row_basis").fetchone()
-            if state is not None and state[0] == basis:
-                stored = dict(store.execute("SELECT question_id, version FROM question_repair_row"))
+            try:
+                previous = json.loads(state[0]) if state else {}
+            except ValueError:
+                # Compatibility input: the former basis stored only this token.
+                previous = {'basis': state[0]} if state else {}
+            if not layout_ready:
+                previous = {}
+            if (previous.get('source') == source
+                    and previous.get('taxonomy_generation') == taxonomy_generation):
+                return path
+            selected = (question_ids if previous.get('basis') == basis
+                        and previous.get('source', [None, None, None])[2] == source[2] else None)
+            with _read_connection(db) as conn:
+                versions = _repair_row_tokens(conn, selected)
+            if previous.get('basis') == basis:
+                restriction = '' if selected is None else ' WHERE question_id IN (SELECT value FROM json_each(?))'
+                stored = dict(store.execute("SELECT question_id, version FROM question_repair_row" + restriction,
+                    () if selected is None else (json.dumps(sorted(selected)),)))
             else:
                 stored = {}
                 with store:
@@ -269,48 +310,109 @@ def refresh_repair_rows(service: QuestionBankReadService) -> Path:
                     store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, '')")
             changed = sorted(qid for qid, version in versions.items() if stored.get(qid) != version)
             removed = [qid for qid in stored if qid not in versions]
+            changed_rows = (json.dumps([*changed, *removed]),)
+            incremental = (previous.get('basis') == basis and previous.get('link_groups') is not None
+                and previous.get('taxonomy_generation') == taxonomy_generation
+                and previous.get('source', [None, None, None])[2] == source[2])
+            old_rows = {int(qid): json.loads(value) for qid, value in store.execute(
+                'SELECT question_id,summary FROM question_repair_row '
+                'WHERE question_id IN (SELECT value FROM json_each(?))', changed_rows)} if incremental else None
             if changed:
                 preview = _compute_repair_preview(service, 'all', changed)
                 items = {item['id']: item for item in preview['items']}
                 with store:
                     store.executemany(
-                        "INSERT OR REPLACE INTO question_repair_row VALUES (?,?,?)",
+                        "INSERT OR REPLACE INTO question_repair_row VALUES (?,?,?,?,?)",
                         [(qid, versions[qid], json.dumps({
                             'item': items.get(qid),
                             'completion': preview['completion_by_question'][qid],
-                        }, ensure_ascii=False)) for qid in changed])
+                        }, ensure_ascii=False), json.dumps({
+                            'item': {key: value for key, value in items[qid].items() if key in {
+                                'id', 'curriculum_volume_id', 'missing', 'blocked_reason', 'blocked_kind',
+                                'completion', 'no_match', 'type_pending_reason', 'type_scope'}
+                            } if qid in items else None,
+                            'completion': preview['completion_by_question'][qid],
+                        }, ensure_ascii=False), json.dumps(items[qid], sort_keys=True, ensure_ascii=False)
+                            if qid in items else None) for qid in changed])
             with store:
                 store.executemany("DELETE FROM question_repair_row WHERE question_id=?",
                                   [(qid,) for qid in removed])
+            facets = (previous.get('previews', {}).get('facet_catalog')
+                      if previous.get('basis') == basis
+                      and previous.get('taxonomy_generation') == taxonomy_generation else None)
+            previous_counts = (previous.get('previews', {}).get('all') if previous.get('basis') == basis
+                and previous.get('source', [None, None, None])[2] == source[2] else None)
+            link_groups = {}
+            metadata = _repair_metadata(service, store, facet_catalog=facets, catalog_counts=previous_counts,
+                previous=previous.get('previews') if incremental else None, old_rows=old_rows,
+                changed_ids=set(changed) | set(removed), previous_groups=previous.get('link_groups'),
+                link_groups=link_groups)
+            with store:
                 store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, ?)",
-                              (basis,))
+                              (json.dumps({'basis': basis, 'source': source, 'previews': metadata,
+                                           'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups},
+                                          ensure_ascii=False),))
     return path
 
 
-def stored_repair_rows(service: QuestionBankReadService) -> dict[int, dict[str, Any]]:
-    path = refresh_repair_rows(service)
-    with closing(sqlite3.connect(path)) as store:
+def _repair_store(service: QuestionBankReadService):
+    from question_bank.services.question_projection import projection_path, PROJECTION_RULES
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+    path = projection_path(service.db_path, service.data_root).resolve()
+    try:
+        store = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
+        state = store.execute('SELECT basis FROM repair_row_basis WHERE id=1').fetchone()
+        metadata = json.loads(state[0]) if state else {}
+        rule = store.execute('SELECT rules FROM projection_state WHERE id=1').fetchone()
+        if not rule or int(rule[0]) != PROJECTION_RULES:
+            raise ValueError('repair display rules not prepared')
+        if 'previews' not in metadata or not metadata.get('display_source'):
+            raise ValueError('repair results not published')
+        with _read_connection(service.db_path) as bank:
+            versions = [int(bank.execute('SELECT version FROM data_versions WHERE domain=?',
+                         (domain,)).fetchone()[0]) for domain in ('materials', 'materials_global')]
+        if metadata.get('source', [])[1:] != versions:
+            raise ValueError('repair results not current')
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        if 'store' in locals():
+            store.close()
+        raise QuestionBankSnapshotUnavailable('题库处理结果尚未整理，请先完成题库资料维护。') from exc
+    return store, metadata['previews']
+
+
+def stored_repair_rows(service: QuestionBankReadService,
+                       question_ids: list[int] | None = None) -> dict[int, dict[str, Any]]:
+    store, _ = _repair_store(service)
+    restriction = '' if question_ids is None else ' AND question_id IN (SELECT value FROM json_each(?))'
+    parameters = () if question_ids is None else (json.dumps(question_ids),)
+    with closing(store):
         return {int(qid): value['item'] for qid, text in store.execute(
-            "SELECT question_id, item FROM question_repair_row WHERE item IS NOT NULL ORDER BY question_id")
+            'SELECT question_id, item FROM question_repair_row WHERE item IS NOT NULL'
+            + restriction + ' ORDER BY question_id', parameters)
             if (value := json.loads(text)).get('item') is not None}
 
 
-def stored_repair_preview(service: QuestionBankReadService) -> dict[str, Any]:
-    from question_bank.services.question_projection import refresh_projection
+def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=None, catalog_counts=None,
+                     previous=None, old_rows=None, changed_ids=None, previous_groups=None,
+                     link_groups=None) -> dict[str, Any]:
+    """Save display counts at the same write boundary as the per-question rows."""
     from question_bank.services.question_skill_index import volume_uses_key_steps
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
-    rows = stored_repair_rows(service)
+    restriction = (' WHERE question_id IN (SELECT value FROM json_each(?))' if previous is not None else '')
+    parameters = (json.dumps(sorted(changed_ids)),) if previous is not None else ()
+    saved = {int(qid): json.loads(text) for qid, text in store.execute(
+        'SELECT question_id,summary FROM question_repair_row' + restriction + ' ORDER BY question_id', parameters)}
+    rows = {qid: value['item'] for qid, value in saved.items() if value.get('item')}
+    completion = {qid: value['completion'] for qid, value in saved.items()}
     with _read_connection(service.db_path) as conn:
-        projection = refresh_projection(service.db_path, service.data_root, conn)
-        with closing(sqlite3.connect(projection)) as store:
-            review_ids = [int(row[0]) for row in store.execute(
-                "SELECT question_id FROM question_projection WHERE criteria_needs_review=1 ORDER BY question_id")]
-            completion = {int(qid): json.loads(text)['completion'] for qid, text in store.execute(
-                "SELECT question_id,item FROM question_repair_row WHERE item IS NOT NULL")}
-        scanned = conn.execute(
+        review_ids = [int(row[0]) for row in store.execute(
+            "SELECT question_id FROM question_projection WHERE criteria_needs_review=1" +
+            (' AND question_id IN (SELECT value FROM json_each(?))' if previous is not None else '') +
+            ' ORDER BY question_id', parameters)]
+        scanned = (previous['all']['scanned_count'] + len(saved) - len(old_rows) if previous is not None else conn.execute(
             "SELECT COUNT(*) FROM questions q JOIN papers p ON p.id=q.paper_id "
-            "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'").fetchone()[0]
-        review = []
+            "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'").fetchone()[0])
+        review = [row for row in previous['all']['criteria_review'] if row['id'] not in changed_ids] if previous is not None else []
         for start in range(0, len(review_ids), 500):
             batch = review_ids[start:start + 500]
             marks = ','.join('?' for _ in batch)
@@ -319,14 +421,162 @@ def stored_repair_preview(service: QuestionBankReadService) -> dict[str, Any]:
                 f"SELECT q.id,q.question_number,p.title FROM questions q JOIN papers p ON p.id=q.paper_id "
                 f"WHERE q.id IN ({marks}) AND q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted' "
                 "ORDER BY q.id", batch))
-        key_steps = [volume['id'] for volume in load_curriculum_catalog()['volumes']
-                     if volume_uses_key_steps(conn, volume['id'])]
-        type_count = sum(1 for (key,) in conn.execute(
-            "SELECT n.stable_key FROM knowledge_graph_node_profiles n JOIN knowledge_graph_releases r "
-            "ON r.release_id=n.release_id WHERE r.status='active' AND n.status='active'") if is_type_key(key))
-    return {**_preview('all', list(rows.values()), int(scanned), key_step_volume_ids=key_steps,
+        review.sort(key=lambda row: row['id'])
+        if catalog_counts is not None:
+            key_steps = catalog_counts['key_step_volume_ids']
+            type_count = catalog_counts['junior_type_candidate_count']
+        else:
+            key_steps = [volume['id'] for volume in load_curriculum_catalog()['volumes']
+                         if volume_uses_key_steps(conn, volume['id'])]
+            type_count = sum(1 for (key,) in conn.execute(
+                "SELECT n.stable_key FROM knowledge_graph_node_profiles n JOIN knowledge_graph_releases r "
+                "ON r.release_id=n.release_id WHERE r.status='active' AND n.status='active'") if is_type_key(key))
+        from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+        try:
+            taxonomy_revision = CurrentKnowledgeResolver.from_connection(conn).taxonomy_revision
+        except CurrentKnowledgeUnavailable:
+            taxonomy_revision = None
+        if facet_catalog is None:
+            taxonomy, lookup = _governance_for(service.db_path).snapshot_and_identity_lookup(taxonomy_revision=taxonomy_revision)
+    review_by_id = {row['id']: row for row in review}
+    lanes = dict(previous['all']['todo_counts']) if previous is not None else dict.fromkeys(('ai', 'criteria', 'source', 'no_link', 'pool'), 0)
+    steps = dict(previous['all']['repair_step_counts']) if previous is not None else dict.fromkeys(('analysis', 'types', 'types_junior', 'knowledge_points', 'skills'), 0)
+    for value in (old_rows or {}).values():
+        if value.get('lane') in lanes:
+            lanes[value['lane']] -= 1
+        for part in value.get('steps', []):
+            steps[part] -= 1
+    updates = []
+    for qid, value in saved.items():
+        item = value.get('item')
+        lane = ('criteria' if qid in review_by_id else
+                'source' if item and item.get('blocked_reason') and item.get('blocked_kind') in {'source', 'review'} else
+                'pool' if item and (value['completion']['workflow'] == 'awaiting_classification'
+                                   or item.get('blocked_reason')) else 'ai' if item else 'complete')
+        if lane in lanes:
+            lanes[lane] += 1
+        item_steps = []
+        if item and lane == 'ai':
+            missing, no_match = set(item['missing']), item.get('no_match', {})
+            if missing & {'tags', 'evidence', 'criteria'}:
+                item_steps.append('analysis')
+            if 'types' in missing and not no_match.get('types') and not item.get('type_pending_reason'):
+                item_steps.append('types_junior' if item.get('type_scope') == 'junior' else 'types')
+            item_steps.extend(part for part in ('knowledge_points', 'skills') if part in missing and not no_match.get(part))
+            for part in item_steps:
+                steps[part] += 1
+        review_item = review_by_id.get(qid)
+        changed = (value.get('lane') != lane or value.get('review') != review_item
+                   or value.get('steps') != item_steps)
+        value.update(lane=lane, review=review_item, steps=item_steps)
+        if changed:
+            updates.append((json.dumps(value, ensure_ascii=False), lane,
+                            json.dumps(review_item, ensure_ascii=False), json.dumps(item_steps), qid))
+    with store:
+        store.executemany("UPDATE question_repair_row SET summary=?,item=json_set(item,"
+            "'$.lane',?,'$.review',json(?),'$.steps',json(?)) WHERE question_id=?", updates)
+    full = {**_preview('all', list(rows.values()), int(scanned), key_step_volume_ids=key_steps,
                        junior_type_candidate_count=type_count, completion_by_question=completion),
             'criteria_review': review}
+    metadata = {}
+    for kind in ('all', 'skills', 'analysis'):
+        preview = dict(_preview_kind(full, kind))
+        groups = _repair_link_groups(preview['items'])
+        if previous is not None:
+            prior_full = _preview('all', [value['item'] for value in old_rows.values() if value.get('item')],
+                int(scanned), completion_by_question={qid: value['completion'] for qid, value in old_rows.items()})
+            prior = _preview_kind(prior_full, kind)
+            old_groups = _repair_link_groups(prior['items'])
+            for volume, count in previous_groups[kind].items():
+                groups[volume] = groups.get(volume, 0) + count - old_groups.pop(volume, 0)
+            for volume, count in old_groups.items():
+                groups[volume] = groups.get(volume, 0) - count
+            base = previous[kind]
+            for field in ('question_count', 'repairable_count'):
+                preview[field] += base[field] - prior[field]
+            for field in ('counts', 'completion_summary', 'request_plan'):
+                preview[field] = {key: value + base[field][key] - prior[field][key]
+                                  for key, value in preview[field].items()}
+        groups = {key: value for key, value in groups.items() if value}
+        if link_groups is not None:
+            link_groups[kind] = groups
+        preview['request_plan']['link_requests'] = 2 * sum((count + 7) // 8 for count in groups.values())
+        preview['request_plan']['request_limit'] = 2 * preview['request_plan']['analysis_requests'] + preview['request_plan']['link_requests']
+        # Preserve the paid-preview fingerprint exactly, without parsing every
+        # saved question body again just to serialize the same canonical bytes.
+        digest = sha256((json.dumps([kind], ensure_ascii=False)[:-1] + ', [').encode())
+        separator = b''
+        condition = '' if kind == 'all' else (
+            " AND (EXISTS (SELECT 1 FROM json_each(summary,'$.item.missing') WHERE value IN " +
+            ("('skills')" if kind == 'skills' else "('tags','evidence','criteria')") + ')' +
+            (" OR json_extract(summary,'$.completion.basic') IN ('incomplete','source_review')" if kind == 'analysis' else '') + ')')
+        for (canonical,) in store.execute('SELECT canonical_item FROM question_repair_row '
+                'WHERE canonical_item IS NOT NULL' + condition + ' ORDER BY question_id'):
+            digest.update(separator)
+            digest.update(canonical.encode())
+            separator = b', '
+        digest.update(b']]')
+        preview['fingerprint'] = digest.hexdigest()
+        preview.pop('items')
+        preview.pop('completion_by_question')
+        preview.update(todo_counts=lanes, repair_step_counts=steps, criteria_review_count=len(review))
+        metadata[kind] = preview
+    metadata['facet_catalog'] = facet_catalog if facet_catalog is not None else {
+        'identity_lookup': lookup, 'snapshot': {
+            'terms_by_dimension': {dimension: [] if lookup.get(dimension) else [
+                {key: term[key] for key in ('id', 'name', 'aliases') if key in term} for term in terms]
+                for dimension, terms in taxonomy['terms_by_dimension'].items()}}}
+    return metadata
+
+
+def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all',
+                          response_mode: str = 'full', lane: str | None = None,
+                          page: int = 1, page_size: int = 20, step: str | None = None) -> dict[str, Any]:
+    store, metadata = _repair_store(service)
+    preview = dict(metadata[kind])
+    preview.update(items=[], completion_by_question={})
+    if response_mode == 'summary':
+        store.close()
+        preview['criteria_review'] = []
+        return preview
+    conditions, parameters = [], []
+    if kind != 'all':
+        parts = ['skills'] if kind == 'skills' else ['tags', 'evidence', 'criteria']
+        conditions.append("(EXISTS (SELECT 1 FROM json_each(json_extract(item,'$.item.missing')) "
+                          "WHERE value IN (SELECT value FROM json_each(?)))"
+                          + (" OR json_extract(item,'$.completion.basic') IN ('incomplete','source_review'))"
+                             if kind == 'analysis' else ')'))
+        parameters.append(json.dumps(parts))
+    if lane:
+        conditions.append("json_extract(item,'$.lane') IN (SELECT value FROM json_each(?))")
+        parameters.append(json.dumps(['criteria', 'source', 'no_link'] if lane == 'manual' else [lane]))
+    if step:
+        conditions.append("EXISTS (SELECT 1 FROM json_each(json_extract(item,'$.steps')) WHERE value=?)")
+        parameters.append(step)
+    if response_mode == 'reserve':
+        conditions.append("json_extract(item,'$.lane') NOT IN ('criteria','source') AND ("
+            "json_extract(item,'$.item.blocked_kind')='standard' OR "
+            "json_extract(item,'$.item.no_match.types') IS NOT NULL OR "
+            "json_extract(item,'$.item.no_match.skills') IS NOT NULL OR "
+            "json_extract(item,'$.item.no_match.knowledge_points') IS NOT NULL OR "
+            "json_extract(item,'$.item.skill_point_reasons') NOT IN ('{}','null'))")
+    where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+    with closing(store):
+        if response_mode == 'page':
+            total = int(store.execute('SELECT COUNT(*) FROM question_repair_row' + where, parameters).fetchone()[0])
+            where += ' ORDER BY question_id LIMIT ? OFFSET ?'
+            parameters.extend((page_size, (page - 1) * page_size))
+            preview.update(page=page, page_size=page_size, page_total=total)
+            preview['criteria_review'] = []
+        for qid, text in store.execute('SELECT question_id,item FROM question_repair_row' + where, parameters):
+            value = json.loads(text)
+            if value.get('item'):
+                preview['items'].append(value['item'])
+            if response_mode == 'page' and value.get('review'):
+                preview['criteria_review'].append(value['review'])
+            if response_mode == 'full' and not conditions:
+                preview['completion_by_question'][int(qid)] = value['completion']
+    return preview
 
 
 def _preview_kind(preview: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -376,7 +626,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
     db = service.db_path
     root = service.data_root or db.parent.parent
     with _read_connection(db) as conn:
-        inventory = load_skill_inventory(conn)
+        inventory = load_skill_inventory(conn, question_ids)
         scoped = {int(qid) for qid in question_ids}
         if not scoped.issubset(inventory['questions']):
             raise ValueError('补齐题目已不存在')
@@ -427,7 +677,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         type_reviews = {}
         for review in conn.execute(
                 f"SELECT question_id,tag_value FROM question_tags WHERE question_id IN ({marks}) "
-                "AND tag_type='tag_status' ORDER BY id", ids):
+                "AND tag_type='tag_status' AND (json_valid(tag_value)=0 OR "
+                "COALESCE(json_extract(tag_value,'$.status'),'')<>'classification_deferred') ORDER BY id", ids):
             type_reviews.setdefault(int(review[0]), []).append(str(review[1]))
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
@@ -435,6 +686,16 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
     completion = {}
     pending: dict[int, list[str]] = {}
     missing_answers = {qid for qid in ids if not str(rows[qid]['answer_text'] or '').strip()}
+    # At this write-side calculation, inspect only answerless questions. Older
+    # evidence may contain targets without answers; readiness alone is not proof.
+    answer_profiles = load_profiles(db, [qid for qid in missing_answers if states[qid]['evidence_ready']],
+                                   data_root=root, verify_source=True) if missing_answers else {}
+    for qid, profile in answer_profiles.items():
+        parts = (profile.get('evidence') or {}).get('parts') or []
+        if profile.get('available') and parts and all(
+                str(part.get('canonical_answer' if part.get('response_mode') == 'exact_objective'
+                             else 'full_answer') or '').strip() for part in parts):
+            missing_answers.discard(qid)
     junior_type_count = 0
     profiles_all = snapshot['profiles']
     scanned_count = len(ids)
@@ -723,12 +984,27 @@ def link_request_bound(items) -> int:
     return 2 * sum((count + 7) // 8 for count in groups.values())
 
 
-def repair_request_plan(items) -> dict[str, int]:
+def _repair_request_ids(items):
     eligible = [item for item in items if not item.get('blocked_reason')]
     analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}
                 or ('types' in item['missing'] and not item.get('type_pending_reason') and 'types' not in item.get('no_match', {}))}
     links = analysis | {item['id'] for item in eligible if any(
         part in item['missing'] and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points'))}
+    return eligible, analysis, links
+
+
+def _repair_link_groups(items) -> dict[str, int]:
+    eligible, _, links = _repair_request_ids(items)
+    groups = {}
+    for item in eligible:
+        if item['id'] in links:
+            key = str(item.get('curriculum_volume_id') or '')
+            groups[key] = groups.get(key, 0) + 1
+    return groups
+
+
+def repair_request_plan(items) -> dict[str, int]:
+    eligible, analysis, links = _repair_request_ids(items)
     a, b = len(analysis), len(links)
     link_requests = link_request_bound(item for item in eligible if item['id'] in links)
     return {'analysis_questions': a, 'link_questions': b, 'analysis_requests': a, 'repair_requests': a,

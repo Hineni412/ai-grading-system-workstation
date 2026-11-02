@@ -56,6 +56,15 @@ watch(() => props.rows, () => {
   }
 }, { deep: true })
 const editingRowId = ref<string | null>(null)
+const openedEditors = ref(new Set<string>())
+const openReferences = ref(new Set<string>())
+function toggleReference(key: string, event: Event): void {
+  if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLDetailsElement)) return
+  const next = new Set(openReferences.value)
+  if (event.currentTarget.open) next.add(key)
+  else next.delete(key)
+  openReferences.value = next
+}
 const choiceScore = ref<number | null>(null)
 const fillQuestionScore = ref<number | null>(null)
 const blockingIssues = computed(() => props.issues.filter((issue) => issue.severity === 'error'))
@@ -232,6 +241,7 @@ function rowCard(rowId: string): HTMLElement | undefined {
 }
 
 function openEditor(rowId: string): void {
+  openedEditors.value.add(rowId)
   editingRowId.value = rowId
   void nextTick(() => {
     const card = rowCard(rowId)
@@ -473,6 +483,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
     ? props.rows.find((candidate) => candidate.question_id === issueRow.question_id
       && candidate.part_id === issueRow.part_id)?.row_id ?? issue.row_id
     : issue.row_id
+  openedEditors.value.add(targetRowId)
   editingRowId.value = targetRowId
   await nextTick()
   const common = firstRowFields.has(field)
@@ -613,7 +624,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         <div v-if="group.objective" class="rubric-part__rules">
           <strong>答对得满分，答错得 0 分</strong><span>接受等价答案，不要求过程。</span>
         </div>
-        <details v-else class="rubric-part__reference">
+        <details v-else class="rubric-part__reference" @toggle="toggleReference(group.key, $event)">
           <summary>参考解答与补充规则</summary>
           <div v-if="!groupLocked(group)" class="rubric-part__rules">
             <template v-if="requiresProcess(group.reference)">
@@ -625,9 +636,11 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             <template v-else><strong>{{ group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong><span>不套用“仅答案 1 分”的过程题规则。</span></template>
             <span>{{ group.rows.every(row => row.allow_alternative_methods !== false) ? '允许其他正确解法。' : '部分评分块限定方法，同一方法的等价表达仍可得分。' }}</span>
           </div>
-          <div v-if="group.reference.standard_answer"><strong>{{ group.rows.some(item => item.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</strong><QuestionHtmlBlock :text="group.reference.standard_answer" /></div>
-          <QuestionHtmlBlock v-for="rule in group.reference.part_deduction_rules" :key="rule" :text="rule" />
-          <QuestionHtmlBlock v-if="group.reference.require_final_answer" :text="group.reference.final_answer_rule ?? ''" />
+          <template v-if="openReferences.has(group.key)">
+            <div v-if="group.reference.standard_answer"><strong>{{ group.rows.some(item => item.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</strong><QuestionHtmlBlock :text="group.reference.standard_answer" /></div>
+            <QuestionHtmlBlock v-for="rule in group.reference.part_deduction_rules" :key="rule" :text="rule" />
+            <QuestionHtmlBlock v-if="group.reference.require_final_answer" :text="group.reference.final_answer_rule ?? ''" />
+          </template>
           <details v-if="!groupLocked(group)" class="rubric-part__common-editor" :data-common-row-id="group.reference.row_id">
             <summary>编辑参考解答与小问规则</summary>
             <div class="rubric-unit-card__fields">
@@ -788,6 +801,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           @pointerdown="editorPointerDown"
           @click="editorBlankClick(row.row_id, $event)"
         >
+          <template v-if="openedEditors.has(row.row_id)">
           <header class="rubric-unit-card__editor-header">
             <span class="rubric-unit-card__identity">
               <strong>{{ group.objective ? row.question_id : row.step_id }}</strong>
@@ -944,6 +958,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               />
             </label>
           </div>
+          </template>
         </section>
       </article>
         </div>
@@ -953,3 +968,9 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
     </div>
   </section>
 </template>
+
+<style scoped>
+.rubric-part__reference summary {
+  scroll-margin-block-start: calc(var(--config-page-header-height, 0px) + var(--rubric-toolbar-height, 0px) + var(--space-3));
+}
+</style>

@@ -74,10 +74,12 @@ class ExistingTagProjectionWriter:
         write_service: QuestionBankWriteService,
         tagging_service: AITaggingService,
         fill_missing_only: bool = False,
+        connection=None,
     ) -> None:
         self.write_service = write_service
         self.tagging_service = tagging_service
         self.fill_missing_only = fill_missing_only
+        self.connection = connection
         self._audit_lock = threading.Lock()
         self._audits: dict[tuple[str, int], dict[str, Any]] = {}
 
@@ -178,7 +180,8 @@ class ExistingTagProjectionWriter:
             "tag_status",
         )
         placeholders = ", ".join("?" for _ in checked_types)
-        with connect(self.write_service.db_path) as connection:
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root,
+                     external_connection=self.connection) as connection:
             stored_question = connection.execute(
                 "SELECT difficulty FROM questions WHERE id = ? AND is_deleted = 0",
                 (int(question.question_id),),
@@ -255,20 +258,26 @@ class ExistingTagProjectionWriter:
         if question.taxonomy_contract.get("question_type_mode") is not True:
             return ()
         validate_question_type_labels(labels, question.taxonomy_contract)
-        if active_release_id(self.write_service.db_path) != question.taxonomy_snapshot.knowledge_graph_release_id:
+        release = (self.connection.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
+                   if self.connection is not None else None)
+        release_id = (str(release[0]) if release else None) if self.connection is not None else active_release_id(self.write_service.db_path)
+        if release_id != question.taxonomy_snapshot.knowledge_graph_release_id:
             raise AnalysisRecoveryError("question type release changed before tag persistence", category='local_storage')
         from question_bank.current_knowledge import CurrentKnowledgeResolver
         from question_bank.services.question_write_service import sync_question_type_labels
         from question_bank.solution_evidence.part_assessments import load_profiles
 
-        resolver = CurrentKnowledgeResolver.from_active_database(self.write_service.db_path)
-        with connect(self.write_service.db_path) as connection:
+        resolver = (CurrentKnowledgeResolver.from_connection(self.connection) if self.connection is not None
+                    else CurrentKnowledgeResolver.from_active_database(self.write_service.db_path))
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root,
+                     external_connection=self.connection) as connection:
             if self.fill_missing_only and any(is_type_key(row[0]) for row in connection.execute(
                     "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'",
                     (question.question_id,))):
                 return ()
             profile = load_profiles(self.write_service.db_path, [question.question_id],
-                connection=connection, data_root=self.write_service.data_root, verify_source=True).get(question.question_id, {})
+                connection=connection, data_root=self.write_service.data_root, verify_source=True,
+                question_inputs={question.question_id: question}).get(question.question_id, {})
             current_version = str(profile.get("evidence_version_id") or "") if profile.get("available") else ""
             dropped = sync_question_type_labels(
                 connection, question.question_id, str(labels["primary_type_id"]),
@@ -276,9 +285,10 @@ class ExistingTagProjectionWriter:
                 expected_evidence_version_id=current_version,
                 expected_release_id=question.taxonomy_snapshot.knowledge_graph_release_id,
                 source="taxonomy", data_root=self.write_service.data_root,
+                question_inputs={question.question_id: question},
                 allow_cross_volume=(
                     str((getattr(question, "taxonomy_contract", None) or {})
-                        .get("type_candidate_scope") or "") == "junior"),
+                        .get("type_candidate_scope") or "") in {"junior", "cumulative"}),
             )
             # A successful no-match is a saved decision, not a failed request.
             # Respect a teacher's type that sync_question_type_labels retained.
@@ -600,7 +610,8 @@ class QuestionAnalysisInputLoader:
         if not ids or any(value <= 0 for value in ids):
             raise ValueError("question_ids must contain positive integers")
         placeholders = ",".join("?" for _ in ids)
-        with connect(self.db_path, external_connection=self.external_connection) as connection:
+        from question_bank.solution_evidence.part_assessments import reading
+        with reading(self.db_path, connection=self.external_connection) as connection:
             rows = connection.execute(
                 f"""
                 SELECT q.id, q.question_text, q.answer_text,
@@ -1305,6 +1316,10 @@ def _combined_prompt(
             "question_type_labels 包含 primary_type_id、secondary_type_ids、proposed_type_name、reason。"
             "主题型和次题型只取该题知识候选中 _tNN 结尾的 id，依据定义、纳入和排除范围判别。"
             "主题型与次题型必须属于同一教材章，不能把跨章题型作为次题型。"
+            "独立并列小问可以分属不同章；主题型只代表其中的主要作答任务，不必覆盖全部独立小问。"
+            "按主要推理或作答负担选择；负担相当时按原卷小问顺序选首个任务的题型，并在 reason 说明。"
+            "其他独立小问保留各自的逐点知识和技能，不强塞为跨章次题型，不能仅因小问跨章就留空主题型。"
+            "候选包含以前册题型时可用于复习旧内容，不据此改变试卷册别或学生已学范围。"
             "次题型只放 secondary_type_ids，绝不挂到判定点，不参与掌握度。"
             "无合适题型时 primary_type_id 为字符串 \"\"，"
             "secondary_type_ids 为 []，proposed_type_name 为字符串 \"\"，不能使用 null；reason 写明待归类原因，"

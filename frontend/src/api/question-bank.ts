@@ -66,6 +66,11 @@ export interface QuestionRepairPreview {
   pool_review_job_id?: number | null
   classification_review_count?: number
   pool_fingerprint?: string
+  todo_counts?: Record<'ai' | 'criteria' | 'source' | 'no_link' | 'pool', number>
+  repair_step_counts?: Record<'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills', number>
+  page?: number
+  page_size?: number
+  page_total?: number
 }
 
 export interface AnalysisRequestPlan {
@@ -2802,6 +2807,16 @@ export const questionBankApi = {
       onRefreshing?: (refreshing: boolean) => void): Promise<QuestionRepairPreview> {
     return apiClient.request(`/api/question-bank/repair-preview?kind=${kind}`,
       { decode: decodeRepairPreview, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
+  },
+  repairSummary(signal?: AbortSignal): Promise<QuestionRepairPreview> {
+    return apiClient.request('/api/question-bank/repair-preview?kind=all&response_mode=summary',
+      { decode: decodeRepairPreview, signal })
+  },
+  repairPage(lane: string, page: number, signal?: AbortSignal, step?: string): Promise<QuestionRepairPreview> {
+    const query = new URLSearchParams({ kind: 'all', response_mode: 'page', lane, page: String(page), page_size: '20' })
+    if (step) query.set('step', step)
+    return apiClient.request(`/api/question-bank/repair-preview?${query}`,
+      { decode: decodeRepairPreview, signal })
   },
   submitRepair(preview: QuestionRepairPreview, ids: number[], token: string): Promise<JobResponse> {
     const questionIds = normalizedQuestionIds(ids)

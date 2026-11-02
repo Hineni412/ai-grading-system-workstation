@@ -518,7 +518,9 @@ class PersistentDigestMap:
         finally:
             if temporary is not None:
                 try:
-                    temporary.unlink(missing_ok=True)
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(temporary):
+                        temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
 

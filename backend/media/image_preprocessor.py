@@ -46,9 +46,13 @@ def enhance_image_file(
         with Image.open(source_path) as image:
             enhanced = enhance_for_ai(image)
             _save_working_image(enhanced, tmp_path, source_path.suffix)
-        os.replace(tmp_path, source_path)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(tmp_path, source_path):
+            os.replace(tmp_path, source_path)
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(tmp_path):
+            tmp_path.unlink(missing_ok=True)
         raise
     _delete_legacy_enhanced_copies(source_path, output_dir)
     return source_path
@@ -112,16 +116,20 @@ def _save_working_image(image: Image.Image, dest: Path, suffix: str) -> None:
     if suffix.lower() == ".png":
         pnginfo = PngInfo()
         pnginfo.add_text(_PNG_TEXT_KEY, ENHANCER_VERSION)
-        image.save(dest, format="PNG", optimize=True, pnginfo=pnginfo)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(dest):
+            image.save(dest, format="PNG", optimize=True, pnginfo=pnginfo)
         return
-    image.save(
-        dest,
-        format="JPEG",
-        quality=96,
-        subsampling=0,
-        optimize=True,
-        comment=_ENHANCER_COMMENT,
-    )
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(dest):
+        image.save(
+            dest,
+            format="JPEG",
+            quality=96,
+            subsampling=0,
+            optimize=True,
+            comment=_ENHANCER_COMMENT,
+        )
 
 
 def _legacy_enhanced_copies(
@@ -170,9 +178,13 @@ def _adopt_legacy_enhanced_copy(source_path: Path) -> bool:
         with Image.open(newest) as image:
             rgb = ImageOps.exif_transpose(image).convert("RGB")
             _save_working_image(rgb, tmp_path, source_path.suffix)
-        os.replace(tmp_path, source_path)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(tmp_path, source_path):
+            os.replace(tmp_path, source_path)
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(tmp_path):
+            tmp_path.unlink(missing_ok=True)
         return False
     _delete_legacy_enhanced_copies(source_path)
     return True
@@ -185,7 +197,9 @@ def _delete_legacy_enhanced_copies(
     parents: set[Path] = set()
     for candidate in _legacy_enhanced_copies(source_path, output_dir):
         try:
-            candidate.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(candidate):
+                candidate.unlink(missing_ok=True)
         except OSError:
             continue
         parents.add(candidate.parent)

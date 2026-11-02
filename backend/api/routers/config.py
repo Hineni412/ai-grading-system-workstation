@@ -1150,6 +1150,17 @@ def retry_session_config_generation(
         and not bool(source_failed_batches)
         and request.retry_question_ids is None
     )
+    resume_saved_intake = (
+        source.result.get("outcome") == "partial"
+        and source.result.get("exam_intake_complete") is False
+        and int(source.result.get("total_questions") or 0) > 0
+        and source.result.get("generated_questions") == source.result.get("total_questions")
+        and not source_failed_batches
+        and not uncertain_ids
+        and request.local_only
+        and request.retry_question_ids is None
+        and not request.confirm_uncertain_retry
+    )
     resume_complete_draft = (
         source.result.get("outcome") == "complete"
         and source.status in {"failed", "cancelled"}
@@ -1175,6 +1186,7 @@ def retry_session_config_generation(
             or retry_uncertain_results
             or retry_score_allocation
             or resume_complete_draft
+            or resume_saved_intake
         )
         or int(source.payload.get("session_id") or 0) != int(session_id)
     ):

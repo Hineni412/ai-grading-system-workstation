@@ -463,78 +463,80 @@ class GradingService:
                     "detected_name": issue.detected_name,
                 }
 
-            for group in scanned_groups:
-                if _cancel_requested():
-                    yield _finish_cancelled_run(release_session=True)
-                    return
-                source_fingerprint = ""
-                if supplement_only:
-                    from backend.scan_grading.grading_run_identity import paper_fingerprint
+            from backend.files.storage_ledger import track_storage_paths
+            with track_storage_paths(self.db.db_path.parent.parent, self.db.db_path.parent.parent / "exams" / f"session_{session_id}"):
+                for group in scanned_groups:
+                    if _cancel_requested():
+                        yield _finish_cancelled_run(release_session=True)
+                        return
+                    source_fingerprint = ""
+                    if supplement_only:
+                        from backend.scan_grading.grading_run_identity import paper_fingerprint
 
-                    source_fingerprint = paper_fingerprint(
-                        group.front_image,
-                        group.back_image,
-                    )
-                    if source_fingerprint in supplement_fingerprints:
+                        source_fingerprint = paper_fingerprint(
+                            group.front_image,
+                            group.back_image,
+                        )
+                        if source_fingerprint in supplement_fingerprints:
+                            yield {
+                                "event": "paper_skipped",
+                                "student_name": group.student_name,
+                                "reason": "scan source was already handled by an earlier run",
+                                "kind": "existing",
+                            }
+                            continue
+                    student = {"id": group.student_id, "name": group.student_name} if group.student_id else self.db.students.find_student_by_name(group.student_name)
+                    if student is None:
+                        paper_id = self.papers.create_exam_paper(
+                            session_id=session_id,
+                            front_image=str(group.front_image),
+                            back_image=str(group.back_image),
+                            ocr_name=group.student_name,
+                            student_id=None,
+                            match_status="unmatched",
+                            processing_status="skipped",
+                            error_message="名单未匹配到该姓名",
+                        )
                         yield {
-                            "event": "paper_skipped",
+                            "event": "paper_unmatched",
+                            "paper_id": paper_id,
+                            "ocr_name": group.student_name,
+                            "front_image": group.front_image.name,
+                            "back_image": group.back_image.name,
+                            "message": "OCR 姓名未匹配到学生名单，已跳过",
+                        }
+                        if _cancel_requested():
+                            yield _finish_cancelled_run(release_session=True)
+                            return
+                        continue
+
+                    if supplement_only and int(student["id"]) in supplement_student_ids:
+                        yield {
+                            "event": "paper_conflict",
                             "student_name": group.student_name,
-                            "reason": "scan source was already handled by an earlier run",
-                            "kind": "existing",
+                            "reason": "student already has another handled scan source",
+                            "fingerprint": source_fingerprint[:8],
                         }
                         continue
-                student = {"id": group.student_id, "name": group.student_name} if group.student_id else self.db.students.find_student_by_name(group.student_name)
-                if student is None:
+
                     paper_id = self.papers.create_exam_paper(
                         session_id=session_id,
                         front_image=str(group.front_image),
                         back_image=str(group.back_image),
                         ocr_name=group.student_name,
-                        student_id=None,
-                        match_status="unmatched",
-                        processing_status="skipped",
-                        error_message="名单未匹配到该姓名",
+                        student_id=int(student["id"]),
+                        match_status="matched",
+                        processing_status="pending",
                     )
-                    yield {
-                        "event": "paper_unmatched",
-                        "paper_id": paper_id,
-                        "ocr_name": group.student_name,
-                        "front_image": group.front_image.name,
-                        "back_image": group.back_image.name,
-                        "message": "OCR 姓名未匹配到学生名单，已跳过",
-                    }
+                    paper_cancel_restore_state[paper_id] = ("pending", None)
+                    matched_records.append((paper_id, group, int(student["id"])))
+                    if supplement_only:
+                        supplement_fingerprints.add(source_fingerprint)
+                        supplement_student_ids.add(int(student["id"]))
+
                     if _cancel_requested():
                         yield _finish_cancelled_run(release_session=True)
                         return
-                    continue
-
-                if supplement_only and int(student["id"]) in supplement_student_ids:
-                    yield {
-                        "event": "paper_conflict",
-                        "student_name": group.student_name,
-                        "reason": "student already has another handled scan source",
-                        "fingerprint": source_fingerprint[:8],
-                    }
-                    continue
-
-                paper_id = self.papers.create_exam_paper(
-                    session_id=session_id,
-                    front_image=str(group.front_image),
-                    back_image=str(group.back_image),
-                    ocr_name=group.student_name,
-                    student_id=int(student["id"]),
-                    match_status="matched",
-                    processing_status="pending",
-                )
-                paper_cancel_restore_state[paper_id] = ("pending", None)
-                matched_records.append((paper_id, group, int(student["id"])))
-                if supplement_only:
-                    supplement_fingerprints.add(source_fingerprint)
-                    supplement_student_ids.add(int(student["id"]))
-
-                if _cancel_requested():
-                    yield _finish_cancelled_run(release_session=True)
-                    return
 
         if _cancel_requested():
             yield _finish_cancelled_run(release_session=True)

@@ -821,8 +821,10 @@ def _image_blob_and_size(path: Path) -> tuple[bytes, tuple[int, int]]:
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path):
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def _build_template_analysis_prompt(

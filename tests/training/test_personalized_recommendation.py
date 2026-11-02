@@ -209,8 +209,9 @@ def bnu24_difficulty_module(
     tmp_path: Path,
     question_bank_database,
 ) -> PersonalizedRecommendationModule:
-    db_path = tmp_path / "question_bank.db"
     data_root = tmp_path / "data"
+    # Match the application layout for services that receive only the database path.
+    db_path = data_root / "databases" / "question_bank.db"
     question_bank_database(db_path, taxonomy_revision=7)
     _seed_bnu24_difficulty_sources(db_path, data_root)
     return PersonalizedRecommendationModule(
@@ -414,7 +415,7 @@ def _approve_synthetic_criteria(
     from question_bank.current_knowledge import CurrentKnowledgeResolver
 
     resolver = CurrentKnowledgeResolver.from_active_database(db_path)
-    with connect(db_path) as connection:
+    with connect(db_path, data_root=data_root) as connection:
         for question in loaded:
             keys = sorted(
                 {

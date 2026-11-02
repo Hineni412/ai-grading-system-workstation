@@ -91,6 +91,34 @@ def propose_card_frames(image, rubric, *, ocr_engine):
                        if line['confidence'] >= .55 and _number(line['text']) in questions]
         if not anchors:
             continue
+        objective = [(line, qid) for line, qid in anchors
+                     if questions[qid].get('question_type') in OBJECTIVE_TYPES]
+        types = {questions[qid].get('question_type') for _, qid in objective}
+        covered = set()
+        for kind in types:
+            numbers = [int(qid[1:]) for _, qid in objective
+                       if questions[qid].get('question_type') == kind and qid[1:].isdigit()]
+            if numbers:
+                covered.update(f'Q{n}' for n in range(min(numbers), max(numbers)+1)
+                               if questions.get(f'Q{n}', {}).get('question_type') == kind)
+        expected = {qid for qid, question in questions.items()
+                    if question.get('question_type') in types}
+        if expected - covered and h <= max(120, image.shape[0] * .15):
+            # Full-page OCR can turn a clear "13." into "3". Read the compact
+            # objective frame before reusing its layout for other students.
+            extra = read_ocr_lines(image[y:y+h, x:x+w], page='front', ocr_engine=ocr_engine,
+                                   source_size=(image.shape[1], image.shape[0]), offset=(x, y))
+            for line in extra:
+                qid = _number(line['text'])
+                if line['confidence'] < .55 or qid not in questions:
+                    continue
+                nearby = next((i for i, (old, _) in enumerate(anchors)
+                               if abs(old['x']-line['x']) <= max(old['w'], line['w'])/2+8
+                               and abs(old['y']-line['y']) <= max(old['h'], line['h'])/2+8), None)
+                if nearby is None:
+                    anchors.append((line, qid))
+                elif line['confidence'] > anchors[nearby][0]['confidence']:
+                    anchors[nearby] = (line, qid)
         solutions = [(line, qid) for line, qid in anchors
                      if questions[qid].get('question_type') not in OBJECTIVE_TYPES and line['x'] <= x+w*.15]
         if solutions:

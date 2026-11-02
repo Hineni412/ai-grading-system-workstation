@@ -13,6 +13,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ import anyio
 
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.database.schema import connect, initialize_database
+from backend.files.storage_ledger import track_storage_paths
 from question_bank.models.question import (
     ALLOWED_TAG_TYPES,
     QuestionCreate,
@@ -32,6 +34,7 @@ from question_bank.services.question_revision import question_revision
 from question_bank.solution_evidence.knowledge_links import (
     load_point_links,
     resolve_anchor_keys,
+    parent_target_batch,
 )
 from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
@@ -40,6 +43,7 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger(__name__)
+_DEFERRED_OWNERSHIP: ContextVar[tuple | None] = ContextVar('question_ownership_write_batch', default=None)
 _REQUEST_LOCKS_GUARD = threading.Lock()
 _REQUEST_LOCKS: dict[str, threading.Lock] = {}
 # 八上重打方案：模型输出只剩这些整题维度。知识点、章与小节归属全部由
@@ -289,23 +293,43 @@ class QuestionImportResource:
 class _TagAnalysisWriteBatch:
     """One prepared tag-write run sharing a current-knowledge resolver."""
 
-    def __init__(self, service: QuestionBankWriteService) -> None:
+    def __init__(self, service: QuestionBankWriteService, *, connection=None,
+                 question_inputs: Mapping[int, Any] | None = None) -> None:
         self._service = service
+        self.connection = connection
+        self.question_inputs = dict(question_inputs or {})
+        self.derived: dict[int, Any] = {}
+        self._ownership_token = None
+        self._ownership_ids: set[int] = set()
         self._resolver: CurrentKnowledgeResolver | None = None
         self._prepare_error: Exception | None = None
         self._entered = False
+        self._read_model_batch = None
+        self._parent_batch = None
 
     def __enter__(self) -> _TagAnalysisWriteBatch:
         with self._service._tag_analysis_batch_lock:
             if self._service._active_tag_analysis_batch is not None:
                 raise RuntimeError("tag analysis write batch is already active")
+            from question_bank.services.question_projection import read_model_write_batch
+            self._read_model_batch = read_model_write_batch(self._service.db_path, self._service.data_root)
+            self._read_model_batch.__enter__()
             try:
-                initialize_database(self._service.db_path)
-                self._resolver = CurrentKnowledgeResolver.from_active_database(
-                    self._service.db_path
-                )
+                if self.connection is None:
+                    initialize_database(self._service.db_path, data_root=self._service.data_root)
+                    self._resolver = CurrentKnowledgeResolver.from_active_database(self._service.db_path)
+                else:
+                    self._parent_batch = parent_target_batch(self.connection)
+                    self._parent_batch.__enter__()
+                    self._resolver = CurrentKnowledgeResolver.from_connection(self.connection)
+                    if self.question_inputs:
+                        self.derived = _derived_ownership_many(self.connection, self._service.db_path,
+                            list(self.question_inputs), data_root=self._service.data_root,
+                            question_inputs=self.question_inputs)
             except Exception as error:  # Keep the existing per-question failure seam.
                 self._prepare_error = error
+            if self.connection is not None:
+                self._ownership_token = _DEFERRED_OWNERSHIP.set((self.connection, self._ownership_ids))
             self._service._active_tag_analysis_batch = self
             self._entered = True
         return self
@@ -316,10 +340,24 @@ class _TagAnalysisWriteBatch:
         exc: BaseException | None,
         _traceback: object,
     ) -> bool:
-        with self._service._tag_analysis_batch_lock:
-            if self._service._active_tag_analysis_batch is self:
-                self._service._active_tag_analysis_batch = None
-            self._entered = False
+        try:
+            if self._ownership_token is not None:
+                _DEFERRED_OWNERSHIP.reset(self._ownership_token)
+                self._ownership_token = None
+                if self._ownership_ids:
+                    refresh_derived_ownership_tags_many(self.connection, sorted(self._ownership_ids),
+                        data_root=self._service.data_root, question_inputs=self.question_inputs)
+        finally:
+            with self._service._tag_analysis_batch_lock:
+                if self._service._active_tag_analysis_batch is self:
+                    self._service._active_tag_analysis_batch = None
+                self._entered = False
+            if self._parent_batch is not None:
+                self._parent_batch.__exit__(_exc_type, exc, _traceback)
+                self._parent_batch = None
+            if self._read_model_batch is not None:
+                self._read_model_batch.__exit__(_exc_type, exc, _traceback)
+                self._read_model_batch = None
         return False
 
     def save_tag_analysis(
@@ -351,6 +389,9 @@ class _TagAnalysisWriteBatch:
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
             fill_missing_only=fill_missing_only,
+            connection=self.connection,
+            question_input=self.question_inputs.get(int(question_id)),
+            derived_by_question=self.derived,
         )
         return saved
 
@@ -372,7 +413,7 @@ class QuestionBankWriteService:
         self._active_tag_analysis_batch: _TagAnalysisWriteBatch | None = None
 
     def _live_question_exists(self, question_id: int) -> bool:
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             row = conn.execute(
                 "SELECT 1 FROM questions "
                 "WHERE id = ? AND COALESCE(is_deleted, 0) = 0",
@@ -380,19 +421,20 @@ class QuestionBankWriteService:
             ).fetchone()
         return row is not None
 
-    def tag_analysis_batch(self) -> _TagAnalysisWriteBatch:
-        return _TagAnalysisWriteBatch(self)
+    def tag_analysis_batch(self, *, connection=None,
+                           question_inputs: Mapping[int, Any] | None = None) -> _TagAnalysisWriteBatch:
+        return _TagAnalysisWriteBatch(self, connection=connection, question_inputs=question_inputs)
 
     def add_question(self, question: QuestionCreate) -> int:
         """Insert an imported question through the canonical write boundary."""
 
         _validate_question_create(question)
-        initialize_database(self.db_path)
+        initialize_database(self.db_path, data_root=self.data_root)
         from question_bank.services.duplicate_analysis_copy_service import (
             copy_duplicate_analysis,
             link_new_question_duplicate,
         )
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute(
                 """
@@ -454,7 +496,7 @@ class QuestionBankWriteService:
                 taxonomy_governance=taxonomy_governance,
                 fill_missing_only=fill_missing_only,
             )
-        initialize_database(self.db_path)
+        initialize_database(self.db_path, data_root=self.data_root)
         resolver = CurrentKnowledgeResolver.from_active_database(self.db_path)
         saved = self._save_tag_analysis_with_resolver(
             question_id,
@@ -483,9 +525,12 @@ class QuestionBankWriteService:
         taxonomy_governance: object | None,
         resolver: CurrentKnowledgeResolver,
         fill_missing_only: bool = False,
+        connection=None,
+        question_input: Any | None = None,
+        derived_by_question: dict[int, Any] | None = None,
     ) -> bool:
-        with connect(self.db_path) as conn:
-            if fill_missing_only:
+        with connect(self.db_path, data_root=self.data_root, external_connection=connection) as conn:
+            if fill_missing_only and not conn.in_transaction:
                 conn.execute('BEGIN IMMEDIATE')
             question = conn.execute(
                 """
@@ -500,7 +545,9 @@ class QuestionBankWriteService:
             present_types = {str(row[0]) for row in conn.execute(
                 "SELECT DISTINCT tag_type FROM question_tags WHERE question_id=? AND TRIM(tag_value)<>''",
                 (int(question_id),))} if fill_missing_only else set()
-            derived = _derived_ownership(
+            derived = derived_by_question.pop(int(question_id)) if (
+                derived_by_question is not None and int(question_id) in derived_by_question
+            ) else _derived_ownership(
                 conn,
                 self.db_path,
                 int(question_id),
@@ -646,7 +693,7 @@ class QuestionBankWriteService:
                 from question_bank.services import standard_difficulty
                 from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
 
-                content_input = QuestionAnalysisInputLoader(
+                content_input = question_input or QuestionAnalysisInputLoader(
                     db_path=self.db_path, data_root=self.data_root, external_connection=conn,
                 ).load((int(question_id),))[0]
 
@@ -687,9 +734,13 @@ class QuestionBankWriteService:
             subtype not in ESSAY_SUBTYPES or suggested != "解答题"
         ):
             raise ValueError("suggested essay subtype is not a supported subtype")
-        initialize_database(self.db_path)
-        with connect(self.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        batch = self._active_tag_analysis_batch
+        connection = batch.connection if batch is not None else None
+        if connection is None:
+            initialize_database(self.db_path, data_root=self.data_root)
+        with connect(self.db_path, data_root=self.data_root, external_connection=connection) as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT question_type FROM questions "
                 "WHERE id = ? AND is_deleted = 0",
@@ -722,6 +773,8 @@ class QuestionBankWriteService:
                         (suggested, question_id),
                     )
                     audit["action"] = "applied"
+                    if batch is not None:
+                        batch.question_inputs.pop(question_id, None)
                     # 题型变化影响判定点来源摘要；同事务标记旧版本失效，
                     # 单题输入读取失败不阻挡本次保存。
                     try:
@@ -789,8 +842,8 @@ class QuestionBankWriteService:
         status: str = "ready",
         message: str | None = None,
     ) -> None:
-        initialize_database(self.db_path)
-        with connect(self.db_path) as conn:
+        initialize_database(self.db_path, data_root=self.data_root)
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute(
                 """
                 DELETE FROM question_previews
@@ -843,7 +896,7 @@ class QuestionBankWriteService:
         if not expected:
             raise ValueError("Paper metadata version is required")
         paper_id = int(paper_id)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             current_row = _load_paper_metadata(conn, paper_id)
             if current_row is None:
@@ -909,7 +962,7 @@ class QuestionBankWriteService:
         from question_bank.services.exam_reference import is_entrance_paper, is_shenzhen_paper
         if not expected_updated_at:
             raise ValueError("缺少试卷版本")
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = _load_paper_metadata(conn, paper_id)
             if row is None:
@@ -937,7 +990,7 @@ class QuestionBankWriteService:
             raise ValueError("Paper state version is required")
         paper_id = int(paper_id)
         desired = bool(deleted)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = _load_paper_state(conn, paper_id)
             if current is None:
@@ -1070,7 +1123,7 @@ class QuestionBankWriteService:
     ) -> PaperPermanentDeleteImpact:
         _recover_pending_paper_deletes(self.db_path, self.data_root)
         normalized = _normalize_paper_delete_selections(selections)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             paper_rows, question_ids = _validate_permanent_paper_selection(
                 conn, normalized
             )
@@ -1125,7 +1178,7 @@ class QuestionBankWriteService:
             self.data_root / "question_bank" / ".paper-delete-staging" / token
         )
         with _shared_request_lock(staging_root):
-            with connect(self.db_path) as conn:
+            with connect(self.db_path, data_root=self.data_root) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 paper_rows, question_ids = _validate_permanent_paper_selection(
                     conn, normalized
@@ -1155,14 +1208,16 @@ class QuestionBankWriteService:
                     )
                     conn.commit()
                 except sqlite3.IntegrityError as exc:
-                    _restore_staged_paper_files(staged)
-                    shutil.rmtree(staging_root, ignore_errors=True)
+                    _restore_staged_paper_files(staged, data_root=self.data_root)
+                    with track_storage_paths(self.data_root, staging_root):
+                        shutil.rmtree(staging_root, ignore_errors=True)
                     raise PaperPermanentDeleteDependencyConflict(
                         "Paper deletion is blocked by dependent question-bank data"
                     ) from exc
                 except Exception:
-                    _restore_staged_paper_files(staged)
-                    shutil.rmtree(staging_root, ignore_errors=True)
+                    _restore_staged_paper_files(staged, data_root=self.data_root)
+                    with track_storage_paths(self.data_root, staging_root):
+                        shutil.rmtree(staging_root, ignore_errors=True)
                     raise
         governance = self._taxonomy_governance
         if governance is not None and question_ids:
@@ -1175,7 +1230,8 @@ class QuestionBankWriteService:
             )
         cleanup_pending = False
         try:
-            shutil.rmtree(staging_root)
+            with track_storage_paths(self.data_root, staging_root):
+                shutil.rmtree(staging_root)
         except FileNotFoundError:
             pass
         except OSError:
@@ -1195,7 +1251,7 @@ class QuestionBankWriteService:
         from question_bank.services.duplicate_analysis_copy_service import upsert_content_index
         from question_bank.training_criteria.versioning import sync_criterion_source
 
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed: list[int] = []
             for question_id, text in normalized.items():
@@ -1238,7 +1294,7 @@ class QuestionBankWriteService:
     ) -> QuestionWriteResult:
         normalized = _normalize_tags(tags)
         question_id = int(question_id)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1297,7 +1353,7 @@ class QuestionBankWriteService:
         self, question_id: int, *, expected_revision: str,
         primary_type_key: str, secondary_type_keys: Iterable[str] = (),
     ) -> QuestionWriteResult:
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1326,7 +1382,7 @@ class QuestionBankWriteService:
 
         additions = _normalize_tags(tags)
         question_id = int(question_id)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1384,7 +1440,7 @@ class QuestionBankWriteService:
     ) -> QuestionWriteResult:
         question_id = int(question_id)
         desired = bool(deleted)
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None:
@@ -1447,16 +1503,17 @@ class QuestionBankWriteService:
             size=len(content),
             sha256=digest,
         )
-        try:
-            (temporary / f"source{suffix}").write_bytes(content)
-            (temporary / "upload.json").write_text(
-                json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
-                encoding="utf-8",
-            )
-            os.replace(temporary, destination)
-        except Exception:
-            shutil.rmtree(temporary, ignore_errors=True)
-            raise
+        with track_storage_paths(self.data_root, temporary, destination):
+            try:
+                (temporary / f"source{suffix}").write_bytes(content)
+                (temporary / "upload.json").write_text(
+                    json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
+                    encoding="utf-8",
+                )
+                os.replace(temporary, destination)
+            except Exception:
+                shutil.rmtree(temporary, ignore_errors=True)
+                raise
         return upload
 
     async def stage_upload_stream(
@@ -1485,36 +1542,37 @@ class QuestionBankWriteService:
             digest.update(chunk)
             handle.write(chunk)
 
-        try:
-            with (temporary / f"source{suffix}").open("wb") as handle:
-                async for chunk in chunks:
-                    if not chunk:
-                        continue
-                    size += len(chunk)
-                    if size > self.max_upload_bytes:
-                        raise QuestionImportTooLarge(
-                            "Question import upload is too large"
+        with track_storage_paths(self.data_root, temporary, destination):
+            try:
+                with (temporary / f"source{suffix}").open("wb") as handle:
+                    async for chunk in chunks:
+                        if not chunk:
+                            continue
+                        size += len(chunk)
+                        if size > self.max_upload_bytes:
+                            raise QuestionImportTooLarge(
+                                "Question import upload is too large"
+                            )
+                        await anyio.to_thread.run_sync(
+                            write_chunk, handle, chunk
                         )
-                    await anyio.to_thread.run_sync(
-                        write_chunk, handle, chunk
-                    )
-            if size == 0:
-                raise ValueError("Question import upload is empty")
-            upload = StagedImportUpload(
-                upload_id=upload_id,
-                filename=safe_filename,
-                suffix=suffix,
-                size=size,
-                sha256=digest.hexdigest(),
-            )
-            (temporary / "upload.json").write_text(
-                json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
-                encoding="utf-8",
-            )
-            os.replace(temporary, destination)
-        except Exception:
-            shutil.rmtree(temporary, ignore_errors=True)
-            raise
+                if size == 0:
+                    raise ValueError("Question import upload is empty")
+                upload = StagedImportUpload(
+                    upload_id=upload_id,
+                    filename=safe_filename,
+                    suffix=suffix,
+                    size=size,
+                    sha256=digest.hexdigest(),
+                )
+                (temporary / "upload.json").write_text(
+                    json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
+                    encoding="utf-8",
+                )
+                os.replace(temporary, destination)
+            except Exception:
+                shutil.rmtree(temporary, ignore_errors=True)
+                raise
         return upload
 
     def create_import_request(self, *, upload_id: str) -> QuestionImportRequest:
@@ -1536,15 +1594,16 @@ class QuestionBankWriteService:
             if destination.exists():
                 return _load_existing_import_request(destination, request)
             temporary = requests_root / f".{request.request_id}.{uuid.uuid4().hex}.tmp"
-            try:
-                temporary.write_text(
-                    json.dumps(request.to_dict(), ensure_ascii=False, sort_keys=True),
-                    encoding="utf-8",
-                )
-                os.replace(temporary, destination)
-            except Exception:
-                temporary.unlink(missing_ok=True)
-                raise
+            with track_storage_paths(self.data_root, temporary, destination):
+                try:
+                    temporary.write_text(
+                        json.dumps(request.to_dict(), ensure_ascii=False, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                    os.replace(temporary, destination)
+                except Exception:
+                    temporary.unlink(missing_ok=True)
+                    raise
         return request
 
     def load_import_resource(self, request_id: str) -> QuestionImportResource:
@@ -1648,34 +1707,35 @@ class QuestionBankWriteService:
         source_path = upload_root / f"source{resource.suffix}"
         with _shared_request_lock(manifest_path):
             temporary = upload_root / f".upload.{uuid.uuid4().hex}.tmp"
-            try:
-                ensure_controlled_path(source_path, self.data_root)
-                ensure_controlled_path(self.data_root / archived_source, self.data_root)
-                archive = self._import_archive_path(archived_source)
-                if archive.suffix.casefold() != resource.suffix:
-                    return False
-                if _file_size_and_sha256(archive) != (resource.size, resource.sha256):
-                    return False
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                manifest["archived_source"] = archive.relative_to(
-                    self.data_root.resolve()
-                ).as_posix()
-                temporary.write_text(
-                    json.dumps(manifest, ensure_ascii=False, sort_keys=True),
-                    encoding="utf-8",
-                )
-                # The source reference must survive a restart before its upload is removed.
-                os.replace(temporary, manifest_path)
-                source_path.unlink(missing_ok=True)
-                return True
-            except (OSError, TypeError, ValueError):
-                LOGGER.warning("Question import upload retained for request %s", resource.request_id)
-                return False
-            finally:
+            with track_storage_paths(self.data_root, temporary, manifest_path, source_path):
                 try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    ensure_controlled_path(source_path, self.data_root)
+                    ensure_controlled_path(self.data_root / archived_source, self.data_root)
+                    archive = self._import_archive_path(archived_source)
+                    if archive.suffix.casefold() != resource.suffix:
+                        return False
+                    if _file_size_and_sha256(archive) != (resource.size, resource.sha256):
+                        return False
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    manifest["archived_source"] = archive.relative_to(
+                        self.data_root.resolve()
+                    ).as_posix()
+                    temporary.write_text(
+                        json.dumps(manifest, ensure_ascii=False, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                    # The source reference must survive a restart before its upload is removed.
+                    os.replace(temporary, manifest_path)
+                    source_path.unlink(missing_ok=True)
+                    return True
+                except (OSError, TypeError, ValueError):
+                    LOGGER.warning("Question import upload retained for request %s", resource.request_id)
+                    return False
+                finally:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def recycle_stale_import_uploads(
         self,
@@ -1716,33 +1776,34 @@ class QuestionBankWriteService:
                 continue
             with _shared_request_lock(manifest_path):
                 temporary = entry / f".upload.{uuid.uuid4().hex}.tmp"
-                try:
-                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    if (not isinstance(manifest, dict)
-                            or manifest.get("archived_source")
-                            or str(manifest.get("upload_id") or "") != entry.name
-                            or str(manifest.get("suffix") or "") not in {".docx", ".pdf"}):
-                        continue
-                    manifest["payload_recycled_at"] = datetime.now().isoformat()
-                    temporary.write_text(
-                        json.dumps(manifest, ensure_ascii=False, sort_keys=True),
-                        encoding="utf-8",
-                    )
-                    # The recycle record must survive a restart before the copy is removed.
-                    os.replace(temporary, manifest_path)
-                    source_path.unlink(missing_ok=True)
-                    recycled.append(
-                        {"upload_id": entry.name, "freed_bytes": source_stat.st_size}
-                    )
-                except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                    LOGGER.warning(
-                        "Question import upload recycle skipped for %s", entry.name
-                    )
-                finally:
+                with track_storage_paths(self.data_root, temporary, manifest_path, source_path):
                     try:
-                        temporary.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        if (not isinstance(manifest, dict)
+                                or manifest.get("archived_source")
+                                or str(manifest.get("upload_id") or "") != entry.name
+                                or str(manifest.get("suffix") or "") not in {".docx", ".pdf"}):
+                            continue
+                        manifest["payload_recycled_at"] = datetime.now().isoformat()
+                        temporary.write_text(
+                            json.dumps(manifest, ensure_ascii=False, sort_keys=True),
+                            encoding="utf-8",
+                        )
+                        # The recycle record must survive a restart before the copy is removed.
+                        os.replace(temporary, manifest_path)
+                        source_path.unlink(missing_ok=True)
+                        recycled.append(
+                            {"upload_id": entry.name, "freed_bytes": source_stat.st_size}
+                        )
+                    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                        LOGGER.warning(
+                            "Question import upload recycle skipped for %s", entry.name
+                        )
+                    finally:
+                        try:
+                            temporary.unlink(missing_ok=True)
+                        except OSError:
+                            pass
         return recycled
 
     def _import_archive_path(self, stored_path: str) -> Path:
@@ -2597,49 +2658,52 @@ def _stage_paper_delete_files(
         (source, staging_root / f"{index:05d}" / source.name)
         for index, source in enumerate(paths)
     ]
-    try:
-        (staging_root / "manifest.json").write_text(
-            json.dumps({
-                "manifest_version": 1,
-                "paper_ids": paper_ids,
-                "entries": [
-                    {
-                        "source_relative": _relative_manifest_path(
-                            data_root,
-                            source,
-                        ),
-                        "staged_relative": _relative_manifest_path(
-                            staging_root,
-                            target,
-                        ),
-                    }
-                    for source, target in staged
-                ],
-            }, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        moved: list[tuple[Path, Path]] = []
-        for source, target in staged:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(source, target)
-            moved.append((source, target))
-        return staged
-    except Exception as exc:
-        _restore_staged_paper_files(locals().get("moved", []))
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise PaperPermanentDeleteStorageIncomplete(
-            "Unable to stage all paper files"
-        ) from exc
+    with track_storage_paths(data_root, staging_root, *paths):
+        try:
+            (staging_root / "manifest.json").write_text(
+                json.dumps({
+                    "manifest_version": 1,
+                    "paper_ids": paper_ids,
+                    "entries": [
+                        {
+                            "source_relative": _relative_manifest_path(
+                                data_root,
+                                source,
+                            ),
+                            "staged_relative": _relative_manifest_path(
+                                staging_root,
+                                target,
+                            ),
+                        }
+                        for source, target in staged
+                    ],
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            moved: list[tuple[Path, Path]] = []
+            for source, target in staged:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(source, target)
+                moved.append((source, target))
+            return staged
+        except Exception as exc:
+            _restore_staged_paper_files(locals().get("moved", []), data_root=data_root)
+            shutil.rmtree(staging_root, ignore_errors=True)
+            raise PaperPermanentDeleteStorageIncomplete(
+                "Unable to stage all paper files"
+            ) from exc
 
 
 def _restore_staged_paper_files(
-    entries: Iterable[tuple[Path, Path]],
+    entries: Iterable[tuple[Path, Path]], *, data_root: Path,
 ) -> None:
-    for source, staged in reversed(list(entries)):
-        if not staged.exists():
-            continue
-        source.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staged, source)
+    entries = list(entries)
+    with track_storage_paths(data_root, *(path for pair in entries for path in pair)):
+        for source, staged in reversed(entries):
+            if not staged.exists():
+                continue
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged, source)
 
 
 def _recover_pending_paper_deletes(db_path: Path, data_root: Path) -> None:
@@ -2693,12 +2757,13 @@ def _recover_pending_paper_deletes(db_path: Path, data_root: Path) -> None:
                     raise PaperPermanentDeleteStorageIncomplete(
                         "Interrupted paper deletion would overwrite an existing file"
                     )
-                _restore_staged_paper_files(entries)
+                _restore_staged_paper_files(entries, data_root=data_root)
             elif remaining != 0:
                 raise PaperPermanentDeleteStorageIncomplete(
                     "Interrupted paper deletion has inconsistent database state"
                 )
-            shutil.rmtree(operation)
+            with track_storage_paths(data_root, operation):
+                shutil.rmtree(operation)
         except PaperPermanentDeleteStorageIncomplete:
             raise
         except Exception as exc:
@@ -2917,30 +2982,35 @@ def _dedupe_tag_rows(
 
 def refresh_derived_ownership_tags(
     conn: sqlite3.Connection, question_id: int, *, data_root: Path | None = None,
+    question_inputs: Mapping[int, Any] | None = None,
 ) -> bool:
     """Refresh changed ownership values without recreating unchanged records."""
     return bool(refresh_derived_ownership_tags_many(
-        conn, [question_id], data_root=data_root))
+        conn, [question_id], data_root=data_root, question_inputs=question_inputs))
 
 
 def refresh_derived_ownership_tags_many(
     conn: sqlite3.Connection, question_ids: Sequence[int], *,
     data_root: Path | None = None,
+    question_inputs: Mapping[int, Any] | None = None,
 ) -> int:
     """Batch form of :func:`refresh_derived_ownership_tags`; identical writes.
 
-    Derived ownership reads are batched once (profiles with source
-    verification, point links, tag rows, anchor lookups memoized per key);
-    the per-question delete/insert/update sequence keeps the caller's
-    ``question_ids`` order so tag row ids match the per-question loop.
+    Profiles, links and existing tags are read once. Only stale or missing
+    derived tags are written; manual tags keep their original rows.
     """
     from question_bank.question_types import is_type_key
 
     qids = [int(q) for q in question_ids]
     if not qids:
         return 0
+    deferred = _DEFERRED_OWNERSHIP.get()
+    if deferred is not None and deferred[0] is conn:
+        deferred[1].update(qids)
+        return len(qids)
     db_path = Path(next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main'))
-    derived_map = _derived_ownership_many(conn, db_path, qids, data_root=data_root)
+    derived_map = _derived_ownership_many(conn, db_path, qids, data_root=data_root,
+                                         question_inputs=question_inputs)
     need = [qid for qid in qids if derived_map.get(qid) is not None]
     rows_by_q: dict[int, list] = {}
     for start in range(0, len(need), 500):
@@ -2950,20 +3020,30 @@ def refresh_derived_ownership_tags_many(
                 'SELECT id,question_id,tag_type,tag_value,source FROM question_tags '
                 f'WHERE question_id IN ({marks}) ORDER BY question_id,id', batch):
             rows_by_q.setdefault(int(row[1]), []).append(row)
+    stale_ids = []
+    additions = []
+    updated = []
+    seen = set()
     count = 0
     for qid in qids:
         derived = derived_map.get(qid)
         if derived is None:
             continue
+        count += 1
+        if qid in seen:
+            continue
+        seen.add(qid)
         desired = {
             'exam_scope': set(derived['exam_scope']),
             'curriculum_section': set(derived['curriculum_section']),
             'knowledge_point': set(derived['direct_keys']),
             'prerequisite': set(derived['prerequisite_keys']),
         }
+        retained = set()
         for row in rows_by_q.get(qid, []):
             row_id, kind, value, source = row[0], row[2], row[3], row[4]
             if source == 'manual' or is_type_key(value):
+                retained.add((kind, value))
                 continue
             managed = (
                 kind in {'exam_scope', 'curriculum_section', 'canonical_knowledge_id'}
@@ -2972,13 +3052,19 @@ def refresh_derived_ownership_tags_many(
                 or kind == 'prerequisite'
             )
             if managed and value not in desired.get(kind, set()):
-                conn.execute('DELETE FROM question_tags WHERE id=?', (row_id,))
+                stale_ids.append((row_id,))
+            else:
+                retained.add((kind, value))
         for kind, values in desired.items():
             for value in sorted(values):
-                conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,confidence,source) SELECT ?,?,?,1.0,'taxonomy' WHERE NOT EXISTS(SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=? AND tag_value=?)",
-                             (qid, kind, value, qid, kind, value))
-        conn.execute("UPDATE questions SET updated_at=datetime('now','localtime') WHERE id=?", (qid,))
-        count += 1
+                if (kind, value) not in retained:
+                    additions.append((qid, kind, value))
+        updated.append(qid)
+    conn.executemany('DELETE FROM question_tags WHERE id=?', stale_ids)
+    conn.executemany("INSERT INTO question_tags(question_id,tag_type,tag_value,confidence,source) "
+                     "VALUES(?,?,?,1.0,'taxonomy')", additions)
+    conn.execute("UPDATE questions SET updated_at=datetime('now','localtime') "
+                 'WHERE id IN (SELECT value FROM json_each(?))', (json.dumps(updated),))
     return count
 
 
@@ -3000,12 +3086,13 @@ def _derived_ownership_many(
     db_path: Path,
     question_ids: Sequence[int],
     *, data_root: Path | None = None,
+    question_inputs: Mapping[int, Any] | None = None,
 ) -> dict[int, dict[str, Any] | None]:
     """Batch form of :func:`_derived_ownership` keyed by question id."""
     from question_bank.solution_evidence.part_assessments import load_profiles
     qids = [int(q) for q in question_ids]
     profiles = load_profiles(db_path, qids, connection=conn, data_root=data_root,
-                             verify_source=True)
+                             verify_source=True, question_inputs=question_inputs)
     usable = {qid: p for qid, p in profiles.items() if p.get('available')}
     grouped_all = load_point_links(
         Path(db_path),
@@ -3123,6 +3210,7 @@ def sync_question_type_labels(
     expected_evidence_version_id: str | None = None, source: str = "ai",
     expected_release_id: str | None = None, data_root: Path | None = None,
     allow_cross_volume: bool = False,
+    question_inputs: Mapping[int, Any] | None = None,
 ) -> tuple[str, ...]:
     from question_bank.question_types import is_type_key
     from question_bank.solution_evidence.knowledge_links import carry_forward_effective_links
@@ -3274,7 +3362,7 @@ def sync_question_type_labels(
         carry_forward_effective_links(conn, db_path=db_path, question_id=question_id,
             evidence_version_id=version, graph_release_id=release_id, skip_points=())
         existing = conn.execute(
-            "SELECT rowid,stable_key,evidence_point_id,weight FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
+            "SELECT rowid,stable_key,evidence_point_id,weight,source_kind FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
             (version, release_id),
         ).fetchall()
         previous_weights = {}
@@ -3283,31 +3371,34 @@ def sync_question_type_labels(
                 previous_weights[str(row[2])] = previous_weights.get(str(row[2]), 0.0) + float(row[3])
         conn.executemany("DELETE FROM evidence_point_knowledge_links WHERE rowid=?",
                          [(row[0],) for row in existing if is_type_key(row[1])])
-        for part in payload.get('parts', []) if primary else []:
-            for point in part.get('evidence_points', []):
-                point_id = str(point['evidence_point_id'])
-                has_job = conn.execute(
-                    "SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? "
-                    "AND evidence_point_id=? AND source_kind='link_job'", (version, release_id, point_id),
-                ).fetchone()
-                conn.execute(
+        job_points = {str(row[2]) for row in existing if not is_type_key(row[1]) and row[4] == 'link_job'}
+        points = [(str(part.get('part_id') or ''), str(point['evidence_point_id']))
+                  for part in payload.get('parts', []) for point in part.get('evidence_points', [])]
+        conn.executemany(
                     "INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,"
                     "graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind,source_reference) "
                     "VALUES(?,?,?,?,?,'direct',?,?,'resolved',?,?,?)",
-                    (version, question_id, str(part.get('part_id') or ''), point_id, release_id,
-                     primary, primary, previous_weights.get(point_id, 1.0), 'link_job' if has_job else 'teacher' if source == 'manual' else 'migrated_from_embedded',
-                     'question_type_label'),
-                )
-        for part in payload.get('parts', []):
-            for point in part.get('evidence_points', []):
-                point_id = str(point['evidence_point_id'])
-                direct = conn.execute("SELECT rowid,weight,source_kind FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND evidence_point_id=? AND role='direct' AND resolution_status='resolved'", (version, release_id, point_id)).fetchall()
-                effective = [row for row in direct if row[2] == 'link_job'] or direct
-                total = sum(float(row[1]) for row in effective)
-                if total > 0:
-                    conn.executemany("UPDATE evidence_point_knowledge_links SET weight=? WHERE rowid=?", [(float(row[1]) / total, row[0]) for row in effective])
+                    [(version, question_id, part_id, point_id, release_id,
+                      primary, primary, previous_weights.get(point_id, 1.0),
+                      'link_job' if point_id in job_points else 'teacher' if source == 'manual' else 'migrated_from_embedded',
+                      'question_type_label') for part_id, point_id in points] if primary else [],
+        )
+        direct_by_point = {}
+        for row in conn.execute("SELECT rowid,weight,source_kind,evidence_point_id FROM evidence_point_knowledge_links "
+                "WHERE evidence_version_id=? AND graph_release_id=? AND role='direct' AND resolution_status='resolved'",
+                (version, release_id)):
+            direct_by_point.setdefault(str(row[3]), []).append(row)
+        weights = []
+        for _, point_id in points:
+            direct = direct_by_point.get(point_id, [])
+            effective = [row for row in direct if row[2] == 'link_job'] or direct
+            total = sum(float(row[1]) for row in effective)
+            if total > 0:
+                weights.extend((float(row[1]) / total, row[0]) for row in effective)
+        conn.executemany("UPDATE evidence_point_knowledge_links SET weight=? WHERE rowid=?", weights)
         from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
         refresh_question_scope_summary(conn, question_id, db_path=db_path, data_root=data_root)
-        refresh_derived_ownership_tags(conn, question_id, data_root=data_root)
+        refresh_derived_ownership_tags(conn, question_id, data_root=data_root,
+                                       question_inputs=question_inputs)
     _touch_question(conn, question_id)
     return dropped

@@ -214,7 +214,8 @@ def compute_assistant_candidates(
     uploaded = _uploaded_generation(diagnosis_service)
 
     def _compute() -> dict:
-        diagnosis = diagnosis_service.build_profiles(
+        build = getattr(diagnosis_service, "build_assembly_profiles", diagnosis_service.build_profiles)
+        diagnosis = build(
             scope=scope, exam_scope=exam_scope,
         )
         graded_activities = diagnosis_service.graded_activities(

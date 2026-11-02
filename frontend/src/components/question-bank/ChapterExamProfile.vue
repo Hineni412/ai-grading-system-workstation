@@ -194,6 +194,7 @@ async function loadProfile(): Promise<void> {
   }
 }
 watch(() => scope.selectedVolumeId, volumeId => {
+  if (volumeId) void masteryStore.peek(volumeId, true)
   profile.value = volumeId ? bank.chapterExamProfiles.get(volumeId) ?? null : null
   chapterItems.value = new Map()
   itemsState.value = 'idle'
@@ -203,6 +204,7 @@ watch(() => scope.selectedVolumeId, volumeId => {
   void loadProfile()
 }, { immediate: true })
 watch(() => bank.readRevision, () => {
+  if (scope.selectedVolumeId) void masteryStore.peek(scope.selectedVolumeId, true)
   cacheKey = ''
   cachePromise = null
   void loadProfile()

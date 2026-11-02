@@ -232,6 +232,7 @@ def assemble_session_analysis(
     page_only: bool = False,
     include_answer_evidence: bool = False,
     include_knowledge: bool = False,
+    evidence_question_ids: tuple[str, ...] | None = None,
 ) -> SessionAnalysisData:
     """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
     repositories = as_grading_repositories(db)
@@ -249,6 +250,7 @@ def assemble_session_analysis(
         bool(page_only),
         bool(include_answer_evidence),
         bool(include_knowledge),
+        evidence_question_ids,
         str(qb_path) if qb_path is not None else "",
     )
     return get_or_compute_versioned(
@@ -264,6 +266,7 @@ def assemble_session_analysis(
             page_only=page_only,
             include_answer_evidence=include_answer_evidence,
             include_knowledge=include_knowledge,
+            evidence_question_ids=evidence_question_ids,
         ),
     )
 
@@ -332,6 +335,7 @@ def _assemble_session_analysis_uncached(
     page_only: bool = False,
     include_answer_evidence: bool = False,
     include_knowledge: bool = False,
+    evidence_question_ids: tuple[str, ...] | None = None,
 ) -> SessionAnalysisData:
     """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
     repositories = as_grading_repositories(db)
@@ -339,6 +343,8 @@ def _assemble_session_analysis_uncached(
     snapshot = repositories.reports.get_session_report_snapshot(
         int(session_id),
         question_bank_path=None if page_only and not include_knowledge else question_bank_db_path(repositories.db_path),
+        include_answer_evidence=not page_only or include_answer_evidence,
+        evidence_question_ids=evidence_question_ids,
     )
     session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
     rubric = load_rubric(session_row, resolved_data_root)

@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { WorkspaceRouteId } from '../../navigation'
 
 const names: Record<string, string> = {
+  review_lesson_export: '导出课堂讲评 HTML', review_lesson_ai: 'AI 辅助讲评备课',
   personal_report_bundle: '导出学生个人报告',
   ops_backup: '数据备份', ops_restore_prepare: '准备恢复备份',
   ops_transfer_export: '导出迁机数据', ops_transfer_import_prepare: '准备导入迁机数据',
@@ -232,6 +233,10 @@ const pageTargets: Record<string, { path: string; source: WorkspaceRouteId }> = 
 
 export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | null {
   const sessionId = taskSessionId(job)
+  if (['review_lesson_export', 'review_lesson_ai'].includes(job.job_type)) {
+    return sessionId === null ? null : { route: { path: '/results', query: { session: sessionId, tab: 'analysis', lesson: '1',
+      class: String(job.payload.class_name ?? '') } }, source: 'results', sessionId: null }
+  }
   if (['config_generation', 'config_generate', 'question_bank_sync'].includes(job.job_type)) {
     return sessionId === null ? null : { route: '/sessions', source: 'sessions', sessionId }
   }

@@ -52,6 +52,7 @@ def converge_evidence_terms(
     model_name: str,
     operation_id: str,
     persist_proposals: bool = False,
+    terms_by_id: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> EvidenceTermConvergence:
     """Converge model links and point text against the full local vocabulary."""
 
@@ -59,7 +60,7 @@ def converge_evidence_terms(
     knowledge_catalog_revision = _knowledge_catalog_revision(
         taxonomy_contract
     )
-    snapshot = (
+    snapshot = {} if terms_by_id is not None else (
         governance.snapshot(
             knowledge_catalog_revision=knowledge_catalog_revision,
         )
@@ -73,8 +74,7 @@ def converge_evidence_terms(
         else None
     )
     terms = [dict(item) for item in raw_terms or [] if isinstance(item, Mapping)]
-    terms.sort(key=_term_sort_key)
-    terms_by_id = {
+    terms_by_id = terms_by_id if terms_by_id is not None else {
         str(item.get("id") or "").strip(): item
         for item in terms
         if str(item.get("id") or "").strip()
@@ -142,6 +142,9 @@ def converge_evidence_terms(
                             continue
                         term_by_id = terms_by_id.get(submitted_id)
                         resolved_name = (
+                            term_by_id
+                            if term_by_id is not None and name == str(term_by_id.get("name") or "").strip()
+                            else
                             governance.resolve_term(
                                 "knowledge",
                                 name,
@@ -393,14 +396,6 @@ def _attach_proposal_ids(
             )
         result.append(item)
     return result
-
-
-def _term_sort_key(item: Mapping[str, Any]) -> tuple[int, str]:
-    lengths = [
-        len(_normalize_name(value))
-        for value in (item.get("name"), *(item.get("aliases") or []))
-    ]
-    return (-max(lengths, default=0), str(item.get("id") or ""))
 
 
 def _allowed_term_ids(contract: Mapping[str, Any]) -> dict[str, list[str]]:

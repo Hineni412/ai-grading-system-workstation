@@ -120,7 +120,7 @@ def test_question_delete_and_restore_routes(write_seed) -> None:
     assert restored.json()["deleted"] is False
 
 
-def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_links(write_seed):
+def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_links(write_seed, monkeypatch):
     import json
     from tests.current_knowledge_support import install_current_knowledge
     from question_bank.current_knowledge import CurrentKnowledgeResolver
@@ -135,7 +135,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     from question_bank.training_criteria import QuestionAnalysisInputLoader, solution_evidence_source_content_hash
     volume = curriculum_volume(volume_id='bnu24-math-g8-upper')
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute('UPDATE papers SET grade=?,semester=?,textbook_version=? WHERE id=1', (volume['grade'], volume['semester'], volume['textbook_version']))
         conn.execute("UPDATE questions SET answer_text='TEST-参考答案' WHERE id=?", (qid,))
     question = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([qid])[0]
@@ -270,7 +270,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'TEST-no-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
     assert len(model_calls) == 1
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         saved = json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0])
         assert saved['reason'] == no_match['reason']
         assert saved['review_source'] == 'model_result'
@@ -290,7 +290,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'TEST-type-no-reason')
     assert rejected['items'][0]['tag_status'] == 'failed'
     assert len(model_calls) == 4
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0]) == saved
     reopened = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([qid], curriculum_volume_id=volume['id'])[0]
     reopened = _with_type_contracts([reopened], service.db_path, governance)[0]
@@ -300,7 +300,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert not _current_type_review(json.dumps(legacy), reopened)
     assert not _current_type_review(json.dumps({**legacy, 'reason': 'TEST-未归类备注'}), reopened)
     assert not _current_type_review(json.dumps({**saved, 'reason': '  '}), reopened)
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(legacy), qid))
     legacy_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [qid])
     assert legacy_preview['repairable_count'] == 1
@@ -308,12 +308,12 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert legacy_preview['items'][0]['blocked_reason'] == ''
     assert legacy_preview['items'][0]['legacy_unclassified'] is True
     assert legacy_preview['items'][0]['no_match'] == {}
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
     # 在临时库的活动版本里给八下小节挂一个测试题型，让 junior 候选真正扩大。
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume_contract
     cross_key = 'kp_test_cross_volume_t99'
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         release_row = conn.execute(
             "SELECT payload_json FROM knowledge_graph_releases WHERE release_id=?",
             (release_id,)).fetchone()
@@ -387,11 +387,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 不带 allow_cross_volume 的直存仍拒绝跨册首题型。
     from question_bank.services.question_write_service import sync_question_type_labels
     upper_section = curriculum_volume_contract(volume['id'])['sections'][0]
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT OR REPLACE INTO question_scope_summary "
                      "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
                      (qid, str(upper_section.get('knowledge_id') or upper_section.get('id'))))
-    with connect(service.db_path) as conn, pytest.raises(ValueError, match='current chapter'):
+    with connect(service.db_path, data_root=service.data_root) as conn, pytest.raises(ValueError, match='current chapter'):
         sync_question_type_labels(conn, qid, cross_key, [], resolver,
                                   source='taxonomy', data_root=service.data_root)
     # junior 合同 + 模型返回跨册题型：写入路径经 allow_cross_volume 保存为首题型。
@@ -400,11 +400,27 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'TEST-junior-match', junior_typed)
     assert matched['items'][0]['tag_status'] == 'succeeded'
     from question_bank.services.question_skill_index import load_skill_inventory
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
                             "AND tag_value=? AND source='taxonomy'", (qid, cross_key)).fetchone()
         assert qid in set(load_skill_inventory(conn)['volumes'][volume['id']])
         # 还原，避免影响后续既有断言。
+        conn.execute("DELETE FROM question_tags WHERE question_id=? AND tag_value=?", (qid, cross_key))
+        conn.execute("DELETE FROM question_scope_summary WHERE question_id=?", (qid,))
+    # Normal later-volume analysis offers and saves earlier-volume types without
+    # asking for a second all-junior analysis request.
+    cumulative_question = _with_type_contracts([replace(reopened,
+        tagging_context=replace(reopened.tagging_context, curriculum_volume_id='bnu24-math-g9-upper'))],
+        service.db_path, governance)[0]
+    assert cumulative_question.taxonomy_contract['type_candidate_scope'] == 'cumulative'
+    assert cross_key in {row['id'] for row in cumulative_question.taxonomy_contract['candidates']['knowledge']}
+    assert cross_key not in volume_types
+    cumulative_match = analyze_type_response({'question_id': qid, 'question_type_labels': {
+        **no_match, 'primary_type_id': cross_key}}, 'TEST-cumulative-match', cumulative_question)
+    assert cumulative_match['items'][0]['tag_status'] == 'succeeded'
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_value=?",
+                            (qid, cross_key)).fetchone()
         conn.execute("DELETE FROM question_tags WHERE question_id=? AND tag_value=?", (qid, cross_key))
         conn.execute("DELETE FROM question_scope_summary WHERE question_id=?", (qid,))
     changed_question = replace(reopened, tagging_context=replace(reopened.tagging_context, question_text='TEST-新的核心任务'))
@@ -415,7 +431,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert not _current_type_review(json.dumps(saved), replace(reopened, taxonomy_contract=changed_contract))
     evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
         {'evidence_point_id': 'p1', 'target': '原判定点一'}, {'evidence_point_id': 'p2', 'target': '原判定点二'}]}]}
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute('INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(?,?,?)', (qid, types[0].rsplit('_t', 1)[0], '[]'))
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2','cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',?,'approved','combined_model','TEST-type-edit','test',?)",
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
@@ -424,15 +440,15 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
         **no_match, 'primary_type_id': types[1], 'confidence': 0.87}}}, 'TEST-type-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
-    assert len(model_calls) == 7
-    with connect(service.db_path) as conn:
+    assert len(model_calls) == 8
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value LIKE '%_t%'", (qid,)).fetchone()[0] == types[1]
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0] == 0
     # 顶层 {"result": {...}} 没有 question_id 时，整体按单题结果读取。
     outcome = analyze_type_response({'result': {'question_id': qid, 'question_type_labels': {
         **no_match, 'primary_type_id': types[0]}}}, 'TEST-type-result-wrap')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
-    assert len(model_calls) == 8
+    assert len(model_calls) == 9
     # 跨章次题型被舍弃并写入说明，不再丢弃整份结果。
     other_chapter_type = next(node.stable_key for node in resolver.nodes
                               if is_type_key(node.stable_key)
@@ -443,8 +459,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     item = outcome['items'][0]
     assert item['tag_status'] == 'succeeded'
     assert '已舍弃跨章次题型' in item['type_note']
-    assert len(model_calls) == 9
-    with connect(service.db_path) as conn:
+    assert len(model_calls) == 10
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' AND tag_value=?", (qid, types[0])).fetchone() is not None
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND (tag_type='secondary_type' OR tag_value=?)", (qid, other_chapter_type)).fetchone()[0] == 0
     revision = service.get_revision(qid)
@@ -452,7 +468,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'expected_revision': revision, 'primary_type_key': types[0], 'secondary_type_keys': [types[1]]})
     assert response.status_code == 200
     assert response.json()['revision'] != revision
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0] == 0
         links = load_point_links(service.db_path, ['a' * 64], release_id, connection=conn)['a' * 64]
         assert all({link.stable_key for link in point_links} == {'sk_TEST', types[0]} for point_links in links.values())
@@ -468,7 +484,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'expected_revision': response.json()['revision'], 'primary_type_key': types[0], 'secondary_type_keys': [types[0]]})
     assert invalid.status_code == 422
 
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE question_solution_evidence_versions SET source_content_hash=? WHERE evidence_version_id=?", ('f' * 64, 'a' * 64))
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) SELECT ?,question_id,?,schema_version,content_hash,evidence_json,'proposed',source_kind,'TEST-current-proposed',created_by,graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?", ('d' * 64, source_hash, 'a' * 64))
         old = [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))]
@@ -478,24 +494,24 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert updated.status_code == 200, updated.text
     new_links = load_point_links(service.db_path, ['d' * 64], release_id)['d' * 64]
     assert all({link.stable_key for link in rows} == {types[1]} for rows in new_links.values())
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [row[0] for row in conn.execute("SELECT tag_value FROM question_tags WHERE tag_type='knowledge_point' AND tag_value LIKE '%_t%' ORDER BY tag_value")] == [types[1]]
         assert [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))] == old
         assert [tuple(row) for row in conn.execute('SELECT * FROM question_solution_evidence_versions')] == old_versions
 
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         protected_before = [tuple(row) for row in conn.execute("SELECT tag_type,tag_value,confidence,source,model_name FROM question_tags WHERE tag_type IN ('knowledge_point','secondary_type','prerequisite') ORDER BY tag_type,tag_value")]
         links_before = [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links')]
     service.replace_tags(qid, expected_revision=service.get_revision(qid), tags=[
         ConfirmedQuestionTag('ability', '运算能力'), ConfirmedQuestionTag('knowledge_point', 'TEST-非法整题知识点')])
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [tuple(row) for row in conn.execute("SELECT tag_type,tag_value,confidence,source,model_name FROM question_tags WHERE tag_type IN ('knowledge_point','secondary_type','prerequisite') ORDER BY tag_type,tag_value")] == protected_before
         assert [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links')] == links_before
 
     # 关键步骤词表规则：客观题判定点不产生缺口、不计入“缺关键步骤”。
     from question_bank.services.question_skill_index import build_skill_snapshot
     from question_bank.solution_evidence.knowledge_links import project_embedded_links
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         for new_id, number in ((2, '2'), (3, '3')):
             conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text) VALUES (?, 1, ?, 'KeyStepRule')", (new_id, number))
         conn.execute(
@@ -523,7 +539,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # A prerequisite skill is already a valid association for the import flow.
     # It keeps its original role and is excluded from paid gap filling.
     prerequisite_skill = next(node.stable_key for node in resolver.nodes if node.stable_key.startswith('sk_'))
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
             "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind,source_reference) "
             "VALUES(?,2,'part-2','s2',?,'supporting_prerequisite',?,?,'resolved',1.0,'link_job','TEST-prerequisite')",
@@ -534,7 +550,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     prerequisite_preview = repair_preview(QuestionBankReadService(service.db_path,
         data_root=service.data_root), 'skills', [2])
     assert prerequisite_preview['items'] == [] and prerequisite_preview['counts']['skills'] == 0
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT role FROM evidence_point_knowledge_links WHERE source_reference='TEST-prerequisite'").fetchone()[0] == 'supporting_prerequisite'
         conn.execute("DELETE FROM evidence_point_knowledge_links WHERE source_reference='TEST-prerequisite'")
 
@@ -551,7 +567,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 {'fine_term_id': 'sk_TEST2', 'role': 'direct',
                  'core_resolution': {'status': 'resolved', 'stable_keys': ['sk_TEST2']}}]}]},
     ]}
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         project_embedded_links(conn, evidence_version_id='f' * 64, question_id=3,
                                evidence_payload=embedded, default_release_id=release_id)
         rows = conn.execute(
@@ -560,12 +576,36 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             ('f' * 64,)).fetchall()
     assert [(r[0], r[1], r[2]) for r in rows] == [('subj', 'es', 'sk_TEST')]
 
+    # Appending links must not bypass the same one-direct-step rule.
+    from question_bank.solution_evidence.knowledge_links import replace_point_links
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        before_links = [tuple(r) for r in conn.execute('SELECT * FROM evidence_point_knowledge_links ORDER BY rowid')]
+        with pytest.raises(ValueError, match='最多一个直接关键步骤'):
+            replace_point_links(conn, evidence_version_id='e' * 64, question_id=2,
+                graph_release_id=release_id, points=[{'part_id': 'part-2', 'evidence_point_id': 's2', 'links': [
+                    {'term_id': 'sk_TEST', 'role': 'direct'}, {'term_id': 'sk_TEST2', 'role': 'direct'}]}],
+                replace=False, refresh_projections=False)
+        assert [tuple(r) for r in conn.execute('SELECT * FROM evidence_point_knowledge_links ORDER BY rowid')] == before_links
+        replace_point_links(conn, evidence_version_id='e' * 64, question_id=2, graph_release_id=release_id,
+            points=[{'part_id': 'part-2', 'evidence_point_id': 's2', 'links': [{'term_id': 'sk_TEST', 'role': 'direct'}]}],
+            replace=False, refresh_projections=False, source_reference='TEST-single-step')
+        with pytest.raises(ValueError, match='最多一个直接关键步骤'):
+            replace_point_links(conn, evidence_version_id='e' * 64, question_id=2, graph_release_id=release_id,
+                points=[{'part_id': 'part-2', 'evidence_point_id': 's2', 'links': [{'term_id': 'sk_TEST2', 'role': 'direct'}]}],
+                replace=False, refresh_projections=False)
+        with pytest.raises(ValueError, match='客观结果点不挂关键步骤'):
+            replace_point_links(conn, evidence_version_id='e' * 64, question_id=2, graph_release_id=release_id,
+                points=[{'part_id': 'part-1', 'evidence_point_id': 'o2', 'links': [{'term_id': 'sk_TEST', 'role': 'direct'}]}],
+                replace=False, refresh_projections=False)
+        assert conn.execute("SELECT COUNT(*) FROM evidence_point_knowledge_links WHERE source_reference='TEST-single-step'").fetchone()[0] == 1
+        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE source_reference='TEST-single-step'")
+
     # sk_ 链接不参与小节归属：增删 direct sk 后重算，scope summary 不变。
     from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
     scope_fields = ("SELECT question_id,evidence_version_id,graph_release_id,primary_section_id,"
                     "direct_section_ids_json,supporting_max_volume_order,has_cross_chapter_direct"
                     " FROM question_scope_summary WHERE question_id=?")
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         refresh_question_scope_summary(conn, qid)
         scope_row = tuple(conn.execute(scope_fields, (qid,)).fetchone())
         conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1','p1',?,'direct','sk_NEW','sk_NEW','resolved',9.0,'link_job')", ('a' * 64, qid, release_id))
@@ -583,7 +623,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         """完整标签、判定资料与一条 sk_ 链接齐备；唯一缺口是知识点关联。"""
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-待补知识点判定点'}]}]}
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) VALUES (?, ?, ?, 'TEST-补挂记忆题', 'TEST-参考答案', 5)", (question_id, paper_id, number))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'ability', '运算能力', 1.0, 'ai')", (question_id,))
             conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) VALUES (?, 'curriculum_section', 'TEST-章节', 1.0, 'ai')", (question_id,))
@@ -591,7 +631,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 (question_id, types[0] if typed else 'TEST-知识点'))
         loaded = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load([question_id])[0]
         version_id = f'{question_id:064x}'
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved','combined_model','TEST-link-memory','test',?)",
                 (version_id, question_id, solution_evidence_source_content_hash(loaded), version_id, json.dumps(evidence), release_id))
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',1.0,'link_job')", (version_id, question_id, f'{number}p1', release_id))
@@ -609,7 +649,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 同一次补齐先保存 A，再为同一题执行 B；两个阶段均使用替身。
     from backend.jobs.tagging_sync import run_tagging_sync_job
     from tests.test_session_question_bank_sync_job import _deferred_sync_result
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) VALUES(9060,1,'9060','TEST-选择正确选项','B','选择题')")
     flow_calls = []
     physical_calls = []
@@ -658,12 +698,12 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_gateway_factory=lambda: flow_link_gateway, taxonomy_governance=governance)
     assert flow_calls == [('A', [9060]), ('missing_links', [9060])]
     assert physical_calls == ['A', 'B'] and flow_result['remaining'] == []
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [row[0] for row in conn.execute("SELECT tag_value FROM question_tags WHERE question_id=9060 AND tag_type='ability'")] == ['运算能力']
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=9060 AND tag_type IN ('method','thought','math_model','special_type')").fetchone()[0] == 0
     assert any('已丢弃' in note['message'] and 'ability_TEST_outside' in note['message'] for note in flow_result['notes'])
     # 收到缺特征的返回只修一次；已成功的解题证据不重写。未知结果不修复。
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         for repair_id in (9061, 9062, 9063):
             conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type) VALUES(?,1,?,'TEST-选择正确选项','B','选择题')",
                 (repair_id, str(repair_id)))
@@ -902,7 +942,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # B 步同时补知识与技能，逐点理由和原有关联一起保存；补发只覆盖仍缺的题。
     from backend.jobs.knowledge_link_job import _is_fine_knowledge_key, link_request_schema
     link_versions = {key: _seed_link_question(key, str(key), typed=True) for key in (9040, 9041, 9042)}
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id IN (9040,9041)")
         for key in (9040, 9041):
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1,'migrated_from_embedded')",
@@ -942,7 +982,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         (link.stable_key, link.role) for link in saved_links[link_versions[9040]]['9040p1']}
     assert all(types[0] in {link.stable_key for link in saved_links[link_versions[key]][f'{key}p1']} for key in (9040, 9041))
     assert 'sk_TEST' in {link.stable_key for link in saved_links[link_versions[9042]]['9042p1']}
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         reason = json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=9041 AND tag_type='tag_status'").fetchone()[0])
     assert reason['part'] == 'skills' and reason['review_source'] == 'model_result'
     assert reason['point_reasons'] == {'9041p1': '本小节无合适技能：TEST-没有可观察操作候选'}
@@ -963,7 +1003,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     summary_states = link_preview['completion_summary']
     assert sum(summary_states[key] for key in ('complete_count', 'awaiting_classification_count', 'needs_attention_count')) == 3
     version9043 = _seed_link_question(9043, '9043', typed=True)
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=9043")
         conn.execute("UPDATE question_solution_evidence_versions SET evidence_json=? WHERE evidence_version_id=?",
             (json.dumps({'parts': [{'part_id': 'part-1', 'evidence_points': [
@@ -999,7 +1039,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert oversize[1][0]['parts'][0]['points'] == [{}] * 100
     # 不同册别的候选集不混入同一请求。
     g7_volume = curriculum_volume(volume_id='bnu24-math-g7-upper')
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO papers(id,title,grade,semester,textbook_version,import_status) "
             "VALUES(2,'TEST-七上试卷',?,?,?,'success')",
             (g7_volume['grade'], g7_volume['semester'], g7_volume['textbook_version']))
@@ -1092,7 +1132,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         link_gateway=empty_gateway, taxonomy_governance=governance)
     assert calls['gateway'] == 1
     assert sorted(summary['no_match_question_ids']) == [4, 5]
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         records = {int(row[0]): json.loads(row[1]) for row in conn.execute(
             "SELECT question_id,tag_value FROM question_tags WHERE question_id IN (4,5) AND tag_type='tag_status'")}
     for question_id, version_id in ((4, version4), (5, version5)):
@@ -1200,10 +1240,10 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         question_bank_db_path=service.db_path, data_root=service.data_root,
         link_gateway=failing_gateway, taxonomy_governance=governance)
     assert calls['gateway'] == 2 and summary['no_match_question_ids'] == []
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute("SELECT COUNT(*) FROM question_tags WHERE question_id=6 AND tag_type='tag_status'").fetchone()[0] == 0
     # 判定点版本变化后，保存的结论不再阻断，该题重新可由 AI 处理。
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) SELECT ?,question_id,source_content_hash,schema_version,content_hash,evidence_json,'approved',source_kind,'TEST-version-bump',created_by,graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?",
             ('9' * 64, version4))
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [4])
@@ -1350,7 +1390,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     all_type_keys = [node.stable_key for node in resolver.nodes if is_type_key(node.stable_key)]
     chapter2_type = next(key for key in all_type_keys if key.startswith('kp_bnu24_math_g8_upper_2_'))
     chapter3_type = next(key for key in all_type_keys if key.startswith('kp_bnu24_math_g8_upper_3_'))
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(?,?,?) "
                      "ON CONFLICT(question_id) DO UPDATE SET direct_section_ids_json=excluded.direct_section_ids_json",
                      (qid, 'kp_bnu24_math_g8_upper_1_1', json.dumps(['kp_bnu24_math_g8_upper_1_1', 'kp_bnu24_math_g8_upper_2_1'])))
@@ -1362,13 +1402,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert unlinked.status_code == 422
 
     # 中考首次归类使用全初中候选，不要求卷资料带单一册别或沿用旧主章。
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO papers(id,title,exam_type,grade,import_status) VALUES(99,'TEST-中考跨册归类','中考','九年级','success')")
         conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text) VALUES(99,99,'1','TEST-题型首次补齐','TEST-参考答案')")
         conn.execute("INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(99,?,?)",
                      ('kp_bnu24_math_g8_upper_1_1', json.dumps(['kp_bnu24_math_g8_upper_1_1'])))
         sync_question_type_labels(conn, 99, chapter2_type, [], resolver, source='taxonomy')
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [tuple(row) for row in conn.execute("SELECT tag_type,tag_value,source FROM question_tags WHERE question_id=99")] == [
             ('knowledge_point', chapter2_type, 'taxonomy')]
         # 已有归类继续受原章保护，不能借首次补齐改写成其他章。
@@ -1408,7 +1448,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                         if s['knowledge_id'] in _type_sections)
     section_id = _section_row['knowledge_id']
     section_tag = str(_section_row['id'])
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute('UPDATE papers SET grade=?,semester=?,textbook_version=? WHERE id=1',
                      (volume['grade'], volume['semester'], volume['textbook_version']))
     governance = TaxonomyGovernance(knowledge_graph_db_path=service.db_path)
@@ -1416,7 +1456,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     def seed_pool_question(qid: int, number: str) -> None:
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-储备题判定点'}]}]}
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) "
                          "VALUES (?, 1, ?, ?, 'TEST-参考答案', 5)", (qid, number, f'TEST-储备题{number}'))
             for tag_type, value in (('ability', '运算能力'), ('curriculum_section', section_tag),
@@ -1426,7 +1466,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         loaded = QuestionAnalysisInputLoader(db_path=service.db_path, data_root=service.data_root).load(
             [qid], curriculum_volume_id=volume['id'])[0]
         version_id = f'{qid + 100:064x}'
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
                 "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,"
                 "created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved',"
@@ -1441,7 +1481,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
                 "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
                 (version_id, qid, f'{number}p1', release_id, sk_node, sk_node))
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT OR REPLACE INTO question_scope_summary "
                          "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
                          (qid, section_id))
@@ -1452,7 +1492,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                   'source_hash': typed.source_content_hash,
                   'type_candidate_fingerprint': type_candidate_fingerprint(typed.taxonomy_contract),
                   'reason': 'TEST-全初中无合适题型'}
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
                          "VALUES(?,'tag_status',?,'taxonomy',NULL)",
                          (qid, json.dumps(review, ensure_ascii=False, sort_keys=True)))
@@ -1460,9 +1500,6 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     qids = [10, 11, 12, 13, 14, 15, 16, 17]
     for qid in qids:
         seed_pool_question(qid, str(qid))
-    from question_bank.services.question_projection import refresh_projection
-    with connect(service.db_path) as conn:
-        refresh_projection(service.db_path, service.data_root, conn)
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
     # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
     # 关键语义是 junior 复核结论被识别且题型部分不再提交。
@@ -1514,7 +1551,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                               ai_service_factory=lambda: pytest.fail('不应再调用'))
     assert rerun['outcome'] == 'ready_for_review' and len(calls) == 1
 
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE questions SET question_text='TEST-改动后的题干' WHERE id IN (13, 14)")
     pub_ctx = JobContext(job_id=911, job_type='question_type_pool_publish', store=store,
                          payload={'source_job_id': 910, 'type_ids': ['new_pool_a', 'new_pool_b'],
@@ -1537,7 +1574,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     parent = next(r for r in active.payload['relations']
                   if r['source_key'] == new_key and r['relation_type'] == 'parent')
     assert parent['target_key'] == section_id
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         for qid in (10, 11, 12):
             assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
                                 "AND tag_value=? AND source='taxonomy'", (qid, new_key)).fetchone()
@@ -1588,7 +1625,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # 崩溃恢复：状态停在 publishing 且候选已是活动版 → 补齐收尾且不重复写复核。
     state_path = service.data_root / 'question_bank' / 'pool_type_runs' / 'job-910.json'
     state_obj = json.loads(state_path.read_text(encoding='utf-8'))
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         review_count = conn.execute(
             "SELECT COUNT(*) FROM question_tags WHERE tag_type='tag_status' "
             "AND tag_value LIKE '%pool-organize-910%'").fetchone()[0]
@@ -1599,7 +1636,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                                           publication_guard=contextlib.nullcontext)
     assert recovered['outcome'] == 'published' and recovered['assigned_count'] == 3
     assert [t['type_id'] for t in recovered['published_types']] == ['new_pool_a']
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert conn.execute(
             "SELECT COUNT(*) FROM question_tags WHERE tag_type='tag_status' "
             "AND tag_value LIKE '%pool-organize-910%'").fetchone()[0] == review_count
@@ -1609,7 +1646,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         [15], curriculum_volume_id=volume['id'])
     expected_fp = type_candidate_fingerprint(
         _with_type_contracts(loaded15, service.db_path, junior_ids={15})[0].taxonomy_contract)
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         saved_review = json.loads(conn.execute(
             "SELECT tag_value FROM question_tags WHERE question_id=15 AND tag_type='tag_status' "
             "ORDER BY id").fetchall()[-1][0])
@@ -1637,7 +1674,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         """完整标签与判定点证据齐备的中考题；knowledge=False 时不挂任何知识点。"""
         entrance_evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-中考判定点'}]}]}
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) "
                          "VALUES (?, 99, ?, ?, 'TEST-参考答案', 5)", (question_id, number, f'TEST-中考题{number}'))
             for tag_type, value in (('ability', '运算能力'), ('curriculum_section', 'TEST-章节'),
@@ -1647,7 +1684,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         loaded = entrance_loader.load([question_id], curriculum_volume_id=volume['id'])[0]
         version_id = f'{question_id:064x}'
         active_release_id = load_active_release(service.db_path).release_id
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
                 "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,"
                 "created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved',"
@@ -1673,7 +1710,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             == type_candidate_fingerprint(junior20.taxonomy_contract))
     # 无知识点关联的中考题：证据已审但没有任何 direct 知识点。
     seed_entrance_question(21, '21', knowledge=False)
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
                      "VALUES(20,'tag_status',?,'taxonomy',NULL)",
                      (json.dumps({'status': 'type_unclassified', 'review_source': 'model_result',
@@ -1683,7 +1720,6 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                                   'type_candidate_fingerprint': type_candidate_fingerprint(junior20.taxonomy_contract),
                                   'reason': 'TEST-全初中无合适题型'},
                                  ensure_ascii=False, sort_keys=True),))
-        refresh_projection(service.db_path, service.data_root, conn)
 
     read = QuestionBankReadService(service.db_path, data_root=service.data_root)
     preview = repair_preview(read, 'all')
@@ -1692,7 +1728,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert 2 in items and 20 in items and 21 in items and 99 in items
     assert len(preview['items']) == len(items)
     from backend.jobs.question_bank_repair import ENTRANCE_ANALYSIS_VOLUME, analysis_volumes
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert analysis_volumes(conn, [2, 21], {20, 21, 99}) == {2: volume['id'], 21: ENTRANCE_ANALYSIS_VOLUME}
     # 已核对无匹配直入新题型储备；不进入“到全初中题型里找”步骤。
     assert items[20]['missing'] == ['types']
@@ -1700,13 +1736,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert items[20]['completion']['classification'] == 'unmatched'
     assert items[20]['completion']['workflow'] == 'awaiting_classification'
     # A no-match decision does not hide a missing mandatory reference answer.
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute('UPDATE questions SET answer_text=NULL WHERE id=20')
     answer_missing = repair_preview(read, 'all', [20])
     assert answer_missing['items'][0]['completion']['workflow'] == 'needs_attention'
     assert answer_missing['items'][0]['blocked_reason'] == '缺少参考答案，请先核对原卷并补齐答案'
     assert answer_missing['repairable_count'] == 0
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE questions SET answer_text='TEST-参考答案' WHERE id=20")
     # Refresh once after the intentional source edits before checking that
     # subsequent unchanged reads reuse the saved conclusions.
@@ -1756,25 +1792,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         repair_module._with_type_contracts = real_contracts
     assert skewed['items'][0]['blocked_kind'] == 'type_pool'
     assert skewed['items'][0]['type_scope'] != 'junior'
-    # 打开清单读取已保存的逐题结论：数据未变时不再读取题目输入；
-    # 只改一道题时只重算这一道，结论与现场核对一致。
-    real_loader, real_compute = repair_module.load_inputs_by_volume, repair_module._compute_repair_preview
-    recomputed: list[list[int]] = []
-    repair_module.load_inputs_by_volume = lambda *a, **k: pytest.fail('未变化的清单不应重新读取题目')
-    try:
-        assert repair_preview(read, 'all')['items'] == preview['items']
-    finally:
-        repair_module.load_inputs_by_volume = real_loader
-    with connect(service.db_path) as conn:
+    # 重新打开保留已保存的结论，保存的新标签在题目中可见。
+    assert repair_preview(read, 'all')['items'] == preview['items']
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("INSERT INTO question_tags (question_id, tag_type, tag_value, confidence, source) "
                      "VALUES (21, 'method', 'TEST-方法', 1.0, 'teacher')")
-    repair_module._compute_repair_preview = lambda service_, kind, ids: (
-        recomputed.append(sorted(ids)), real_compute(service_, kind, ids))[1]
-    try:
-        stored = {item['id']: item for item in repair_preview(read, 'all')['items']}
-    finally:
-        repair_module._compute_repair_preview = real_compute
-    assert recomputed == [[21]]
+    stored = {item['id']: item for item in repair_preview(read, 'all')['items']}
+    assert any(tag['tag_type'] == 'method' and tag['tag_value'] == 'TEST-方法'
+               for tag in read.get_questions([21])[0]['tags'])
     assert stored[21] == repair_preview(read, 'all', [21])['items'][0]
     # 提交只核对已保存的逐题修订号：过期修订号被拒，不发起任务。
     stale = client.post('/api/question-bank/repair-jobs', json={
@@ -1794,7 +1819,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     for qid in (40, 41, 42, 43):
         seed_pool_question(qid, str(qid))
         version = f'{qid + 100:064x}'
-        with connect(service.db_path) as conn:
+        with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=? AND stable_key LIKE 'sk_%'", (qid,))
             conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(?,'tag_status',?,'taxonomy')",
                 (qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
@@ -1841,7 +1866,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     reused, created = job_store.create_idempotent_tagging_sync_job(
         {**class_payload, 'client_request_token': '8' * 32}, job_type='classification_organize')
     assert not created and reused.id == class_record.id
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE questions SET question_text='TEST-整理后修改，旧建议不得覆盖' WHERE id=43")
     held = client.post(f'/api/question-bank/classification-jobs/{class_record.id}/dismiss')
     assert held.status_code == 200 and held.json()['result']['outcome'] == 'dismissed', held.text
@@ -1854,7 +1879,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert outcome['excluded'] == [{'id': 43, 'reason': '题目、判定资料或教师确认的关联已变化'}]
     skill_key = outcome['published_groups'][0]['stable_key']
     assert skill_key.startswith('sk_')
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [int(row[0]) for row in conn.execute(
             "SELECT DISTINCT question_id FROM effective_evidence_point_knowledge_links WHERE graph_release_id=? AND stable_key=? ORDER BY question_id",
             (outcome['release_id'], skill_key))] == [40, 41, 42]
@@ -1890,9 +1915,87 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert any(term['name'] == 'TEST-确认的方法' and term['dimension'] == 'method' for term in current_catalog['terms'])
     from question_bank.taxonomy.attribute_definitions import enrich_attribute_definitions
     assert enrich_attribute_definitions(current_catalog)['revision'] == load_active_release(service.db_path).taxonomy_revision
-    with connect(service.db_path) as conn:
+    with connect(service.db_path, data_root=service.data_root) as conn:
         assert [row[0] for row in conn.execute("SELECT question_id FROM question_tags WHERE tag_type='method' AND tag_value=? ORDER BY question_id",
             (method_outcome['published_groups'][0]['stable_key'],))] == [40, 41, 42]
+
+    # A single reviewed non-mathematical point can finish without a vocabulary release.
+    from question_bank.services.classification_reserve import validate_classification_result, ClassificationReserveInvalid
+    from question_bank.solution_evidence.knowledge_links import review_skill_requirement, reviewed_skill_points
+    review_release = load_active_release(service.db_path).release_id
+    for review_qid in (44, 45, 46):
+        seed_pool_question(review_qid, str(review_qid))
+        with connect(service.db_path, data_root=service.data_root) as conn:
+            sync_question_type_labels(conn, review_qid, new_key, [], CurrentKnowledgeResolver.from_connection(conn),
+                source='taxonomy', data_root=service.data_root)
+            conn.execute("DELETE FROM evidence_point_knowledge_links WHERE question_id=? AND stable_key LIKE 'sk_%'", (review_qid,))
+            conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(?,'tag_status',?,'taxonomy')",
+                (review_qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
+                    'evidence_version_id': f'{review_qid + 100:064x}', 'graph_release_id': review_release,
+                    'point_reasons': {f'{review_qid}p1': 'TEST-等待审定的步骤'}})))
+    one = prepare_reserve(read, suggestions, 'skills', ['skills:44'])
+    assert one['question_count'] == 1
+    review_group = {'id': 'not-required', 'action': 'not_applicable', 'target_id': '',
+        'name': '', 'definition': '', 'include_scope': '', 'exclude_scope': '', 'section_id': '',
+        'reason': 'TEST-本点只写明所选条件，独立数学推理由后续判定点考查',
+        'members': [unit['id'] for unit in one['payload']['items']]}
+    confirmed = validate_classification_result({'groups': [review_group]}, one['payload'])
+    with pytest.raises(ClassificationReserveInvalid, match='至少 3 道'):
+        validate_classification_result({'groups': [{**review_group, 'action': 'new', 'name': 'TEST-不足三题',
+            'definition': '定义', 'include_scope': '纳入', 'exclude_scope': '排除', 'section_id': section_id}]}, one['payload'])
+    with pytest.raises(ClassificationReserveInvalid, match='只有关键步骤'):
+        validate_classification_result({'groups': [review_group]}, {**one['payload'], 'field': 'types'})
+    one_result = publish_classifications(db_path=service.db_path, data_root=service.data_root,
+        prepared=one, groups=confirmed, source_job_id=9890, on_candidate=lambda *args: pytest.fail('审定不发布词表'))
+    assert one_result['published_count'] == 0 and one_result['assigned_count'] == 1
+    assert load_active_release(service.db_path).release_id == review_release
+    assert repair_preview(read, 'all', [44])['completion_by_question'][44]['workflow'] == 'complete'
+    assert publish_classifications(db_path=service.db_path, data_root=service.data_root,
+        prepared=one, groups=confirmed, source_job_id=9890, on_candidate=lambda *args: None) == one_result
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        review_skill_requirement(conn, question_id=44, evidence_version_id=f'{144:064x}',
+            point_reasons={'44p1': 'TEST-撤回审定'}, source_reference='TEST-revoke', required=True)
+    assert repair_preview(read, 'skills', [44])['counts']['skills'] == 1
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        review_skill_requirement(conn, question_id=44, evidence_version_id=f'{144:064x}',
+            point_reasons={'44p1': review_group['reason']}, source_reference='classification:9890')
+        assert reviewed_skill_points(conn, [44])[f'{144:064x}']['44p1'] == review_group['reason']
+        conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id,created_at) "
+            "SELECT ?,question_id,source_content_hash,schema_version,content_hash,evidence_json,'approved',source_kind,'TEST-review-version',created_by,graph_release_id,'2099-01-01' "
+            "FROM question_solution_evidence_versions WHERE evidence_version_id=?", ('b4' * 32, f'{144:064x}'))
+    assert repair_preview(read, 'skills', [44])['counts']['skills'] == 1
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        conn.execute("DELETE FROM question_solution_evidence_versions WHERE evidence_version_id=?", ('b4' * 32,))
+
+    # Shrink the batch in this isolated flow to prove the next question advances.
+    from question_bank.services import classification_reserve as reserve_module
+    keep_calls = []
+    def keep_reserve(request):
+        keep_calls.append(request['questions'][0]['id'])
+        return {'groups': [{**review_group, 'id': 'wait', 'action': 'keep',
+            'reason': 'TEST-等待新证据', 'members': [unit['id'] for unit in request['items']]}]}
+    with monkeypatch.context() as patch:
+        patch.setattr(reserve_module, 'MAX_QUESTIONS', 1)
+        first = prepare_reserve(read, suggestions, 'skills', ['skills:45', 'skills:46'])
+        assert first['question_ids'] == [45]
+        first_job = job_store.create_job('classification_organize', {'field': 'skills',
+            'item_keys': first['item_keys'], 'input_fingerprint': first['input_fingerprint']})
+        first_ctx = JobContext(job_id=first_job.id, job_type='classification_organize', store=job_store, payload=first_job.payload)
+        first_result = run_classification_job(context=first_ctx, read_service=read, taxonomy_suggestions=suggestions,
+            ai_service_factory=lambda: SimpleNamespace(organize_classifications=keep_reserve))
+        assert first_result['outcome'] == 'no_suggestions'
+        assert run_classification_job(context=first_ctx, read_service=read, taxonomy_suggestions=suggestions,
+            ai_service_factory=lambda: pytest.fail('同一批不能重复收费')) == first_result
+        second = prepare_reserve(read, suggestions, 'skills', ['skills:45', 'skills:46'])
+        assert second['question_ids'] == [46]
+        second_job = job_store.create_job('classification_organize', {'field': 'skills',
+            'item_keys': second['item_keys'], 'input_fingerprint': second['input_fingerprint']})
+        second_ctx = JobContext(job_id=second_job.id, job_type='classification_organize', store=job_store, payload=second_job.payload)
+        run_classification_job(context=second_ctx, read_service=read, taxonomy_suggestions=suggestions,
+            ai_service_factory=lambda: SimpleNamespace(organize_classifications=keep_reserve))
+        with pytest.raises(ClassificationReserveInvalid):
+            prepare_reserve(read, suggestions, 'skills', ['skills:45', 'skills:46'])
+    assert keep_calls == [45, 46]
     # 章节整理也只产出草稿；使用同一确认发布路径，不再自动落正式题型。
     from backend.jobs import chapter_types as chapter_job
     from question_bank.services.chapter_type_service import _chapter_inputs

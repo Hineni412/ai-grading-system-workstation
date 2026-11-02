@@ -253,31 +253,33 @@ class SecureRootFilesystem:
 
     @contextlib.contextmanager
     def create_exclusive(self, path: Path) -> Iterator[Any]:
-        _require_windows()
-        clean = self._clean_path(path)
-        snapshot = self._snapshot(clean, include_leaf=False)
-        self._before_handle_use("create", clean)
-        with self._windows_parent_guards(clean, snapshot) as guards:
-            handle = _win_create_file(
-                clean,
-                _GENERIC_WRITE | _FILE_READ_ATTRIBUTES,
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE,
-                _CREATE_NEW,
-                _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-            try:
-                self._validate_windows_handle(
-                    handle,
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path):
+            _require_windows()
+            clean = self._clean_path(path)
+            snapshot = self._snapshot(clean, include_leaf=False)
+            self._before_handle_use("create", clean)
+            with self._windows_parent_guards(clean, snapshot) as guards:
+                handle = _win_create_file(
                     clean,
-                    guards.root_final,
-                    expected_identity=None,
-                    directory=False,
+                    _GENERIC_WRITE | _FILE_READ_ATTRIBUTES,
+                    _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+                    _CREATE_NEW,
+                    _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
                 )
-                writer = _WindowsWriter(handle)
-                yield writer
-                writer.flush()
-            finally:
-                _CloseHandle(handle)
+                try:
+                    self._validate_windows_handle(
+                        handle,
+                        clean,
+                        guards.root_final,
+                        expected_identity=None,
+                        directory=False,
+                    )
+                    writer = _WindowsWriter(handle)
+                    yield writer
+                    writer.flush()
+                finally:
+                    _CloseHandle(handle)
 
     def read_bytes(self, path: Path, *, max_bytes: int | None = None) -> bytes:
         _require_windows()
@@ -328,142 +330,150 @@ class SecureRootFilesystem:
             raise SecureFilesystemError("secure text decode failed") from None
 
     def atomic_write_bytes(self, path: Path, content: bytes) -> None:
-        _require_windows()
-        clean = self._clean_path(path)
-        snapshot = self._snapshot(clean, include_leaf=True, allow_missing_leaf=True)
-        self._before_handle_use("atomic_write", clean)
-        with self._windows_parent_guards(clean, snapshot) as guards:
-            self._reject_windows_reparse_leaf(clean, guards.root_final)
-            temporary = clean.parent / f".{clean.name}.{uuid.uuid4().hex}.tmp"
-            handle = _win_create_file(
-                temporary,
-                _GENERIC_WRITE | _DELETE | _FILE_READ_ATTRIBUTES,
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
-                _CREATE_NEW,
-                _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-            renamed = False
-            primary_error: BaseException | None = None
-            try:
-                self._validate_windows_handle(
-                    handle,
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path) as storage_temporary:
+            _require_windows()
+            clean = self._clean_path(path)
+            snapshot = self._snapshot(clean, include_leaf=True, allow_missing_leaf=True)
+            self._before_handle_use("atomic_write", clean)
+            with self._windows_parent_guards(clean, snapshot) as guards:
+                self._reject_windows_reparse_leaf(clean, guards.root_final)
+                temporary = clean.parent / f".{clean.name}.{uuid.uuid4().hex}.tmp"
+                storage_temporary.append(temporary)
+                handle = _win_create_file(
                     temporary,
-                    guards.root_final,
-                    expected_identity=None,
-                    directory=False,
+                    _GENERIC_WRITE | _DELETE | _FILE_READ_ATTRIBUTES,
+                    _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                    _CREATE_NEW,
+                    _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
                 )
-                _win_write_all(handle, bytes(content))
-                if not _FlushFileBuffers(handle):
-                    _raise_last_windows_error()
-                _win_rename_handle(handle, clean)
-                renamed = True
-            except BaseException as error:
-                primary_error = error
-                raise
-            finally:
-                cleanup_error: BaseException | None = None
-                if not renamed:
-                    try:
-                        _win_delete_handle(handle)
-                    except BaseException as error:
-                        cleanup_error = error
+                renamed = False
+                primary_error: BaseException | None = None
                 try:
-                    _CloseHandle(handle)
+                    self._validate_windows_handle(
+                        handle,
+                        temporary,
+                        guards.root_final,
+                        expected_identity=None,
+                        directory=False,
+                    )
+                    _win_write_all(handle, bytes(content))
+                    if not _FlushFileBuffers(handle):
+                        _raise_last_windows_error()
+                    _win_rename_handle(handle, clean)
+                    renamed = True
                 except BaseException as error:
-                    if cleanup_error is None:
-                        cleanup_error = error
-                if primary_error is None and cleanup_error is not None:
-                    raise cleanup_error
+                    primary_error = error
+                    raise
+                finally:
+                    cleanup_error: BaseException | None = None
+                    if not renamed:
+                        try:
+                            _win_delete_handle(handle)
+                        except BaseException as error:
+                            cleanup_error = error
+                    try:
+                        _CloseHandle(handle)
+                    except BaseException as error:
+                        if cleanup_error is None:
+                            cleanup_error = error
+                    if primary_error is None and cleanup_error is not None:
+                        raise cleanup_error
 
     def write_json_atomic(self, path: Path, payload: Mapping[str, Any]) -> None:
         serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         self.atomic_write_bytes(path, serialized.encode("utf-8"))
 
     def replace(self, source: Path, destination: Path) -> None:
-        _require_windows()
-        clean_source = self._clean_path(source)
-        clean_destination = self._clean_path(destination)
-        source_snapshot = self._snapshot(clean_source, include_leaf=True)
-        destination_snapshot = self._snapshot(
-            clean_destination,
-            include_leaf=True,
-            allow_missing_leaf=True,
-        )
-        self._before_handle_use("replace", clean_source)
-        with contextlib.ExitStack() as stack:
-            source_guards = stack.enter_context(
-                self._windows_parent_guards(clean_source, source_snapshot)
-            )
-            destination_guards = stack.enter_context(
-                self._windows_parent_guards(clean_destination, destination_snapshot)
-            )
-            if source_guards.root_final != destination_guards.root_final:
-                raise SecureFilesystemError("replace roots differ")
-            self._reject_windows_reparse_leaf(
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(source, destination):
+            _require_windows()
+            clean_source = self._clean_path(source)
+            clean_destination = self._clean_path(destination)
+            source_snapshot = self._snapshot(clean_source, include_leaf=True)
+            destination_snapshot = self._snapshot(
                 clean_destination,
-                destination_guards.root_final,
+                include_leaf=True,
+                allow_missing_leaf=True,
             )
-            handle = _win_create_file(
-                clean_source,
-                _DELETE | _FILE_READ_ATTRIBUTES,
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
-                _OPEN_EXISTING,
-                _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-            try:
-                self._validate_windows_handle(
-                    handle,
-                    clean_source,
-                    source_guards.root_final,
-                    expected_identity=source_snapshot.get(self._key(clean_source)),
-                    directory=False,
+            self._before_handle_use("replace", clean_source)
+            with contextlib.ExitStack() as stack:
+                source_guards = stack.enter_context(
+                    self._windows_parent_guards(clean_source, source_snapshot)
                 )
-                _win_rename_handle(handle, clean_destination)
-            finally:
-                _CloseHandle(handle)
+                destination_guards = stack.enter_context(
+                    self._windows_parent_guards(clean_destination, destination_snapshot)
+                )
+                if source_guards.root_final != destination_guards.root_final:
+                    raise SecureFilesystemError("replace roots differ")
+                self._reject_windows_reparse_leaf(
+                    clean_destination,
+                    destination_guards.root_final,
+                )
+                handle = _win_create_file(
+                    clean_source,
+                    _DELETE | _FILE_READ_ATTRIBUTES,
+                    _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                    _OPEN_EXISTING,
+                    _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+                )
+                try:
+                    self._validate_windows_handle(
+                        handle,
+                        clean_source,
+                        source_guards.root_final,
+                        expected_identity=source_snapshot.get(self._key(clean_source)),
+                        directory=False,
+                    )
+                    _win_rename_handle(handle, clean_destination)
+                finally:
+                    _CloseHandle(handle)
 
     def unlink_many(self, paths: Iterable[Path]) -> None:
-        _require_windows()
-        clean_paths = tuple(dict.fromkeys(self._clean_path(path) for path in paths))
-        if not clean_paths:
-            return
-        snapshots = {
-            path: self._snapshot(path, include_leaf=True, allow_missing_leaf=True)
-            for path in clean_paths
-        }
-        self._before_handle_use("unlink_many", clean_paths[0])
-        opened: list[int] = []
-        with contextlib.ExitStack() as stack:
-            root_final: str | None = None
-            try:
-                for path in clean_paths:
-                    guards = stack.enter_context(
-                        self._windows_parent_guards(path, snapshots[path])
-                    )
-                    if root_final is None:
-                        root_final = guards.root_final
-                    elif guards.root_final != root_final:
-                        raise SecureFilesystemError("unlink roots differ")
-                    handle = _win_try_open_delete(path)
-                    if handle is None:
-                        continue
-                    try:
-                        self._validate_windows_handle(
-                            handle,
-                            path,
-                            guards.root_final,
-                            expected_identity=snapshots[path].get(self._key(path)),
-                            directory=False,
+        from backend.files.storage_ledger import track_storage_files
+        paths = tuple(paths)
+        with track_storage_files(*paths):
+            _require_windows()
+            clean_paths = tuple(dict.fromkeys(self._clean_path(path) for path in paths))
+            if not clean_paths:
+                return
+            snapshots = {
+                path: self._snapshot(path, include_leaf=True, allow_missing_leaf=True)
+                for path in clean_paths
+            }
+            self._before_handle_use("unlink_many", clean_paths[0])
+            opened: list[int] = []
+            with contextlib.ExitStack() as stack:
+                root_final: str | None = None
+                try:
+                    for path in clean_paths:
+                        guards = stack.enter_context(
+                            self._windows_parent_guards(path, snapshots[path])
                         )
-                    except Exception:
+                        if root_final is None:
+                            root_final = guards.root_final
+                        elif guards.root_final != root_final:
+                            raise SecureFilesystemError("unlink roots differ")
+                        handle = _win_try_open_delete(path)
+                        if handle is None:
+                            continue
+                        try:
+                            self._validate_windows_handle(
+                                handle,
+                                path,
+                                guards.root_final,
+                                expected_identity=snapshots[path].get(self._key(path)),
+                                directory=False,
+                            )
+                        except Exception:
+                            _CloseHandle(handle)
+                            raise
+                        opened.append(handle)
+                    for handle in opened:
+                        _win_delete_handle(handle)
+                finally:
+                    for handle in opened:
                         _CloseHandle(handle)
-                        raise
-                    opened.append(handle)
-                for handle in opened:
-                    _win_delete_handle(handle)
-            finally:
-                for handle in opened:
-                    _CloseHandle(handle)
 
     def _clean_path(self, path: Path) -> Path:
         raw = str(path)

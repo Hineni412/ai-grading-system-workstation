@@ -175,8 +175,13 @@ def _source_paths(root: Path, data_dir: Path | None = None) -> tuple[Path, Path,
 
 def copy_private_data(root: Path, target: Path, *, include_api: bool, data_dir: Path | None = None) -> None:
     data, profile, taxonomy = _source_paths(root, data_dir)
+    from update_tools.backup_core import _is_storage_ledger_member
+
     def ignore(directory: str, names: list[str]) -> set[str]:
         result = set(_IGNORE(directory, names)) | {name for name in names if name == "logs"}
+        if Path(directory) == data / "runtime_state":
+            result.update(name for name in names
+                          if _is_storage_ledger_member(Path("user_data/runtime_state") / name))
         if not include_api:
             result.update(name for name in names if name.startswith("api_profiles.json"))
         return result

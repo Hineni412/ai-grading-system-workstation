@@ -193,7 +193,7 @@ async function loadScope(
       sessionId,
       controller.signal,
       apiScope,
-      'summary',
+      'overview',
     )
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
     rememberClassAnalysis(sessionId, apiScope, result)
@@ -222,7 +222,7 @@ async function ensureMerged(sessionId: number): Promise<void> {
       sessionId,
       controller.signal,
       '',
-      'summary',
+      'overview',
     )
     rememberClassAnalysis(sessionId, '', result)
     if (!controller.signal.aborted && props.sessionId === sessionId) {

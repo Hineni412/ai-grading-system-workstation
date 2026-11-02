@@ -100,6 +100,7 @@ def summarize_cleanup(paths: Any, category: str) -> dict:
 
 def clear_category(paths: Any, category: str, *, manager: Any) -> dict:
     from backend.ops.lock import OpsOperationLock
+    from backend.files.storage_ledger import track_storage_paths
     if category not in CLEANABLE:
         raise ValueError("这一分类不提供整类清理。")
     if Path(paths.data_root).is_symlink() or Path(paths.data_root).is_junction():
@@ -114,20 +115,21 @@ def clear_category(paths: Any, category: str, *, manager: Any) -> dict:
         if active:
             raise RuntimeError("有尚未结束的任务，请在任务中心处理后再清理。")
         states, kept_operation = _operation_states(paths) if category == "update_copies" else ({}, None)
-        for path, info, parts in _entries(paths, category):
-            name = path.relative_to(root).as_posix()
-            try:
-                if path.is_symlink() or not path.is_file() or not _is_under(path, root):
+        with track_storage_paths(root, *(root / prefix for prefix in _ROOTS[category])):
+            for path, info, parts in _entries(paths, category):
+                name = path.relative_to(root).as_posix()
+                try:
+                    if path.is_symlink() or not path.is_file() or not _is_under(path, root):
+                        continue
+                    if _reason(path, parts, states=states, kept_operation=kept_operation):
+                        continue
+                    path.unlink()
+                    freed += info.st_size
+                    removed += 1
+                except PermissionError:
+                    skipped.append({"path": name, "reason": "文件正在使用或暂不可写，已保留；请关闭相关任务后重试。"})
+                except FileNotFoundError:
                     continue
-                if _reason(path, parts, states=states, kept_operation=kept_operation):
-                    continue
-                path.unlink()
-                freed += info.st_size
-                removed += 1
-            except PermissionError:
-                skipped.append({"path": name, "reason": "文件正在使用或暂不可写，已保留；请关闭相关任务后重试。"})
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                skipped.append({"path": name, "reason": str(exc)})
+                except OSError as exc:
+                    skipped.append({"path": name, "reason": str(exc)})
     return {"deleted_files": removed, "freed_bytes": freed, "skipped": skipped}

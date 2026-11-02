@@ -109,8 +109,8 @@ export type RepairStepKey = 'analysis' | 'types' | 'types_junior' | 'knowledge_p
 export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_junior', 'knowledge_points', 'skills']
 export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; keep: string; miss: string }> = {
   analysis: { title: '补基础分析', do: '补齐缺失的判定点、解题证据或基础标签与难度', keep: '已有合格内容保留', miss: '留在清单并写明原因' },
-  types: { title: '确认题型', do: '从题目所在学期的候选题型中选主题型；中考题直接用全初中题型', keep: '不改判定点与知识点', miss: '有理由时保留为「完成·待归类」' },
-  types_junior: { title: '到全初中题型里找', do: '本册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「分类储备」' },
+  types: { title: '确认题型', do: '从本册及以前册的候选题型中选主题型；中考题直接用全初中题型', keep: '不改判定点与知识点', miss: '有理由时保留为「完成·待归类」' },
+  types_junior: { title: '到全初中题型里找', do: '本册及以前册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「分类储备」' },
   knowledge_points: { title: '补知识点关联', do: '每题至少关联一个细项知识点', keep: '不改判定点正文', miss: 'AI 未给出时仍需处理；没有候选时进入分类储备' },
   skills: { title: '补关键步骤关联', do: '每个解答步骤关联关键步骤，或说明本小节无合适技能的理由', keep: '已有本册与前置关联保留', miss: '有理由的步骤进入分类储备；无关联且无说明仍需处理' },
 }

@@ -99,10 +99,15 @@ _STEP_DIAGNOSIS_CACHE = ResultCache(24, max_bytes=32 * 1024 * 1024)
 def build_session_step_diagnosis(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
+    assessment_rows=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
 
+    if assessment_rows is not None:
+        return _build_session_step_diagnosis_uncached(
+            db, session_id, student_ids=student_ids, question_bank_path=question_bank_path,
+            include_patterns=include_patterns, assessment_rows=assessment_rows)
     bank_source = question_bank_path or question_bank_db_path(Path(db.db_path))
     try:
         normalized_student_ids = tuple(int(value) for value in student_ids)
@@ -172,6 +177,7 @@ def session_step_diagnosis_token(
 def _build_session_step_diagnosis_uncached(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
+    assessment_rows=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
@@ -304,7 +310,8 @@ def _build_session_step_diagnosis_uncached(
                 }
                 result.questions.setdefault(item.item_ref, []).append(entry)
                 info[(item.item_ref, sid)] = entry
-        rows = db.results.get_active_assessment_evidence(student_ids=student_ids, session_ids=[session_id])
+        rows = (db.results.get_active_assessment_evidence(student_ids=student_ids, session_ids=[session_id])
+                if assessment_rows is None else assessment_rows)
         with db._connect() as grading:
             ai_scores = {int(row[0]): row[1] for row in grading.execute(
                 "SELECT d.id, d.ai_score_awarded FROM session_details d "

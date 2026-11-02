@@ -724,84 +724,86 @@ class ScanGradingWorkspace:
                 return job
 
     def start_new_upload_batch(self, session_id: int) -> dict[str, Any]:
-        with self._lock(session_id):
-            current_manifest = self._load_or_create_manifest(session_id)
-            if self._active_scan_analysis_job(session_id) is not None:
-                raise ActiveScanAnalysisError(
-                    "active scan analysis must be resolved first"
-                )
-            current_run = self.get_grading_run(session_id)
-            active_job = self._active_grading_job(session_id)
-            if (
-                current_run is not None
-                and current_run["state"]
-                in {
-                    "running",
-                    "pause_requested",
-                    "paused",
-                    "interrupted",
-                    "cancel_requested",
-                }
-            ) or active_job is not None:
-                raise ScanGradingWorkspaceError("active grading run must be resolved first")
-            previous_manifest = current_manifest
-            if not self._manifest_path(session_id).exists():
-                self._write_manifest(session_id, previous_manifest)
-            run_floor_id = int(previous_manifest.get("run_floor_id") or 0)
-            if self.grading_db_path is not None:
-                from backend.scan_grading.grading_run_store import GradingRunStore
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id)):
+            with self._lock(session_id):
+                current_manifest = self._load_or_create_manifest(session_id)
+                if self._active_scan_analysis_job(session_id) is not None:
+                    raise ActiveScanAnalysisError(
+                        "active scan analysis must be resolved first"
+                    )
+                current_run = self.get_grading_run(session_id)
+                active_job = self._active_grading_job(session_id)
+                if (
+                    current_run is not None
+                    and current_run["state"]
+                    in {
+                        "running",
+                        "pause_requested",
+                        "paused",
+                        "interrupted",
+                        "cancel_requested",
+                    }
+                ) or active_job is not None:
+                    raise ScanGradingWorkspaceError("active grading run must be resolved first")
+                previous_manifest = current_manifest
+                if not self._manifest_path(session_id).exists():
+                    self._write_manifest(session_id, previous_manifest)
+                run_floor_id = int(previous_manifest.get("run_floor_id") or 0)
+                if self.grading_db_path is not None:
+                    from backend.scan_grading.grading_run_store import GradingRunStore
 
-                latest_run = GradingRunStore(self.grading_db_path).latest(int(session_id))
-                if latest_run is not None:
-                    run_floor_id = max(run_floor_id, latest_run.id)
-            manifest = {
-                "batch_id": uuid4().hex,
-                "revision": 0,
-                "state": "draft",
-                "files": [],
-                "frozen_at": None,
-                "run_floor_id": run_floor_id,
-            }
-            history_dir = (
-                self._session_dir(session_id)
-                / "scan_history"
-                / str(previous_manifest["batch_id"])
-            )
-            archive_pairs = []
-            for name in (
-                "scan_analysis_latest.json",
-                "scan_decisions_state.json",
-                "scan_manual_decisions_latest.json",
-            ):
-                source = self._session_dir(session_id) / name
-                if source.exists():
-                    archive_pairs.append((source, history_dir / name))
-            if any(target.exists() for _source, target in archive_pairs):
-                raise ScanGradingWorkspaceError("scan batch archive already exists")
-            transition = {
-                "version": 2,
-                "previous_batch_id": str(previous_manifest["batch_id"]),
-                "previous_manifest": previous_manifest,
-                "next_manifest": manifest,
-                "archive_files": [source.name for source, _target in archive_pairs],
-            }
-            self._atomic_write_json(self._transition_path(session_id), transition)
-            try:
-                if archive_pairs:
-                    history_dir.mkdir(parents=True, exist_ok=True)
-                for source, target in archive_pairs:
-                    os.replace(source, target)
-                self._write_manifest(session_id, manifest)
-                self._transition_path(session_id).unlink()
-            except Exception as exc:
+                    latest_run = GradingRunStore(self.grading_db_path).latest(int(session_id))
+                    if latest_run is not None:
+                        run_floor_id = max(run_floor_id, latest_run.id)
+                manifest = {
+                    "batch_id": uuid4().hex,
+                    "revision": 0,
+                    "state": "draft",
+                    "files": [],
+                    "frozen_at": None,
+                    "run_floor_id": run_floor_id,
+                }
+                history_dir = (
+                    self._session_dir(session_id)
+                    / "scan_history"
+                    / str(previous_manifest["batch_id"])
+                )
+                archive_pairs = []
+                for name in (
+                    "scan_analysis_latest.json",
+                    "scan_decisions_state.json",
+                    "scan_manual_decisions_latest.json",
+                ):
+                    source = self._session_dir(session_id) / name
+                    if source.exists():
+                        archive_pairs.append((source, history_dir / name))
+                if any(target.exists() for _source, target in archive_pairs):
+                    raise ScanGradingWorkspaceError("scan batch archive already exists")
+                transition = {
+                    "version": 2,
+                    "previous_batch_id": str(previous_manifest["batch_id"]),
+                    "previous_manifest": previous_manifest,
+                    "next_manifest": manifest,
+                    "archive_files": [source.name for source, _target in archive_pairs],
+                }
+                self._atomic_write_json(self._transition_path(session_id), transition)
                 try:
-                    committed = self._recover_batch_transition(session_id)
-                except ScanGradingWorkspaceError:
-                    raise
-                if committed:
-                    return self._public_batch(manifest)
-                raise ScanGradingWorkspaceError("scan batch archive failed") from exc
-            return self._public_batch(manifest)
+                    if archive_pairs:
+                        history_dir.mkdir(parents=True, exist_ok=True)
+                    for source, target in archive_pairs:
+                        os.replace(source, target)
+                    self._write_manifest(session_id, manifest)
+                    self._transition_path(session_id).unlink()
+                except Exception as exc:
+                    try:
+                        committed = self._recover_batch_transition(session_id)
+                    except ScanGradingWorkspaceError:
+                        raise
+                    if committed:
+                        return self._public_batch(manifest)
+                    raise ScanGradingWorkspaceError("scan batch archive failed") from exc
+                return self._public_batch(manifest)
 
     def _require_run(self, session_id: int, run_id: int):
         if self.grading_db_path is None:
@@ -835,85 +837,87 @@ class ScanGradingWorkspace:
         replacement: bool = False,
         append: bool = False,
     ) -> dict[str, Any]:
-        if replacement and append:
-            raise ScanGradingWorkspaceError("conflicting upload modes")
-        with self._lock(session_id):
-            manifest = (
-                self._load_or_create_replacement_manifest(session_id)
-                if replacement
-                else self._load_or_create_manifest(session_id)
-            )
-            if append:
-                self._require_appendable(session_id, manifest)
-            else:
-                self._require_draft(manifest)
-            safe_name = Path(str(filename or "")).name
-            suffix = Path(safe_name).suffix.lower()
-            if self._allowed_uploads.get(suffix) != str(media_type or "").lower():
-                raise InvalidScanUploadError("scan upload metadata is invalid")
-
-            batch_dir = self._batch_dir(session_id, manifest["batch_id"])
-            files_dir = batch_dir / "files"
-            files_dir.mkdir(parents=True, exist_ok=True)
-            temporary_path: Path | None = None
-            calculated = hashlib.sha256()
-            header = bytearray()
-            size = 0
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    dir=files_dir,
-                    prefix=".upload-",
-                    suffix=".tmp",
-                    delete=False,
-                ) as temporary:
-                    temporary_path = Path(temporary.name)
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        if len(header) < 8:
-                            header.extend(chunk[: 8 - len(header)])
-                        calculated.update(chunk)
-                        size += len(chunk)
-                        if size > self.max_file_bytes:
-                            raise ScanUploadTooLargeError("scan upload is too large")
-                        temporary.write(chunk)
-                    temporary.flush()
-                    os.fsync(temporary.fileno())
-                if not bytes(header).startswith(self._upload_signatures[suffix]):
-                    raise InvalidScanUploadError(
-                        "scan upload content does not match its declared type"
-                    )
-                digest = calculated.hexdigest()
-                duplicate = next(
-                    (item for item in manifest["files"] if item["sha256"] == digest),
-                    None,
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
+            if replacement and append:
+                raise ScanGradingWorkspaceError("conflicting upload modes")
+            with self._lock(session_id):
+                manifest = (
+                    self._load_or_create_replacement_manifest(session_id)
+                    if replacement
+                    else self._load_or_create_manifest(session_id)
                 )
-                if duplicate is not None:
-                    return {"duplicate": True, "file": self._public_file(duplicate)}
-                storage_name = f"{digest}{suffix}"
-                os.replace(temporary_path, files_dir / storage_name)
-                temporary_path = None
-            finally:
-                if temporary_path is not None:
-                    temporary_path.unlink(missing_ok=True)
+                if append:
+                    self._require_appendable(session_id, manifest)
+                else:
+                    self._require_draft(manifest)
+                safe_name = Path(str(filename or "")).name
+                suffix = Path(safe_name).suffix.lower()
+                if self._allowed_uploads.get(suffix) != str(media_type or "").lower():
+                    raise InvalidScanUploadError("scan upload metadata is invalid")
 
-            item = {
-                "id": uuid4().hex,
-                "name": safe_name,
-                "media_type": str(media_type or "application/octet-stream"),
-                "size_bytes": size,
-                "sha256": digest,
-                "storage_name": storage_name,
-                "added_at": self._now(),
-            }
-            if append:
-                item["appended"] = True
-            manifest["files"].append(item)
-            manifest["revision"] += 1
-            self._write_target_manifest(session_id, manifest, replacement=replacement)
-            return {"duplicate": False, "file": self._public_file(item)}
+                batch_dir = self._batch_dir(session_id, manifest["batch_id"])
+                files_dir = batch_dir / "files"
+                files_dir.mkdir(parents=True, exist_ok=True)
+                temporary_path: Path | None = None
+                calculated = hashlib.sha256()
+                header = bytearray()
+                size = 0
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        dir=files_dir,
+                        prefix=".upload-",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as temporary:
+                        temporary_path = Path(temporary.name)
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            if len(header) < 8:
+                                header.extend(chunk[: 8 - len(header)])
+                            calculated.update(chunk)
+                            size += len(chunk)
+                            if size > self.max_file_bytes:
+                                raise ScanUploadTooLargeError("scan upload is too large")
+                            temporary.write(chunk)
+                        temporary.flush()
+                        os.fsync(temporary.fileno())
+                    if not bytes(header).startswith(self._upload_signatures[suffix]):
+                        raise InvalidScanUploadError(
+                            "scan upload content does not match its declared type"
+                        )
+                    digest = calculated.hexdigest()
+                    duplicate = next(
+                        (item for item in manifest["files"] if item["sha256"] == digest),
+                        None,
+                    )
+                    if duplicate is not None:
+                        return {"duplicate": True, "file": self._public_file(duplicate)}
+                    storage_name = f"{digest}{suffix}"
+                    os.replace(temporary_path, files_dir / storage_name)
+                    temporary_path = None
+                finally:
+                    if temporary_path is not None:
+                        temporary_path.unlink(missing_ok=True)
+
+                item = {
+                    "id": uuid4().hex,
+                    "name": safe_name,
+                    "media_type": str(media_type or "application/octet-stream"),
+                    "size_bytes": size,
+                    "sha256": digest,
+                    "storage_name": storage_name,
+                    "added_at": self._now(),
+                }
+                if append:
+                    item["appended"] = True
+                manifest["files"].append(item)
+                manifest["revision"] += 1
+                self._write_target_manifest(session_id, manifest, replacement=replacement)
+                return {"duplicate": False, "file": self._public_file(item)}
 
     def freeze_uploads(self, session_id: int, *, expected_revision: int) -> dict[str, Any]:
         with self._lock(session_id):
@@ -938,34 +942,36 @@ class ScanGradingWorkspace:
         replacement: bool = False,
         append: bool = False,
     ) -> dict[str, Any]:
-        with self._lock(session_id):
-            manifest = (
-                self._load_replacement_manifest(session_id)
-                if replacement
-                else self._load_or_create_manifest(session_id)
-            )
-            if append:
-                self._require_appendable(session_id, manifest)
-            else:
-                self._require_draft(manifest)
-            self._require_revision(manifest, expected_revision)
-            removed = next(
-                (item for item in manifest["files"] if item["id"] == str(upload_id)),
-                None,
-            )
-            if removed is None:
-                raise ScanGradingWorkspaceError("upload file was not found")
-            if append and not removed.get("appended"):
-                raise FrozenUploadBatchError(
-                    "original upload cannot be removed from a frozen batch"
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
+            with self._lock(session_id):
+                manifest = (
+                    self._load_replacement_manifest(session_id)
+                    if replacement
+                    else self._load_or_create_manifest(session_id)
                 )
-            manifest["files"] = [
-                item for item in manifest["files"] if item["id"] != str(upload_id)
-            ]
-            manifest["revision"] += 1
-            self._write_target_manifest(session_id, manifest, replacement=replacement)
-            self._stored_file(session_id, manifest, removed).unlink(missing_ok=True)
-            return self._public_batch(manifest)
+                if append:
+                    self._require_appendable(session_id, manifest)
+                else:
+                    self._require_draft(manifest)
+                self._require_revision(manifest, expected_revision)
+                removed = next(
+                    (item for item in manifest["files"] if item["id"] == str(upload_id)),
+                    None,
+                )
+                if removed is None:
+                    raise ScanGradingWorkspaceError("upload file was not found")
+                if append and not removed.get("appended"):
+                    raise FrozenUploadBatchError(
+                        "original upload cannot be removed from a frozen batch"
+                    )
+                manifest["files"] = [
+                    item for item in manifest["files"] if item["id"] != str(upload_id)
+                ]
+                manifest["revision"] += 1
+                self._write_target_manifest(session_id, manifest, replacement=replacement)
+                self._stored_file(session_id, manifest, removed).unlink(missing_ok=True)
+                return self._public_batch(manifest)
 
     def clear_uploads(
         self,
@@ -974,21 +980,23 @@ class ScanGradingWorkspace:
         expected_revision: int,
         replacement: bool = False,
     ) -> dict[str, Any]:
-        with self._lock(session_id):
-            manifest = (
-                self._load_replacement_manifest(session_id)
-                if replacement
-                else self._load_or_create_manifest(session_id)
-            )
-            self._require_draft(manifest)
-            self._require_revision(manifest, expected_revision)
-            removed = list(manifest["files"])
-            manifest["files"] = []
-            manifest["revision"] += 1
-            self._write_target_manifest(session_id, manifest, replacement=replacement)
-            for item in removed:
-                self._stored_file(session_id, manifest, item).unlink(missing_ok=True)
-            return self._public_batch(manifest)
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
+            with self._lock(session_id):
+                manifest = (
+                    self._load_replacement_manifest(session_id)
+                    if replacement
+                    else self._load_or_create_manifest(session_id)
+                )
+                self._require_draft(manifest)
+                self._require_revision(manifest, expected_revision)
+                removed = list(manifest["files"])
+                manifest["files"] = []
+                manifest["revision"] += 1
+                self._write_target_manifest(session_id, manifest, replacement=replacement)
+                for item in removed:
+                    self._stored_file(session_id, manifest, item).unlink(missing_ok=True)
+                return self._public_batch(manifest)
 
     def begin_replacement_upload(self, session_id: int) -> dict[str, Any]:
         with self._lock(session_id):
@@ -1004,16 +1012,18 @@ class ScanGradingWorkspace:
             return self._public_batch(manifest)
 
     def cancel_replacement_upload(self, session_id: int) -> None:
-        with self._lock(session_id):
-            path = self._replacement_manifest_path(session_id)
-            if not path.exists():
-                return
-            manifest = self._load_replacement_manifest(session_id)
-            shutil.rmtree(
-                self._batch_dir(session_id, str(manifest["batch_id"])),
-                ignore_errors=True,
-            )
-            path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
+            with self._lock(session_id):
+                path = self._replacement_manifest_path(session_id)
+                if not path.exists():
+                    return
+                manifest = self._load_replacement_manifest(session_id)
+                shutil.rmtree(
+                    self._batch_dir(session_id, str(manifest["batch_id"])),
+                    ignore_errors=True,
+                )
+                path.unlink(missing_ok=True)
 
     def commit_replacement_upload(
         self,
@@ -1097,68 +1107,70 @@ class ScanGradingWorkspace:
         session_id: int,
         journal: dict[str, Any],
     ) -> dict[str, Any]:
-        candidate = journal.get("candidate")
-        if not isinstance(candidate, dict):
-            raise ScanGradingWorkspaceError("replacement commit is invalid")
-        stored_paths = journal.get("pending_storage_paths")
-        reset_completed = False
-        if stored_paths is None:
-            if self.replacement_storage_paths is not None:
-                stored_paths = self.replacement_storage_paths(session_id)
+        from backend.files.storage_ledger import track_storage_paths
+        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id)):
+            candidate = journal.get("candidate")
+            if not isinstance(candidate, dict):
+                raise ScanGradingWorkspaceError("replacement commit is invalid")
+            stored_paths = journal.get("pending_storage_paths")
+            reset_completed = False
+            if stored_paths is None:
+                if self.replacement_storage_paths is not None:
+                    stored_paths = self.replacement_storage_paths(session_id)
+                else:
+                    stored_paths = (
+                        self.replacement_reset(session_id)
+                        if self.replacement_reset
+                        else []
+                    )
+                    reset_completed = True
+                stored_paths = self._normalize_cleanup_paths(stored_paths)
+                journal = {
+                    **journal,
+                    "pending_storage_paths": stored_paths,
+                }
+                self._atomic_write_json(
+                    self._replacement_commit_path(session_id),
+                    journal,
+                )
             else:
-                stored_paths = (
-                    self.replacement_reset(session_id)
-                    if self.replacement_reset
-                    else []
-                )
-                reset_completed = True
-            stored_paths = self._normalize_cleanup_paths(stored_paths)
-            journal = {
-                **journal,
-                "pending_storage_paths": stored_paths,
-            }
-            self._atomic_write_json(
-                self._replacement_commit_path(session_id),
-                journal,
-            )
-        else:
-            stored_paths = self._normalize_cleanup_paths(stored_paths)
-        if not reset_completed and self.replacement_reset is not None:
-            self.replacement_reset(session_id)
-        self._write_manifest(session_id, candidate)
-        session_dir = self._session_dir(session_id)
-        try:
-            self._replacement_manifest_path(session_id).unlink(missing_ok=True)
-            for name in (
-                "scan_analysis_latest.json",
-                "scan_decisions_state.json",
-                "scan_manual_decisions_latest.json",
-                "grading_control_state.json",
-            ):
-                (session_dir / name).unlink(missing_ok=True)
-            self._remove_tree(session_dir / "scan_history")
-            old_batch_id = str(journal.get("old_batch_id") or "")
-            if re.fullmatch(r"[0-9a-f]{32}", old_batch_id):
-                self._remove_tree(
-                    self._batch_dir(session_id, old_batch_id)
-                )
-            for raw_path in stored_paths:
-                self._unlink_owned_data_file(raw_path)
-        except OSError as exc:
-            raise ScanReplacementCleanupIncompleteError(
-                "replacement cleanup is incomplete"
-            ) from exc
-        try:
-            from backend.files.session_originals import receipt_path
-            receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
-            from backend.files.page_archive import archive_receipt_path
-            archive_receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
-            self._replacement_commit_path(session_id).unlink(missing_ok=True)
-        except OSError as exc:
-            raise ScanReplacementCleanupIncompleteError(
-                "replacement cleanup is incomplete"
-            ) from exc
-        return self._public_batch(candidate)
+                stored_paths = self._normalize_cleanup_paths(stored_paths)
+            if not reset_completed and self.replacement_reset is not None:
+                self.replacement_reset(session_id)
+            self._write_manifest(session_id, candidate)
+            session_dir = self._session_dir(session_id)
+            try:
+                self._replacement_manifest_path(session_id).unlink(missing_ok=True)
+                for name in (
+                    "scan_analysis_latest.json",
+                    "scan_decisions_state.json",
+                    "scan_manual_decisions_latest.json",
+                    "grading_control_state.json",
+                ):
+                    (session_dir / name).unlink(missing_ok=True)
+                self._remove_tree(session_dir / "scan_history")
+                old_batch_id = str(journal.get("old_batch_id") or "")
+                if re.fullmatch(r"[0-9a-f]{32}", old_batch_id):
+                    self._remove_tree(
+                        self._batch_dir(session_id, old_batch_id)
+                    )
+                for raw_path in stored_paths:
+                    self._unlink_owned_data_file(raw_path)
+            except OSError as exc:
+                raise ScanReplacementCleanupIncompleteError(
+                    "replacement cleanup is incomplete"
+                ) from exc
+            try:
+                from backend.files.session_originals import receipt_path
+                receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
+                from backend.files.page_archive import archive_receipt_path
+                archive_receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
+                self._replacement_commit_path(session_id).unlink(missing_ok=True)
+            except OSError as exc:
+                raise ScanReplacementCleanupIncompleteError(
+                    "replacement cleanup is incomplete"
+                ) from exc
+            return self._public_batch(candidate)
 
     @staticmethod
     def _normalize_cleanup_paths(paths: object) -> list[str]:
@@ -1170,10 +1182,12 @@ class ScanGradingWorkspace:
 
     @staticmethod
     def _remove_tree(path: Path) -> None:
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            return
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path):
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                return
 
     def _unlink_owned_data_file(self, raw_path: str) -> None:
         if self.data_root is None or not raw_path:
@@ -1194,7 +1208,9 @@ class ScanGradingWorkspace:
                     continue
                 if not resolved.is_file():
                     raise OSError("replacement cleanup target is not a file")
-                resolved.unlink()
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(resolved):
+                    resolved.unlink()
                 return
             except OSError as exc:
                 delete_error = exc
@@ -1668,27 +1684,30 @@ class ScanGradingWorkspace:
         self._atomic_write_json(self._manifest_path(session_id), manifest)
 
     def _atomic_write_json(self, path: Path, payload: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=".scan-upload-batch-",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                json.dump(payload, temporary, ensure_ascii=False, indent=2)
-                temporary.write("\n")
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.replace(temporary_path, path)
-            temporary_path = None
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path) as storage_temporary:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=path.parent,
+                    prefix=".scan-upload-batch-",
+                    suffix=".tmp",
+                    delete=False,
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                    storage_temporary.append(temporary_path)
+                    json.dump(payload, temporary, ensure_ascii=False, indent=2)
+                    temporary.write("\n")
+                    temporary.flush()
+                    os.fsync(temporary.fileno())
+                os.replace(temporary_path, path)
+                temporary_path = None
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
 
     def _manifest_path(self, session_id: int) -> Path:
         return self._session_dir(session_id) / "scan_upload_batch.json"
@@ -1773,8 +1792,12 @@ class ScanGradingWorkspace:
                     if move_to.exists():
                         raise ValueError("transition paths conflict")
                     move_to.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(move_from, move_to)
-            transition_path.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(move_from, move_to):
+                        os.replace(move_from, move_to)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(transition_path):
+                transition_path.unlink()
             return committed
         except (KeyError, OSError, ValueError, TypeError) as exc:
             raise ScanGradingWorkspaceError(
@@ -1818,7 +1841,9 @@ class ScanGradingWorkspace:
         if int(control.get("run_id") or 0) != int(run_id):
             return
         try:
-            path.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(path):
+                path.unlink(missing_ok=True)
         except OSError:
             pass
 

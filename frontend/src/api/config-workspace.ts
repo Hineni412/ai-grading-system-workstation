@@ -153,6 +153,7 @@ export interface ConfigGenerationRetryRequest {
   retry_question_ids?: string[]
   confirm_uncertain_retry?: boolean
   client_request_token?: string
+  local_only?: boolean
 }
 
 export interface ConfigEditorRow {
@@ -656,6 +657,7 @@ export async function retryConfigGeneration(
   retryQuestionIds: string[],
   requestToken?: string,
   confirmUncertainRetry = false,
+  localOnly = false,
 ): Promise<JobResponse> {
   const id = requireSessionId(sessionId)
   if (!isPositiveInteger(sourceJobId)) throw new Error('Invalid source Job id')
@@ -668,6 +670,7 @@ export async function retryConfigGeneration(
     source_job_id: sourceJobId,
   }
   if (questionIds.length > 0) request.retry_question_ids = questionIds
+  if (localOnly) request.local_only = true
   if (confirmUncertainRetry) request.confirm_uncertain_retry = true
   if (requestToken) request.client_request_token = requireRequestToken(requestToken)
   return apiClient.request(`/api/sessions/${id}/config/generate/retry`, {

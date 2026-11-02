@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from backend.performance.metrics import instrument_sqlite_connection
@@ -17,6 +18,8 @@ def connect(
     db_path: Path,
     *,
     external_connection: sqlite3.Connection | None = None,
+    data_root: Path | None = None,
+    update_read_models: bool = True,
 ) -> Iterator[sqlite3.Connection]:
     if external_connection is not None:
         yield external_connection
@@ -27,6 +30,10 @@ def connect(
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
+    root = Path(data_root) if data_root is not None else db_path.parent.parent
+    projection = root / 'cache' / 'question_projection.db'
+    maintains = update_read_models and (data_root is not None or db_path.parent.name == 'databases')
+    missing_source = _material_versions(conn) if maintains and not projection.is_file() else None
     try:
         yield conn
         conn.commit()
@@ -34,13 +41,40 @@ def connect(
         conn.rollback()
         raise
     finally:
-        conn.close()
+        try:
+            if conn.total_changes and maintains:
+                current = _material_versions(conn)
+                previous = missing_source
+                if projection.is_file():
+                    with closing(sqlite3.connect(projection)) as store:
+                        try:
+                            previous = store.execute('SELECT materials,type_global FROM projection_state WHERE id=1').fetchone()
+                        except sqlite3.OperationalError:
+                            previous = None
+                if current != previous:
+                    from question_bank.services.question_projection import maintain_read_models
+                    maintain_read_models(db_path, data_root)
+        except Exception:
+            # Paid receipts and any earlier explicit commits remain successful.
+            logging.getLogger(__name__).warning('题库资料已保存；展示资料未发布，请运行题库展示资料维护。')
+        finally:
+            conn.close()
+
+
+def _material_versions(conn: sqlite3.Connection) -> tuple[int, int] | None:
+    try:
+        values = dict(conn.execute("SELECT domain,version FROM data_versions "
+                                   "WHERE domain IN ('materials','materials_global')"))
+    except sqlite3.OperationalError:
+        return None
+    return int(values.get('materials', 0)), int(values.get('materials_global', 0))
 
 
 def initialize_database(
     db_path: Path,
     *,
     preserve_governed_conflicts: bool = False,
+    data_root: Path | None = None,
 ) -> None:
     """Bring the question bank to the current migration version."""
     ensure_schema_current(
@@ -48,7 +82,7 @@ def initialize_database(
         db_path,
         allow_existing_migrations=False,
     )
-    with connect(db_path) as conn:
+    with connect(db_path, data_root=data_root) as conn:
         bootstrap_governed_knowledge_identities(
             conn,
             preserve_conflicts=preserve_governed_conflicts,

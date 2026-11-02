@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>课堂讲评 · 只读原型</title>
+  <link rel="icon" href="data:,">
+  <!--MATH_ASSETS-->
+  <link rel="stylesheet" href="player.css">
+</head>
+<body>
+  <div id="app" class="lp-app"><div class="lp-loading">正在装配讲评内容…</div></div>
+  <script src="player_dom.js"></script>
+  <script src="player.js"></script>
+  <script>
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var url = "/api/lesson?session=" + (q.get("session") || "") +
+                "&class=" + encodeURIComponent(q.get("class") || "");
+      fetch(url).then(function (r) { return r.json(); }).then(function (deck) {
+        if (deck.error) throw new Error(deck.message || deck.error);
+        window.__deck = deck;
+        var view = q.get("view") === "paper" ? "paper" : "chapter";
+        window.__player = window.LessonPlayer.mount(
+          document.getElementById("app"), deck,
+          { mode: "classroom", view: view, editable: false });
+      }).catch(function (e) {
+        document.getElementById("app").innerHTML =
+          '<div class="lp-loading">读取失败：' + (e && e.message || e) + "</div>";
+      });
+    })();
+  </script>
+</body>
+</html>

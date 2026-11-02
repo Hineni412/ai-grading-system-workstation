@@ -23,6 +23,7 @@ from backend.public_data import contains_sensitive_key
 router = APIRouter(prefix="/api", tags=["jobs"])
 
 _DOWNLOADABLE_JOB_TYPES = {
+    "review_lesson_export",
     "personalized_handout_export",
     "ops_backup",
     "ops_transfer_export",
@@ -169,6 +170,8 @@ def submit_job(
 ) -> JobResponse:
     clean_job_type = str(job_type).strip()
     if clean_job_type in {
+        "review_lesson_export",
+        "review_lesson_ai",
         "import_diagnosis",
         "config_generation",
         "question_import",

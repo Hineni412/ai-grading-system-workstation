@@ -386,18 +386,20 @@ class PaperRepositoryGateway:
         processing_status: str,
         error_message: str | None = None,
     ) -> int:
-        with self._sessions.session() as session:
-            with session.transaction():
-                return PaperRepository(session).create_exam_paper(
-                    session_id,
-                    front_image,
-                    back_image,
-                    ocr_name,
-                    student_id,
-                    match_status,
-                    processing_status,
-                    error_message,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction():
+                    return PaperRepository(session).create_exam_paper(
+                        session_id,
+                        front_image,
+                        back_image,
+                        ocr_name,
+                        student_id,
+                        match_status,
+                        processing_status,
+                        error_message,
+                    )
 
     def update_exam_paper_status(
         self,

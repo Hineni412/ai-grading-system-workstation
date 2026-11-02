@@ -243,10 +243,12 @@ def write_snapshot(
 ) -> Path:
     path = snapshot_path(upload_config_dir, grading_session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path):
+        path.write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2, allow_nan=False),
+            encoding="utf-8",
+        )
     return path
 
 
@@ -345,10 +347,13 @@ def annotate_rubric_with_snapshot(
         answer_key=answer_key,
     )
     if changed:
-        Path(rubric_path).write_text(
-            json.dumps(rubric, ensure_ascii=False, indent=2, allow_nan=False),
-            encoding="utf-8",
-        )
+        from backend.files.storage_ledger import track_storage_files
+        target = Path(rubric_path)
+        with track_storage_files(target):
+            target.write_text(
+                json.dumps(rubric, ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
     return changed
 
 

@@ -335,11 +335,15 @@ async def upload_score_import_file(
     if existing is not None:
         return existing
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(bytes(body))
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path):
+        path.write_bytes(bytes(body))
     try:
         parsed = parse_upload(upload_id, str(filename), path)
     except Exception as exc:
-        path.unlink(missing_ok=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(path):
+            path.unlink(missing_ok=True)
         raise ApiError(
             422,
             "score_import_invalid_upload",
@@ -370,8 +374,12 @@ def delete_score_import_file(
     receipt = read_receipt(data_root, session_id)
     if upload_id in (receipt or {}).get("upload_ids", []):
         raise ApiError(409, "score_import_upload_in_use", "此文件是已导入成绩的来源，请保留。可取消勾选，使其不参与本次预览。")
-    upload_path(data_root, session_id, upload_id).unlink(missing_ok=True)
-    upload_meta_path(data_root, session_id, upload_id).unlink(missing_ok=True)
+    from backend.files.storage_ledger import track_storage_paths
+    source_path = upload_path(data_root, session_id, upload_id)
+    meta_path = upload_meta_path(data_root, session_id, upload_id)
+    with track_storage_paths(data_root, source_path, meta_path):
+        source_path.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)
     return {"deleted": True}
 
 

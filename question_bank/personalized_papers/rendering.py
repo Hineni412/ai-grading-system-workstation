@@ -377,7 +377,9 @@ def render_review_docx(
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    document.save(output)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(output):
+        document.save(output)
     if not output.is_file() or output.stat().st_size <= 0:
         raise PaperRenderError("review DOCX was not created")
     return tuple(formula_fallbacks)
@@ -482,7 +484,9 @@ def stamp_frozen_pdf(
         output.parent.mkdir(parents=True, exist_ok=True)
         # 盖章用 CJK 字体会被整体嵌入（雅黑约 19MB），保存前统一子集化。
         source.subset_fonts()
-        source.save(output, garbage=4, deflate=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(output):
+            source.save(output, garbage=4, deflate=True)
     finally:
         source.close()
 
@@ -754,7 +758,9 @@ def append_scratch_page(source_pdf: Path, output_pdf: Path, *, identity_font_buf
             width=0.8,
         )
         target.parent.mkdir(parents=True, exist_ok=True)
-        document.save(target, garbage=4, deflate=True)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(target):
+            document.save(target, garbage=4, deflate=True)
     finally:
         document.close()
     if not target.is_file() or target.stat().st_size <= 0:
@@ -867,7 +873,9 @@ def _add_question_images(
         except Exception:
             with Image.open(BytesIO(payload)) as source:
                 converted = BytesIO()
-                source.convert("RGB").save(converted, format="PNG")
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(converted):
+                    source.convert("RGB").save(converted, format="PNG")
                 converted.seek(0)
                 run.add_picture(converted, width=Mm(width_mm))
 

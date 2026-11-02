@@ -5,6 +5,7 @@ import { ApiError } from '../api/errors'
 import { requestWithRefresh } from '../api/display-refresh'
 
 const STORAGE_KEY = 'ai-grading:assembly-assistant-filters:v1'
+const INITIAL_PAGE_SIZE = 4
 const PAGE_SIZE = 12
 
 export const useAssemblyAssistantStore = defineStore('assembly-assistant', () => {
@@ -33,7 +34,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const state = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const message = ref('')
   const appliedKey = ref('')
-  const visibleCount = ref(PAGE_SIZE)
+  const visibleCount = ref(INITIAL_PAGE_SIZE)
   const loadingMore = ref(false)
   const waiting = ref(false)
   const previewCache = new Map<number, AssemblyQuestion>()
@@ -48,7 +49,20 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const selectedKey = computed(() => filters.target_keys?.[0] ?? result.value?.selected_target_keys[0] ?? '')
 
   function cancelScheduled(): void { clearTimeout(scheduled); waiting.value = false }
-  onScopeDispose(() => { cancelScheduled(); controller?.abort(); examController?.abort() })
+  function stopReading(): void {
+    if (state.value === 'loading' || waiting.value || refreshing.value) appliedKey.value = ''
+    cancelScheduled()
+    serial += 1
+    examSerial += 1
+    controller?.abort()
+    examController?.abort()
+    if (examState.value === 'loading') examState.value = 'idle'
+    state.value = result.value ? 'ready' : 'idle'
+    loadingMore.value = false
+    refreshing.value = false
+    refreshMessage.value = ''
+  }
+  onScopeDispose(stopReading)
 
   function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(filters[key as keyof AssemblyAssistantRequest]) === JSON.stringify(value))) return
@@ -103,14 +117,16 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   async function applyCached(next: AssemblyAssistantResult): Promise<void> {
     cancelScheduled()
     controller?.abort()
+    refreshing.value = false
+    refreshMessage.value = ''
     const token = ++serial
     controller = new AbortController()
-    const ids = next.candidates.slice(0, PAGE_SIZE).map(item => item.question_id)
+    const ids = next.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id)
     const resolved = await resolvePreviews(ids, controller.signal)
     if (token !== serial) return
     result.value = next
     questions.value = resolved
-    visibleCount.value = PAGE_SIZE
+    visibleCount.value = INITIAL_PAGE_SIZE
     appliedKey.value = requestKey.value
     state.value = 'ready'
     loadingMore.value = false
@@ -150,10 +166,11 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     return ids.flatMap(id => previewCache.get(id) ?? [])
   }
 
-  async function previewsFor(ids: number[]): Promise<AssemblyQuestion[]> {
+  async function previewsFor(ids: number[], signal?: AbortSignal): Promise<AssemblyQuestion[]> {
     const missing = ids.filter(id => !previewCache.has(id))
     if (missing.length) {
-      const resolved = await assemblyApi.resolveQuestions(missing)
+      const resolved = await assemblyApi.resolveQuestions(missing, signal)
+      if (signal?.aborted) return []
       resolved.items.forEach(item => previewCache.set(item.id, item))
       while (previewCache.size > 480) previewCache.delete(previewCache.keys().next().value!)
     }
@@ -178,11 +195,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     message.value = ''
     refreshing.value = false
     refreshMessage.value = ''
-    const refreshAborted = () => {
-      const gone = signal.aborted || token !== serial
-      if (gone) refreshing.value = false
-      return gone
-    }
+    const refreshAborted = () => signal.aborted || token !== serial
     let resolved: AssemblyQuestion[] = []
     try {
       const next = await requestWithRefresh(
@@ -192,10 +205,10 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
             if (refreshAborted()) return
             rememberResult(body, value)
             result.value = value
-            visibleCount.value = PAGE_SIZE
+            visibleCount.value = INITIAL_PAGE_SIZE
             state.value = 'ready'
             resolved = await resolvePreviews(
-              value.candidates.slice(0, PAGE_SIZE).map(item => item.question_id), signal)
+              value.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id), signal)
             if (!refreshAborted()) questions.value = resolved
           },
           report: (value, exhausted) => {
@@ -209,14 +222,14 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       if (signal.aborted) return
       rememberResult(body, next)
       if (token !== serial) return
-      const ids = next.candidates.slice(0, PAGE_SIZE).map(item => item.question_id)
+      const ids = next.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id)
       if (token !== serial || key !== requestKey.value) {
         if (token === serial) state.value = result.value ? 'ready' : 'idle'
         return
       }
       result.value = next
       questions.value = resolved
-      visibleCount.value = PAGE_SIZE
+      visibleCount.value = INITIAL_PAGE_SIZE
       filters.target_keys = [...next.selected_target_keys]
       appliedKey.value = requestKey.value
       state.value = 'ready'
@@ -235,7 +248,8 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     if (!hasMore.value || isStale.value || loadingMore.value || state.value !== 'ready') return
     const token = serial
     const key = requestKey.value
-    const signal = controller!.signal
+    if (!controller || controller.signal.aborted) controller = new AbortController()
+    const signal = controller.signal
     const nextCount = visibleCount.value + PAGE_SIZE
     const ids = result.value!.candidates.slice(visibleCount.value, nextCount).map(item => item.question_id)
     loadingMore.value = true
@@ -255,20 +269,18 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     examController?.abort()
     controller?.abort()
     examController = new AbortController()
+    const signal = examController.signal
+    const classIds = [...(filters.class_ids ?? [])]
+    const volumeId = filters.curriculum_volume_id
     examResult.value = null
     if (!filters.class_ids?.length || !filters.curriculum_volume_id) { examState.value = 'idle'; return }
     examState.value = 'loading'
     refreshing.value = false
     refreshMessage.value = ''
     try {
-      const examAborted = () => {
-        const gone = token !== examSerial
-        if (gone) refreshing.value = false
-        return gone
-      }
+      const examAborted = () => signal.aborted || token !== examSerial
       const next = await requestWithRefresh(
-        onRefreshing => fetchAssemblyExams(filters.class_ids!, filters.curriculum_volume_id,
-          examController!.signal, onRefreshing),
+        onRefreshing => fetchAssemblyExams(classIds, volumeId, signal, onRefreshing),
         {
           // 只先放数据；examState 仍在末尾置 ready，保持 changeScope 先于
           // 面板“依据就绪即取候选”的联动顺序。
@@ -288,5 +300,5 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, threshold, sort, loadExams, refreshing, refreshMessage }
+    examResult, examState, threshold, sort, loadExams, refreshing, refreshMessage, stopReading }
 })

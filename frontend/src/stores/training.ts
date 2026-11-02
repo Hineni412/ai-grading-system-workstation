@@ -94,7 +94,7 @@ export const useTrainingStore = defineStore('training', () => {
     }
   }
   window.addEventListener('api-data-written', onDataWritten)
-  onScopeDispose(() => window.removeEventListener('api-data-written', onDataWritten))
+  onScopeDispose(() => { window.removeEventListener('api-data-written', onDataWritten); stopReading() })
   // Browsing a chapter or returning from its editor reuses the last result.
   // Adoption still makes a fresh request; these previews never authorize a write.
   const groupDiagnosisCache = new Map<string, {
@@ -194,6 +194,21 @@ export const useTrainingStore = defineStore('training', () => {
     diagnosisScopeKey.value = ''
     analysisState.value = 'idle'
     errorMessage.value = ''
+    refreshing.value = false
+    refreshMessage.value = ''
+  }
+
+  function stopReading(): void {
+    if (diagnosisController === null) return
+    generation += 1
+    diagnosisController.abort()
+    diagnosisController = null
+    analysisRequest = null
+    // Keep the displayed snapshot, but resume an interrupted refresh on re-entry.
+    diagnosisScopeKey.value = ''
+    analysisState.value = diagnosis.value
+      ? diagnosis.value.students.some(student => student.weak_points.length > 0) ? 'ready' : 'empty'
+      : 'idle'
     refreshing.value = false
     refreshMessage.value = ''
   }
@@ -348,6 +363,7 @@ export const useTrainingStore = defineStore('training', () => {
     setStudentScope,
     setExamScope,
     analyze,
+    stopReading,
     reset,
   }
 })

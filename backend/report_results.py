@@ -125,24 +125,27 @@ class PersonalReportStore:
         source: Mapping[str, Any] | None = None,
         generated_at: str | None = None,
     ) -> dict[str, Any]:
-        if narrative is None:
-            raise ValueError("a successful report narrative is required")
-        entry = {"narrative": narrative, "needs_update": bool(needs_update),
-                 "generated_at": generated_at or datetime.now().isoformat(timespec="seconds")}
-        if source is not None:
-            entry["source"] = dict(source)
-        session_dir = self._session_dir(session_id)
-        session_dir.mkdir(parents=True, exist_ok=True)
-        target = self._path(session_id, student_id)
-        with tempfile.NamedTemporaryFile(dir=session_dir, prefix=f".{target.stem}.", suffix=".tmp", delete=False) as handle:
-            temp = Path(handle.name)
-        try:
-            temp.write_text(json.dumps(entry, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            with _PERSONAL_REPORT_REPLACE_LOCK:
-                os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
-        return entry
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self._path(session_id, student_id)) as storage_temporary:
+            if narrative is None:
+                raise ValueError("a successful report narrative is required")
+            entry = {"narrative": narrative, "needs_update": bool(needs_update),
+                     "generated_at": generated_at or datetime.now().isoformat(timespec="seconds")}
+            if source is not None:
+                entry["source"] = dict(source)
+            session_dir = self._session_dir(session_id)
+            session_dir.mkdir(parents=True, exist_ok=True)
+            target = self._path(session_id, student_id)
+            with tempfile.NamedTemporaryFile(dir=session_dir, prefix=f".{target.stem}.", suffix=".tmp", delete=False) as handle:
+                temp = Path(handle.name)
+                storage_temporary.append(temp)
+            try:
+                temp.write_text(json.dumps(entry, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+                with _PERSONAL_REPORT_REPLACE_LOCK:
+                    os.replace(temp, target)
+            finally:
+                temp.unlink(missing_ok=True)
+            return entry
 
     def list(self, session_id: int) -> dict[int, dict[str, Any]]:
         entries: dict[int, dict[str, Any]] = {}
@@ -165,7 +168,10 @@ class PersonalReportStore:
         return entries
 
     def delete_session(self, session_id: int) -> None:
-        shutil.rmtree(self._session_dir(session_id), ignore_errors=True)
+        from backend.files.storage_ledger import track_storage_files
+        directory = self._session_dir(session_id)
+        with track_storage_files(directory):
+            shutil.rmtree(directory, ignore_errors=True)
 
 
 

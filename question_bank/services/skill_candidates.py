@@ -1326,6 +1326,7 @@ class SkillCandidateService:
             )
             result = {"approved_skill_id": skill_id}
         else:
+            self._save_requirement_review(selected, sid, str(suggestion.get('reason') or '教师审定：本点只归小节，无需独立关键步骤'))
             for ref in selected:
                 state["dismissed"][str(ref["gap_key"])] = {
                     "suggestion_id": sid,
@@ -1339,6 +1340,17 @@ class SkillCandidateService:
         suggestion["reviewed_at"] = now
         suggestion["result"] = result
         return result
+
+    def _save_requirement_review(self, refs, sid, reason, *, required=False):
+        from question_bank.database.schema import connect
+        from question_bank.solution_evidence.knowledge_links import review_skill_requirement
+        groups = {}
+        for ref in refs:
+            groups.setdefault((int(ref['question_id']), str(ref['evidence_version_id'])), {})[str(ref['point_id'])] = reason
+        with connect(self.db_path, data_root=self.read_service.data_root) as conn:
+            for (qid, version), reasons in groups.items():
+                review_skill_requirement(conn, question_id=qid, evidence_version_id=version,
+                    point_reasons=reasons, source_reference=f'skill_candidate:{sid}', required=required)
 
     def _review_kind(
         self,
@@ -1458,8 +1470,8 @@ class SkillCandidateService:
                 continue
             by_question.setdefault(int(ref["question_id"]), []).append(ref)
         if by_question:
-            conn = sqlite3.connect(self.db_path)
-            try:
+            from question_bank.database.schema import connect
+            with connect(self.db_path, data_root=self.read_service.data_root) as conn:
                 for question_id, refs in by_question.items():
                     conn.execute("BEGIN IMMEDIATE")
                     link_points_to_skill(
@@ -1486,11 +1498,6 @@ class SkillCandidateService:
                     )
                     conn.commit()
                     linked.extend(str(ref["gap_key"]) for ref in refs)
-            except BaseException:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
         return {"linked": linked, "skipped": skipped}
 
     def _accept_new_skill(
@@ -1596,6 +1603,7 @@ class SkillCandidateService:
                 if not skill["gap_refs"]:
                     del state["approved_skills"][skill_id]
         else:
+            self._save_requirement_review(suggestion['gap_refs'], sid, '教师撤回无需关键步骤的审定', required=True)
             for ref in suggestion["gap_refs"]:
                 entry = state["dismissed"].get(str(ref["gap_key"]))
                 if (
@@ -1872,26 +1880,29 @@ def _safe_progress_callback(
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        replace_with_retry(temporary, path)
-    except BaseException:
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path) as storage_temporary:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        temporary = Path(temporary_name)
+        storage_temporary.append(temporary)
         try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            replace_with_retry(temporary, path)
+        except BaseException:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 __all__ = [

@@ -58,9 +58,9 @@ const steps = computed<StepProgressStep[]>(() => {
       status: props.importDone ? 'done' : props.editorReady ? 'todo' : 'todo',
       available: props.editorReady,
       hint: props.importDone ? '已导入'
-        : props.editorReady ? '可开始' : '待原卷分值核对',
+        : props.editorReady ? '可开始' : '待分析入库完成',
     })
-    return shared
+    return shared.filter(step => step.id !== 'editor')
   }
   shared.push({
     id: 'template', label: '样卷题框',

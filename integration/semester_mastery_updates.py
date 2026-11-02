@@ -104,7 +104,10 @@ class SemesterMasteryUpdates:
 
     def run(self, context):
         from backend.api.read_connections import request_read_context
+        from integration.evidence_scope import EvidenceScopeResolver
         from integration.mastery_overview import _semester_overview_population
+        from question_bank.current_knowledge import CurrentKnowledgeResolver
+        from question_bank.mastery.model import build_exam_observations
 
         completed = 0
         reused = 0
@@ -123,8 +126,22 @@ class SemesterMasteryUpdates:
                 if json.loads(revision)[0] == "unclassified":
                     return {"published_semesters": completed, "superseded": True}
                 exam_scope = {"mode": "semester", "curriculum_volume_id": volume}
+                scope = {"mode": "all", "use_historical_fallback": False}
+                resolved = EvidenceScopeResolver(service.db).resolve(scope=scope, exam_scope=exam_scope)
+                session_ids = [int(session["id"]) for session in resolved.sessions]
+                student_ids = [str(student["id"]) for student in resolved.students]
+                projections = service._tag_projections(session_ids)
+                resolver = CurrentKnowledgeResolver.from_connection(read.question_bank_connection)
+                # Keep the existing lightweight and detailed evidence contracts.
+                # Each is read once; the fit, overview and step statistics share it.
+                overview_rows = service._projected_tag_evidence(
+                    student_ids=student_ids, session_ids=session_ids,
+                    projection_by_session=projections, include_diagnostics=False)
+                exam_observations = build_exam_observations(
+                    overview_rows, resolver, service.mastery_session_times(exam_scope=exam_scope))
                 calculator, fit_profile = service._semester_mastery_calculation(
-                    {"exam_scope": exam_scope}, now, CURRENT_MASTERY_PARAMETERS)
+                    {"exam_scope": exam_scope, "_mastery_population": True,
+                     "_mastery_observations": exam_observations}, now, CURRENT_MASTERY_PARAMETERS)
                 observations = calculator.model_observations(fit_profile)
                 from question_bank.recommendation.target_matching import target_index
                 inputs = (week_of(now), CURRENT_MASTERY_PARAMETERS, _code_identity(), volume, observations,
@@ -138,27 +155,36 @@ class SemesterMasteryUpdates:
                 else:
                     values, reused_from = reusable
                     reused += 1
-                # Both existing assemblers consume the identical fitted population.
-                # Reuse this result inside the Job without a second fit or cache.
-                def prepared_mastery(_profile, *, allowed_student_ids=None, include_unobserved=True, **_):
-                    return {key: value for key, value in values.items()
-                            if (allowed_student_ids is None or key[0] in allowed_student_ids)
-                            and (include_unobserved or value.observation_count > 0)}
-                service.semester_mastery = prepared_mastery
+                assessment_rows = service.db.results.get_active_assessment_evidence(
+                    student_ids=student_ids, session_ids=session_ids) if session_ids else []
+                cause_index = service._error_cause_index(session_ids)
+                prepared = {"resolved": resolved, "projections": projections,
+                    "overview_rows": overview_rows, "mastery": values, "causes": cause_index,
+                    "diagnosis_rows": service._projected_tag_evidence(
+                        student_ids=student_ids, session_ids=session_ids,
+                        projection_by_session=projections, assessment_rows=assessment_rows)}
                 profile, _ = service._compute_tag_profiles(
-                    scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope)
+                    scope=scope, exam_scope=exam_scope, prepared=prepared)
                 resolver = calculator.resolver
-                overview = _semester_overview_population(service, exam_scope, resolver)
-                session_ids = [
-                    int(session["id"])
-                    for session in read.grading_db.sessions.list_grading_sessions()
-                    if not session.get("is_deleted")
-                    and session.get("curriculum_volume_id") == volume
-                ]
+                overview = _semester_overview_population(service, exam_scope, resolver, prepared=prepared)
                 assembly_data = (
                     service._compute_assembly_cause_availability_index(session_ids),
-                    service._error_cause_index(session_ids),
+                    cause_index,
                 )
+                from backend.api.routers.training import _key_step_type_evidence
+                key_step_data = _key_step_type_evidence(service, profile, assessment_rows=assessment_rows)
+                # Format pages from this same prepared publication, before any
+                # compression or write. No fresh profile reads or second publish.
+                from backend.api.routers.training import semester_page_responses
+                rows = []
+                page_inputs = {"diagnosis": profile, "overview": overview, "mastery": values,
+                               "resolver": resolver, "key_steps": key_step_data}
+                del prepared, assessment_rows, overview_rows, exam_observations
+                for row in semester_page_responses(service, volume, prepared=page_inputs):
+                    context.raise_if_cancelled()
+                    if self._stop.is_set():
+                        return {"published_semesters": completed, "interrupted": True}
+                    rows.append(row)
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
@@ -168,22 +194,11 @@ class SemesterMasteryUpdates:
                     self._refresh_targets(datetime.now(UTC))
                     published = self.store.publish(
                         volume, revision, now, values, profile=profile, overview=overview,
-                        assembly_data=assembly_data, mastery_inputs=inputs, reused_from=reused_from)
+                        assembly_data=assembly_data, mastery_inputs=inputs, reused_from=reused_from,
+                        key_step_data=key_step_data, page_responses=rows)
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
                 completed += 1
-                from backend.api.routers.training import semester_page_responses
-                rows = []
-                with request_read_context(self.paths, materialized_mastery=True) as page_read:
-                    for row in semester_page_responses(page_read.diagnosis_service, volume):
-                        context.raise_if_cancelled()
-                        if self._stop.is_set():
-                            return {"published_semesters": completed, "interrupted": True}
-                        rows.append(row)
-                with self._source_lock:
-                    self._refresh_targets(datetime.now(UTC))
-                    if not self.store.save_responses(volume, revision, now, rows):
-                        return {"published_semesters": completed, "superseded": True}
         return {"published_semesters": completed, "reused_fits": reused}
 
 

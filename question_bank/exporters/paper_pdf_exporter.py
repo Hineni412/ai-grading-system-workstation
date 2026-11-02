@@ -355,101 +355,110 @@ def export_question_paper_pdf(
     destination = output_root / ((_safe_filename(title) or "question_paper") + ".pdf")
     choices = {}
     footer = ""
-    with tempfile.TemporaryDirectory(dir=output_root, prefix=".latex-") as temporary:
-        work = Path(temporary)
+    from contextlib import ExitStack as _StorageExitStack
+    from pathlib import Path as _StoragePath
+    from backend.files.storage_ledger import track_storage_files
+    with _StorageExitStack() as _storage_lifecycle_358:
+        with tempfile.TemporaryDirectory(dir=output_root, prefix=".latex-") as temporary:
+            _storage_lifecycle_358.enter_context(track_storage_files(_StoragePath(temporary)))
+            work = Path(temporary)
 
-        def compile_once(cap: int | None) -> Path:
-            nonlocal choices, footer
-            for attempt in range(4):
-                if check_cancelled:
-                    check_cancelled()
-                try:
-                    source = _render_source(
-                        groups,
-                        prepared,
-                        data_root=data_root,
-                        title=title.strip() or _default_title(),
-                        header_text=header_text,
-                        include_answer=include_answer,
-                        include_answer_space=include_answer_space,
-                        include_choice_answer_table=include_choice_answer_table,
-                        answer_space_cap=cap,
-                        question_notes=question_notes,
-                        include_student_fields=include_student_fields,
-                        choices=choices,
-                        footer=footer,
-                        probes=attempt == 0,
-                    )
-                except (
-                    LatexRenderError,
-                    ET.ParseError,
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                    OSError,
-                ) as exc:
-                    if isinstance(exc, LatexRenderError) and "题库编号" in str(exc):
-                        raise
-                    raise LatexRenderError(
-                        "题目内容暂不支持 PDF，请检查题目或选择 Word 导出"
-                    ) from None
-                try:
-                    engine.compile(
-                        source,
-                        work / "paper.pdf",
-                        auxiliary_directory=work,
-                        offline=True,
-                        validate_layout=attempt > 0,
-                    )
-                except (
-                    RuntimeError,
-                    OSError,
-                    subprocess.SubprocessError,
-                    UnicodeError,
-                ):
-                    # Compiler logs may contain question text and real asset paths.
-                    raise LatexRenderError(
-                        "PDF 编译失败，请检查本机排版环境或选择 Word 导出"
-                    ) from None
-                if check_cancelled:
-                    check_cancelled()
-                try:
-                    next_choices = (
-                        table_choices(
-                            (work / "paper.measures").read_text(encoding="utf-8")
+            def compile_once(cap: int | None) -> Path:
+                nonlocal choices, footer
+                for attempt in range(4):
+                    if check_cancelled:
+                        check_cancelled()
+                    try:
+                        source = _render_source(
+                            groups,
+                            prepared,
+                            data_root=data_root,
+                            title=title.strip() or _default_title(),
+                            header_text=header_text,
+                            include_answer=include_answer,
+                            include_answer_space=include_answer_space,
+                            include_choice_answer_table=include_choice_answer_table,
+                            answer_space_cap=cap,
+                            question_notes=question_notes,
+                            include_student_fields=include_student_fields,
+                            choices=choices,
+                            footer=footer,
+                            probes=attempt == 0,
                         )
-                        if attempt == 0 and r"\LayoutTableProbe{" in source
-                        else choices
-                    )
-                    next_footer = continuation_footer(
-                        (work / "paper.positions").read_text(encoding="utf-8")
-                    )
-                except (OSError, ValueError, KeyError):
-                    raise LatexRenderError("PDF 分页测量失败，请选择 Word 导出") from None
-                if attempt > 0 and next_choices == choices and next_footer == footer:
-                    produced = work / f"paper-cap{cap}.pdf"
-                    shutil.copyfile(work / "paper.pdf", produced)
-                    return produced
-                choices, footer = next_choices, next_footer
-            raise LatexRenderError("PDF 分页未稳定，请选择 Word 导出")
+                    except (
+                        LatexRenderError,
+                        ET.ParseError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        OSError,
+                    ) as exc:
+                        if isinstance(exc, LatexRenderError) and "题库编号" in str(exc):
+                            raise
+                        raise LatexRenderError(
+                            "题目内容暂不支持 PDF，请检查题目或选择 Word 导出"
+                        ) from None
+                    try:
+                        engine.compile(
+                            source,
+                            work / "paper.pdf",
+                            auxiliary_directory=work,
+                            offline=True,
+                            validate_layout=attempt > 0,
+                        )
+                    except (
+                        RuntimeError,
+                        OSError,
+                        subprocess.SubprocessError,
+                        UnicodeError,
+                    ):
+                        # Compiler logs may contain question text and real asset paths.
+                        raise LatexRenderError(
+                            "PDF 编译失败，请检查本机排版环境或选择 Word 导出"
+                        ) from None
+                    if check_cancelled:
+                        check_cancelled()
+                    try:
+                        next_choices = (
+                            table_choices(
+                                (work / "paper.measures").read_text(encoding="utf-8")
+                            )
+                            if attempt == 0 and r"\LayoutTableProbe{" in source
+                            else choices
+                        )
+                        next_footer = continuation_footer(
+                            (work / "paper.positions").read_text(encoding="utf-8")
+                        )
+                    except (OSError, ValueError, KeyError):
+                        raise LatexRenderError("PDF 分页测量失败，请选择 Word 导出") from None
+                    if attempt > 0 and next_choices == choices and next_footer == footer:
+                        produced = work / f"paper-cap{cap}.pdf"
+                        from backend.files.storage_ledger import track_storage_files
+                        with track_storage_files(produced):
+                            shutil.copyfile(work / "paper.pdf", produced)
+                        return produced
+                    choices, footer = next_choices, next_footer
+                raise LatexRenderError("PDF 分页未稳定，请选择 Word 导出")
 
-        best = compile_once(answer_space_cap)
-        if (
-            answer_space_cap is not None
-            and not include_answer
-            and lone_tail_question(best, len(question_ids))
-        ):
-            for cap in (5, 4):
-                candidate = compile_once(cap)
-                import fitz as _fitz
+            best = compile_once(answer_space_cap)
+            if (
+                answer_space_cap is not None
+                and not include_answer
+                and lone_tail_question(best, len(question_ids))
+            ):
+                for cap in (5, 4):
+                    candidate = compile_once(cap)
+                    import fitz as _fitz
 
-                with _fitz.open(best) as before, _fitz.open(candidate) as after:
-                    fewer = after.page_count < before.page_count
-                if fewer or not lone_tail_question(candidate, len(question_ids)):
-                    best = candidate
-                    break
-        shutil.copyfile(best, destination)
-        return destination
+                    with _fitz.open(best) as before, _fitz.open(candidate) as after:
+                        fewer = after.page_count < before.page_count
+                    if fewer or not lone_tail_question(candidate, len(question_ids)):
+                        best = candidate
+                        break
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(destination):
+                shutil.copyfile(best, destination)
+            return destination
 
 
 __all__ = ["export_question_paper_pdf"]

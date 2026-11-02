@@ -2997,44 +2997,17 @@ def _source_content_reuse_key(
             (question.taxonomy_snapshot.question_id,
              question.taxonomy_snapshot.content_hash),
         )
-    digest = hashlib.sha256()
+    def encode_context(item: object):
+        if type(item) is TaggingContext:
+            return {member.name: getattr(item, member.name) for member in dataclass_fields(item)}
+        raise TypeError("unsupported source content reuse key")
 
-    def feed(item: object) -> None:
-        kind = type(item)
-        if item is None:
-            digest.update(b"none;")
-        elif kind in (str, bytes, bool, int, float):
-            if kind is bytes:
-                payload = item
-            elif kind is float:
-                payload = item.hex().encode("ascii")
-            else:
-                payload = str(item).encode("utf-8")
-            digest.update(kind.__name__.encode("ascii"))
-            digest.update(str(len(payload)).encode("ascii") + b":")
-            digest.update(payload)
-        elif kind in (list, tuple):
-            digest.update(kind.__name__.encode("ascii") + b"[")
-            for child in item:
-                feed(child)
-            digest.update(b"]")
-        elif kind is dict:
-            digest.update(b"dict{")
-            for key, child in item.items():
-                feed(key)
-                feed(child)
-            digest.update(b"}")
-        elif kind is TaggingContext:
-            digest.update(kind.__qualname__.encode("utf-8") + b"(")
-            for member in dataclass_fields(item):
-                feed(member.name)
-                feed(getattr(item, member.name))
-            digest.update(b")")
-        else:
-            raise TypeError("unsupported source content reuse key")
-
-    feed(value)
-    return digest.digest()
+    # Use the JSON encoder's native traversal instead of a Python call and
+    # several digest updates for every scalar. This is only a reuse key;
+    # the actual paid-input/content hash and all its validation stay unchanged.
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=encode_context).encode("utf-8")
+    return hashlib.sha256(encoded).digest()
 
 
 def _reuse_source_content(
@@ -3516,9 +3489,12 @@ def validate_question_type_labels(
     reason = labels["reason"]
     if not all(isinstance(value, str) for value in (primary, proposed, reason)):
         raise ProjectionValidationError("question type label text is invalid")
+    candidate_items = (contract.candidate_items("knowledge")
+                       if isinstance(contract, QuestionTaxonomySnapshot)
+                       else contract.get("candidates", {}).get("knowledge", []))
     candidates = {
         item["id"]: item
-        for item in contract.get("candidates", {}).get("knowledge", [])
+        for item in candidate_items
         if is_type_key(item.get("id"))
         and item.get("usage") not in {"retrieval_only", "do_not_use_as_knowledge"}
     }

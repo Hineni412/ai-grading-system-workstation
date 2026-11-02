@@ -16,16 +16,20 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+_PREPARED_TERMS: ContextVar[dict | None] = ContextVar('taxonomy_prepared_write_terms', default=None)
 
 from path_manager import get_path_manager
 from question_bank.database.paths import question_bank_db_path
@@ -1042,29 +1046,32 @@ def _write_state_atomic(
     catalog: Mapping[str, Any],
 ) -> None:
     validated = _validate_state(state, catalog=catalog, source=path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(validated, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        _validate_state(_read_json(temporary), catalog=catalog, source=temporary)
-        if path.is_file():
-            try:
-                _validate_state(_read_json(path), catalog=catalog, source=path)
-            except (OSError, json.JSONDecodeError, TaxonomyValidationError):
-                pass
-            else:
-                shutil.copy2(path, _backup_path(path))
-        replace_with_retry(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path, _backup_path(path)) as storage_temporary:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
+        )
+        temporary = Path(temporary_name)
+        storage_temporary.append(temporary)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(validated, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            _validate_state(_read_json(temporary), catalog=catalog, source=temporary)
+            if path.is_file():
+                try:
+                    _validate_state(_read_json(path), catalog=catalog, source=path)
+                except (OSError, json.JSONDecodeError, TaxonomyValidationError):
+                    pass
+                else:
+                    shutil.copy2(path, _backup_path(path))
+            replace_with_retry(temporary, path)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
 def _flatten_values(value: object) -> list[tuple[str, str]]:
@@ -1155,6 +1162,21 @@ def _knowledge_release_prompt_contract(
     """Return the compact, immutable knowledge catalog shared by a batch."""
 
     database_exists = Path(db_path).is_file()
+    prepared = _PREPARED_TERMS.get()
+    prepared_key = None
+    if prepared is not None:
+        identity = None
+        if database_exists:
+            with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as connection:
+                try:
+                    identity = connection.execute(
+                        "SELECT release_id,content_hash,taxonomy_revision FROM knowledge_graph_releases WHERE status='active'"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    pass
+        prepared_key = ('knowledge_release', str(db_path), tuple(identity) if identity else None, taxonomy_revision)
+        if prepared_key in prepared:
+            return prepared[prepared_key]
     active_release = load_active_release(db_path) if database_exists else None
     if (
         active_release is not None
@@ -1233,7 +1255,7 @@ def _knowledge_release_prompt_contract(
         if str(item.get("review_priority") or "") == "high_impact":
             row["boundary"] = str(item.get("exclude_scope") or "")[:72]
         terms[fine_term_id] = row
-    return {
+    result = {
         "release_id": (
             release.release_id
             if active_release is not None or not database_exists
@@ -1249,6 +1271,9 @@ def _knowledge_release_prompt_contract(
         } for node in payload.get("core_nodes", []) if re.fullmatch(r"kp_[a-z0-9_]+_t\d{2}", str(node.get("stable_key") or ""))
             and node.get("status") == "active"},
     }
+    if prepared_key is not None:
+        prepared[prepared_key] = result
+    return result
 
 
 def _scoped_volume_contract(values: Mapping[str, Any]) -> tuple[bool, dict[str, Any] | None]:
@@ -1275,6 +1300,12 @@ def _type_candidate_rows(
     type_terms = knowledge_release.get("type_terms") or {}
     section_ids = {str(row.get("knowledge_id") or row.get("id") or "")
                    for row in (volume_contract or {}).get("sections", [])}
+    eligible_volumes = set((volume_contract or {}).get('eligible_knowledge_volume_ids', []))
+    # Revision tasks often revisit earlier content. The paper's volume and the
+    # student's learned scope are unchanged; only the offered type list expands.
+    section_ids.update(str(row.get('knowledge_id') or row.get('id') or '')
+        for volume_id in eligible_volumes
+        for row in (curriculum_volume_contract(volume_id) or {}).get('sections', []))
     if _text(values.get("type_candidate_scope")) == "junior":
         # 跨册题型候选：只有题型候选范围扩到全初中已发布小节，
         # 教材归属与知识点候选不变。
@@ -1349,6 +1380,15 @@ def _proposal_public_extended(proposal: Mapping[str, Any]) -> dict[str, Any]:
 
 class TaxonomyGovernance:
     """Deep boundary for catalog lookup, AI constraints, and teacher decisions."""
+
+    @contextmanager
+    def read_batch(self):
+        """Prepare shared vocabulary indexes only for this explicit write batch."""
+        token = _PREPARED_TERMS.set({})
+        try:
+            yield
+        finally:
+            _PREPARED_TERMS.reset(token)
 
     def __init__(
         self,
@@ -1426,10 +1466,15 @@ class TaxonomyGovernance:
             or not self.knowledge_graph_db_path.is_file()
         ):
             return self._catalog
-        active_release = load_active_release(self.knowledge_graph_db_path)
-        if active_release is None:
+        with closing(sqlite3.connect(self.knowledge_graph_db_path.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
+            try:
+                row = connection.execute(
+                    "SELECT taxonomy_revision FROM knowledge_graph_releases WHERE status='active'").fetchone()
+            except sqlite3.OperationalError:
+                row = None
+        if row is None:
             return self._catalog
-        return self._catalog_for_revision(active_release.taxonomy_revision)
+        return self._catalog_for_revision(int(row[0]))
 
     def _read_state_unlocked(
         self,
@@ -1459,6 +1504,9 @@ class TaxonomyGovernance:
         self,
         *,
         catalog: Mapping[str, Any] | None = None,
+        approved_terms_only: bool = False,
+        read_only: bool = False,
+        request_token: str | None = None,
     ) -> dict[str, Any]:
         with _PROCESS_LOCK:
             selected_catalog = catalog or self._catalog
@@ -1468,38 +1516,72 @@ class TaxonomyGovernance:
                 selected_catalog.get("catalog_id"),
                 selected_catalog.get("revision"),
             )
-            if self._state_cache is not None and cache_key == self._state_cache_key:
-                return copy.deepcopy(self._state_cache)
-            state = self._read_state_unlocked(catalog=selected_catalog)
-            self._state_cache = copy.deepcopy(state)
-            self._state_cache_key = (
-                _file_signature(self.state_path),
-                _file_signature(_backup_path(self.state_path)),
-                selected_catalog.get("catalog_id"),
-                selected_catalog.get("revision"),
-            )
-            return state
+            if self._state_cache is None or cache_key != self._state_cache_key:
+                self._state_cache = self._read_state_unlocked(catalog=selected_catalog)
+                if self._state_cache["approved_terms"]:
+                    # Validate overlay aliases once when that saved state changes.
+                    self._combined_terms(self._state_cache, catalog=selected_catalog,
+                                         include_details=False)
+                self._state_cache_key = (
+                    _file_signature(self.state_path),
+                    _file_signature(_backup_path(self.state_path)),
+                    selected_catalog.get("catalog_id"),
+                    selected_catalog.get("revision"),
+                )
+            if approved_terms_only:
+                return {"approved_terms": copy.deepcopy(self._state_cache["approved_terms"]),
+                        "revision": self._state_cache['revision']}
+            if read_only:
+                state = {key: value for key, value in self._state_cache.items()
+                         if key not in {"proposals", "applied_operations", "observation_lifecycle"}}
+                state['proposals'] = [{key: proposal[key] for key in ('dimension', 'normalized_name', 'status')}
+                                      for proposal in self._state_cache['proposals']]
+                state['applied_operations'] = [operation for operation in self._state_cache['applied_operations']
+                    if request_token is not None and operation['request_token'] == request_token]
+                return copy.deepcopy(state)
+            return copy.deepcopy(self._state_cache)
 
     def _combined_terms(
         self,
         state: Mapping[str, Any],
         *,
         catalog: Mapping[str, Any] | None = None,
+        include_details: bool = True,
+        dimensions: set[str] | None = None,
+        index_names: bool = True,
+        borrow_details: bool = False,
     ) -> tuple[
         list[dict[str, Any]],
         dict[tuple[str, str], dict[str, Any]],
         dict[tuple[str, str], dict[str, Any]],
     ]:
         selected_catalog = catalog or self._catalog
+        prepared = _PREPARED_TERMS.get()
+        prepared_key = (id(self), selected_catalog['catalog_id'], selected_catalog['revision'],
+               state.get('revision', id(state)), include_details,
+               None if dimensions is None else frozenset(dimensions), index_names, borrow_details)
+        if prepared is not None and prepared_key in prepared:
+            return prepared[prepared_key]
+        def copy_term(term):
+            if include_details:
+                return dict(term) if borrow_details else copy.deepcopy(term)
+            # Name lookup does not use definitions, examples or source bodies.
+            return {key: term[key] for key in (
+                "id", "dimension", "name", "aliases", "status", "legacy_names", "legacy_ids"
+            ) if key in term}
+        overridden_dimensions = {term["id"]: term["dimension"] for term in state["approved_terms"]}
         by_id = {
-            term["id"]: copy.deepcopy(term)
+            term["id"]: copy_term(term)
             for term in selected_catalog["terms"]
+            if dimensions is None or overridden_dimensions.get(term["id"], term["dimension"]) in dimensions
         }
         for term in state["approved_terms"]:
+            if dimensions is not None and term["dimension"] not in dimensions:
+                continue
             # Keep catalog-only retrieval metadata when a teacher overlay changes
             # aliases/status for an existing base term.
-            combined = copy.deepcopy(by_id.get(term["id"], {}))
-            combined.update(copy.deepcopy(term))
+            combined = copy_term(by_id.get(term["id"], {}))
+            combined.update(copy_term(term))
             by_id[term["id"]] = combined
         terms = sorted(
             by_id.values(),
@@ -1509,6 +1591,10 @@ class TaxonomyGovernance:
                 item["id"],
             ),
         )
+        if not index_names:
+            if prepared is not None:
+                prepared[prepared_key] = (terms, {}, {})
+            return terms, {}, {}
         canonical_owners = {
             (term["dimension"], _normalized_name(term["name"])): term["id"]
             for term in terms
@@ -1549,7 +1635,10 @@ class TaxonomyGovernance:
             for key, owners in legacy_candidates.items()
             if len({owner["id"] for owner in owners}) == 1
         }
-        return terms, alias_index, legacy_index
+        result = terms, alias_index, legacy_index
+        if prepared is not None:
+            prepared[prepared_key] = result
+        return result
 
     def snapshot(
         self,
@@ -1568,8 +1657,10 @@ class TaxonomyGovernance:
             if knowledge_catalog_revision is not None
             else self._prompt_catalog()
         )
-        state = self._read_state(catalog=catalog)
-        terms, _, _ = self._combined_terms(state, catalog=catalog)
+        state = self._read_state(catalog=catalog, read_only=True)
+        terms, _, _ = self._combined_terms(
+            state, catalog=catalog, include_details=False, index_names=False,
+        )
         active_by_dimension = {
             dimension: [
                 _term_public(term)
@@ -1638,6 +1729,7 @@ class TaxonomyGovernance:
         terms, alias_index, legacy_index = self._combined_terms(
             state,
             catalog=catalog,
+            include_details=False,
         )
         key = (dimension, _normalized_name(value))
         term = alias_index.get(key)
@@ -1682,8 +1774,8 @@ class TaxonomyGovernance:
         but this map is never returned by the catalog API or sent to the model.
         """
 
-        state = self._read_state()
-        _, alias_index, legacy_index = self._combined_terms(state)
+        state = self._read_state(approved_terms_only=True)
+        _, alias_index, legacy_index = self._combined_terms(state, include_details=False)
         lookup = {dimension: {} for dimension in ALLOWED_DIMENSIONS}
         for index in (alias_index, legacy_index):
             for (dimension, normalized), term in index.items():
@@ -1695,8 +1787,8 @@ class TaxonomyGovernance:
     ) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
         """Build every question-read lookup from one state snapshot."""
 
-        state = self._read_state()
-        _, alias_index, legacy_index = self._combined_terms(state)
+        state = self._read_state(approved_terms_only=True)
+        _, alias_index, legacy_index = self._combined_terms(state, include_details=False)
         identity = {dimension: {} for dimension in ALLOWED_DIMENSIONS}
         for index in (alias_index, legacy_index):
             for (dimension, normalized), term in index.items():
@@ -1801,14 +1893,17 @@ class TaxonomyGovernance:
     def prompt_contracts(
         self,
         contexts: Mapping[object, object],
+        *, knowledge_ids: Mapping[object, set[str]] | None = None,
     ) -> dict[object, dict[str, Any]]:
         """Build isolated per-question candidate contracts from one snapshot."""
 
         catalog = self._prompt_catalog()
-        state = self._read_state(catalog=catalog)
+        state = self._read_state(catalog=catalog, read_only=True)
         terms, _alias_index, _legacy_index = self._combined_terms(
             state,
             catalog=catalog,
+            index_names=False,
+            borrow_details=True,
         )
         active_by_dimension = {
             dimension: [
@@ -1819,25 +1914,64 @@ class TaxonomyGovernance:
             ]
             for dimension in ALLOWED_DIMENSIONS
         }
+        knowledge_release = _knowledge_release_prompt_contract(
+            self.knowledge_graph_db_path,
+            taxonomy_revision=int(catalog["revision"]),
+        )
+        fixed_scope = all(bool(_scoped_volume_contract(_context_mapping(context))[1])
+                          for context in contexts.values())
         # Term phrase features are question-independent; compute them once per
         # snapshot so every context only scores against its own queries.
         term_features = {
             dimension: [
                 _term_phrase_features(term) for term in terms_list
+                if dimension != "knowledge" or not fixed_scope or term["id"] in knowledge_release.get("skill_terms", {})
             ]
             for dimension, terms_list in active_by_dimension.items()
         }
-        knowledge_release = _knowledge_release_prompt_contract(
-            self.knowledge_graph_db_path,
-            taxonomy_revision=int(catalog["revision"]),
-        )
+        phrases: list[tuple[str, str, int, int]] = []
+        postings: dict[str, list[int]] = {}
+        short_phrases: list[int] = []
+        for dimension, terms_list in active_by_dimension.items():
+            scored = [term for term in terms_list if dimension != "knowledge" or not fixed_scope
+                      or term["id"] in knowledge_release.get("skill_terms", {})]
+            for term, features in zip(scored, term_features[dimension]):
+                for text, pairs, exact, overlap in features:
+                    if not text:
+                        continue
+                    position = len(phrases)
+                    phrases.append((term['id'], text, exact, overlap))
+                    if len(text) < 2:
+                        short_phrases.append(position)
+                    for pair in pairs:
+                        postings.setdefault(pair, []).append(position)
+        prepared_queries: dict[str, dict[str, int]] = {}
+
+        def query_scores(query: str) -> Mapping[str, int]:
+            if query not in prepared_queries:
+                hits: dict[int, int] = {}
+                for pair in _bigrams(query):
+                    for position in postings.get(pair, ()):
+                        hits[position] = hits.get(position, 0) + 1
+                scores: dict[str, int] = {}
+                for position in hits.keys() | set(short_phrases):
+                    term_id, text, exact, overlap = phrases[position]
+                    score = hits.get(position, 0) * overlap
+                    if text in query:
+                        score = max(score, exact)
+                    if score > scores.get(term_id, 0):
+                        scores[term_id] = score
+                prepared_queries[query] = scores
+            return prepared_queries[query]
+
         return {
             key: self._prompt_contract_from_snapshot(
                 context,
                 revision=state["revision"],
                 active_by_dimension=active_by_dimension,
-                term_features=term_features,
+                query_scores=query_scores,
                 knowledge_release=knowledge_release,
+                knowledge_ids=knowledge_ids.get(key) if knowledge_ids is not None else None,
             )
             for key, context in contexts.items()
         }
@@ -1874,8 +2008,9 @@ class TaxonomyGovernance:
         *,
         revision: int,
         active_by_dimension: Mapping[str, list[dict[str, Any]]],
-        term_features: Mapping[str, list[tuple]],
+        query_scores: Callable[[str], Mapping[str, int]],
         knowledge_release: Mapping[str, Any],
+        knowledge_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         values = _context_mapping(context)
         entrance, volume_contract = _scoped_volume_contract(values)
@@ -1927,56 +2062,39 @@ class TaxonomyGovernance:
             "special_type": 16,
         }
 
-        def phrase_score(
-            normalized: str,
-            pairs: set[str],
-            *,
-            exact_weight: int,
-            overlap_weight: int,
-        ) -> int:
-            if not normalized:
-                return 0
-            score_value = 0
-            for query, field_weight, query_pairs in weighted_queries:
-                if not query:
-                    continue
-                if normalized in query:
-                    score_value = max(
-                        score_value,
-                        exact_weight * field_weight,
-                    )
-                overlap = len(pairs & query_pairs)
-                score_value = max(
-                    score_value,
-                    overlap * overlap_weight * field_weight,
-                )
-            return score_value
+        query_weights = [(query_scores(query), weight)
+                         for query, weight, _pairs in weighted_queries if query]
 
-        def term_score(features: Sequence[tuple[str, set[str], int, int]]) -> int:
-            return max(
-                (
-                    phrase_score(
-                        normalized,
-                        pairs,
-                        exact_weight=exact_weight,
-                        overlap_weight=overlap_weight,
-                    )
-                    for normalized, pairs, exact_weight, overlap_weight in features
-                ),
-                default=0,
-            )
+        def term_score(term_id: str) -> int:
+            return max((scores.get(term_id, 0) * weight for scores, weight in query_weights), default=0)
 
         candidates: dict[str, list[dict[str, Any]]] = {}
         allowed_term_ids: dict[str, list[str]] = {}
         truncated: dict[str, bool] = {}
+        ranked_knowledge_ids = None
+        if scoped_knowledge_by_id:
+            selected_volume_order = max(
+                (int(item.get("volume_order") or 0) for item in scoped_knowledge_by_id.values()),
+                default=0,
+            )
+            ranked_knowledge_ids = set(scoped_knowledge_by_id)
+            ranked_knowledge_ids.update(
+                key for key, item in (knowledge_release.get("skill_terms") or {}).items()
+                if int(item.get("volume_order") or 0) <= selected_volume_order
+            )
         for dimension in ALLOWED_DIMENSIONS:
+            ranked_terms = active_by_dimension[dimension]
+            if dimension == 'knowledge' and ranked_knowledge_ids is not None and any(
+                    term.get('origin') == 'xkw_bnu_curriculum_2026_08_05'
+                    and term['id'] in scoped_knowledge_by_id for term in ranked_terms):
+                # Other curriculum nodes and later skills cannot enter this
+                # question's selected ids. Do not rank those discarded terms.
+                ranked_terms = [term for term in ranked_terms if term['id'] in ranked_knowledge_ids]
             ranked = sorted(
                 (
-                    (term_score(features), term)
-                    for features, term in zip(
-                        term_features[dimension],
-                        active_by_dimension[dimension],
-                    )
+                    (term_score(term['id']) if dimension != "knowledge"
+                     or ranked_knowledge_ids is None or term["id"] in ranked_knowledge_ids else 0, term)
+                    for term in ranked_terms
                 ),
                 key=lambda item: (-item[0], item[1]["name"], item[1]["id"]),
             )
@@ -2036,13 +2154,6 @@ class TaxonomyGovernance:
                     if node_id in term_by_id
                 ]
                 skill_terms = knowledge_release.get("skill_terms") or {}
-                selected_volume_order = max(
-                    (
-                        int(item.get("volume_order") or 0)
-                        for item in scoped_knowledge_by_id.values()
-                    ),
-                    default=0,
-                )
                 selected.extend(
                     term
                     for _score, term in ranked
@@ -2074,6 +2185,8 @@ class TaxonomyGovernance:
                 )
                 knowledge_candidates: list[dict[str, Any]] = []
                 for term in selected:
+                    if knowledge_ids is not None and term['id'] not in knowledge_ids:
+                        continue
                     metadata = scoped_knowledge_by_id.get(term["id"])
                     skill_meta = skill_terms.get(term["id"])
                     item = {
@@ -2195,6 +2308,7 @@ class TaxonomyGovernance:
         }
         if volume_contract is not None:
             result["curriculum_volume"] = volume_contract
+            result['type_candidate_scope'] = 'cumulative'
             result["rules"]["curriculum"] = (
                 "中考真题的教材归属从全初中已就绪目录的小节稳定 ID 中选择；模型返回 curriculum_sections，本地程序派生所属章节。"
                 if entrance else
@@ -2206,7 +2320,8 @@ class TaxonomyGovernance:
             result["type_candidate_scope"] = "junior"
         selected_types = _type_candidate_rows(values, volume_contract, knowledge_release)
         if selected_types:
-            result["candidates"]["knowledge"].extend(selected_types)
+            result["candidates"]["knowledge"].extend(row for row in selected_types
+                if knowledge_ids is None or row['id'] in knowledge_ids)
             result["allowed_term_ids"]["knowledge"].extend(row["id"] for row in selected_types)
             result["question_type_mode"] = True
             result["candidate_fingerprint"] = _fingerprint({"release_id": knowledge_release["release_id"],
@@ -2222,10 +2337,33 @@ class TaxonomyGovernance:
         catalog: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         selected_catalog = catalog or self._catalog
-        terms, alias_index, legacy_index = self._combined_terms(
-            state,
-            catalog=selected_catalog,
+        dimensions = {_RAW_FIELD_DIMENSIONS[field] for field, value in raw_analysis.items()
+                      if value and field in _RAW_FIELD_DIMENSIONS}
+        if any(raw_analysis.get(field) for field in ("proposed_tags", "proposed_terms")):
+            dimensions.update(ALLOWED_DIMENSIONS)
+        if "method" in dimensions:
+            dimensions.add("thought")
+        terms, alias_index, legacy_index = (
+            self._combined_terms(state, catalog=selected_catalog, include_details=False,
+                                 dimensions=dimensions, index_names=False)
+            if dimensions else ([], {}, {})
         )
+        prepared = _PREPARED_TERMS.get()
+        canonical_key = ('canonical_names', id(terms))
+        canonical_index = prepared.get(canonical_key) if prepared is not None else None
+        if canonical_index is None:
+            canonical_index = {(term['dimension'], term['name']): term for term in terms
+                               if term['status'] == _ACTIVE_TERM_STATUS}
+            if prepared is not None:
+                prepared[canonical_key] = canonical_index
+        names_indexed = False
+
+        def index_names() -> None:
+            nonlocal alias_index, legacy_index, names_indexed
+            if not names_indexed:
+                _, alias_index, legacy_index = self._combined_terms(
+                    state, catalog=selected_catalog, include_details=False, dimensions=dimensions)
+                names_indexed = True
         accepted_terms = {dimension: [] for dimension in ALLOWED_DIMENSIONS}
         accepted_fields: dict[str, list[str]] = {}
         unknown_by_key: dict[tuple[str, str], dict[str, str]] = {}
@@ -2247,28 +2385,35 @@ class TaxonomyGovernance:
             }
             for dimension in ALLOWED_DIMENSIONS
         }
-        scoped_leaf_candidates: dict[
-            tuple[str, str], list[dict[str, Any]]
-        ] = {}
-        if restricted:
-            for term in terms:
-                dimension = str(term.get("dimension") or "")
-                if (
-                    term.get("status") != _ACTIVE_TERM_STATUS
-                    or dimension != "knowledge"
-                    or dimension not in allowed_ids
-                    or str(term.get("id") or "") not in allowed_ids[dimension]
-                ):
-                    continue
-                leaf_name = str(term.get("name") or "").rsplit("｜", 1)[-1].strip()
-                key = (dimension, _normalized_name(leaf_name))
-                if key[1]:
-                    scoped_leaf_candidates.setdefault(key, []).append(term)
-        scoped_leaf_index = {
-            key: owners[0]
-            for key, owners in scoped_leaf_candidates.items()
-            if len({str(owner.get("id") or "") for owner in owners}) == 1
-        }
+        scoped_leaf_index = None
+
+        def scoped_leaf(key):
+            nonlocal scoped_leaf_index
+            if scoped_leaf_index is None:
+                scoped_leaf_candidates: dict[
+                    tuple[str, str], list[dict[str, Any]]
+                ] = {}
+                if restricted:
+                    for term in terms:
+                        dimension = str(term.get("dimension") or "")
+                        if (
+                            term.get("status") != _ACTIVE_TERM_STATUS
+                            or dimension != "knowledge"
+                            or dimension not in allowed_ids
+                            or str(term.get("id") or "") not in allowed_ids[dimension]
+                        ):
+                            continue
+                        leaf_name = str(term.get("name") or "").rsplit("｜", 1)[-1].strip()
+                        key = (dimension, _normalized_name(leaf_name))
+                        if key[1]:
+                            scoped_leaf_candidates.setdefault(key, []).append(term)
+                scoped_leaf_index = {
+                    key: owners[0]
+                    for key, owners in scoped_leaf_candidates.items()
+                    if len({str(owner.get("id") or "") for owner in owners}) == 1
+                }
+
+            return scoped_leaf_index.get(key)
 
         def nearest_term(dimension: str, name: str) -> dict[str, Any] | None:
             wanted = _bigrams(name)
@@ -2454,7 +2599,10 @@ class TaxonomyGovernance:
             key = (dimension, _normalized_name(name))
             if not key[1]:
                 return
-            term = alias_index.get(key)
+            term = canonical_index.get((dimension, name))
+            if term is None:
+                index_names()
+                term = alias_index.get(key)
             if term is None:
                 term = legacy_index.get(key)
             if term is None:
@@ -2463,7 +2611,7 @@ class TaxonomyGovernance:
                 # vocabulary stores their full tree path.  Within the closed
                 # per-question scope, a unique leaf is an exact stable-ID
                 # match, not a new taxonomy proposal.
-                term = scoped_leaf_index.get(key)
+                term = scoped_leaf(key)
             if term is None and dimension == "method":
                 thought_key = ("thought", key[1])
                 term = alias_index.get(thought_key)
@@ -2685,7 +2833,7 @@ class TaxonomyGovernance:
             else self._catalog
         )
         if not persist:
-            state = self._read_state(catalog=catalog)
+            state = self._read_state(catalog=catalog, read_only=True)
             classified = self._classify(
                 raw_analysis,
                 state=state,
@@ -2725,8 +2873,44 @@ class TaxonomyGovernance:
                 classified, proposals=proposals, revision=state["revision"]
             )
 
+        question_ref = _text(
+            context_values.get("question_ref")
+            or context_values.get("question_id")
+        )
+        model = _text(context_values.get("model"))
+        expected_revision = context_values.get("expected_revision")
+        if expected_revision is not None and type(expected_revision) is not int:
+            raise TaxonomyValidationError("expected_revision must be an integer")
+        operation_payload = {
+            "kind": "constrain",
+            "raw_analysis": dict(raw_analysis),
+            "question_ref": question_ref,
+            "model": model,
+            "knowledge_catalog_revision": catalog_revision,
+            "allowed_term_ids": (
+                {
+                    dimension: sorted(
+                        {
+                            _text(value)
+                            for value in allowed_term_ids.get(
+                                dimension, []
+                            )
+                            if _text(value)
+                        }
+                    )
+                    for dimension in ALLOWED_DIMENSIONS
+                }
+                if isinstance(allowed_term_ids, Mapping)
+                else None
+            ),
+        }
+        operation_fingerprint = _fingerprint(operation_payload)
+        request_token = _text(context_values.get("request_token"))
+        if not request_token:
+            request_token = f"auto-constrain-{operation_fingerprint[:24]}"
+
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state_unlocked(catalog=catalog)
+            state = self._read_state(catalog=catalog, read_only=True, request_token=request_token)
             classified = self._classify(
                 raw_analysis,
                 state=state,
@@ -2737,41 +2921,6 @@ class TaxonomyGovernance:
                 ),
                 catalog=catalog,
             )
-            question_ref = _text(
-                context_values.get("question_ref")
-                or context_values.get("question_id")
-            )
-            model = _text(context_values.get("model"))
-            expected_revision = context_values.get("expected_revision")
-            if expected_revision is not None and type(expected_revision) is not int:
-                raise TaxonomyValidationError("expected_revision must be an integer")
-            operation_payload = {
-                "kind": "constrain",
-                "raw_analysis": dict(raw_analysis),
-                "question_ref": question_ref,
-                "model": model,
-                "knowledge_catalog_revision": catalog_revision,
-                "allowed_term_ids": (
-                    {
-                        dimension: sorted(
-                            {
-                                _text(value)
-                                for value in allowed_term_ids.get(
-                                    dimension, []
-                                )
-                                if _text(value)
-                            }
-                        )
-                        for dimension in ALLOWED_DIMENSIONS
-                    }
-                    if isinstance(allowed_term_ids, Mapping)
-                    else None
-                ),
-            }
-            operation_fingerprint = _fingerprint(operation_payload)
-            request_token = _text(context_values.get("request_token"))
-            if not request_token:
-                request_token = f"auto-constrain-{operation_fingerprint[:24]}"
             replay = self._operation_replay(
                 state, request_token, operation_fingerprint
             )
@@ -2781,6 +2930,7 @@ class TaxonomyGovernance:
                 return self._constraint_result(
                     classified, proposals=[], revision=state["revision"]
                 )
+            state = self._read_state(catalog=catalog)
             # Machine observations are merged under the file lock against the
             # latest state. A teacher decision made while the model was running
             # must not cause another paid model request or a stale-write failure.

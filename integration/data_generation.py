@@ -65,6 +65,10 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "semester_assembly_cause_questions",
         "semester_assembly_cause_students",
         "semester_assembly_error_records",
+        # Inactive display observations have no mastery/material consumers.
+        "knowledge_map_batches",
+        "knowledge_map_links",
+        "knowledge_map_link_sources",
     }
 )
 

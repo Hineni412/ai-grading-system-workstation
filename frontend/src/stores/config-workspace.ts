@@ -268,6 +268,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const sourceDuplicates = ref<ConfigSourceDuplicateItem[]>([])
   const duplicatesUnavailable = ref(false)
   let duplicatesRequest = 0
+  let duplicatesIdentity: string | null = null
+  let duplicatesFlight: { key: string; promise: Promise<void> } | null = null
   let sourceLoadGeneration = 0
   let hydrationRequest = 0
   let generationContext = 0
@@ -365,6 +367,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     sourceError.value = ''
     sourceDuplicates.value = []
     duplicatesUnavailable.value = false
+    duplicatesIdentity = null
+    duplicatesFlight = null
     duplicatesRequest += 1
     requestedSourceId = null
     sourceLoadGeneration += 1
@@ -442,6 +446,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     phase.value = 'draft'
     sourceDuplicates.value = []
     duplicatesUnavailable.value = false
+    duplicatesIdentity = null
+    duplicatesFlight = null
     duplicatesRequest += 1
     persistSafeIndex()
     return true
@@ -462,13 +468,14 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (sourceId.value !== value.source_id || sourceRevision.value !== value.source_revision) {
       generationContext += 1
       generationSummary.value = null
+      duplicatesIdentity = null
+      sourceDuplicates.value = []
     }
     editorContextGeneration += 1
     requestedSourceId = null
     sourceId.value = value.source_id
     sourceRevision.value = value.source_revision
     source.value = value
-    sourceDuplicates.value = []
     duplicatesUnavailable.value = false
     generationSummary.value = null
     phase.value = derivePhase()
@@ -516,23 +523,33 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     const expectedRevision = sourceRevision.value
     if (expectedSessionId === null || expectedSourceId === null
       || expectedRevision === null) return
+    const key = `${expectedSessionId}:${expectedSourceId}:${expectedRevision}`
+    if (duplicatesIdentity === key) return
+    if (duplicatesFlight?.key === key) return duplicatesFlight.promise
     const request = ++duplicatesRequest
-    try {
-      const result = await loader(expectedSessionId)
-      if (request !== duplicatesRequest || sessionId.value !== expectedSessionId
-        || sourceId.value !== expectedSourceId
-        || sourceRevision.value !== expectedRevision) return
-      if (result.source_id !== expectedSourceId
-        || result.source_revision !== expectedRevision) return
-      sourceDuplicates.value = result.items
-      duplicatesUnavailable.value = false
-    } catch {
-      if (request !== duplicatesRequest || sessionId.value !== expectedSessionId
-        || sourceId.value !== expectedSourceId
-        || sourceRevision.value !== expectedRevision) return
-      sourceDuplicates.value = []
-      duplicatesUnavailable.value = true
-    }
+    const promise = (async () => {
+      try {
+        const result = await loader(expectedSessionId)
+        if (request !== duplicatesRequest || sessionId.value !== expectedSessionId
+          || sourceId.value !== expectedSourceId
+          || sourceRevision.value !== expectedRevision) return
+        if (result.source_id !== expectedSourceId
+          || result.source_revision !== expectedRevision) return
+        sourceDuplicates.value = result.items
+        duplicatesIdentity = key
+        duplicatesUnavailable.value = false
+      } catch {
+        if (request !== duplicatesRequest || sessionId.value !== expectedSessionId
+          || sourceId.value !== expectedSourceId
+          || sourceRevision.value !== expectedRevision) return
+        sourceDuplicates.value = []
+        duplicatesUnavailable.value = true
+      } finally {
+        if (duplicatesFlight?.key === key) duplicatesFlight = null
+      }
+    })()
+    duplicatesFlight = { key, promise }
+    return promise
   }
 
   function updateDecisions(value: QuestionDecision[]): void {
@@ -738,6 +755,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       sourceRevision.value = null
       sourceDuplicates.value = []
       duplicatesUnavailable.value = false
+      duplicatesIdentity = null
+      duplicatesFlight = null
       duplicatesRequest += 1
     }
     if (editorResult.status === 'fulfilled'

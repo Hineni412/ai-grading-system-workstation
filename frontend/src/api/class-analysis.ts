@@ -598,12 +598,14 @@ export const classAnalysisApi = {
     sessionId: number,
     signal?: AbortSignal,
     className?: string,
-    view?: 'full' | 'summary',
+    view?: 'full' | 'summary' | 'overview',
+    questionId?: string,
   ): Promise<ClassAnalysisResponse> {
     const id = requireSessionId(sessionId)
     const query = new URLSearchParams()
     if (className !== undefined) query.set('class_name', className)
     if (view !== undefined) query.set('view', view)
+    if (questionId !== undefined) query.set('question_id', questionId)
     return apiClient.request(`/api/sessions/${id}/class-analysis${query.size ? `?${query}` : ''}`, {
       decode: decodeClassAnalysisResponse,
       signal,

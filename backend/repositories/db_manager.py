@@ -163,7 +163,8 @@ class DBManager:
             if existing:
                 return existing[-1]
         backup_path = self.backup_dir / f"grading_before_{safe_reason}_{timestamp}.db"
-        with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as target:
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(backup_path), sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as target:
             source.backup(target)
         return backup_path
 
@@ -178,6 +179,7 @@ class DBManager:
                 """
                 UPDATE grading_sessions
                 SET updated_at = COALESCE(updated_at, datetime('now','localtime'))
+                WHERE updated_at IS NULL
                 """
             )
             conn.execute(
@@ -193,6 +195,7 @@ class DBManager:
                 UPDATE session_templates
                 SET regions_snapshot_token = NULL
                 WHERE regions_snapshot_pending = 0
+                  AND regions_snapshot_token IS NOT NULL
                 """
             )
 

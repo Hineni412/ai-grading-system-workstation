@@ -487,7 +487,7 @@ def build_mastery_overview(
     }
 
 
-def _semester_overview_population(service, exam_scope, resolver):
+def _semester_overview_population(service, exam_scope, resolver, *, prepared=None):
     """Project only overview fields; fit the same complete semester population.
 
     The overview never displays a prior without evidence or diagnostic error
@@ -501,19 +501,25 @@ def _semester_overview_population(service, exam_scope, resolver):
     from question_bank.recommendation.target_matching import target_index
 
     scope = {'mode': 'all', 'use_historical_fallback': False}
-    resolved = EvidenceScopeResolver(service.db).resolve(scope=scope, exam_scope=exam_scope)
+    resolved = (prepared['resolved'] if prepared is not None else
+                EvidenceScopeResolver(service.db).resolve(scope=scope, exam_scope=exam_scope))
     session_ids = [int(s['id']) for s in resolved.sessions]
     student_ids = [str(s['id']) for s in resolved.students]
-    projections = service._tag_projections(session_ids)
-    rows = service._projected_tag_evidence(student_ids=student_ids, session_ids=session_ids,
-                                          projection_by_session=projections, include_diagnostics=False)
-    times = service.mastery_session_times(exam_scope=exam_scope)
-    profile = {'exam_scope': dict(exam_scope), '_mastery_session_times': times,
-               '_mastery_population': set(student_ids) == {str(s['id']) for s in service.db.students.list_students()},
-               '_mastery_observations': build_exam_observations(rows, resolver, times)}
     selected = set(student_ids)
-    mastery = service.semester_mastery(
-        profile, include_unobserved=False, allowed_student_ids=selected)
+    if prepared is None:
+        projections = service._tag_projections(session_ids)
+        rows = service._projected_tag_evidence(student_ids=student_ids, session_ids=session_ids,
+                                              projection_by_session=projections, include_diagnostics=False)
+        times = service.mastery_session_times(exam_scope=exam_scope)
+        profile = {'exam_scope': dict(exam_scope), '_mastery_session_times': times,
+                   '_mastery_population': selected == {str(s['id']) for s in service.db.students.list_students()},
+                   '_mastery_observations': build_exam_observations(rows, resolver, times)}
+        mastery = service.semester_mastery(
+            profile, include_unobserved=False, allowed_student_ids=selected)
+    else:
+        projections, rows = prepared['projections'], prepared['overview_rows']
+        mastery = {key: value for key, value in prepared['mastery'].items()
+                   if key[0] in selected and value.observation_count > 0}
     parents = {r.source_key: r.target_key for r in resolver.relations if r.relation_type == 'parent'}
     nodes = {n.stable_key: n for n in resolver.nodes}
     kinds = target_index(resolver)
@@ -647,20 +653,24 @@ def overview_payload(
     scope: Mapping[str, Any],
     exam_scope: Mapping[str, Any],
     volume_id: str,
+    prepared_profile=None,
+    resolver=None,
 ) -> dict[str, Any]:
     """Overview payload for one (scope, exam_scope, volume) request."""
 
+    prepared_resolver = resolver
     def compute():
-        resolver = None
-        try:
-            connection = getattr(service, 'question_bank_connection', None)
-            resolver = (CurrentKnowledgeResolver.from_connection(connection) if connection is not None
-                        else CurrentKnowledgeResolver.from_active_database(service.question_bank_db_path))
-        except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
-            pass
-        diagnosis = None
+        resolver = prepared_resolver
+        if resolver is None:
+            try:
+                connection = getattr(service, 'question_bank_connection', None)
+                resolver = (CurrentKnowledgeResolver.from_connection(connection) if connection is not None
+                            else CurrentKnowledgeResolver.from_active_database(service.question_bank_db_path))
+            except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
+                pass
+        diagnosis = prepared_profile
         from integration.diagnosis_profile_service import DiagnosisProfileService
-        if resolver is not None and exam_scope.get('mode') == 'semester' and isinstance(service, DiagnosisProfileService):
+        if diagnosis is None and resolver is not None and exam_scope.get('mode') == 'semester' and isinstance(service, DiagnosisProfileService):
             try:
                 diagnosis = _semester_overview_input(service, scope, exam_scope, resolver)
             except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
@@ -683,6 +693,8 @@ def overview_payload(
         payload['associations'] = [dict(link) for link in associations
                                    if link['topic_key'] in returned_keys and link['skill_key'] in returned_keys]
         return payload
+    if prepared_profile is not None:
+        return compute()
     profile_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
     key = ("mastery-overview-v5", profile_key, str(volume_id),
            publication_identity(getattr(service, 'question_bank_db_path', None), volume_id))

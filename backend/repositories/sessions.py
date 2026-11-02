@@ -456,16 +456,18 @@ class SessionRepositoryGateway:
         source_paper_sha256: str = "",
         curriculum_volume_id: str | None = None,
     ) -> int:
-        with self._sessions.session() as session:
-            with session.transaction():
-                return SessionRepository(session).create_grading_session(
-                    session_name,
-                    rubric_path,
-                    answer_key_path,
-                    source_paper_path=source_paper_path,
-                    source_paper_sha256=source_paper_sha256,
-                    curriculum_volume_id=curriculum_volume_id,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction():
+                    return SessionRepository(session).create_grading_session(
+                        session_name,
+                        rubric_path,
+                        answer_key_path,
+                        source_paper_path=source_paper_path,
+                        source_paper_sha256=source_paper_sha256,
+                        curriculum_volume_id=curriculum_volume_id,
+                    )
 
     def set_grading_session_created_at(
         self,
@@ -690,21 +692,23 @@ class SessionRepositoryGateway:
         answer_key_path: str,
         template_config_path: str | None = None,
     ) -> None:
-        if self._invalidate_rubric_maps is not None:
-            self._invalidate_rubric_maps(session_id)
-        with self._sessions.session() as session:
-            with session.transaction():
-                session.connection.execute(
-                    """
-                    UPDATE grading_sessions
-                    SET rubric_path = ?,
-                        answer_key_path = ?,
-                        template_config_path = COALESCE(?, template_config_path),
-                        updated_at = datetime('now','localtime')
-                    WHERE id = ?
-                    """,
-                    (rubric_path, answer_key_path, template_config_path, session_id),
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            if self._invalidate_rubric_maps is not None:
+                self._invalidate_rubric_maps(session_id)
+            with self._sessions.session() as session:
+                with session.transaction():
+                    session.connection.execute(
+                        """
+                        UPDATE grading_sessions
+                        SET rubric_path = ?,
+                            answer_key_path = ?,
+                            template_config_path = COALESCE(?, template_config_path),
+                            updated_at = datetime('now','localtime')
+                        WHERE id = ?
+                        """,
+                        (rubric_path, answer_key_path, template_config_path, session_id),
+                    )
 
     def publish_grading_session_config(
         self,
@@ -716,60 +720,62 @@ class SessionRepositoryGateway:
         expected_answer_key_path: str,
         preserve_question_bank_sync: bool = False,
     ) -> bool:
-        config_changed = (
-            str(rubric_path) != str(expected_rubric_path)
-            or str(answer_key_path) != str(expected_answer_key_path)
-        )
-        # Editor saves keep the same question set and re-annotate evidence
-        # ids, so confirmed bank links stay valid and the sync state is kept.
-        reset_sync = config_changed and not preserve_question_bank_sync
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                conn = session.connection
-                cursor = conn.execute(
-                    """
-                    UPDATE grading_sessions
-                    SET rubric_path = ?, answer_key_path = ?,
-                        question_bank_sync_state = CASE
-                            WHEN ? THEN 'not_started' ELSE question_bank_sync_state END,
-                        question_bank_sync_details_json = CASE
-                            WHEN ? THEN '{}' ELSE question_bank_sync_details_json END,
-                        question_bank_sync_error = CASE
-                            WHEN ? THEN NULL ELSE question_bank_sync_error END,
-                        question_bank_sync_updated_at = CASE
-                            WHEN ? THEN NULL ELSE question_bank_sync_updated_at END,
-                        updated_at = datetime('now','localtime')
-                    WHERE id = ? AND is_deleted = 0
-                      AND rubric_path = ? AND answer_key_path = ?
-                    """,
-                    (
-                        str(rubric_path),
-                        str(answer_key_path),
-                        reset_sync,
-                        reset_sync,
-                        reset_sync,
-                        reset_sync,
-                        int(session_id),
-                        str(expected_rubric_path),
-                        str(expected_answer_key_path),
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    return False
-                conn.execute(
-                    """
-                    UPDATE session_templates
-                    SET is_confirmed = 0,
-                        regions_snapshot_pending = 0,
-                        regions_snapshot_token = NULL,
-                        updated_at = datetime('now','localtime')
-                    WHERE session_id = ?
-                    """,
-                    (int(session_id),),
-                )
-        if self._invalidate_rubric_maps is not None:
-            self._invalidate_rubric_maps(int(session_id))
-        return True
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            config_changed = (
+                str(rubric_path) != str(expected_rubric_path)
+                or str(answer_key_path) != str(expected_answer_key_path)
+            )
+            # Editor saves keep the same question set and re-annotate evidence
+            # ids, so confirmed bank links stay valid and the sync state is kept.
+            reset_sync = config_changed and not preserve_question_bank_sync
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    conn = session.connection
+                    cursor = conn.execute(
+                        """
+                        UPDATE grading_sessions
+                        SET rubric_path = ?, answer_key_path = ?,
+                            question_bank_sync_state = CASE
+                                WHEN ? THEN 'not_started' ELSE question_bank_sync_state END,
+                            question_bank_sync_details_json = CASE
+                                WHEN ? THEN '{}' ELSE question_bank_sync_details_json END,
+                            question_bank_sync_error = CASE
+                                WHEN ? THEN NULL ELSE question_bank_sync_error END,
+                            question_bank_sync_updated_at = CASE
+                                WHEN ? THEN NULL ELSE question_bank_sync_updated_at END,
+                            updated_at = datetime('now','localtime')
+                        WHERE id = ? AND is_deleted = 0
+                          AND rubric_path = ? AND answer_key_path = ?
+                        """,
+                        (
+                            str(rubric_path),
+                            str(answer_key_path),
+                            reset_sync,
+                            reset_sync,
+                            reset_sync,
+                            reset_sync,
+                            int(session_id),
+                            str(expected_rubric_path),
+                            str(expected_answer_key_path),
+                        ),
+                    )
+                    if cursor.rowcount != 1:
+                        return False
+                    conn.execute(
+                        """
+                        UPDATE session_templates
+                        SET is_confirmed = 0,
+                            regions_snapshot_pending = 0,
+                            regions_snapshot_token = NULL,
+                            updated_at = datetime('now','localtime')
+                        WHERE session_id = ?
+                        """,
+                        (int(session_id),),
+                    )
+            if self._invalidate_rubric_maps is not None:
+                self._invalidate_rubric_maps(int(session_id))
+            return True
 
     def publish_grading_session_config_with_source(
         self,
@@ -782,73 +788,75 @@ class SessionRepositoryGateway:
         expected_rubric_path: str,
         expected_answer_key_path: str,
     ) -> bool:
-        source_path, source_sha256 = _validated_source_binding(
-            source_paper_path,
-            source_paper_sha256,
-        )
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                conn = session.connection
-                current = conn.execute(
-                    "SELECT rubric_path, answer_key_path, source_paper_sha256 "
-                    "FROM grading_sessions "
-                    "WHERE id = ? AND is_deleted = 0",
-                    (int(session_id),),
-                ).fetchone()
-                if current is None:
-                    return False
-                changed = (
-                    str(current["source_paper_sha256"] or "") != source_sha256
-                    or str(current["rubric_path"] or "") != str(rubric_path)
-                    or str(current["answer_key_path"] or "") != str(answer_key_path)
-                )
-                cursor = conn.execute(
-                    """
-                    UPDATE grading_sessions
-                    SET rubric_path = ?, answer_key_path = ?,
-                        source_paper_path = ?, source_paper_sha256 = ?,
-                        question_bank_sync_state = CASE
-                            WHEN ? THEN 'not_started' ELSE question_bank_sync_state END,
-                        question_bank_sync_details_json = CASE
-                            WHEN ? THEN '{}' ELSE question_bank_sync_details_json END,
-                        question_bank_sync_error = CASE
-                            WHEN ? THEN NULL ELSE question_bank_sync_error END,
-                        question_bank_sync_updated_at = CASE
-                            WHEN ? THEN NULL ELSE question_bank_sync_updated_at END,
-                        updated_at = datetime('now','localtime')
-                    WHERE id = ? AND is_deleted = 0
-                      AND rubric_path = ? AND answer_key_path = ?
-                    """,
-                    (
-                        str(rubric_path),
-                        str(answer_key_path),
-                        source_path,
-                        source_sha256,
-                        changed,
-                        changed,
-                        changed,
-                        changed,
-                        int(session_id),
-                        str(expected_rubric_path),
-                        str(expected_answer_key_path),
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    return False
-                conn.execute(
-                    """
-                    UPDATE session_templates
-                    SET is_confirmed = 0,
-                        regions_snapshot_pending = 0,
-                        regions_snapshot_token = NULL,
-                        updated_at = datetime('now','localtime')
-                    WHERE session_id = ?
-                    """,
-                    (int(session_id),),
-                )
-        if self._invalidate_rubric_maps is not None:
-            self._invalidate_rubric_maps(int(session_id))
-        return True
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            source_path, source_sha256 = _validated_source_binding(
+                source_paper_path,
+                source_paper_sha256,
+            )
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    conn = session.connection
+                    current = conn.execute(
+                        "SELECT rubric_path, answer_key_path, source_paper_sha256 "
+                        "FROM grading_sessions "
+                        "WHERE id = ? AND is_deleted = 0",
+                        (int(session_id),),
+                    ).fetchone()
+                    if current is None:
+                        return False
+                    changed = (
+                        str(current["source_paper_sha256"] or "") != source_sha256
+                        or str(current["rubric_path"] or "") != str(rubric_path)
+                        or str(current["answer_key_path"] or "") != str(answer_key_path)
+                    )
+                    cursor = conn.execute(
+                        """
+                        UPDATE grading_sessions
+                        SET rubric_path = ?, answer_key_path = ?,
+                            source_paper_path = ?, source_paper_sha256 = ?,
+                            question_bank_sync_state = CASE
+                                WHEN ? THEN 'not_started' ELSE question_bank_sync_state END,
+                            question_bank_sync_details_json = CASE
+                                WHEN ? THEN '{}' ELSE question_bank_sync_details_json END,
+                            question_bank_sync_error = CASE
+                                WHEN ? THEN NULL ELSE question_bank_sync_error END,
+                            question_bank_sync_updated_at = CASE
+                                WHEN ? THEN NULL ELSE question_bank_sync_updated_at END,
+                            updated_at = datetime('now','localtime')
+                        WHERE id = ? AND is_deleted = 0
+                          AND rubric_path = ? AND answer_key_path = ?
+                        """,
+                        (
+                            str(rubric_path),
+                            str(answer_key_path),
+                            source_path,
+                            source_sha256,
+                            changed,
+                            changed,
+                            changed,
+                            changed,
+                            int(session_id),
+                            str(expected_rubric_path),
+                            str(expected_answer_key_path),
+                        ),
+                    )
+                    if cursor.rowcount != 1:
+                        return False
+                    conn.execute(
+                        """
+                        UPDATE session_templates
+                        SET is_confirmed = 0,
+                            regions_snapshot_pending = 0,
+                            regions_snapshot_token = NULL,
+                            updated_at = datetime('now','localtime')
+                        WHERE session_id = ?
+                        """,
+                        (int(session_id),),
+                    )
+            if self._invalidate_rubric_maps is not None:
+                self._invalidate_rubric_maps(int(session_id))
+            return True
 
     def collect_session_storage_paths(self, session_id: int) -> list[str]:
         paths: list[str] = []
@@ -968,57 +976,59 @@ class SessionRepositoryGateway:
 
     def reset_session_for_scan_replacement(self, session_id: int) -> dict[str, int]:
         """Delete every downstream result while preserving exam setup and roster."""
-        counts: dict[str, int] = {}
-        with self._sessions.session() as repository_session:
-            with repository_session.transaction(immediate=True):
-                results = ResultRepository(repository_session)
-                reviews = ReviewRepository(repository_session)
-                papers = PaperRepository(repository_session)
-                sessions = SessionRepository(repository_session)
-                active = sessions.session_active_work_counts(int(session_id))
-                if active["active_jobs"] or active["active_grading_runs"]:
-                    raise SessionDeletionActiveWork(**active)
-                connection = repository_session.connection
-                counts["grading_run_items"] = max(0, int(connection.execute(
-                    """
-                    DELETE FROM grading_run_items
-                    WHERE run_id IN (SELECT id FROM grading_runs WHERE session_id = ?)
-                    """,
-                    (int(session_id),),
-                ).rowcount))
-                counts["grading_runs"] = max(0, int(connection.execute(
-                    "DELETE FROM grading_runs WHERE session_id = ?",
-                    (int(session_id),),
-                ).rowcount))
-                counts["jobs"] = max(0, int(connection.execute(
-                    """
-                    DELETE FROM jobs
-                    WHERE job_type IN ('scan_analysis', 'grading_run', 'report_export')
-                      AND json_valid(payload_json) = 1
-                      AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?
-                    """,
-                    (str(int(session_id)),),
-                ).rowcount))
-                counts["teacher_score_locks"] = reviews.delete_session_teacher_score_locks(
-                    session_id
-                )
-                result_ids = results.get_session_result_ids(session_id)
-                counts["session_details"] = results.delete_result_details(result_ids)
-                counts["annotated_results"] = reviews.delete_session_annotations(
-                    session_id, result_ids
-                )
-                counts["session_attendance"] = sessions.delete_session_attendance(session_id)
-                counts["session_results"] = results.delete_session_results(session_id)
-                counts["exam_papers"] = papers.delete_session_papers(session_id)
-                connection.execute(
-                    """
-                    UPDATE grading_sessions
-                    SET status = 'created', updated_at = datetime('now','localtime')
-                    WHERE id = ?
-                    """,
-                    (int(session_id),),
-                )
-        return counts
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            counts: dict[str, int] = {}
+            with self._sessions.session() as repository_session:
+                with repository_session.transaction(immediate=True):
+                    results = ResultRepository(repository_session)
+                    reviews = ReviewRepository(repository_session)
+                    papers = PaperRepository(repository_session)
+                    sessions = SessionRepository(repository_session)
+                    active = sessions.session_active_work_counts(int(session_id))
+                    if active["active_jobs"] or active["active_grading_runs"]:
+                        raise SessionDeletionActiveWork(**active)
+                    connection = repository_session.connection
+                    counts["grading_run_items"] = max(0, int(connection.execute(
+                        """
+                        DELETE FROM grading_run_items
+                        WHERE run_id IN (SELECT id FROM grading_runs WHERE session_id = ?)
+                        """,
+                        (int(session_id),),
+                    ).rowcount))
+                    counts["grading_runs"] = max(0, int(connection.execute(
+                        "DELETE FROM grading_runs WHERE session_id = ?",
+                        (int(session_id),),
+                    ).rowcount))
+                    counts["jobs"] = max(0, int(connection.execute(
+                        """
+                        DELETE FROM jobs
+                        WHERE job_type IN ('scan_analysis', 'grading_run', 'report_export')
+                          AND json_valid(payload_json) = 1
+                          AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?
+                        """,
+                        (str(int(session_id)),),
+                    ).rowcount))
+                    counts["teacher_score_locks"] = reviews.delete_session_teacher_score_locks(
+                        session_id
+                    )
+                    result_ids = results.get_session_result_ids(session_id)
+                    counts["session_details"] = results.delete_result_details(result_ids)
+                    counts["annotated_results"] = reviews.delete_session_annotations(
+                        session_id, result_ids
+                    )
+                    counts["session_attendance"] = sessions.delete_session_attendance(session_id)
+                    counts["session_results"] = results.delete_session_results(session_id)
+                    counts["exam_papers"] = papers.delete_session_papers(session_id)
+                    connection.execute(
+                        """
+                        UPDATE grading_sessions
+                        SET status = 'created', updated_at = datetime('now','localtime')
+                        WHERE id = ?
+                        """,
+                        (int(session_id),),
+                    )
+            return counts
 
     def hard_delete_grading_session(
         self,
@@ -1026,124 +1036,126 @@ class SessionRepositoryGateway:
         *,
         expected_revision: str | None = None,
     ) -> dict[str, int]:
-        counts = {
-            "teacher_score_locks": 0,
-            "grading_run_items": 0,
-            "grading_runs": 0,
-            "jobs": 0,
-            "session_details": 0,
-            "annotated_results": 0,
-            "session_attendance": 0,
-            "session_results": 0,
-            "exam_papers": 0,
-            "answer_regions": 0,
-            "session_templates": 0,
-            "grading_sessions": 0,
-        }
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            counts = {
+                "teacher_score_locks": 0,
+                "grading_run_items": 0,
+                "grading_runs": 0,
+                "jobs": 0,
+                "session_details": 0,
+                "annotated_results": 0,
+                "session_attendance": 0,
+                "session_results": 0,
+                "exam_papers": 0,
+                "answer_regions": 0,
+                "session_templates": 0,
+                "grading_sessions": 0,
+            }
 
-        with self._sessions.session() as repository_session:
-            with repository_session.transaction(immediate=True):
-                results = ResultRepository(repository_session)
-                reviews = ReviewRepository(repository_session)
-                papers = PaperRepository(repository_session)
-                sessions = SessionRepository(repository_session)
-                regions = RegionRepository(repository_session)
-                templates = TemplateRepository(repository_session)
-                current = sessions.get_grading_session(int(session_id))
-                if current is None:
-                    raise ValueError(f"Session {session_id} does not exist.")
-                if (
-                    expected_revision is not None
-                    and session_deletion_revision(current, repository_session.connection) != str(expected_revision)
-                ):
-                    raise SessionDeletionRevisionConflict(
-                        "Session changed before permanent deletion"
+            with self._sessions.session() as repository_session:
+                with repository_session.transaction(immediate=True):
+                    results = ResultRepository(repository_session)
+                    reviews = ReviewRepository(repository_session)
+                    papers = PaperRepository(repository_session)
+                    sessions = SessionRepository(repository_session)
+                    regions = RegionRepository(repository_session)
+                    templates = TemplateRepository(repository_session)
+                    current = sessions.get_grading_session(int(session_id))
+                    if current is None:
+                        raise ValueError(f"Session {session_id} does not exist.")
+                    if (
+                        expected_revision is not None
+                        and session_deletion_revision(current, repository_session.connection) != str(expected_revision)
+                    ):
+                        raise SessionDeletionRevisionConflict(
+                            "Session changed before permanent deletion"
+                        )
+                    active = sessions.session_active_work_counts(int(session_id))
+                    if active["active_jobs"] or active["active_grading_runs"]:
+                        raise SessionDeletionActiveWork(**active)
+                    counts["grading_run_items"] = max(
+                        0,
+                        int(
+                            repository_session.connection.execute(
+                                """
+                                DELETE FROM grading_run_items
+                                WHERE run_id IN (
+                                    SELECT id FROM grading_runs WHERE session_id = ?
+                                )
+                                """,
+                                (int(session_id),),
+                            ).rowcount
+                        ),
                     )
-                active = sessions.session_active_work_counts(int(session_id))
-                if active["active_jobs"] or active["active_grading_runs"]:
-                    raise SessionDeletionActiveWork(**active)
-                counts["grading_run_items"] = max(
-                    0,
-                    int(
-                        repository_session.connection.execute(
-                            """
-                            DELETE FROM grading_run_items
-                            WHERE run_id IN (
-                                SELECT id FROM grading_runs WHERE session_id = ?
-                            )
-                            """,
-                            (int(session_id),),
-                        ).rowcount
-                    ),
-                )
-                counts["grading_runs"] = max(
-                    0,
-                    int(
-                        repository_session.connection.execute(
-                            "DELETE FROM grading_runs WHERE session_id = ?",
-                            (int(session_id),),
-                        ).rowcount
-                    ),
-                )
-                counts["jobs"] = max(
-                    0,
-                    int(
-                        repository_session.connection.execute(
-                            """
-                            DELETE FROM jobs
-                            WHERE json_valid(payload_json) = 1
-                              AND json_type(payload_json, '$.session_id')
-                                  IN ('integer', 'text')
-                              AND CAST(
-                                  json_extract(payload_json, '$.session_id') AS TEXT
-                              ) = ?
-                            """,
-                            (str(int(session_id)),),
-                        ).rowcount
-                    ),
-                )
-                counts["teacher_score_locks"] = (
-                    reviews.delete_session_teacher_score_locks(session_id)
-                )
-                result_ids = results.get_session_result_ids(session_id)
-                counts["session_details"] = results.delete_result_details(
-                    result_ids
-                )
-                counts["annotated_results"] = (
-                    reviews.delete_session_annotations(
-                        session_id,
-                        result_ids,
+                    counts["grading_runs"] = max(
+                        0,
+                        int(
+                            repository_session.connection.execute(
+                                "DELETE FROM grading_runs WHERE session_id = ?",
+                                (int(session_id),),
+                            ).rowcount
+                        ),
                     )
-                )
-                counts["session_attendance"] = (
-                    sessions.delete_session_attendance(session_id)
-                )
-                counts["session_results"] = results.delete_session_results(
-                    session_id
-                )
-                counts["exam_papers"] = papers.delete_session_papers(
-                    session_id
-                )
-                counts["answer_regions"] = regions.delete_session_regions(
-                    session_id
-                )
-                counts["session_templates"] = (
-                    templates.delete_session_templates(session_id)
-                )
-                counts["grading_sessions"] = max(
-                    0,
-                    int(
-                        repository_session.connection.execute(
-                            """
-                            DELETE FROM grading_sessions
-                            WHERE id = ?
-                            """,
-                            (session_id,),
-                        ).rowcount
-                    ),
-                )
+                    counts["jobs"] = max(
+                        0,
+                        int(
+                            repository_session.connection.execute(
+                                """
+                                DELETE FROM jobs
+                                WHERE json_valid(payload_json) = 1
+                                  AND json_type(payload_json, '$.session_id')
+                                      IN ('integer', 'text')
+                                  AND CAST(
+                                      json_extract(payload_json, '$.session_id') AS TEXT
+                                  ) = ?
+                                """,
+                                (str(int(session_id)),),
+                            ).rowcount
+                        ),
+                    )
+                    counts["teacher_score_locks"] = (
+                        reviews.delete_session_teacher_score_locks(session_id)
+                    )
+                    result_ids = results.get_session_result_ids(session_id)
+                    counts["session_details"] = results.delete_result_details(
+                        result_ids
+                    )
+                    counts["annotated_results"] = (
+                        reviews.delete_session_annotations(
+                            session_id,
+                            result_ids,
+                        )
+                    )
+                    counts["session_attendance"] = (
+                        sessions.delete_session_attendance(session_id)
+                    )
+                    counts["session_results"] = results.delete_session_results(
+                        session_id
+                    )
+                    counts["exam_papers"] = papers.delete_session_papers(
+                        session_id
+                    )
+                    counts["answer_regions"] = regions.delete_session_regions(
+                        session_id
+                    )
+                    counts["session_templates"] = (
+                        templates.delete_session_templates(session_id)
+                    )
+                    counts["grading_sessions"] = max(
+                        0,
+                        int(
+                            repository_session.connection.execute(
+                                """
+                                DELETE FROM grading_sessions
+                                WHERE id = ?
+                                """,
+                                (session_id,),
+                            ).rowcount
+                        ),
+                    )
 
-        return counts
+            return counts
 
     def update_session_status(self, session_id: int, status: str) -> None:
         status = validate_status("grading_sessions.status", status)
@@ -1191,21 +1203,23 @@ class SessionRepositoryGateway:
         self.update_session_status(session_id, status)
 
     def clear_session_run_data(self, session_id: int) -> None:
-        self._create_backup("clear_session")
-        with self._sessions.session() as repository_session:
-            with repository_session.transaction(immediate=True):
-                # Teacher-confirmed sidecar scores intentionally survive an
-                # ordinary AI run reset and are removed only by hard delete.
-                results = ResultRepository(repository_session)
-                result_ids = results.get_session_result_ids(session_id)
-                results.delete_result_details(result_ids)
-                ReviewRepository(
-                    repository_session
-                ).delete_session_annotations(session_id, result_ids)
-                SessionRepository(
-                    repository_session
-                ).delete_session_attendance(session_id)
-                results.delete_session_results(session_id)
-                PaperRepository(repository_session).delete_session_papers(
-                    session_id
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            self._create_backup("clear_session")
+            with self._sessions.session() as repository_session:
+                with repository_session.transaction(immediate=True):
+                    # Teacher-confirmed sidecar scores intentionally survive an
+                    # ordinary AI run reset and are removed only by hard delete.
+                    results = ResultRepository(repository_session)
+                    result_ids = results.get_session_result_ids(session_id)
+                    results.delete_result_details(result_ids)
+                    ReviewRepository(
+                        repository_session
+                    ).delete_session_annotations(session_id, result_ids)
+                    SessionRepository(
+                        repository_session
+                    ).delete_session_attendance(session_id)
+                    results.delete_session_results(session_id)
+                    PaperRepository(repository_session).delete_session_papers(
+                        session_id
+                    )

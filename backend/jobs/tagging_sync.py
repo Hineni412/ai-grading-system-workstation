@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -460,8 +461,8 @@ def _run_distinct_tagging_sync_job_locked(
                     )
                 )
             }
-    except Exception:
-        raise RuntimeError("tagging sync setup failed") from None
+    except Exception as exc:
+        raise RuntimeError(f"tagging sync input setup failed ({type(exc).__name__})") from None
     failures = [
         _failure(question_id, "validation", reason_code=setup_input_failures.get(question_id, "question_not_found"))
         for question_id in unavailable_ids
@@ -496,8 +497,8 @@ def _run_distinct_tagging_sync_job_locked(
     total_batches = max(1, (len(pending_ids) + size - 1) // size)
     try:
         ai_service = ai_service_factory() if pending_ids else None
-    except Exception:
-        raise RuntimeError("tagging sync setup failed") from None
+    except Exception as exc:
+        raise RuntimeError(f"tagging sync model setup failed ({type(exc).__name__})") from None
     write_service = QuestionBankWriteService(
         db_path,
         data_root=(data_root or db_path.parent),
@@ -1299,29 +1300,32 @@ def _load_tagging_candidates(
         load_evidence_parts_for_tagging,
     )
 
-    evidence_parts_by_question = load_evidence_parts_for_tagging(
-        db_path,
-        [qid for qid in question_ids if qid in rows_by_id],
-    )
+    forced = force_question_ids or set()
+    ready = set()
+    for qid, row in rows_by_id.items():
+        if row['is_deleted']:
+            continue
+        try:
+            difficulty_ready = 1 <= float(row['difficulty'] or '') <= 10
+        except (TypeError, ValueError):
+            difficulty_ready = False
+        seen = tag_types.get(qid, set())
+        if (not require_difficulty or difficulty_ready) and 'ability' in seen and analysis_ownership_satisfied(
+                seen, derived_pending=qid in derived_pending):
+            ready.add(qid)
+    context_ids = [qid for qid in question_ids if qid in rows_by_id and not rows_by_id[qid]['is_deleted']
+                   and (qid not in ready or qid in forced or include_complete_contexts)]
+    evidence_parts_by_question = load_evidence_parts_for_tagging(db_path, context_ids) if context_ids else {}
     contexts: dict[int, TaggingContext] = {}
     complete: list[int] = []
     unavailable: list[int] = []
-    forced = force_question_ids or set()
     for question_id in question_ids:
         row = rows_by_id.get(question_id)
         if row is None or bool(row["is_deleted"]):
             unavailable.append(question_id)
             continue
-        seen = tag_types.get(question_id, set())
-        try:
-            difficulty_ready = 1 <= float(row['difficulty'] or '') <= 10
-        except (TypeError, ValueError):
-            difficulty_ready = False
         # 新口径：能力标签在位 + 归属就绪（判定点关联派生或 derived_pending 标记）。
-        if (not require_difficulty or difficulty_ready) and "ability" in seen and analysis_ownership_satisfied(
-            seen,
-            derived_pending=question_id in derived_pending,
-        ):
+        if question_id in ready:
             complete.append(question_id)
             if question_id not in forced and not include_complete_contexts:
                 continue

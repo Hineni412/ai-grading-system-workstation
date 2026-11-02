@@ -14,7 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,17 @@ _WORKSPACE_DERIVED_DATABASE_DIRS = {
     "work-backups",
 }
 
+_STORAGE_LEDGER_NAMES = {
+    "storage.sqlite3", "storage.sqlite3-journal", "storage.sqlite3-wal",
+    "storage.sqlite3-shm", "storage.incomplete",
+}
+
+
+def _is_storage_ledger_member(rel_path: Path) -> bool:
+    parts = tuple(part.casefold() for part in rel_path.parts)
+    return (len(parts) == 3 and parts[:2] == ("user_data", "runtime_state")
+            and parts[2] in _STORAGE_LEDGER_NAMES)
+
 
 def taxonomy_backup_members(paths: Any) -> dict[str, Path]:
     """Explicit vocabulary files only; never include neighbouring API profiles."""
@@ -127,6 +138,8 @@ def _get_pm():
 
 def _should_skip(rel_path: Path) -> bool:
     """检查是否应跳过该路径。"""
+    if _is_storage_ledger_member(rel_path):
+        return True
     parts = rel_path.parts
     for part in parts:
         if part in _SKIP_PATTERNS:
@@ -264,6 +277,8 @@ def _safe_restore_destination(
     normalized = Path(member.replace("\\", "/"))
     parts = normalized.parts
     if not parts or normalized.is_absolute() or ".." in parts:
+        return None
+    if _is_storage_ledger_member(normalized):
         return None
 
     if parts[0] == "user_data":
@@ -417,43 +432,46 @@ def create_backup(
 
     # 创建 zip
     logger.info("开始备份: %s (原因: %s)", zip_name, reason)
-    try:
-        with tempfile.TemporaryDirectory(prefix="ordinary-backup-") as temp_value:
-            snapshot_root = Path(temp_value)
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                for index, (abs_path, arcname) in enumerate(files_to_add):
-                    try:
-                        source = abs_path
-                        if abs_path.suffix.casefold() == ".db":
-                            source = snapshot_root / f"{index}.db"
-                            with closing(sqlite3.connect(abs_path)) as current, closing(
-                                sqlite3.connect(source)
-                            ) as snapshot:
-                                current.backup(snapshot)
-                        zf.write(source, arcname)
-                    except Exception as exc:
-                        logger.warning("跳过文件 %s: %s", arcname, exc)
-                        result["skipped"].append(f"{arcname} (写入失败: {exc})")
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(pm.data_root, zip_path), ExitStack() as storage_lifecycle:
+        try:
+            with tempfile.TemporaryDirectory(prefix="ordinary-backup-") as temp_value:
+                snapshot_root = Path(temp_value)
+                storage_lifecycle.enter_context(track_storage_paths(pm.data_root, snapshot_root))
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                    for index, (abs_path, arcname) in enumerate(files_to_add):
+                        try:
+                            source = abs_path
+                            if abs_path.suffix.casefold() == ".db":
+                                source = snapshot_root / f"{index}.db"
+                                with closing(sqlite3.connect(abs_path.resolve().as_uri() + "?mode=ro", uri=True)) as current, closing(
+                                    sqlite3.connect(source)
+                                ) as snapshot:
+                                    current.backup(snapshot)
+                            zf.write(source, arcname)
+                        except Exception as exc:
+                            logger.warning("跳过文件 %s: %s", arcname, exc)
+                            result["skipped"].append(f"{arcname} (写入失败: {exc})")
 
-        from backend.ops.incremental import materialized_backup
-        with materialized_backup(zip_path, backups_dir=backup_dir) as complete:
-            if complete != zip_path:
-                shutil.copyfile(complete, zip_path)
-        result["zip_path"] = str(zip_path)
-        zip_size = zip_path.stat().st_size
-        logger.info(
-            "备份完成: %s, 包含 %d 个文件, 压缩后 %s",
-            zip_name, result["file_count"], _format_bytes(zip_size),
-        )
-    except Exception as exc:
-        result["error"] = f"创建 zip 文件失败: {exc}"
-        logger.error(result["error"])
-        # 清理失败的 zip 文件
-        if zip_path.exists():
-            try:
-                zip_path.unlink()
-            except OSError:
-                pass
+            from backend.ops.incremental import materialized_backup
+            with materialized_backup(zip_path, backups_dir=backup_dir) as complete:
+                if complete != zip_path:
+                    shutil.copyfile(complete, zip_path)
+            result["zip_path"] = str(zip_path)
+            zip_size = zip_path.stat().st_size
+            logger.info(
+                "备份完成: %s, 包含 %d 个文件, 压缩后 %s",
+                zip_name, result["file_count"], _format_bytes(zip_size),
+            )
+        except Exception as exc:
+            result["error"] = f"创建 zip 文件失败: {exc}"
+            logger.error(result["error"])
+            # 清理失败的 zip 文件后，才登记本次文件生命周期。
+            if zip_path.exists():
+                try:
+                    zip_path.unlink()
+                except OSError:
+                    pass
 
     return result
 
@@ -591,34 +609,37 @@ def compress_database_snapshot(raw_db: Path, *, keep: int = 1) -> Path:
     """
     raw_db = Path(raw_db)
     zip_path = raw_db.with_suffix(".zip")
-    try:
-        fd, temporary_value = tempfile.mkstemp(
-            dir=raw_db.parent,
-            prefix=f".{zip_path.name}.",
-            suffix=".tmp",
-        )
-        os.close(fd)
-        temporary = Path(temporary_value)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(raw_db, zip_path) as temporary_paths:
         try:
-            with zipfile.ZipFile(
-                temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6
-            ) as archive:
-                archive.write(raw_db, raw_db.name)
-            with zipfile.ZipFile(temporary, "r") as archive:
-                if archive.testzip() is not None:
-                    raise ValueError("compressed snapshot failed verification")
-            os.replace(temporary, zip_path)
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-        raw_db.unlink()
-    except Exception as exc:
-        _get_logger().warning(
-            "数据库快照压缩失败，保留原始文件 %s: %s",
-            raw_db.name,
-            type(exc).__name__,
-        )
-        return raw_db
+            fd, temporary_value = tempfile.mkstemp(
+                dir=raw_db.parent,
+                prefix=f".{zip_path.name}.",
+                suffix=".tmp",
+            )
+            os.close(fd)
+            temporary = Path(temporary_value)
+            temporary_paths.append(temporary)
+            try:
+                with zipfile.ZipFile(
+                    temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6
+                ) as archive:
+                    archive.write(raw_db, raw_db.name)
+                with zipfile.ZipFile(temporary, "r") as archive:
+                    if archive.testzip() is not None:
+                        raise ValueError("compressed snapshot failed verification")
+                os.replace(temporary, zip_path)
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
+            raw_db.unlink()
+        except Exception as exc:
+            _get_logger().warning(
+                "数据库快照压缩失败，保留原始文件 %s: %s",
+                raw_db.name,
+                type(exc).__name__,
+            )
+            return raw_db
     _prune_compressed_snapshots(zip_path, keep=keep)
     return zip_path
 
@@ -641,7 +662,9 @@ def _prune_compressed_snapshots(zip_path: Path, *, keep: int) -> None:
         if index < keep or candidate == zip_path:
             continue
         try:
-            candidate.unlink()
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(candidate):
+                candidate.unlink()
         except OSError:
             continue
 

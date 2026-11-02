@@ -2,13 +2,17 @@
 
 Runs the same bank matching the generation job performs before model calls
 (exact content key, uncertain-image stem match, near-duplicate hint) and
-reports per-question results without writing anything beyond the derived
-content index that ``ensure_content_index`` already maintains.
+reports per-question results from the existing identities and wording
+statistics maintained at question-bank writes. Reads never rebuild them.
 """
 from __future__ import annotations
 
 import html
+import hashlib
+import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +77,112 @@ def _bank_question_meta(conn: Any, question_ids: set[int]) -> dict[int, dict[str
     return {int(row["id"]): dict(row) for row in rows}
 
 
+def _source_same_questions(conn: Any, keys: list[str], *, bank_path: Path, data_root: Path) -> Any:
+    """按已保存的文字身份限定同题候选，代表题仍沿用原排名规则。"""
+    from question_bank.services.duplicate_analysis_copy_service import content_index_lookup
+    from question_bank.services.question_identity import SameQuestionIndex, _text_identity_map, text_identity_from_exact_key
+    from question_bank.services.question_projection import attach_projection
+
+    wanted = {identity for key in keys if (identity := text_identity_from_exact_key(key))}
+    index = SameQuestionIndex(exact=content_index_lookup(conn, keys))
+    attach_projection(conn, bank_path, data_root)
+    if not wanted:
+        return index
+    digests = sorted(hashlib.sha256(value.encode("utf-8")).hexdigest() for value in wanted)
+    marks = ",".join("?" for _ in digests)
+    rows = conn.execute(f"""SELECT idx.question_id, idx.content_key
+        FROM proj.question_original_identity original
+        JOIN question_content_index idx ON idx.question_id=original.question_id
+        JOIN questions q ON q.id=idx.question_id LEFT JOIN papers p ON p.id=q.paper_id
+        WHERE original.text_key IN ({marks}) AND COALESCE(q.is_deleted,0)=0
+            AND COALESCE(p.import_status,'')<>'deleted'""", digests).fetchall()
+    index.text.update(_text_identity_map(conn, rows, wanted=wanted))
+    return index
+
+
+def _source_near_candidate_ids(conn: Any, questions: list[tuple[str, str]]) -> dict[str, list[int]]:
+    """查写入时保存的长度和字符频次，只排除原相似度不可能达到 0.7 的题。"""
+    from question_bank.services.similarity_service import question_text_profile
+
+    targets = []
+    for reference, text in questions:
+        profile = question_text_profile(text)
+        if profile.normalized:
+            targets.append({"ref": reference, "length": len(profile.normalized),
+                            "grams": len(profile.ngrams), "counts": list(profile.char_counts.items())})
+    if not targets:
+        return {}
+    import numpy as np
+    from itertools import groupby
+
+    profiles = conn.execute("""SELECT question_id,normalized_length,ngram_count
+        FROM proj.question_wording_profile WHERE normalized_length>0 ORDER BY question_id""").fetchall()
+    if not profiles:
+        return {}
+    positions = {int(row[0]): index for index, row in enumerate(profiles)}
+    lengths = np.array([row[1] for row in profiles], dtype=np.int64)
+    grams = np.array([row[2] for row in profiles], dtype=np.int64)
+    wanted: dict[str, list[tuple[int, int]]] = {}
+    for target_index, target in enumerate(targets):
+        for character, count in target["counts"]:
+            wanted.setdefault(character, []).append((target_index, count))
+    shared = np.zeros((len(targets), len(profiles)), dtype=np.int64)
+    rows = conn.execute("""SELECT character,question_id,occurrences FROM proj.question_wording_character
+        WHERE character IN (SELECT value FROM json_each(?)) ORDER BY character,question_id""",
+        (json.dumps(sorted(wanted), ensure_ascii=False),))
+    for character, entries in groupby(rows, key=lambda row: row[0]):
+        posting = [(positions[int(row[1])], int(row[2])) for row in entries if int(row[1]) in positions]
+        if not posting:
+            continue
+        indices, counts = np.asarray(posting, dtype=np.int64).T
+        for target_index, count in wanted[character]:
+            shared[target_index, indices] += np.minimum(counts, count)
+    result: dict[str, list[int]] = {}
+    for index, target in enumerate(targets):
+        common = shared[index]
+        sequence_bound = 2.0 * common / (lengths + target["length"])
+        gram_upper = np.minimum(np.minimum(common, grams), target["grams"])
+        jaccard_bound = gram_upper / (grams + target["grams"] - gram_upper)
+        selected = np.flatnonzero(np.maximum(sequence_bound, jaccard_bound) >= 0.69995)
+        result[target["ref"]] = [int(profiles[position][0]) for position in selected]
+    return result
+
+
+
+def _source_near_questions(conn: Any, question_ids: list[int]) -> list[dict[str, Any]]:
+    if not question_ids:
+        return []
+    rows = conn.execute("""SELECT q.id,q.question_text,q.question_type,
+            q.question_number,p.title AS paper_title FROM questions q LEFT JOIN papers p ON p.id=q.paper_id
+            WHERE q.id IN (SELECT value FROM json_each(?)) AND COALESCE(q.is_deleted,0)=0
+                AND COALESCE(p.import_status,'')<>'deleted' ORDER BY q.id""", (json.dumps(question_ids),))
+    return [{"id": int(row["id"]), **{key: str(row[key] or "") for key in
+             ("question_text", "question_type", "question_number", "paper_title")}} for row in rows]
+
+
+def _source_uncertain_images(conn: Any, sources: tuple[Any, ...]) -> dict[str, int]:
+    from question_bank.services.duplicate_analysis_copy_service import _exam_original_text
+
+    targets = {}
+    for source in sources:
+        if not any(image.role == "question" for image in source.question.images):
+            continue
+        stem = normalize_identity_text(re.sub(r"\[\[IMAGE:.*?\]\]", "",
+            _exam_original_text({"question_text": source.question.tagging_context.question_text}), flags=re.I | re.S))
+        if stem:
+            targets[source.source_question_ref] = hashlib.sha256(stem.encode("utf-8")).hexdigest()
+    if not targets:
+        return {}
+    rows = conn.execute("""SELECT w.image_stem_key,MIN(q.id) FROM proj.question_wording_profile w
+        JOIN questions q ON q.id=w.question_id LEFT JOIN papers p ON p.id=q.paper_id
+        WHERE w.image_stem_key IN (SELECT value FROM json_each(?)) AND COALESCE(q.is_deleted,0)=0
+            AND COALESCE(p.import_status,'')<>'deleted'
+            AND (q.has_images=1 OR (q.image_paths IS NOT NULL AND q.image_paths NOT IN ('','[]')))
+        GROUP BY w.image_stem_key""", (json.dumps(sorted(set(targets.values()))),)).fetchall()
+    matches = dict(rows)
+    return {reference: int(matches[key]) for reference, key in targets.items() if key in matches}
+
+
 def source_duplicate_preview(
     *,
     service: ConfigSourceService,
@@ -85,32 +195,26 @@ def source_duplicate_preview(
 
     Raises ``ConfigSourceError`` subclasses for source problems; any other
     failure propagates to the router which answers with an unavailable 5xx —
-    duplicate checking is advisory and must never write bank data other than
-    the derived content index.
+    duplicate checking is advisory and never writes bank data or projections.
     """
     # Deferred imports keep the heavy matching pipeline out of the request
     # module's import graph.
     from backend.jobs.config_generation import config_analysis_source_questions
-    from question_bank.database.schema import connect
     from question_bank.importers.batch_importer import (
         ParsedQuestion,
         _DuplicateIndex,
-        _load_near_duplicate_questions,
         _near_duplicate_hint,
     )
     from question_bank.services.duplicate_analysis_copy_service import (
         _final_choice_letters,
         analysis_source_exact_key,
         answers_conflict,
-        ensure_content_index,
-        uncertain_image_candidates,
     )
     from question_bank.services.question_identity import (
-        SameQuestionIndex,
         reusable_same_question_analysis,
     )
 
-    record = service.load_active_record(session_id=session_id)
+    record = service.load_active_record(session_id=session_id, question_media_only=True)
     result: dict[str, Any] = {
         "source_id": record.source_id,
         "source_revision": record.source_revision,
@@ -147,12 +251,12 @@ def source_duplicate_preview(
 
     # Application startup checks the schema. A preview must not repeat database
     # initialization, integrity checks or knowledge-tag backfills on every read.
-    with connect(bank_path) as conn:
-        ensure_content_index(conn, data_root=data_root)
+    with closing(sqlite3.connect(bank_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
         # Same stem text, options and formulas merge at import even when the
         # picture encodings differ; preview reports them like exact matches.
-        same_questions = SameQuestionIndex.load(conn, keys=list(keys.values()))
-        uncertain = uncertain_image_candidates(
+        same_questions = _source_same_questions(conn, list(keys.values()), bank_path=bank_path, data_root=data_root)
+        uncertain = _source_uncertain_images(
             conn,
             tuple(
                 source
@@ -160,7 +264,12 @@ def source_duplicate_preview(
                 if same_questions.match(keys.get(source.source_question_ref, "")) is None
             ),
         )
-        duplicate_index = None
+        near_candidates = _source_near_candidate_ids(conn, [
+            (source.source_question_ref, str(block.get("question_text") or ""))
+            for source, block in zip(sources, blocks, strict=True)
+            if same_questions.match(keys.get(source.source_question_ref, "")) is None
+            and source.source_question_ref not in uncertain
+        ])
         linked_ids = _session_linked_bank_ids(conn, session_id)
         matched_ids = {
             int(question_id)
@@ -257,10 +366,12 @@ def source_duplicate_preview(
                 else:
                     items.append(item(source, "exact_needs_analysis", bank_id))
                 continue
-            if duplicate_index is None:
-                duplicate_index = _DuplicateIndex(
-                    data_root=data_root, questions=_load_near_duplicate_questions(conn)
-                )
+            candidate_ids = near_candidates.get(reference, [])
+            if not candidate_ids:
+                continue
+            duplicate_index = _DuplicateIndex(
+                data_root=data_root, questions=_source_near_questions(conn, candidate_ids),
+            )
             hint = _near_duplicate_hint(
                 ParsedQuestion(
                     question_number=str(block.get("question_number") or reference),

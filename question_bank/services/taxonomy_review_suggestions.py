@@ -278,7 +278,9 @@ class TaxonomySuggestionService:
         result["counts"] = counts
         return result
 
-    def proposal_summary(self) -> dict[str, Any]:
+    def proposal_summary(
+        self, *, question_ref_loader: QuestionLoader | None = None,
+    ) -> dict[str, Any]:
         """Count actionable proposals without constructing the review page."""
 
         snapshot = self.governance.pending_proposal_reference_summary()
@@ -288,7 +290,7 @@ class TaxonomySuggestionService:
             for question_refs in refs_by_proposal.values()
             for question_id in question_refs
         )
-        active_ids = self._active_question_ids(all_refs)
+        active_ids = self._active_question_ids(all_refs, question_ref_loader=question_ref_loader)
         actionable = sum(
             any(question_id in active_ids for question_id in question_refs)
             for question_refs in refs_by_proposal.values()
@@ -304,13 +306,17 @@ class TaxonomySuggestionService:
             },
         }
 
-    def _active_question_ids(self, question_ids: Sequence[object]) -> set[int]:
+    def _active_question_ids(
+        self, question_ids: Sequence[object], *,
+        question_ref_loader: QuestionLoader | None = None,
+    ) -> set[int]:
         normalized = _positive_ids(question_ids)
         active_ids = set(normalized)
         if not normalized or self.question_loader is None:
             return active_ids
         try:
-            loaded = self.question_loader(normalized)
+            loader = self.question_loader if question_ref_loader is None else question_ref_loader
+            loaded = loader(normalized)
         except Exception as exc:
             logging.getLogger(__name__).warning(
                 "optional active question lookup unavailable (%s)", type(exc).__name__,

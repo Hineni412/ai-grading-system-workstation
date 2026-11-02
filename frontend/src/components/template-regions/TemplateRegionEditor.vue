@@ -117,18 +117,27 @@ function initialize(): void {
   }
 }
 
+let initializeQueued = false
+function scheduleInitialize(): void {
+  if (initializeQueued) return
+  initializeQueued = true
+  void nextTick(() => {
+    initializeQueued = false
+    if (host.value) initialize()
+  })
+}
+
 onMounted(initialize)
 watch(
   () => [props.images, props.manualQuestionOptions, props.automaticCandidates, props.issues,
     props.readOnly],
-  async () => { await nextTick(); initialize() },
+  scheduleInitialize,
   { deep: true },
 )
-watch(() => props.activePage, async page => {
+watch(() => props.activePage, page => {
   // A page emitted by this editor is an acknowledgement, not an external switch.
   if (page === undefined || page === editorPage) return
-  await nextTick()
-  initialize()
+  scheduleInitialize()
 })
 watch(
   () => [props.saveStatus, props.modelValue.revision],

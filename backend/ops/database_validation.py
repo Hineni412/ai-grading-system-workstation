@@ -118,24 +118,29 @@ def validate_archive_databases(
         return
     try:
         with zipfile.ZipFile(archive_path, "r") as archive:
-            with tempfile.TemporaryDirectory(prefix="ops-db-validation-") as temp_value:
-                temp_root = Path(temp_value)
-                for index, (archive_name, target) in enumerate(selected):
-                    candidate = temp_root / f"{index}.db"
-                    with archive.open(archive_name, "r") as source, candidate.open("xb") as output:
-                        shutil.copyfileobj(source, output, length=1024 * 1024)
-                        output.flush()
-                        os.fsync(output.fileno())
-                    validate_database_file(
-                        candidate,
-                        target,
-                        migrations_dir=(
-                            Path(migration_dirs[target])
-                            if migration_dirs is not None
-                            and target in migration_dirs
-                            else None
-                        ),
-                    )
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_121:
+                with tempfile.TemporaryDirectory(prefix="ops-db-validation-") as temp_value:
+                    _storage_lifecycle_121.enter_context(track_storage_files(_StoragePath(temp_value)))
+                    temp_root = Path(temp_value)
+                    for index, (archive_name, target) in enumerate(selected):
+                        candidate = temp_root / f"{index}.db"
+                        with archive.open(archive_name, "r") as source, candidate.open("xb") as output:
+                            shutil.copyfileobj(source, output, length=1024 * 1024)
+                            output.flush()
+                            os.fsync(output.fileno())
+                        validate_database_file(
+                            candidate,
+                            target,
+                            migrations_dir=(
+                                Path(migration_dirs[target])
+                                if migration_dirs is not None
+                                and target in migration_dirs
+                                else None
+                            ),
+                        )
     except OpsDatabaseInvalid as exc:
         raise OpsArchiveInvalid("invalid_database_candidate") from exc
     except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
@@ -221,10 +226,15 @@ def _validate_standalone_copy(path: Path, target: str, *, migrations_dir: Path |
     # to either the overlay plan or an untouched live database.
     if not path.is_file() or path.is_symlink():
         raise OpsDatabaseInvalid("database candidate is missing")
-    with tempfile.TemporaryDirectory(prefix="ops-standalone-validation-") as raw:
-        candidate = Path(raw) / f"{target}.db"
-        shutil.copyfile(path, candidate)
-        validate_database_file(candidate, target, migrations_dir=migrations_dir)
+    from contextlib import ExitStack as _StorageExitStack
+    from pathlib import Path as _StoragePath
+    from backend.files.storage_ledger import track_storage_files
+    with _StorageExitStack() as _storage_lifecycle_224:
+        with tempfile.TemporaryDirectory(prefix="ops-standalone-validation-") as raw:
+            _storage_lifecycle_224.enter_context(track_storage_files(_StoragePath(raw)))
+            candidate = Path(raw) / f"{target}.db"
+            shutil.copyfile(path, candidate)
+            validate_database_file(candidate, target, migrations_dir=migrations_dir)
 
 
 def _reject_database_companions(targets: tuple[tuple[Path, str], ...]) -> None:

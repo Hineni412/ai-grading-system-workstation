@@ -396,6 +396,7 @@ async function loadStudents(): Promise<void> {
   referenceState.value = 'loading'
   try {
     students.value = await fetchStudents(controller.signal)
+    if (controller.signal.aborted) return
     referenceState.value = 'ready'
     if (curriculumScope.loadState === 'ready') {
       const generalQuery = loadEvidenceScope()
@@ -556,7 +557,7 @@ watch(() => curriculumScope.loadState, state => {
 })
 
 onMounted(() => void loadStudents())
-onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abort() })
+onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abort(); training.stopReading() })
 </script>
 
 <template>

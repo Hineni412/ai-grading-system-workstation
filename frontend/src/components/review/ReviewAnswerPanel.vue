@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
-import { GripVertical } from '@lucide/vue'
+import { ChevronRight, GripVertical } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { KeyStepStats } from '../../api/step-diagnosis'
 
@@ -31,6 +31,7 @@ const props = defineProps<{
   embedded?: boolean
   importSession?: boolean
   stepStats?: KeyStepStats[]
+  availableStepKeys?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -140,6 +141,10 @@ const rubricParts = computed(() => {
 
 function statsFor(point: ReviewRubricPoint): KeyStepStats | undefined {
   return props.stepStats?.find((step) => step.step_id === point.step_id && step.part_id === point.part_id)
+}
+
+function canOpenKeyStep(key: string): boolean {
+  return props.availableStepKeys?.includes(key) ?? true
 }
 
 function dedupedAnswers(point: ReviewRubricPoint): string[] {
@@ -252,8 +257,11 @@ watch(
         </template>
       </section>
 
-      <section class="review-answer-panel__section" aria-labelledby="review-answer-rubric-title">
-        <h4 id="review-answer-rubric-title">参考答案与给分要点</h4>
+      <section class="review-answer-panel__section"
+        :aria-labelledby="embedded ? undefined : 'review-answer-rubric-title'"
+        :aria-label="embedded ? '参考答案与给分要点' : undefined"
+      >
+        <h4 v-if="!embedded" id="review-answer-rubric-title">参考答案与给分要点</h4>
         <p v-if="rubricState === 'loading'" class="review-answer-panel__muted">
           正在读取评分标准…
         </p>
@@ -296,6 +304,7 @@ watch(
             class="review-answer-panel__point"
           >
             <summary class="review-answer-panel__point-header">
+              <ChevronRight v-if="embedded" class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
               <span class="review-answer-panel__point-identity">{{ point.step_id }}</span>
               <QuestionHtmlBlock
                 class="review-answer-panel__point-goal"
@@ -305,11 +314,20 @@ watch(
               />
               <span v-if="!importSession" class="review-answer-panel__point-score">{{ formatScore(point.score) }} 分</span>
               <span v-if="statsFor(point)" class="review-answer-panel__step-stats">
-                <button v-for="target in statsFor(point)?.key_steps" :key="target.key" type="button"
-                  class="review-answer-panel__key-step" @click.stop.prevent="emit('selectKeyStep', target.key)">{{ target.name }}</button>
-                <span v-if="!statsFor(point)?.key_steps.length">未挂关键步骤</span>
-                <span>独立失分 {{ statsFor(point)?.counts.independent ?? 0 }} 人 · 受前一步影响 {{ statsFor(point)?.counts.carried ?? 0 }} 人 · 整题未作答 {{ statsFor(point)?.counts.blank ?? 0 }} 人</span>
-                <span v-if="statsFor(point)?.counts.uncertain"> · AI 判不准 {{ statsFor(point)?.counts.uncertain }} 人</span>
+                <span class="review-answer-panel__step-targets">
+                  <button v-for="target in statsFor(point)?.key_steps" :key="target.key" type="button"
+                    class="review-answer-panel__key-step"
+                    :disabled="!canOpenKeyStep(target.key)"
+                    :title="canOpenKeyStep(target.key) ? '查看本关键步骤的诊断' : '本场没有该关键步骤的可汇总记录'"
+                    @click.stop.prevent="emit('selectKeyStep', target.key)">{{ target.name }}</button>
+                  <span v-if="!statsFor(point)?.key_steps.length">未挂关键步骤</span>
+                </span>
+                <span class="review-answer-panel__step-counts">
+                  <span><span>独立失分</span><b>{{ statsFor(point)?.counts.independent ?? 0 }} 人</b></span>
+                  <span><span>受前一步影响</span><b>{{ statsFor(point)?.counts.carried ?? 0 }} 人</b></span>
+                  <span><span>整题未作答</span><b>{{ statsFor(point)?.counts.blank ?? 0 }} 人</b></span>
+                  <span v-if="statsFor(point)?.counts.uncertain"><span>AI 判不准</span><b>{{ statsFor(point)?.counts.uncertain }} 人</b></span>
+                </span>
                 <span v-if="statsFor(point)?.counts.independent_confirmed_ai">其中 {{ statsFor(point)?.counts.independent_confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
               </span>
             </summary>

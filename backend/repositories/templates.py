@@ -543,14 +543,16 @@ class TemplateRegionRepositoryGateway:
         front_template_path: str,
         back_template_path: str,
     ) -> int:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                _assert_no_active_grading_job(session, session_id)
-                return TemplateRepository(session).upsert_session_template(
-                    session_id,
-                    front_template_path,
-                    back_template_path,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    _assert_no_active_grading_job(session, session_id)
+                    return TemplateRepository(session).upsert_session_template(
+                        session_id,
+                        front_template_path,
+                        back_template_path,
+                    )
 
     def activate_session_template(
         self,
@@ -562,19 +564,21 @@ class TemplateRegionRepositoryGateway:
         template_config_path: str,
         regions_path: str,
     ) -> int:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                _assert_no_active_grading_job(session, session_id)
-                return TemplateRepository(
-                    session
-                ).activate_session_template(
-                    session_id,
-                    front_template_path=front_template_path,
-                    back_template_path=back_template_path,
-                    ai_analysis_path=ai_analysis_path,
-                    template_config_path=template_config_path,
-                    regions_path=regions_path,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    _assert_no_active_grading_job(session, session_id)
+                    return TemplateRepository(
+                        session
+                    ).activate_session_template(
+                        session_id,
+                        front_template_path=front_template_path,
+                        back_template_path=back_template_path,
+                        ai_analysis_path=ai_analysis_path,
+                        template_config_path=template_config_path,
+                        regions_path=regions_path,
+                    )
 
     def get_session_template(
         self,
@@ -591,17 +595,19 @@ class TemplateRegionRepositoryGateway:
         template_config_path: str | None,
         regions_path: str | None,
     ) -> None:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                _assert_no_active_grading_job(session, session_id)
-                TemplateRepository(
-                    session
-                ).update_session_template_analysis(
-                    session_id,
-                    ai_analysis_path=ai_analysis_path,
-                    template_config_path=template_config_path,
-                    regions_path=regions_path,
-                )
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    _assert_no_active_grading_job(session, session_id)
+                    TemplateRepository(
+                        session
+                    ).update_session_template_analysis(
+                        session_id,
+                        ai_analysis_path=ai_analysis_path,
+                        template_config_path=template_config_path,
+                        regions_path=regions_path,
+                    )
 
     def swap_template_page_assignment(
         self,
@@ -611,23 +617,25 @@ class TemplateRegionRepositoryGateway:
         expected_front_path: str,
         expected_back_path: str,
     ) -> bool:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                _assert_no_active_grading_job(session, session_id)
-                templates = TemplateRepository(session)
-                changed = templates.swap_template_page_paths(
-                    session_id,
-                    template_id,
-                    expected_front_path=expected_front_path,
-                    expected_back_path=expected_back_path,
-                )
-                if not changed:
-                    return False
-                RegionRepository(session).swap_answer_region_pages(
-                    session_id,
-                    template_id,
-                )
-                return True
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    _assert_no_active_grading_job(session, session_id)
+                    templates = TemplateRepository(session)
+                    changed = templates.swap_template_page_paths(
+                        session_id,
+                        template_id,
+                        expected_front_path=expected_front_path,
+                        expected_back_path=expected_back_path,
+                    )
+                    if not changed:
+                        return False
+                    RegionRepository(session).swap_answer_region_pages(
+                        session_id,
+                        template_id,
+                    )
+                    return True
 
     def save_answer_regions(
         self,

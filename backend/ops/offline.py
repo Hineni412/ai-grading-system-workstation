@@ -104,93 +104,95 @@ def _apply_pending_locked(*, paths: Any, journal: OpsOperationJournal,
         return 2
     if record is None:
         return 0
-    operation_id = record.manifest.operation_id
-    if record.status == "applying":
-        try:
-            state = journal.load_apply_state(operation_id)
-        except OpsJournalInvalid:
-            journal.mark_rolled_back(operation_id, result_code="crash_before_changes")
-            return 0
-        try:
-            _rollback(paths=paths, state=state)
-            validate_live_databases(
-                paths,
-                database_members=_state_existing_database_members(state),
-                migration_dirs=migration_directories(paths),
-                require_no_companions=_state_touches_databases(state),
-            )
-        except Exception:
-            journal.mark_failed(operation_id, result_code="rollback_failed")
-            return 2
-        journal.mark_rolled_back(operation_id, result_code="crash_recovered")
-        return 0
-    if record.status != "restart_required":
-        journal.mark_failed(operation_id, result_code="invalid_pending_state")
-        return 2
-    manifest = journal.claim_pending()
-    if manifest is None:
-        return 0
-    apply_started = False
-    database_members: tuple[str, ...] = ()
-    try:
-        _revalidate_and_stage(paths=paths, manifest=manifest)
-        replacement_names = _manifest_replacement_names(manifest)
-        database_members = tuple(
-            name for name in replacement_names if name in DATABASE_MEMBERS
-        )
-        _validate_safety_backup(
-            Path(manifest.preparation_backup),
-            paths=paths,
-        )
-        apply_backup = create_safety_backup(
-            paths=paths,
-            reason="before_apply",
-            operation_id=operation_id,
-            archive_names=replacement_names,
-        )
-        rollback_members = _existing_replacement_names(
-            paths,
-            replacement_names,
-        )
-        _validate_safety_backup(
-            apply_backup,
-            paths=paths,
-            required_members=rollback_members,
-        )
-        journal.start_apply(operation_id, apply_backup)
-        apply_started = True
-        if manifest.operation == "migration":
-            _apply_migrations(paths=paths, manifest=manifest, journal=journal)
-        else:
-            _apply_overlay(paths=paths, manifest=manifest, journal=journal)
-        validate_live_databases(
-            paths,
-            database_members=database_members,
-            migration_dirs=migration_directories(paths),
-            require_no_companions=bool(database_members),
-        )
-    except Exception:
-        if apply_started:
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(Path(paths.data_root), Path(paths.data_root)):
+        operation_id = record.manifest.operation_id
+        if record.status == "applying":
             try:
                 state = journal.load_apply_state(operation_id)
+            except OpsJournalInvalid:
+                journal.mark_rolled_back(operation_id, result_code="crash_before_changes")
+                return 0
+            try:
                 _rollback(paths=paths, state=state)
                 validate_live_databases(
                     paths,
                     database_members=_state_existing_database_members(state),
                     migration_dirs=migration_directories(paths),
-                    require_no_companions=bool(database_members),
+                    require_no_companions=_state_touches_databases(state),
                 )
             except Exception:
                 journal.mark_failed(operation_id, result_code="rollback_failed")
                 return 2
-        journal.mark_rolled_back(operation_id, result_code="apply_failed_rolled_back")
+            journal.mark_rolled_back(operation_id, result_code="crash_recovered")
+            return 0
+        if record.status != "restart_required":
+            journal.mark_failed(operation_id, result_code="invalid_pending_state")
+            return 2
+        manifest = journal.claim_pending()
+        if manifest is None:
+            return 0
+        apply_started = False
+        database_members: tuple[str, ...] = ()
+        try:
+            _revalidate_and_stage(paths=paths, manifest=manifest)
+            replacement_names = _manifest_replacement_names(manifest)
+            database_members = tuple(
+                name for name in replacement_names if name in DATABASE_MEMBERS
+            )
+            _validate_safety_backup(
+                Path(manifest.preparation_backup),
+                paths=paths,
+            )
+            apply_backup = create_safety_backup(
+                paths=paths,
+                reason="before_apply",
+                operation_id=operation_id,
+                archive_names=replacement_names,
+            )
+            rollback_members = _existing_replacement_names(
+                paths,
+                replacement_names,
+            )
+            _validate_safety_backup(
+                apply_backup,
+                paths=paths,
+                required_members=rollback_members,
+            )
+            journal.start_apply(operation_id, apply_backup)
+            apply_started = True
+            if manifest.operation == "migration":
+                _apply_migrations(paths=paths, manifest=manifest, journal=journal)
+            else:
+                _apply_overlay(paths=paths, manifest=manifest, journal=journal)
+            validate_live_databases(
+                paths,
+                database_members=database_members,
+                migration_dirs=migration_directories(paths),
+                require_no_companions=bool(database_members),
+            )
+        except Exception:
+            if apply_started:
+                try:
+                    state = journal.load_apply_state(operation_id)
+                    _rollback(paths=paths, state=state)
+                    validate_live_databases(
+                        paths,
+                        database_members=_state_existing_database_members(state),
+                        migration_dirs=migration_directories(paths),
+                        require_no_companions=bool(database_members),
+                    )
+                except Exception:
+                    journal.mark_failed(operation_id, result_code="rollback_failed")
+                    return 2
+            journal.mark_rolled_back(operation_id, result_code="apply_failed_rolled_back")
+            return 0
+        journal.mark_applied(operation_id)
+        if cleanup_finished:
+            with contextlib.suppress(OSError, OpsJournalError):
+                prune_backups(paths)
+                journal.prune_finished_staging(keep_operation_id=operation_id)
         return 0
-    journal.mark_applied(operation_id)
-    if cleanup_finished:
-        with contextlib.suppress(OSError, OpsJournalError):
-            prune_backups(paths)
-            journal.prune_finished_staging(keep_operation_id=operation_id)
-    return 0
 
 
 def _revalidate_and_stage(*, paths: Any, manifest: OpsOperationManifest) -> None:
@@ -472,17 +474,22 @@ def _restore_database_member(
     archive_name: str,
     target: Path,
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="ops-db-rollback-") as temp_value:
-        candidate = Path(temp_value) / target.name
-        with archive.open(archive_name, "r") as source, candidate.open("wb") as output:
-            shutil.copyfileobj(source, output)
-            output.flush()
-            os.fsync(output.fileno())
-        with closing(sqlite3.connect(candidate)) as source_connection:
-            with closing(sqlite3.connect(target)) as target_connection:
-                source_connection.backup(target_connection)
-        _checkpoint_database(target)
-        _remove_database_companions(target)
+    from contextlib import ExitStack as _StorageExitStack
+    from pathlib import Path as _StoragePath
+    from backend.files.storage_ledger import track_storage_files
+    with _StorageExitStack() as _storage_lifecycle_477:
+        with tempfile.TemporaryDirectory(prefix="ops-db-rollback-") as temp_value:
+            _storage_lifecycle_477.enter_context(track_storage_files(_StoragePath(temp_value)))
+            candidate = Path(temp_value) / target.name
+            with archive.open(archive_name, "r") as source, candidate.open("wb") as output:
+                shutil.copyfileobj(source, output)
+                output.flush()
+                os.fsync(output.fileno())
+            with closing(sqlite3.connect(candidate)) as source_connection:
+                with closing(sqlite3.connect(target)) as target_connection:
+                    source_connection.backup(target_connection)
+            _checkpoint_database(target)
+            _remove_database_companions(target)
 
 
 def _target_for_archive_name(paths: Any, archive_name: str) -> Path:

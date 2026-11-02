@@ -493,25 +493,21 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
                              '3. Compute 3+3.', '4. Prove that x=x.'])
     word_answer = word_bytes(['参考答案', '1. A', '2. B', '3. 6', '4. 解：由题意得 x=x。'])
-    from backend.score_import.source_scores import preserve_source_scores
-    original = preserve_source_scores({'rubric': {'questions': [
-        {'question_id': 'Q1', 'question_type': 'fill_blank', 'parts': []},
+    from backend.score_import.source_scores import prepare_import_criteria
+    original = prepare_import_criteria({'rubric': {'questions': [
+        {'question_id': 'Q1', 'question_type': 'fill_blank', 'max_score': 3, 'parts': []},
         {'question_id': 'Q2', 'question_type': 'calculation', 'parts': [
-            {'part_id': 'Q2-1', 'steps': [{}]}, {'part_id': 'Q2-2', 'steps': [{}]}]}]},
-        'answer_key': {'questions': []}}, [
-            {'question_id': 'Q1', 'question_text': '1. x=____'},
-            {'question_id': 'Q2', 'question_text': '2.（本小题满分8分）计算\n（1）（3分）x\n（2）（5分）y'}],
-        '一、填空题（本大题共1小题，共3分）\n1. x=____\n'
-        '二、解答题（本大题共1小题，共8分）\n2.（本小题满分8分）计算\n（1）（3分）x\n（2）（5分）y')
-    assert original['rubric']['total_score'] == 11
-    assert original['rubric']['questions'][0]['max_score'] == 3
-    assert [p['part_score'] for p in original['rubric']['questions'][1]['parts']] == [3, 5]
-    expected_sections = [
-        {'label': '一、填空题', 'total': 3.0, 'question_ids': ['Q1']},
-        {'label': '二、解答题', 'total': 8.0, 'question_ids': ['Q2']},
-    ]
-    assert original['meta']['import_section_totals'] == expected_sections
-    assert original['rubric']['import_section_totals'] == expected_sections
+            {'part_id': 'Q2-1', 'part_score': 3, 'steps': [{'step_score': 3}]},
+            {'part_id': 'Q2-2', 'part_score': 5, 'steps': [{'step_score': 5}]}]}]},
+        'answer_key': {'questions': [{'question_id': 'Q1', 'max_score': 3, 'parts': []}]}})
+    assert original['rubric']['total_score'] is None
+    assert all(q['max_score'] is None for q in original['rubric']['questions'])
+    assert original['answer_key']['questions'][0]['max_score'] is None
+    assert all(p['part_score'] is None and p['steps'][0]['step_score'] is None
+               for p in original['rubric']['questions'][1]['parts'])
+    assert original['meta']['score_allocation_mode'] == 'not_required'
+    assert original['meta']['score_allocation_pending'] is False
+    assert 'import_section_totals' not in original['rubric']
     for paper_name, paper_data, answer_name, answer_data in (
         ('paper.docx', word_paper, 'answer.docx', word_answer),
         ('paper.pdf', paper_bytes, 'answer.docx', word_answer),
@@ -806,7 +802,7 @@ def test_config_generation_retry_rejects_unknown_external_request_outcome_withou
     assert response.json()["error"]["code"] == "config_generation_retry_not_available"
 
 
-def test_config_generation_retry_accepts_all_uncertain_questions_after_teacher_confirmation(
+def test_config_generation_retry_separates_paid_confirmation_and_local_intake_recovery(
     tmp_path: Path,
 ) -> None:
     client, db, manager = api_config_generation_jobs__client(tmp_path)
@@ -852,6 +848,27 @@ def test_config_generation_retry_accepts_all_uncertain_questions_after_teacher_c
     assert stored.payload["retry_question_ids"] == ["Q10"]
     assert stored.payload["confirm_uncertain_retry"] is True
     assert stored.payload["sync_to_question_bank"] is True
+    manager.wait(stored.id, timeout=5)
+
+    # All analysis is saved, but publication is still blocked by intake.
+    # This continuation must explicitly stay local and must not reuse a
+    # paid-retry confirmation to authorize another model request.
+    intake = manager.store.create_job("config_generation", dict(source.payload))
+    manager.store.finish(intake.id, "succeeded", result={
+        "session_id": session_id, "outcome": "partial", "failed_batches": [],
+        "total_questions": 2, "generated_questions": 2, "failed_count": 0,
+        "exam_intake_complete": False,
+    })
+    assert client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": intake.id}).status_code == 409
+    continued = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": intake.id, "local_only": True,
+              "client_request_token": "c" * 32})
+    assert continued.status_code == 202
+    local_job = manager.get(continued.json()["id"])
+    assert local_job.payload["local_only"] is True
+    assert "confirm_uncertain_retry" not in local_job.payload
+    assert "retry_question_ids" not in local_job.payload
 
 
 def config_generation_contract__open_generated_config(*, second_fixed_blank: bool = False) -> dict:

@@ -1,0 +1,270 @@
+"""Lesson plan semantics: extract / apply / validate / carry_over.
+
+A plan is the teacher's editable overlay on an immutable source deck:
+view choice, per-view card order, tiers, arrangement, part inclusion,
+step texts, error-card settings and crop-pool cards added to steps.
+"""
+from __future__ import annotations
+
+import copy
+
+from .store import LessonError
+
+TIERS = ("精讲", "略讲", "不讲")
+VIEWS = ("chapter", "paper")
+STALE = "讲评稿与当前来源不一致，请重新载入后再编辑。"
+
+
+def _item_error_cards(item):
+    return [e for p in item["parts"] for s in p["steps"] for e in s["errors"]] \
+        + list(item["errors_unplaced"])
+
+
+def _item_steps(item):
+    return [s for p in item["parts"] for s in p["steps"]]
+
+
+def extract_plan(deck):
+    plan = {"view": deck.get("view") if deck.get("view") in VIEWS else "chapter",
+            "orders": {}, "cards": {}}
+    for view in VIEWS:
+        plan["orders"][view] = {str(b["id"]): list(b["cards"])
+                                for b in deck["views"].get(view) or []}
+    for cid, card in deck["cards"].items():
+        items = {}
+        for item in card["items"]:
+            errors = {}
+            for ec in _item_error_cards(item):
+                errors[ec["id"]] = {
+                    "included": bool(ec["included"]),
+                    "sample": ec["samples"][0]["key"] if ec["samples"] else None,
+                    "focus": list(ec["focus"]) if ec["focus"] else None,
+                    "title": str(ec["title"]),
+                    "transcript_html": str(ec["transcript_html"]),
+                    "details": [str(d) for d in ec["details"]],
+                    "fix_html": str(ec["fix_html"]),
+                }
+            items[item["id"]] = {
+                "parts": {p["key"]: bool(p["included"]) for p in item["parts"]},
+                "steps": {s["id"]: {"prompt_html": str(s["prompt_html"]),
+                                    "hint_html": str(s["hint_html"]),
+                                    "task_html": str(s["task_html"]),
+                                    "results_html": [str(r) for r in s["results_html"]]}
+                          for s in _item_steps(item)},
+                "errors": errors,
+                "added": [],
+            }
+        plan["cards"][cid] = {"tier": card["tier"],
+                              "arranged": bool(card["arranged"]), "items": items}
+    return plan
+
+
+def default_plan(source):
+    return extract_plan(source)
+
+
+def _added_card(item, entry, sample):
+    return {
+        "id": entry["id"], "source": "原卷（原因待确认）", "predicted": False,
+        "title": str(entry["title"]), "category": "", "count": None,
+        "denominator": item["lost"], "details": [], "transcript_html": "",
+        "fix_html": "", "samples": [copy.deepcopy(sample)],
+        "included": bool(entry["included"]),
+        "focus": list(entry["focus"]) if entry["focus"] else None,
+        "added": True, "step": entry["step"],
+    }
+
+
+def apply_plan(source, plan):
+    deck = copy.deepcopy(source)
+    deck["view"] = plan["view"]
+    for view in VIEWS:
+        orders = plan["orders"].get(view) or {}
+        for block in deck["views"].get(view) or []:
+            wanted = orders.get(str(block["id"]))
+            if wanted is not None:
+                block["cards"] = list(wanted)
+    for cid, cplan in plan["cards"].items():
+        card = deck["cards"][cid]
+        card["tier"], card["arranged"] = cplan["tier"], bool(cplan["arranged"])
+        for iid, iplan in cplan["items"].items():
+            item = next(i for i in card["items"] if i["id"] == iid)
+            for part in item["parts"]:
+                part["included"] = bool(iplan["parts"][part["key"]])
+            for step in _item_steps(item):
+                splan = iplan["steps"][step["id"]]
+                step["prompt_html"] = splan["prompt_html"]
+                step["hint_html"] = splan["hint_html"]
+                step["task_html"] = splan["task_html"]
+                step["results_html"] = list(splan["results_html"])
+            errmap = {e["id"]: e for e in _item_error_cards(item)}
+            for eid, eplan in iplan["errors"].items():
+                ec = errmap[eid]
+                ec["included"] = bool(eplan["included"])
+                ec["focus"] = list(eplan["focus"]) if eplan["focus"] else None
+                ec["title"] = eplan["title"]
+                ec["transcript_html"] = eplan["transcript_html"]
+                ec["details"] = list(eplan["details"])
+                ec["fix_html"] = eplan["fix_html"]
+                if eplan["sample"]:
+                    at = next((k for k, s in enumerate(ec["samples"])
+                               if s["key"] == eplan["sample"]), None)
+                    if at:
+                        ec["samples"].insert(0, ec["samples"].pop(at))
+            by_step = {s["id"]: s for s in _item_steps(item)}
+            pool = {x["key"]: x for x in item["crop_pool"]}
+            for entry in iplan["added"]:
+                by_step[entry["step"]]["errors"].append(
+                    _added_card(item, entry, pool[entry["key"]]))
+    return deck
+
+
+def _valid_focus(value):
+    return isinstance(value, list) and len(value) == 4 and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool)
+        and 0 <= x <= 1 for x in value)
+
+
+def _require(condition):
+    if not condition:
+        raise LessonError(STALE)
+
+
+def _require_str(value):
+    _require(isinstance(value, str))
+
+
+def validate_plan(source, plan):
+    """Raises LessonError on any structural or content mismatch with the source."""
+    _require(isinstance(plan, dict))
+    _require(plan.get("view") in VIEWS)
+    orders, cards = plan.get("orders"), plan.get("cards")
+    _require(isinstance(orders, dict) and isinstance(cards, dict))
+    _require(set(cards) == set(source.get("cards") or {}))
+    for view in VIEWS:
+        view_orders = orders.get(view)
+        _require(isinstance(view_orders, dict))
+        blocks = source["views"].get(view) or []
+        _require(set(view_orders) == {str(b["id"]) for b in blocks})
+        for block in blocks:
+            wanted = view_orders[str(block["id"])]
+            _require(isinstance(wanted, list)
+                     and all(isinstance(x, str) for x in wanted))
+            _require(sorted(wanted) == sorted(block["cards"]))
+    for cid, cplan in cards.items():
+        card = source["cards"][cid]
+        _require(isinstance(cplan, dict))
+        _require(cplan.get("tier") in TIERS)
+        _require(isinstance(cplan.get("arranged"), bool))
+        items = cplan.get("items")
+        src_items = {i["id"]: i for i in card["items"]}
+        _require(isinstance(items, dict) and set(items) == set(src_items))
+        for iid, iplan in items.items():
+            _validate_item(src_items[iid], iplan)
+
+
+def _validate_item(item, iplan):
+    _require(isinstance(iplan, dict))
+    parts, steps = iplan.get("parts"), iplan.get("steps")
+    errors, added = iplan.get("errors"), iplan.get("added")
+    _require(isinstance(parts, dict)
+             and set(parts) == {p["key"] for p in item["parts"]}
+             and all(isinstance(v, bool) for v in parts.values()))
+    src_steps = {s["id"]: s for s in _item_steps(item)}
+    _require(isinstance(steps, dict) and set(steps) == set(src_steps))
+    for sid, splan in steps.items():
+        _require(isinstance(splan, dict))
+        for key in ("prompt_html", "hint_html", "task_html"):
+            _require_str(splan.get(key))
+        results = splan.get("results_html")
+        _require(isinstance(results, list)
+                 and len(results) == len(src_steps[sid]["results_html"])
+                 and all(isinstance(x, str) for x in results))
+    src_errors = {e["id"]: e for e in _item_error_cards(item)}
+    _require(isinstance(errors, dict) and set(errors) == set(src_errors))
+    for eid, eplan in errors.items():
+        ec = src_errors[eid]
+        _require(isinstance(eplan, dict))
+        _require(isinstance(eplan.get("included"), bool))
+        sample = eplan.get("sample")
+        if sample is not None:
+            _require(isinstance(sample, str)
+                     and sample in {s["key"] for s in ec["samples"]})
+        if eplan.get("focus") is not None:
+            _require(_valid_focus(eplan["focus"]))
+        for key in ("title", "transcript_html", "fix_html"):
+            _require_str(eplan.get(key))
+        details = eplan.get("details")
+        _require(isinstance(details, list) and len(details) == len(ec["details"])
+                 and all(isinstance(x, str) for x in details))
+    _require(isinstance(added, list))
+    pool_keys = {x["key"] for x in item["crop_pool"]}
+    seen = set()
+    for entry in added:
+        _require(isinstance(entry, dict))
+        aid = entry.get("id")
+        _require(isinstance(aid, str) and aid not in seen and aid not in src_errors)
+        seen.add(aid)
+        _require(entry.get("step") in src_steps)
+        _require(isinstance(entry.get("key"), str) and entry["key"] in pool_keys)
+        _require(isinstance(entry.get("included"), bool))
+        if entry.get("focus") is not None:
+            _require(_valid_focus(entry["focus"]))
+        _require_str(entry.get("title"))
+
+
+def carry_over(old_plan, new_source):
+    """Re-express a saved plan on a refreshed source.
+
+    Keeps view, per-block order, tiers, arrangement, part inclusion and step
+    texts. Error-card settings and added cards reset to the new defaults;
+    their previous counts are reported for teacher review.
+    """
+    plan = extract_plan(new_source)
+    old_cards = (old_plan or {}).get("cards") or {}
+    if (old_plan or {}).get("view") in VIEWS:
+        plan["view"] = old_plan["view"]
+    old_orders = (old_plan or {}).get("orders") or {}
+    for view in VIEWS:
+        flat = [cid for lst in (old_orders.get(view) or {}).values() for cid in lst]
+        for block in new_source["views"].get(view) or []:
+            members = set(block["cards"])
+            kept = [cid for cid in flat if cid in members]
+            new_ids = [cid for cid in block["cards"] if cid not in flat]
+            plan["orders"][view][str(block["id"])] = kept + new_ids
+    errors_to_review = 0
+    for cid, cplan in plan["cards"].items():
+        old_c = old_cards.get(cid)
+        if not isinstance(old_c, dict):
+            continue
+        if old_c.get("tier") in TIERS:
+            cplan["tier"] = old_c["tier"]
+        if isinstance(old_c.get("arranged"), bool):
+            cplan["arranged"] = old_c["arranged"]
+        old_items = old_c.get("items") or {}
+        card = new_source["cards"][cid]
+        for iid, iplan in cplan["items"].items():
+            old_i = old_items.get(iid)
+            if not isinstance(old_i, dict):
+                continue
+            old_parts = old_i.get("parts") or {}
+            for pkey in iplan["parts"]:
+                if isinstance(old_parts.get(pkey), bool):
+                    iplan["parts"][pkey] = old_parts[pkey]
+            old_steps = old_i.get("steps") or {}
+            for sid in iplan["steps"]:
+                old_s = old_steps.get(sid)
+                if not isinstance(old_s, dict):
+                    continue
+                for key in ("prompt_html", "hint_html", "task_html"):
+                    if isinstance(old_s.get(key), str):
+                        iplan["steps"][sid][key] = old_s[key]
+                old_results = old_s.get("results_html")
+                if isinstance(old_results, list) and \
+                        len(old_results) == len(iplan["steps"][sid]["results_html"]):
+                    iplan["steps"][sid]["results_html"] = list(old_results)
+            errors_to_review += sum(
+                1 for e in (old_i.get("errors") or {}).values()
+                if isinstance(e, dict) and e.get("included"))
+            errors_to_review += len(old_i.get("added") or [])
+    return plan, errors_to_review

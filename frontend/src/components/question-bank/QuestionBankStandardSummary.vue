@@ -97,7 +97,7 @@ defineExpose({ refresh })
       <p v-if="candidate" class="qb-standard-breakdown">
         待整理 {{ candidate.counts.ready }} 个判定点 · 待审核 {{ candidate.counts.pending_review }} 个判定点
         · 已批准待发布 {{ candidate.approved_unpublished_skill_count }} 项关键步骤
-        · 保持只归小节 {{ candidate.counts.dismissed }} 个判定点 · 未定位小节 {{ candidate.counts.unlocated }} 个判定点
+        · 无需独立关键步骤 {{ candidate.counts.dismissed }} 个判定点 · 未定位小节 {{ candidate.counts.unlocated }} 个判定点
       </p>
       <p v-if="hint" class="qb-standard-hint">{{ hint }}</p>
     </template>

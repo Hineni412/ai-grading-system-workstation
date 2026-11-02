@@ -69,7 +69,7 @@ function assignCurrent(): void {
           <div class="template-upload__source-summary">
             <div class="template-upload__thumbs" aria-label="当前样卷预览">
               <figure v-for="page in (['front', 'back'] as const)" :key="page">
-                <img :src="template.pages[page].url" :alt="page === 'front' ? '当前样卷正面' : '当前样卷反面'">
+                <img :src="template.pages[page].url" :alt="page === 'front' ? '当前样卷正面' : '当前样卷反面'" loading="lazy" decoding="async">
                 <figcaption>{{ page === 'front' ? '正面' : '反面' }}</figcaption>
               </figure>
             </div>

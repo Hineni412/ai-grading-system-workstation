@@ -13,6 +13,7 @@ from typing import Any
 
 from question_bank.database.schema import connect
 from question_bank.services.question_revision import question_revision
+from question_bank.services.question_projection import read_model_write_batch
 from question_bank.services.question_write_service import (
     ConfirmedQuestionTag,
     QuestionBankWriteService,
@@ -300,19 +301,21 @@ class TaxonomyReviewService:
         if int(receipt["taxonomy_revision"]) != int(expected_revision):
             raise TaxonomyReviewUndoConflict("A later taxonomy revision exists")
         self._preflight_undo(receipt)
-        receipt["status"] = "undoing"
-        self._replace_receipt_result(receipt["request_token"], receipt)
-        undone = self.governance.undo_review_batch(
-            operation_id=operation_id,
-            expected_revision=int(expected_revision),
-            request_token=_request_token(request_token),
-        )
-        receipt["undo_taxonomy_revision"] = int(undone["taxonomy_revision"])
-        self._drain_undo(receipt)
-        receipt["status"] = "undone"
-        receipt["undo_status"] = "completed"
-        self._replace_receipt_result(receipt["request_token"], receipt)
-        return copy.deepcopy(receipt)
+        with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
+            receipt["status"] = "undoing"
+            self._replace_receipt_result(receipt["request_token"], receipt)
+            undone = self.governance.undo_review_batch(
+                operation_id=operation_id,
+                expected_revision=int(expected_revision),
+                request_token=_request_token(request_token),
+            )
+            receipt["undo_taxonomy_revision"] = int(undone["taxonomy_revision"])
+            self._drain_undo(receipt)
+            receipt["status"] = "undone"
+            receipt["undo_status"] = "completed"
+            self._replace_receipt_result(receipt["request_token"], receipt)
+            return copy.deepcopy(receipt)
+
 
     def review_proposal(
         self,
@@ -357,37 +360,39 @@ class TaxonomyReviewService:
                 "Selected questions must belong to the proposal evidence"
             )
 
-        reviewed = self.governance.review_proposal(
-            proposal_id=proposal_id,
-            decision=command["decision"],
-            edited_name=command["edited_name"] or None,
-            target_term_ids=target_ids,
-            expected_revision=int(expected_revision),
-            request_token=token,
-            include_extended=True,
-        )
-        approved_terms = [
-            dict(item)
-            for item in reviewed.get("approved_terms", [])
-            if isinstance(item, Mapping)
-        ]
-        application = self._apply_terms(
-            approved_terms,
-            selected_question_ids=selected,
-        )
-        result = {
-            **reviewed,
-            "approved_terms": approved_terms,
-            "application": application,
-            "request_token": token,
-        }
-        self._remember_receipt(
-            token,
-            fingerprint=fingerprint,
-            command=command,
-            result=result,
-        )
-        return copy.deepcopy(result)
+        with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
+            reviewed = self.governance.review_proposal(
+                proposal_id=proposal_id,
+                decision=command["decision"],
+                edited_name=command["edited_name"] or None,
+                target_term_ids=target_ids,
+                expected_revision=int(expected_revision),
+                request_token=token,
+                include_extended=True,
+            )
+            approved_terms = [
+                dict(item)
+                for item in reviewed.get("approved_terms", [])
+                if isinstance(item, Mapping)
+            ]
+            application = self._apply_terms(
+                approved_terms,
+                selected_question_ids=selected,
+            )
+            result = {
+                **reviewed,
+                "approved_terms": approved_terms,
+                "application": application,
+                "request_token": token,
+            }
+            self._remember_receipt(
+                token,
+                fingerprint=fingerprint,
+                command=command,
+                result=result,
+            )
+            return copy.deepcopy(result)
+
 
     def retry_application(
         self,
@@ -489,7 +494,7 @@ class TaxonomyReviewService:
         if not ids:
             return set()
         placeholders = ",".join("?" for _ in ids)
-        with connect(self.write_service.db_path) as conn:
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
             rows = conn.execute(
                 f"""
                 SELECT q.id
@@ -559,56 +564,60 @@ class TaxonomyReviewService:
 
     def _resume_receipt(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
         result = copy.deepcopy(dict(receipt))
-        if result.get("status") == "prepared":
-            reviewed = self.governance.review_batch(
-                commands=result["governance_commands"],
-                expected_revision=int(result["base_revision"]),
-                request_token=result["request_token"],
-            )
-            operation_id = str(reviewed["operation_id"])
-            result["operation_id"] = operation_id
-            result["taxonomy_revision"] = int(
-                reviewed["taxonomy_revision"]
-            )
-            result["outbox"] = self._build_outbox(
-                reviewed["decisions"], operation_id
-            )
-            result["status"] = "applying"
-            self._replace_receipt_result(result["request_token"], result)
-        if result.get("status") == "applying":
-            for group in result.get("outbox", []):
-                if isinstance(group, dict) and group.get("status") != "applied":
-                    self._apply_outbox_group(result["operation_id"], group)
-                    self._replace_receipt_result(result["request_token"], result)
-            failures = [
-                group
-                for group in result.get("outbox", [])
-                if isinstance(group, Mapping) and group.get("status") != "applied"
-            ]
-            result["status"] = "partial" if failures else "applied"
-            result["application"] = {
-                "status": result["status"],
-                "applied_question_ids": [
-                    int(group["question_id"])
+        if result.get("status") not in {"prepared", "applying", "undoing"}:
+            return result
+        with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
+            if result.get("status") == "prepared":
+                reviewed = self.governance.review_batch(
+                    commands=result["governance_commands"],
+                    expected_revision=int(result["base_revision"]),
+                    request_token=result["request_token"],
+                )
+                operation_id = str(reviewed["operation_id"])
+                result["operation_id"] = operation_id
+                result["taxonomy_revision"] = int(
+                    reviewed["taxonomy_revision"]
+                )
+                result["outbox"] = self._build_outbox(
+                    reviewed["decisions"], operation_id
+                )
+                result["status"] = "applying"
+                self._replace_receipt_result(result["request_token"], result)
+            if result.get("status") == "applying":
+                for group in result.get("outbox", []):
+                    if isinstance(group, dict) and group.get("status") != "applied":
+                        self._apply_outbox_group(result["operation_id"], group)
+                        self._replace_receipt_result(result["request_token"], result)
+                failures = [
+                    group
                     for group in result.get("outbox", [])
-                    if isinstance(group, Mapping) and group.get("status") == "applied"
-                ],
-                "failures": [
-                    {
-                        "question_id": int(group["question_id"]),
-                        "category": "write_failed",
-                        "message": str(group.get("error") or "标签待补写"),
-                    }
-                    for group in failures
-                ],
-            }
-            self._replace_receipt_result(result["request_token"], result)
-        elif result.get("status") == "undoing":
-            self._drain_undo(result)
-            result["status"] = "undone"
-            result["undo_status"] = "completed"
-            self._replace_receipt_result(result["request_token"], result)
-        return copy.deepcopy(result)
+                    if isinstance(group, Mapping) and group.get("status") != "applied"
+                ]
+                result["status"] = "partial" if failures else "applied"
+                result["application"] = {
+                    "status": result["status"],
+                    "applied_question_ids": [
+                        int(group["question_id"])
+                        for group in result.get("outbox", [])
+                        if isinstance(group, Mapping) and group.get("status") == "applied"
+                    ],
+                    "failures": [
+                        {
+                            "question_id": int(group["question_id"]),
+                            "category": "write_failed",
+                            "message": str(group.get("error") or "标签待补写"),
+                        }
+                        for group in failures
+                    ],
+                }
+                self._replace_receipt_result(result["request_token"], result)
+            elif result.get("status") == "undoing":
+                self._drain_undo(result)
+                result["status"] = "undone"
+                result["undo_status"] = "completed"
+                self._replace_receipt_result(result["request_token"], result)
+            return copy.deepcopy(result)
+
 
     def _apply_outbox_group(
         self,
@@ -617,7 +626,7 @@ class TaxonomyReviewService:
     ) -> None:
         question_id = int(group["question_id"])
         try:
-            with connect(self.write_service.db_path) as conn:
+            with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     """
@@ -732,7 +741,7 @@ class TaxonomyReviewService:
             receipt["taxonomy_revision"]
         ):
             raise TaxonomyReviewUndoConflict("A later taxonomy revision exists")
-        with connect(self.write_service.db_path) as conn:
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
             for group in receipt.get("outbox", []):
                 if not isinstance(group, Mapping) or group.get("status") != "applied":
                     continue
@@ -758,7 +767,7 @@ class TaxonomyReviewService:
                         )
 
     def _drain_undo(self, receipt: dict[str, Any]) -> None:
-        with connect(self.write_service.db_path) as conn:
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             has_ledger = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='taxonomy_review_applications'"

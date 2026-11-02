@@ -342,16 +342,20 @@ def build_cause_overview(repositories: Any, session_id: int,
                          *, data_root: Path | None = None) -> dict[str, Any]:
     """错因分析页数据：本场主题分层 + 同册旧场反复；只读、不调用模型。"""
     from backend.class_analysis import (
-        ClassAnalysisStateStore, assemble_cause_data,
+        ClassAnalysisStateStore,
         session_error_records, student_error_map, _index_saved_error_records)
-    from backend.session_analysis import split_session_analysis_by_class
+    from backend.session_analysis import assemble_session_analysis, split_session_analysis_by_class
 
     store = ClassAnalysisStateStore(Path(reports_dir))
     state = store.load(session_id) or {}
     mapping = _themes_state(state)["patterns"]
     allowed = _allowed_reasons(state)
 
-    data = assemble_cause_data(repositories, int(session_id))
+    data = assemble_session_analysis(repositories, int(session_id), data_root=data_root, page_only=True,
+                                     include_answer_evidence=any(
+        not isinstance(((state.get("error_records") or {}).get(qid) or {}).get("records"), list)
+        for qid in ((state.get("cause_analysis") or {}).get("questions") or {})
+    ))
     groups = split_session_analysis_by_class(data)
     class_names = list(groups)
     scope_group = groups.get(class_name) if class_name else None
@@ -404,7 +408,7 @@ def build_cause_overview(repositories: Any, session_id: int,
         try:
             records = session_error_records(
                 repositories, int(es["id"]), reports_dir,
-                data_root=data_root)
+                data_root=data_root, student_ids=scope_ids, include_skills=False)
         except Exception:
             records = {}
         for sid, by_question in records.items():

@@ -65,11 +65,15 @@ class WorkbenchService:
         if session_id is not None:
             session = self.db.sessions.get_grading_session(int(session_id))
             if session is not None:
-                current_session = _session_summary(session, data_root)
-                progress = self.db.papers.get_session_progress(int(session_id))
-                review = next((row["review"] for row in recent_sessions
-                               if row["session"]["id"] == session_id), None)
-                if review is None:
+                current = next((row for row in recent_sessions
+                                if row["session"]["id"] == session_id), None)
+                if current is not None:
+                    current_session = current["session"]
+                    progress = current["progress"]
+                    review = current["review"]
+                else:
+                    current_session = _session_summary(session, data_root)
+                    progress = self.db.papers.get_session_progress(int(session_id))
                     review = self._review_summary(int(session_id), session, workspace)
                 anomalies = {
                     "unmatched_papers": progress["unmatched_papers"],
@@ -111,9 +115,9 @@ class WorkbenchService:
                (manual_context.get("scan_batch_id"), manual_context.get("revision")) if manual_context else None)
 
         def compute():
-            questions = self.review_service.list_questions(session_id, session, manual_context=manual_context)
-            counts = [question.needs_review_count for question in questions if question.needs_review_count > 0]
-            return {"question_count": len(counts), "item_count": sum(counts)}
+            return self.review_service.ai_review_summary(
+                session_id, session, manual_context=manual_context,
+            )
 
         return _REVIEW_SUMMARIES.get_or_compute(key, compute)
 

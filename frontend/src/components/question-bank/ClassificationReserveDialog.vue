@@ -111,14 +111,14 @@ onBeforeUnmount(() => { sequence++ })
     <p v-if="busy && !source && !preparation" role="status">正在读取本批题目与字段…</p>
     <div v-if="running" class="qb-classification-progress" role="status"><h3>{{ running.stage || '正在处理' }}</h3><progress :value="running.progress" max="1" /><p>{{ running.detail }}</p></div>
     <template v-else-if="done">
-      <h3>分类已确认</h3><p>已确认 {{ published.confirmed_count ?? 0 }} 组，新增 {{ published.published_count ?? 0 }} 个正式词条，关联 {{ published.assigned_count ?? 0 }} 道题目。</p>
+      <h3>分类已确认</h3><p>已确认 {{ published.confirmed_count ?? 0 }} 组，新增 {{ published.published_count ?? 0 }} 个正式词条，处理 {{ published.assigned_count ?? 0 }} 道题目。</p>
       <p v-for="entry in published.excluded ?? []" :key="entry.id">题目 {{ entry.id }}：{{ entry.reason }}</p>
     </template>
     <div v-else-if="ready && groups.length" class="qb-focus-layout">
       <nav class="qb-focus-nav" aria-label="本次分类建议">
         <p class="qb-focus-nav__caption">{{ publishable.length }} 组可确认 · 请逐组核对</p>
         <button v-for="group in groups" :key="group.id" type="button" :class="{ 'is-active': current?.id === group.id }" :aria-pressed="current?.id === group.id" @click="activeGroup = group.id">
-          <span>{{ group.name || '继续储备' }}</span><small>{{ group.action === 'new' ? '新增建议' : group.action === 'existing' ? '归入已有' : '证据不足' }} · {{ group.question_count }} 题</small>
+          <span>{{ group.name || '继续储备' }}</span><small>{{ group.action === 'new' ? '新增建议' : group.action === 'existing' ? '归入已有' : group.action === 'not_applicable' ? '无需关键步骤' : '等待新证据' }} · {{ group.question_count }} 题</small>
           <span v-if="selected.includes(group.id)" class="qb-selection-note">已勾选</span>
         </button>
       </nav>
@@ -126,13 +126,13 @@ onBeforeUnmount(() => { sequence++ })
         <h3>{{ current.name || '暂不新增分类' }}</h3><p v-if="current.section_label" class="qb-focus-muted">{{ current.section_label }}</p>
         <p>{{ current.reason }}</p>
         <dl v-if="current.definition" class="qb-classification-definition"><dt>定义</dt><dd>{{ current.definition }}</dd><dt>纳入</dt><dd>{{ current.include_scope }}</dd><dt>排除</dt><dd>{{ current.exclude_scope }}</dd></dl>
-        <TCheckbox v-if="current.action !== 'keep'" class="qb-classification-check" :checked="selected.includes(current.id)" @change="toggle(current.id)">确认这一组{{ current.action === 'new' ? '，发布新词条并关联题目' : '，使用已有分类关联题目' }}</TCheckbox>
+        <TCheckbox v-if="current.action !== 'keep'" class="qb-classification-check" :checked="selected.includes(current.id)" @change="toggle(current.id)">确认这一组{{ current.action === 'new' ? '，发布新词条并关联题目' : current.action === 'not_applicable' ? '，无需独立关键步骤，退出待归类' : '，使用已有分类关联题目' }}</TCheckbox>
         <h4>归并依据 · {{ current.question_count }} 道不同题目</h4>
         <ul class="qb-evidence-list"><li v-for="entry in current.evidence" :key="entry.id"><button type="button" class="qb-link" @click="emit('openQuestion', entry.question_id)">{{ questionMeta?.[String(entry.question_id)] ? (questionMeta[String(entry.question_id)]!.paper+' · 第 '+questionMeta[String(entry.question_id)]!.number+' 题') : ('查看题目 '+entry.question_id) }}</button><span>{{ entry.target || '按题面与判定资料归并' }}</span></li></ul>
       </section>
     </div>
     <template v-else-if="preparation && !source">
-      <div class="qb-focus-layout qb-classification-preflight"><div class="qb-preflight-number"><b>{{ preparation.question_count }}</b><span>道不同题目</span><small>{{ preparation.item_count }} 项字段证据</small></div><section class="qb-focus-detail"><h3>先选已有词，再归并新词建议</h3><p>本次只整理“{{ preparation.label }}”。至少 3 道不同题目支持的新分类才形成新增建议。证据不足的内容继续储备。</p><p>AI 的结果先保存为草稿。你勾选确认后，正式词条和题目关联才会生效。</p><p class="qb-focus-muted">使用模型：{{ preparation.model_name || modelName || '题库当前配置的模型' }}。本批最多发送 {{ preparation.planned_requests }} 次请求，按服务商计费。结果未知时不会自动重发。</p></section></div>
+      <div class="qb-focus-layout qb-classification-preflight"><div class="qb-preflight-number"><b>{{ preparation.question_count }}</b><span>道不同题目</span><small>{{ preparation.item_count }} 项字段证据</small></div><section class="qb-focus-detail"><h3>先选已有词，再归并新词建议</h3><p>本次只整理“{{ preparation.label }}”。至少 3 道不同题目支持的新分类才形成新增建议。已有分类匹配和无需关键步骤的审定，不受这个题数门槛限制。</p><p>AI 的结果先保存为草稿。你勾选确认后，正式词条和题目关联才会生效。</p><p class="qb-focus-muted">使用模型：{{ preparation.model_name || modelName || '题库当前配置的模型' }}。本批最多发送 {{ preparation.planned_requests }} 次请求，按服务商计费。结果未知时不会自动重发。</p></section></div>
     </template>
     <template v-else-if="source && !running && !ready && !done"><p role="alert">{{ source.error || source.detail || '本次整理没有可确认结果。保留原任务，不会自动追加请求。' }}</p></template>
     <template #footer>

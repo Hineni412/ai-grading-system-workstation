@@ -280,7 +280,8 @@ class AssemblyWorkspaceService:
 
     def delete_record(self, record_id: str) -> bool:
         path = self._record_path(record_id)
-        with _exclusive_file_lock(self.lock_path):
+        from backend.files.storage_ledger import track_storage_files
+        with _exclusive_file_lock(self.lock_path), track_storage_files(path):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -532,25 +533,28 @@ def _clean_summary(value: Mapping[str, int] | None) -> dict[str, int]:
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(path) as storage_temporary:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        )
+        temporary = Path(handle.name)
+        storage_temporary.append(temporary)
+        try:
+            with handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 @contextmanager

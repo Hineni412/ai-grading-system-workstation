@@ -124,6 +124,10 @@ def register_default_job_handlers(
     llm_client_factory: Callable[[], Any] | None = None,
 ) -> None:
     base_data_root = Path(data_root) if data_root is not None else _infer_data_root(Path(db_path))
+    from backend.review_lessons.jobs import run_export as run_review_lesson_export
+    manager.register("review_lesson_export", lambda context: run_review_lesson_export(
+        context, db_path=Path(db_path), reports_dir=Path(reports_dir), data_root=base_data_root,
+        bank_path=Path(question_bank_db_path) if question_bank_db_path else base_data_root / "databases/question_bank.db"))
     scan_llm_client_factory = llm_client_factory or _active_llm_client
     from backend.jobs.import_diagnosis import run_import_diagnosis
     manager.register('import_diagnosis', lambda context: run_import_diagnosis(
@@ -727,11 +731,14 @@ def _build_report_export_handler(
         reports_dir.mkdir(parents=True, exist_ok=True)
         context.raise_if_cancelled()
         context.report(0.05, "report_export", "starting")
-        with tempfile.TemporaryDirectory(
+        from contextlib import ExitStack
+        from backend.files.storage_ledger import track_storage_paths
+        with ExitStack() as storage_changes, tempfile.TemporaryDirectory(
             dir=reports_dir,
             prefix=f".job-{context.job_id}-",
         ) as staging_dir_value:
             staging_dir = Path(staging_dir_value)
+            storage_changes.enter_context(track_storage_paths(data_root or reports_dir.parent, staging_dir))
             if report_type == "score_excel":
                 generator = report_generator_factory(
                     open_grading_repositories(db_path),
@@ -794,7 +801,8 @@ def _build_report_export_handler(
             output_path = reports_dir / (
                 f"{staged_output.stem}_job-{context.job_id}{staged_output.suffix}"
             )
-            os.replace(staged_output, output_path)
+            with track_storage_paths(data_root or reports_dir.parent, staged_output, output_path):
+                os.replace(staged_output, output_path)
             result: dict[str, object] = {
                 "session_id": session_id,
                 "file_path": str(output_path),

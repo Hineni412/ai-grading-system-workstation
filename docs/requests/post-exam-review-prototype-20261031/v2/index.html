@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>成绩中心 · 考后讲评（真实数据只读原型）</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../workspace.css">
+  <link rel="stylesheet" href="../lesson.css">
+  <link rel="stylesheet" href="real.css">
+  <script defer src="katex.js"></script>
+  <script defer src="state.js"></script>
+  <script defer src="prepare.js"></script>
+  <script defer src="lesson.js"></script>
+  <script defer src="export.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到讲评内容</a>
+  <div id="app"><div class="empty-state"><h1>正在读取真实考试</h1><p>只读装配现有成绩、题库关联和作答证据。</p></div></div>
+  <dialog id="dialog" class="detail-dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

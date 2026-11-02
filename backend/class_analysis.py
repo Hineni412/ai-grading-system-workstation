@@ -226,6 +226,7 @@ def _numbered_evidence(item: dict[str, Any], index: int) -> dict[str, Any]:
 
 def build_cause_inputs(
     data: Any, *, known_patterns: dict[str, Any] | None = None, by_step: bool = True,
+    question_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """全场共用逐题输入；只有批语、作答及前问证据都相同才合并，不发送身份。
 
@@ -237,6 +238,8 @@ def build_cause_inputs(
     evidence: dict[str, dict[str, dict[str, Any]]] = {}
     for student in data.students:
         for record in student.records:
+            if question_ids is not None and record.question_id not in question_ids:
+                continue
             if record.lost and not (getattr(record, "teacher_step_reviewed", False) and not record.failed_steps):
                 item = _cause_evidence(student, record, data, by_step=by_step)
                 evidence.setdefault(record.question_id, {})[_evidence_key(item)] = item
@@ -253,6 +256,28 @@ def build_cause_inputs(
             by_question.get(parent_question_id(info.question_id)), shared,
         ),
     } for info in data.questions if evidence.get(info.question_id)]
+
+
+def display_cause_inputs(data: Any, state: Any, *, question_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    """读取沿用已保存输入；只有旧结果缺少输入时补对应题的作答投影。"""
+    stored = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
+    inputs = {qid: source for qid, saved in stored.items()
+              if isinstance(source := (saved or {}).get("input"), dict) and source.get("evidence")}
+    eligible = {
+        record.question_id for student in data.students for record in student.records
+        if record.lost and not (record.teacher_step_reviewed and not record.failed_steps)
+    }
+    missing = {
+        qid for qid in eligible if (question_ids is None or qid in question_ids)
+        and isinstance((stored.get(qid) or {}).get("result"), dict)
+        and qid not in inputs
+    }
+    fallback = {source["question_id"]: source for source in build_cause_inputs(data, question_ids=missing)} if missing else {}
+    return [
+        inputs.get(info.question_id) or fallback.get(info.question_id)
+        or {"question_id": info.question_id, "evidence": []}
+        for info in data.questions if info.question_id in eligible
+    ]
 
 
 def _linked_question_sources(
@@ -652,6 +677,7 @@ def apply_cause_results(
     state: Any, *, session_id: int | None = None,
     question_bank_path: Path | None = None,
     option_only: bool = False,
+    include_evidence_details: bool = True,
 ) -> dict[str, Any]:
     """按保存结果和学生归属投影到当前班级，更新提醒不阻止展示和统计。"""
     from backend.error_causes import CAUSE_CATEGORIES
@@ -679,7 +705,7 @@ def apply_cause_results(
     counts = {"current": 0, "stale": 0, "missing": 0, "failed": 0}
     times, origins = [], set()
     question_pages = {item["question_id"]: item for item in (page or {}).get("questions", [])}
-    prepared_records = _index_saved_error_records(state, data, all_inputs)
+    prepared_records = _index_saved_error_records(state, data, all_inputs, question_ids=set(question_pages))
     for question_id, source in sources.items():
         saved = stored.get(question_id) or {}
         has_result = isinstance(saved.get("result"), dict)
@@ -716,8 +742,11 @@ def apply_cause_results(
                     continue
                 evidence_id = key if key in evidence else unit_parent.get(key, "")
                 if members := members_by_id.get(evidence_id, set()) & active_ids:
-                    result.append({**{field: value for field, value in item.items() if field != "id"},
-                                   "student_ids": sorted(members)})
+                    result.append(
+                        {**{field: value for field, value in item.items() if field != "id"},
+                         "student_ids": sorted(members)} if include_evidence_details
+                        else {"text": "", "student_ids": sorted(members)}
+                    )
             return result
 
         saved_rows = prepared_records.get(question_id, {})
@@ -736,11 +765,15 @@ def apply_cause_results(
                 cause = {"reason": group["reason"], "count": len(members), "evidence": items}
                 if group.get("kind") is not None:
                     cause["kind"] = group["kind"]
-                    cause["manifestations"] = [
-                        {"description": variant["description"], "source_question_id": variant["source_question_id"],
-                         "evidence": visible}
-                        for variant in group["manifestations"] if (visible := details(variant["evidence_ids"]))
-                    ]
+                    if include_evidence_details:
+                        cause["manifestations"] = [
+                            {"description": variant["description"], "source_question_id": variant["source_question_id"],
+                             "evidence": visible}
+                            for variant in group["manifestations"] if (visible := details(variant["evidence_ids"]))
+                        ]
+                if not include_evidence_details:
+                    member_ids = sorted({sid for entry in items for sid in entry["student_ids"]})
+                    cause["evidence"] = [{"text": "", "student_ids": member_ids}] if member_ids else []
                 if group.get("category"):
                     cause["category"] = group["category"]
                 if group.get("step_id"):
@@ -769,10 +802,11 @@ def apply_cause_results(
             )
         ]
         question["bank_question_id"] = bank_map.get(parent_question_id(question_id))
-        question["cause_review"] = {
-            "positive": details(saved["result"].get("positive_ids") or []),
-            "uncertain": details(saved["result"].get("uncertain_ids") or []),
-        }
+        if include_evidence_details:
+            question["cause_review"] = {
+                "positive": details(saved["result"].get("positive_ids") or []),
+                "uncertain": details(saved["result"].get("uncertain_ids") or []),
+            }
         question["causes_grouped"] = True
         question["state"] = question_state
         question["causes_legacy"] = any(not group.get("kind") for group in saved["result"].get("groups") or [])
@@ -1605,12 +1639,15 @@ def _saved_evidence_members(
     return out
 
 
-def _index_saved_error_records(state: Any, data: Any, sources: list[dict[str, Any]] | None = None) -> dict:
+def _index_saved_error_records(state: Any, data: Any, sources: list[dict[str, Any]] | None = None,
+                               *, question_ids: set[str] | None = None) -> dict:
     envelopes = (state or {}).get("error_records") or {}
     questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
     sources_by_id = {source["question_id"]: source for source in sources} if sources is not None else None
     out: dict = {}
     for question_id in set(envelopes) | set(questions):
+        if question_ids is not None and question_id not in question_ids:
+            continue
         envelope = envelopes.get(question_id) or {}
         rows = envelope.get("records")
         if not isinstance(rows, list):
@@ -1681,7 +1718,8 @@ def collect_student_error_index(store: Any, session_ids: Iterable[int], *, db: A
 
 def session_error_records(
     db: Any, session_id: int, reports_dir: Path,
-    *, data_root: Path | None = None,
+    *, data_root: Path | None = None, student_ids: set[int] | None = None,
+    include_skills: bool = True,
 ) -> dict[int, dict[str, list[dict[str, Any]]]]:
     """本场全部学生的物化错因记录 {student_id: {question_id: [记录]}}。
 
@@ -1692,14 +1730,24 @@ def session_error_records(
         state = ClassAnalysisStateStore(Path(reports_dir)).load(int(session_id))
         if not state:
             return {}
-        data = assemble_cause_data(db, int(session_id), data_root=data_root)
+        from backend.session_analysis import assemble_session_analysis
+        needs_evidence = any(
+            not isinstance(((state.get("error_records") or {}).get(qid) or {}).get("records"), list)
+            for qid in ((state.get("cause_analysis") or {}).get("questions") or {})
+        )
+        data = assemble_session_analysis(db, int(session_id), data_root=data_root, page_only=True,
+                                        include_answer_evidence=needs_evidence)
+        if student_ids is not None:
+            from dataclasses import replace
+            data = replace(data, students=[student for student in data.students if student.student_id in student_ids])
         prepared = _index_saved_error_records(state, data)
         out: dict[int, dict[str, list[dict[str, Any]]]] = {}
         for student in data.students:
             mapped = student_error_map(state, student, None, data, _prepared=prepared)
             if mapped:
                 out[int(student.student_id)] = mapped
-        _enrich_error_record_skills(data, out, db)
+        if include_skills:
+            _enrich_error_record_skills(data, out, db)
         return out
     except Exception:
         LOGGER.warning("load session %s error records failed", session_id, exc_info=True)
@@ -2136,15 +2184,17 @@ class ClassAnalysisStateStore:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             target = self._path(session_id)
             temp = target.with_name(f".{target.stem}.tmp")
-            try:
-                temp.write_text(
-                    json.dumps(state, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-                os.replace(temp, target)
-            except OSError:
-                temp.unlink(missing_ok=True)
-                raise
+            from backend.files.storage_ledger import track_storage_paths
+            with track_storage_paths(self.state_dir.parent.parent, target, temp):
+                try:
+                    temp.write_text(
+                        json.dumps(state, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    os.replace(temp, target)
+                except OSError:
+                    temp.unlink(missing_ok=True)
+                    raise
             return state
 
     def set_auto_generate(self, session_id: int, enabled: bool) -> dict[str, Any]:

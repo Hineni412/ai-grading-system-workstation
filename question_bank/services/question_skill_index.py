@@ -11,7 +11,7 @@ from typing import Any
 from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
 
 from question_bank.question_types import chapter_target_kinds, is_type_key
-from question_bank.solution_evidence.knowledge_links import load_point_links
+from question_bank.solution_evidence.knowledge_links import load_point_links, reviewed_skill_points
 from question_bank.solution_evidence.part_assessments import SourceHash, load_profiles
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_knowledge_ancestors, curriculum_knowledge_node, curriculum_volume,
@@ -22,24 +22,29 @@ def short_node_name(value: str) -> str:
     return value.replace("/", "｜").replace("|", "｜").split("｜")[-1].strip().removeprefix("技能·")
 
 
-def _anchor_key(value: str, volume: dict[str, Any]) -> str:
-    if curriculum_knowledge_node(value):
-        return value
+def _anchor_names(volume: dict[str, Any]) -> dict[str, str]:
     names = {chapter['display_name']: chapter['knowledge_id'] for chapter in volume['chapters']}
     for chapter in volume['chapters']:
         for section in chapter['sections']:
             names[section['display_name']] = section['knowledge_id']
             names.update({point['display_name']: point['id'] for point in section['knowledge_points']})
+    return names
+
+
+def _anchor_key(value: str, volume: dict[str, Any], names=None) -> str:
+    if curriculum_knowledge_node(value):
+        return value
+    names = names if names is not None else _anchor_names(volume)
     path = value.replace('/', '｜').replace('|', '｜')
     matches = [name for name in names if path == name or path.startswith(name + '｜')]
     return names[max(matches, key=len)] if matches else ''
 
 
-def skill_anchor_ids(node_row, volume: dict[str, Any]) -> list[str]:
+def skill_anchor_ids(node_row, volume: dict[str, Any], *, names=None) -> list[str]:
     """Resolve this volume's anchors, promoting knowledge points to sections."""
     anchors = []
     for raw in json.loads(node_row['curriculum_anchors_json']):
-        anchor = _anchor_key(raw, volume)
+        anchor = _anchor_key(raw, volume, names)
         target = curriculum_knowledge_node(anchor)
         if not target or target['volume_id'] != volume['id']:
             continue
@@ -72,7 +77,8 @@ def volume_uses_key_steps(conn: sqlite3.Connection, volume_id: object) -> bool:
         "SELECT curriculum_anchors_json FROM knowledge_graph_node_profiles "
         "WHERE release_id=(SELECT release_id FROM knowledge_graph_releases WHERE status='active') "
         "AND status='active' AND stable_key LIKE 'sk\\_%' ESCAPE '\\'")
-    return any(skill_anchor_ids({"curriculum_anchors_json": row[0]}, volume) for row in rows)
+    names = _anchor_names(volume)
+    return any(skill_anchor_ids({"curriculum_anchors_json": row[0]}, volume, names=names) for row in rows)
 
 
 def _skill_nodes(conn: sqlite3.Connection, release_id: str | None, keys=None) -> dict[str, Any]:
@@ -98,6 +104,7 @@ def load_skill_inventory(conn: sqlite3.Connection, question_ids=None, *, include
     members: dict[int, set[int]] = defaultdict(set)
     volumes: dict[str, set[int]] = defaultdict(set)
     paper_volumes: dict[int, str | None] = {}
+    entrance_papers: dict[int, bool] = {}
     entrance_ids: set[int] = set()
     from question_bank.services.exam_reference import is_entrance_paper
     member_filter = "" if question_ids is None else " WHERE id IN (SELECT value FROM json_each(?))"
@@ -113,7 +120,9 @@ def load_skill_inventory(conn: sqlite3.Connection, question_ids=None, *, include
             continue
         paper_id = int(row["id"])
         members[paper_id].add(qid)
-        if is_entrance_paper(dict(row)):
+        if paper_id not in entrance_papers:
+            entrance_papers[paper_id] = is_entrance_paper(dict(row))
+        if entrance_papers[paper_id]:
             entrance_ids.add(qid)
         if paper_id not in paper_volumes:
             volume = curriculum_volume(grade=row["grade"], semester=row["semester"], textbook_version=row["textbook_version"])
@@ -173,7 +182,7 @@ def build_skill_snapshot(
                                  source_hashes=source_hashes)
     usable = {qid: profile for qid, profile in profiles.items() if profile.get("available")}
     links = load_point_links(db_path, [profile["evidence_version_id"] for profile in usable.values()], release, connection=conn)
-    parts = _profile_parts(usable, links)
+    parts = _profile_parts(usable, links, reviewed_skill_points(conn, usable))
     tag_aggregates = _tag_aggregates(conn, set(questions), nodes)
     return _assemble_skill_snapshot(inventory, questions, members, volumes,
                                     profiles, usable, parts, tag_aggregates)
@@ -182,6 +191,7 @@ def build_skill_snapshot(
 def _profile_parts(
     usable: dict[int, Any],
     links: dict[str, Any],
+    skill_reviews: dict[str, dict[str, str]] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """每题证据投影：技能命中、题型命中、判定点数、缺口、知识点覆盖。"""
     parts: dict[int, dict[str, Any]] = {}
@@ -227,7 +237,8 @@ def _profile_parts(
                         hit = {"point_id": point_id, "point_label": f"判定点 {number}：{point.get('target', '')}"}
                         if hit not in skills.setdefault(link.stable_key, []):
                             skills[link.stable_key].append(hit)
-                if not has_skill_link and not objective:
+                reviewed = (skill_reviews or {}).get(str(profile['evidence_version_id']), {})
+                if not has_skill_link and not objective and point_id not in reviewed:
                     gaps.append({"point_id": point_id, "part_id": part_id, "number": number,
                                  "prerequisite_skill_linked": has_prerequisite_skill,
                                  "target": str(point.get("target") or ""),
@@ -253,16 +264,15 @@ def _tag_aggregates(
     conn: sqlite3.Connection,
     questions: set[int],
     nodes: dict[str, Any],
+    *, topic_order: dict | None = None,
 ) -> dict[str, Any]:
     """question_tags 派生的聚合：题型归属、主题、章节。标签扫描本身很轻。"""
     topics: dict[str, set[int]] = defaultdict(set)
     topic_keys: dict[str, str] = {}
     sections: dict[str, set[int]] = defaultdict(set)
     by_type: dict[str, set[int]] = defaultdict(set)
-    try:
-        resolver = CurrentKnowledgeResolver.from_connection(conn)
-    except CurrentKnowledgeUnavailable:
-        resolver = None
+    resolver = None
+    resolver_loaded = False
     primary_types: dict[int, str] = {}
     secondary_types: dict[int, list[str]] = defaultdict(list)
     resolved_topics: dict[str, tuple[str, str] | None] = {}
@@ -296,6 +306,12 @@ def _tag_aggregates(
                     by_type[value].add(qid)
                 continue
             if value not in resolved_topics:
+                if not resolver_loaded:
+                    try:
+                        resolver = CurrentKnowledgeResolver.from_connection(conn)
+                    except CurrentKnowledgeUnavailable:
+                        resolver = None
+                    resolver_loaded = True
                 term = resolver.canonical_term(value) if resolver else None
                 targets = resolver.resolve(value) if resolver else ()
                 target = next((item for item in targets if item.stable_key.startswith('kp_')), None)
@@ -309,6 +325,8 @@ def _tag_aggregates(
                     continue
                 topic_keys[value] = topic_key
                 topics[value].add(qid)
+                if topic_order is not None:
+                    topic_order.setdefault((qid, value), (str(row['tag_value']), int(row['id'])))
         else:
             sections[str(row["tag_value"])].add(qid)
     return {"primary_types": primary_types, "secondary_types": dict(secondary_types),
@@ -399,11 +417,13 @@ def _profile_order_keys(
     return keys
 
 
-def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int]) -> dict[str, Any]:
+def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int], *,
+                previous: dict[str, Any] | None = None, changed_keys: set[str] | None = None) -> dict[str, Any]:
     volume = curriculum_volume(volume_id=volume_id)
     if volume is None:
         raise ValueError("请选择有效的教学学期")
     ids = snapshot["volumes"].get(volume_id, set())
+    anchor_names = _anchor_names(volume)
     def stats(question_ids: set[int]) -> dict[str, Any]:
         selected = question_ids & ids
         types = Counter(snapshot["questions"][qid]["question_type"] for qid in selected)
@@ -420,14 +440,39 @@ def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int]) 
                 "difficulty": {"min": min(difficulties), "median": median(difficulties), "max": max(difficulties)} if difficulties else None,
                 "criteria_needs_review_count": len(selected & review_ids)}
 
+    previous_skills = {row['stable_key']: row for chapter in (previous or {}).get('chapters', [])
+        for row in [*chapter['cross_section_skills'], *(row for section in chapter['sections'] for row in section['skills'])]}
+    previous_types = {row['value']: row for row in (previous or {}).get('types', [])}
+
+    def skill_stats(key, qids):
+        old = previous_skills.get(key)
+        if old is not None and changed_keys is not None and key not in changed_keys:
+            return {field: old[field] for field in ('question_count', 'type_counts', 'difficulty', 'criteria_needs_review_count')}
+        return stats(qids)
+
+    def type_row(key, anchors, qids):
+        if key in previous_types and changed_keys is not None and key not in changed_keys:
+            return previous_types[key]
+        return {'value': key, 'label': short_node_name(snapshot['nodes'][key]['display_name']),
+            'section_id': next((anchor for anchor in anchors if curriculum_knowledge_node(anchor)['level'] == 2), anchors[0]),
+            'count': len(qids & ids), 'definition': str(snapshot['nodes'][key].get('definition') or ''),
+            'common_knowledge_points': [{'key': point, 'label': short_node_name(snapshot['nodes'].get(point, {}).get('display_name', point)), 'question_count': count}
+                for point, count in sorted(Counter(point for qid in qids & ids for point in snapshot.get('knowledge_by_question', {}).get(qid, ())).items(), key=lambda item: (-item[1], item[0]))]}
+
     skill_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for key, node in snapshot["nodes"].items():
+    if previous is not None:
+        for chapter in previous['chapters']:
+            for anchor, rows in [(chapter['id'], chapter['cross_section_skills']),
+                                 *((section['id'], section['skills']) for section in chapter['sections'])]:
+                skill_rows[anchor] = [{**row, **skill_stats(row['stable_key'], snapshot['by_skill'].get(row['stable_key'], set()))}
+                                     for row in rows]
+    for key, node in (() if previous is not None else snapshot["nodes"].items()):
         if not key.startswith("sk_"):
             continue
-        anchors = skill_anchor_ids(node, volume)
+        anchors = skill_anchor_ids(node, volume, names=anchor_names)
         for anchor in anchors:
             skill_rows[anchor].append({"stable_key": key, "display_name": short_node_name(node["display_name"]),
-                "full_name": node["display_name"], **stats(snapshot["by_skill"].get(key, set())),
+                "full_name": node["display_name"], **skill_stats(key, snapshot["by_skill"].get(key, set())),
                 "cross_section": len(anchors) > 1 or any(curriculum_knowledge_node(key)["level"] == 1 for key in anchors),
                 "definition": {name: node[name] for name in ("observable_evidence", "include_scope", "exclude_scope")}})
     topic_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -436,7 +481,7 @@ def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int]) 
             continue
         # Preserve the actual stored filter value; public names are only presentation.
         node = snapshot['nodes'].get(snapshot['topic_keys'].get(value, ''))
-        anchors = [_anchor_key(anchor, volume) for anchor in json.loads(node["curriculum_anchors_json"])] if node else []
+        anchors = [_anchor_key(anchor, volume, anchor_names) for anchor in json.loads(node["curriculum_anchors_json"])] if node else []
         for chapter in volume["chapters"]:
             for section in chapter["sections"]:
                 if (section["knowledge_id"] in anchors or value == section["display_name"]
@@ -467,14 +512,10 @@ def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int]) 
                          "cross_section_skills": skill_rows[key], "sections": section_rows})
     return {"graph_release_id": snapshot["release"], "curriculum_volume_id": volume_id, "model_calls": 0,
             "question_count": len(ids),
-            "types": [{"value": key, "label": short_node_name(snapshot['nodes'][key]['display_name']),
-                       "section_id": next((anchor for anchor in anchors
-                           if curriculum_knowledge_node(anchor)['level'] == 2), anchors[0]),
-                       "count": len(qids & ids), "definition": str(snapshot['nodes'][key].get('definition') or ''),
-                       "common_knowledge_points": [{"key": point, "label": short_node_name(snapshot['nodes'].get(point, {}).get('display_name', point)), "question_count": count}
-                           for point, count in sorted(Counter(point for qid in qids & ids for point in snapshot.get('knowledge_by_question', {}).get(qid, ())).items(), key=lambda item: (-item[1], item[0]))]}
-                      for key in sorted(snapshot['nodes']) if is_type_key(key)
-                      for anchors in [skill_anchor_ids(snapshot['nodes'][key], volume)] if anchors
+            "types": [type_row(key, anchors, qids)
+                      for key in (previous_types if previous is not None else sorted(snapshot['nodes'])) if is_type_key(key)
+                      for anchors in [[previous_types[key]['section_id']] if previous is not None else
+                                      skill_anchor_ids(snapshot['nodes'][key], volume, names=anchor_names)] if anchors
                       for qids in [snapshot.get('by_type', {}).get(key, set())]],
             "coverage": {"types": sum(qid in snapshot.get('primary_types', {}) for qid in ids),
                          "knowledge_points": sum(bool(snapshot.get('knowledge_coverage_by_question', {}).get(qid)) for qid in ids)},

@@ -315,11 +315,13 @@ def test_training_diagnosis_uses_question_tag_identity(
 
     from backend.api.routers.training import _grouping_module
     from datetime import datetime, UTC
-    grouped_calls = []
+    asset = training_services.data_root / 'question_bank/rich_content/TEST-input.json'
     def chapter_groups(**kwargs):
-        grouped_calls.append(kwargs['config'].question_count)
+        warnings = [f"TEST-count-{kwargs['config'].question_count}"]
+        if asset.is_file():
+            warnings.append(json.loads(asset.read_text(encoding='utf-8'))['revision'])
         return {'groups': [], 'selection': None, 'unassigned': [],
-                'warnings': [f"TEST-count-{kwargs['config'].question_count}"]}
+                'warnings': warnings}
     grouping = SimpleNamespace(db_path=training_services.question_bank_db_path,
         current_knowledge=SimpleNamespace(release_id='TEST-release'), clock=lambda: datetime(2026, 10, 3, tzinfo=UTC),
         chapter_groups=chapter_groups)
@@ -400,7 +402,6 @@ def test_training_diagnosis_uses_question_tag_identity(
             **shared_body, 'include_student_detail': False}).content == shared.content
         assert training_client.post('/api/training/diagnosis', json={**display_body,
             'response_mode': 'unsupported'}).status_code == 422
-    assert grouped_calls == [10]
     from copy import deepcopy
     from backend.api.routers.training import _validated_diagnosis_json
     # Direct serialization must preserve finite values and reject invalid
@@ -415,22 +416,22 @@ def test_training_diagnosis_uses_question_tag_identity(
     with pytest.raises(ValueError):
         _public_training_mapping(invalid, reject_nonfinite=True)
     assert training_client.post('/api/training/diagnosis', json=grouped_body).content == grouped.content
-    assert grouped_calls == [10]
     grouped_body['grouping']['question_count'] = 8
     changed = training_client.post('/api/training/diagnosis', json=grouped_body)
     assert changed.status_code == 200
     assert changed.json()['grouping']['warnings'] == ['TEST-count-8']
-    assert grouped_calls == [10, 8]
-    asset = training_services.data_root / 'question_bank/rich_content/TEST-input.json'
     asset.parent.mkdir(parents=True, exist_ok=True)
-    asset.write_text('{}', encoding='utf-8')
-    # A new rich-content file changes the grouped cache key; the request
-    # recomputes synchronously rather than serving a saved response.
+    asset.write_text(json.dumps({'revision': 'TEST-source-updated'}), encoding='utf-8')
+    # The source write publishes the same per-question material revision as
+    # the application. Verify the new result rather than cache call counts.
+    with connect(training_services.question_bank_db_path, data_root=training_services.data_root) as connection:
+        connection.execute("UPDATE questions SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') "
+                           'WHERE id=(SELECT MIN(id) FROM questions)')
     refreshing = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert refreshing.content == changed.content
-    assert grouped_calls == [10, 8, 8]
+    assert refreshing.status_code == 200
+    assert refreshing.json()['grouping']['warnings'] == ['TEST-count-8', 'TEST-source-updated']
     fresh = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert fresh.content == changed.content
+    assert fresh.content == refreshing.content
     assert fresh.headers.get('X-Data-Refreshing') != '1'
 
 

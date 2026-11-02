@@ -1055,7 +1055,8 @@ def _source_generation_token(db_path: Path) -> tuple[object, ...] | None:
 
 
 def _taxonomy_generation_token() -> tuple[object, ...]:
-    state_path = get_taxonomy_governance().state_path.resolve(strict=False)
+    from path_manager import get_path_manager
+    state_path = get_path_manager().taxonomy_state_path.resolve(strict=False)
     token: list[object] = [str(state_path)]
     for candidate in (
         state_path,
@@ -1116,34 +1117,6 @@ def _read_result_cache_put(key: tuple[object, ...], value: object) -> None:
             del _READ_RESULT_CACHE[stale]
 
 
-def _skill_asset_manifest(root: Path) -> dict[str, tuple | None] | None:
-    """Scan metadata, never bodies; reject links and unstable/unreadable trees."""
-    from question_bank.services.file_cache import _file_read_identity
-    assets = root / "question_bank"
-    # Only these trees participate in rich input and fallback image searches.
-    # Other bank directories (imports/exports) are not source dependencies.
-    manifest = {}
-    pending = [assets / name for name in ("rich_content", "extracted_images", "previews")]
-    try:
-        root_identity = _file_read_identity(assets)
-        if root_identity == ("reparse",):
-            return None
-        # A new unrelated export changes directory timestamps, not inputs.
-        # Keep its identity to detect root replacement; scan source trees fully.
-        manifest[str(assets)] = root_identity[:3] if root_identity is not None else None
-        while pending:
-            path = pending.pop()
-            info = _file_read_identity(path)
-            if info == ("reparse",):
-                return None
-            manifest[str(path)] = info
-            if info is not None and stat.S_ISDIR(info[0]):
-                with os.scandir(path) as entries:
-                    pending.extend(Path(entry.path) for entry in entries)
-    except OSError:
-        return None
-    return manifest
-
 
 class QuestionBankReadService:
     def __init__(self, db_path: Path, *, data_root: Path | None = None) -> None:
@@ -1169,9 +1142,9 @@ class QuestionBankReadService:
             result = (("dv", str(self.db_path.resolve(strict=False)),
                        int(materials)), None)
         else:
-            manifest = _skill_asset_manifest(Path(root))
-            generation = tuple(sorted(manifest.items())) if manifest is not None else None
-            result = generation, manifest
+            # Uncovered versions disable the existing read cache; ordinary
+            # reads never replace a missing category with a whole asset scan.
+            result = (None, None)
         if not refresh and scope is not None:
             scope.asset_generations[root] = result
         return result
@@ -1182,6 +1155,19 @@ class QuestionBankReadService:
         """Saved evidence and criterion readiness from the stored question projection."""
         from question_bank.services.question_projection import analysis_states
         return analysis_states(conn, self.db_path, self.data_root, question_ids)
+
+    def _display_page_tags(self, conn: sqlite3.Connection, question_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+        """Only the page's already-normalized display names; paid inputs keep their source reader."""
+        from question_bank.services.question_projection import attach_projection
+        attach_projection(conn, self.db_path, self.data_root)
+        if not question_ids:
+            return {}
+        rows = conn.execute("SELECT question_id,json_extract(payload,'$.public_tags') "
+            'FROM proj.question_projection WHERE question_id IN (SELECT value FROM json_each(?))',
+            (json.dumps(question_ids),)).fetchall()
+        if len(rows) != len(set(question_ids)) or any(row[1] is None for row in rows):
+            raise QuestionBankSnapshotUnavailable('题目标签展示资料尚未整理，请先完成题库资料维护。')
+        return {int(qid): json.loads(value) for qid, value in rows}
 
     def _criteria_needs_review_ids(
         self, conn: sqlite3.Connection, question_ids: Iterable[int],
@@ -1209,13 +1195,15 @@ class QuestionBankReadService:
         return None
 
     def _skill_snapshot(self, *, volume_id: str | None = None,
-                        question_ids: tuple[int, ...] | None = None) -> dict[str, Any]:
+                        question_ids: tuple[int, ...] | None = None,
+                        card_labels: bool = False) -> dict[str, Any]:
         """Skill snapshot of one volume, some questions or the whole bank from stored rows."""
         from question_bank.services.question_projection import load_snapshot
         from question_bank.services.question_skill_index import load_skill_inventory, _skill_nodes
         with _read_connection(self.db_path) as conn:
             if question_ids is not None:
-                return load_snapshot(conn, self.db_path, self.data_root, question_ids)
+                return load_snapshot(conn, self.db_path, self.data_root, question_ids,
+                                     card_labels=card_labels)
             scope = _ACTIVE_READ_SCOPE.get()
             if scope is not None and scope.skill_inventory is None:
                 scope.skill_inventory = load_skill_inventory(conn)
@@ -1253,25 +1241,15 @@ class QuestionBankReadService:
                 tuple((qid, state.versions.get(qid, 0)) for qid in sorted(ids)), papers)
 
     def skill_index(self, curriculum_volume_id: str) -> dict[str, Any]:
-        from question_bank.services.question_projection import (
-            _skill_index_source, attach_projection, write_volume_skill_index)
-        from question_bank.services.question_skill_index import skill_index
-
+        from question_bank.services.question_projection import attach_projection
         with _read_connection(self.db_path) as conn:
-            inventory = self._skill_inventory(conn, None)
-            source = _skill_index_source(conn, inventory, curriculum_volume_id)
             attach_projection(conn, self.db_path, self.data_root)
             row = conn.execute(
-                "SELECT source, payload FROM proj.volume_skill_index WHERE volume_id=?",
+                "SELECT payload FROM proj.volume_skill_index WHERE volume_id=?",
                 (curriculum_volume_id,)).fetchone()
-            if row is not None and str(row[0]) == source:
-                return json.loads(row[1])
-            snapshot = self._skill_snapshot(volume_id=curriculum_volume_id)
-            review_ids = self._criteria_needs_review_ids(conn, list(snapshot['volumes'].get(curriculum_volume_id, ())))
-            payload = skill_index(snapshot, curriculum_volume_id, review_ids)
-        write_volume_skill_index(self.db_path, self.data_root, curriculum_volume_id,
-                                 source, json.dumps(payload, ensure_ascii=False))
-        return payload
+            if row is None:
+                raise QuestionBankSnapshotUnavailable('本册题目统计尚未整理，请先完成题库资料维护。')
+            return json.loads(row[0])
 
     def chapter_exam_profile(self, curriculum_volume_id: str, *,
                              section_ids: Iterable[str] | None = None) -> dict[str, Any]:
@@ -1282,8 +1260,7 @@ class QuestionBankReadService:
         if curriculum_volume(volume_id=curriculum_volume_id) is None:
             raise ValueError("请选择有效的教学学期")
         with _read_connection(self.db_path) as conn:
-            profile = volume_exam_profile(conn, self.db_path, self.data_root, curriculum_volume_id,
-                                          self._skill_inventory(conn, None))
+            profile = volume_exam_profile(conn, self.db_path, self.data_root, curriculum_volume_id)
         if section_ids is None:
             return profile
         selected = frozenset(section_ids)
@@ -1300,7 +1277,7 @@ class QuestionBankReadService:
         from question_bank.services.question_projection import exam_frequencies
 
         with _read_connection(self.db_path) as conn:
-            return exam_frequencies(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
+            return exam_frequencies(conn, self.db_path, self.data_root)
 
     def standard_summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         """Current teaching standard, release history and volume-level counts."""
@@ -1410,23 +1387,9 @@ class QuestionBankReadService:
                 if cached is not _CACHE_MISS:
                     return cached  # type: ignore[return-value]
             items = self._list_papers(deleted=deleted, include_analysis=include_analysis, paper_ids=selected)
-            snapshot = None
-            if not deleted and include_analysis and items:
-                if selected is None:
-                    snapshot = self._skill_snapshot()
-                else:
-                    marks = ','.join('?' for _ in selected)
-                    ids = tuple(int(row[0]) for row in conn.execute(
-                        f'SELECT id FROM questions WHERE paper_id IN ({marks}) UNION '
-                        f'SELECT question_id FROM paper_question_occurrences WHERE paper_id IN ({marks})',
-                        [*selected, *selected]))
-                    snapshot = self._skill_snapshot(question_ids=ids)
         for item in items:
             if not include_analysis:
                 item['analysis_loaded'] = False
-            item["skill_unlinked_question_count"] = (
-                len(snapshot["members"].get(item["id"], set()) & snapshot["unlinked"]) if snapshot else 0
-            )
         if (generation is not None and asset_generation is not None
                 and generation == _source_generation_token(self.db_path)
                 and asset_generation == self._asset_generation(refresh=True)[0]):
@@ -1465,27 +1428,21 @@ class QuestionBankReadService:
             else "p.created_at DESC, p.id DESC"
         )
         with _read_connection(self.db_path) as conn:
-            material_ids = []
             if include_analysis and not deleted:
-                membership = '' if paper_ids is None else (
-                    ' AND (paper_id IN (' + ','.join(str(pid) for pid in paper_ids) + ') OR id IN '
-                    '(SELECT question_id FROM paper_question_occurrences WHERE paper_id IN ('
-                    + ','.join(str(pid) for pid in paper_ids) + ')))')
-                material_ids = [int(row[0]) for row in conn.execute(
-                    'SELECT id FROM questions WHERE COALESCE(is_deleted, 0) = 0' + membership)]
-            materials = self._analysis_materials(conn, material_ids) if material_ids else {}
-            material_json = json.dumps([
-                dict(question_id=qid, **material) for qid, material in materials.items()
-            ])
+                from question_bank.services.question_projection import attach_projection
+                attach_projection(conn, self.db_path, self.data_root)
+                material_source = ('SELECT question_id,evidence_ready,criteria_ready,criteria_needs_review,'
+                    'nonobjective_points FROM proj.question_projection')
+                unlinked_sql = ('material.nonobjective_points>0 AND NOT EXISTS ('
+                    'SELECT 1 FROM proj.question_projection_skill skill WHERE skill.question_id=q.id)')
+            else:
+                material_source = ('SELECT NULL AS question_id,0 AS evidence_ready,0 AS criteria_ready,'
+                                   '0 AS criteria_needs_review,0 AS nonobjective_points WHERE 0')
+                unlinked_sql = '0'
             rows = conn.execute(
                 f"""
                 WITH material_state AS (
-                    SELECT
-                        CAST(json_extract(value, '$.question_id') AS INTEGER) AS question_id,
-                        json_extract(value, '$.evidence_ready') AS evidence_ready,
-                        json_extract(value, '$.criteria_ready') AS criteria_ready,
-                        json_extract(value, '$.criteria_needs_review') AS criteria_needs_review
-                    FROM json_each(?)
+                    {material_source}
                 ), tag_summary AS (
                     SELECT
                         question_id,
@@ -1572,6 +1529,8 @@ class QuestionBankReadService:
                          AND material.criteria_needs_review = 1
                         THEN 1
                     END) AS criteria_needs_review_count,
+                    COUNT(DISTINCT CASE WHEN {visible_question_sql} AND ({unlinked_sql})
+                        THEN q.id END) AS skill_unlinked_question_count,
                     COUNT(CASE
                         WHEN {visible_question_sql}
                          AND ts.has_ability = 1
@@ -1605,7 +1564,7 @@ class QuestionBankReadService:
                 GROUP BY p.id
                 ORDER BY {order_sql}
                 """,
-                [material_json, *paper_tag_types],
+                paper_tag_types,
             ).fetchall()
         items: list[dict[str, Any]] = []
         for row in rows:
@@ -1708,52 +1667,50 @@ class QuestionBankReadService:
     def _read_filter_parts(self, filters: QuestionReadFilters, *, taxonomy_expansions: dict[str, tuple[str, ...]] | None = None):
         across_semesters = bool(filters.curriculum_volume_ids)
         scoped_filters = replace(filters, curriculum_volume_ids=()) if across_semesters else filters
+        needs_knowledge = bool(filters.knowledge_point or filters.knowledge_points or
+            (filters.scope_mode in {'strict', 'primary'} and (filters.exam_scopes or filters.curriculum_sections)))
         joins, where, params = _question_filter_parts(
             scoped_filters,
-            current_knowledge=self.current_knowledge,
+            current_knowledge=self.current_knowledge if needs_knowledge else None,
             taxonomy_expansions=taxonomy_expansions,
             db_path=self.db_path,
             data_root=self.data_root,
         )
         if across_semesters:
-            from question_bank.services.question_skill_index import entrance_ids_by_volume
+            from question_bank.services.question_projection import attach_projection
+            from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
+            volumes = json.dumps(filters.curriculum_volume_ids)
             with _read_connection(self.db_path) as conn:
-                inventory = self._skill_inventory(conn, None)
-                # Entrance-exam questions also count for every volume their direct
-                # knowledge points belong to.
-                entrance, _unplaced = entrance_ids_by_volume(
-                    conn, self.db_path, self.data_root, inventory,
-                    filters.curriculum_volume_ids)
-            ids = set().union(*(inventory['volumes'].get(v, ()) for v in filters.curriculum_volume_ids))
-            ids.update(entrance)
-            where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
-            params.append(json.dumps(sorted(ids)))
-            if not ids:
-                return joins, where, params
+                attach_projection(conn, self.db_path, self.data_root)
+                # The stored volume source already contains exact active paper
+                # membership. Only entrance candidates need knowledge-to-volume mapping.
+                entrance = {int(qid) for qid, key in conn.execute(
+                    "SELECT DISTINCT k.question_id,k.knowledge_key FROM proj.question_projection_knowledge k "
+                    "WHERE k.question_id IN (SELECT CAST(json_extract(m.value,'$[0]') AS INTEGER) "
+                    "FROM proj.volume_skill_index v,json_each(v.source,'$.entrance') m "
+                    "WHERE v.volume_id IN (SELECT value FROM json_each(?)))", (volumes,))
+                    if (node := curriculum_knowledge_node(key))
+                    and node['volume_id'] in filters.curriculum_volume_ids}
+            where.append("q.id IN (SELECT CAST(json_extract(m.value,'$[0]') AS INTEGER) "
+                "FROM proj.volume_skill_index v,json_each(v.source,'$.volume') m "
+                "WHERE v.volume_id IN (SELECT value FROM json_each(?)) AND json_array_length(m.value)=2 "
+                "UNION SELECT CAST(value AS INTEGER) FROM json_each(?))")
+            params.extend((volumes, json.dumps(sorted(entrance))))
         if filters.analysis_status in {"complete", "incomplete"} or filters.criteria_needs_review:
+            from question_bank.services.question_projection import attach_projection
             with _read_connection(self.db_path) as conn:
-                candidates = conn.execute(" ".join([
-                    f"SELECT DISTINCT q.id, (CAST(q.difficulty AS REAL) BETWEEN 1 AND 10 "
-                    "AND EXISTS (SELECT 1 FROM question_tags qt WHERE qt.question_id = q.id "
-                    "AND qt.tag_type = 'ability' AND COALESCE(qt.tag_value, '') <> '') "
-                    f"AND ({_OWNERSHIP_READY_SQL})) AS tags_ready FROM questions q",
-                    *joins, "WHERE " + " AND ".join(where),
-                ]), params).fetchall()
-                materials = self._analysis_materials(conn, [int(row["id"]) for row in candidates])
-            selected = []
-            for row in candidates:
-                qid = int(row["id"])
-                material = materials[qid]
-                complete = bool(row["tags_ready"] and material["evidence_ready"] and material["criteria_ready"])
-                if filters.analysis_status == "complete" and not complete:
-                    continue
-                if filters.analysis_status == "incomplete" and complete:
-                    continue
-                if filters.criteria_needs_review and not material["criteria_needs_review"]:
-                    continue
-                selected.append(qid)
-            where.append("q.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
-            params.append(json.dumps(selected))
+                attach_projection(conn, self.db_path, self.data_root)
+            complete_sql = ("(CAST(q.difficulty AS REAL) BETWEEN 1 AND 10 "
+                "AND EXISTS (SELECT 1 FROM question_tags qt WHERE qt.question_id=q.id "
+                "AND qt.tag_type='ability' AND COALESCE(qt.tag_value,'')<>'') "
+                f"AND ({_OWNERSHIP_READY_SQL}) AND EXISTS (SELECT 1 FROM proj.question_projection material "
+                "WHERE material.question_id=q.id AND material.evidence_ready=1 AND material.criteria_ready=1))")
+            if filters.analysis_status in {'complete', 'incomplete'}:
+                where.append(('' if filters.analysis_status == 'complete' else 'NOT COALESCE')
+                             + (complete_sql if filters.analysis_status == 'complete' else f'({complete_sql},0)'))
+            if filters.criteria_needs_review:
+                where.append('EXISTS (SELECT 1 FROM proj.question_projection material '
+                             'WHERE material.question_id=q.id AND material.criteria_needs_review=1)')
         if (filters.type_keys or filters.missing_type or filters.missing_knowledge
                 or filters.skill_keys or filters.skill_unlinked):
             from question_bank.services.question_projection import attach_projection
@@ -1861,7 +1818,7 @@ class QuestionBankReadService:
         if filters.sort in _FREQUENCY_SORTS:
             from question_bank.services.question_projection import prepare_exam_frequency
             with _read_connection(self.db_path) as conn:
-                frequency = prepare_exam_frequency(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
+                frequency = prepare_exam_frequency(conn, self.db_path, self.data_root)
             if frequency is None:
                 frequency_source = ("SELECT question_id, COALESCE(midterm,0.0) AS score_midterm, "
                                     "COALESCE(final,0.0) AS score_final, 0.0 AS score_zhongkao "
@@ -1939,9 +1896,8 @@ class QuestionBankReadService:
 
         with _read_connection(self.db_path) as conn:
             if prefer_reference:
-                from question_bank.services.question_projection import attach_projection, refresh_exam_references
+                from question_bank.services.question_projection import attach_projection
                 attach_projection(conn, self.db_path, self.data_root)
-                refresh_exam_references(conn, self.db_path, self.data_root)
             count_row = conn.execute(count_sql, params).fetchone()
             total = int(count_row[0] or 0)
             if total == 0:
@@ -1961,11 +1917,7 @@ class QuestionBankReadService:
             ).fetchall() if page_ids else []
             by_id = {int(row["id"]): dict(row) for row in full_rows}
             rows = [dict(by_id[int(row["id"])], question_number=row["question_number"]) for row in page_rows]
-            tags_by_question = _load_page_tags(
-                conn,
-                [int(row["id"]) for row in rows],
-                current_knowledge=self.current_knowledge,
-            )
+            tags_by_question = self._display_page_tags(conn, [int(row['id']) for row in rows])
             revisions = question_revisions(conn, [int(row["id"]) for row in rows])
             review_ids = self._criteria_needs_review_ids(
                 conn,
@@ -1996,11 +1948,12 @@ class QuestionBankReadService:
             item["exam_reference"] = assessments.get(int(item["id"]))
         if filters.include_skills:
             from question_bank.services.question_skill_index import short_node_name
-            snapshot = self._skill_snapshot(question_ids=tuple(int(item["id"]) for item in items))
+            snapshot = self._skill_snapshot(question_ids=tuple(int(item["id"]) for item in items),
+                                            card_labels=True)
             from question_bank.services.question_projection import prepare_exam_frequency
             with _read_connection(self.db_path) as conn:
                 if filters.sort not in _FREQUENCY_SORTS:
-                    frequency = prepare_exam_frequency(conn, self.db_path, self.data_root, self._skill_inventory(conn, None))
+                    frequency = prepare_exam_frequency(conn, self.db_path, self.data_root)
                 if frequency is None:
                     frequency = {int(qid): (mid, final) for qid, mid, final in conn.execute(
                         "SELECT question_id, midterm, final FROM proj.question_exam_frequency "
@@ -2009,7 +1962,7 @@ class QuestionBankReadService:
                         (json.dumps(page_ids), json.dumps(frequency_volumes)))}
             for item in items:
                 skills = snapshot["by_question"].get(int(item["id"]), {})
-                item["labels"] = _question_labels(snapshot, int(item["id"]), self.current_knowledge)
+                item["labels"] = _question_labels(snapshot, int(item["id"]))
                 item["evidence_point_count"] = snapshot["point_counts"].get(int(item["id"]), 0)
                 freq = frequency.get(int(item["id"]))
                 item["exam_frequency"] = (
@@ -2270,14 +2223,16 @@ class QuestionBankReadService:
         for name, (sql, params) in sources.items():
             grouped.setdefault((sql, tuple(params)), []).append(name)
         current_knowledge = self.current_knowledge
-        taxonomy_snapshot, taxonomy_identity_lookup = (
-            get_taxonomy_governance().snapshot_and_identity_lookup(
-                taxonomy_revision=(
-                    current_knowledge.taxonomy_revision
-                    if current_knowledge is not None else None
-                ),
-            )
-        )
+        from question_bank.services.question_projection import attach_projection
+        with _read_connection(self.db_path) as conn:
+            attach_projection(conn, self.db_path, self.data_root)
+            catalog = conn.execute("SELECT json_extract(basis,'$.previews.facet_catalog') "
+                                   'FROM proj.repair_row_basis WHERE id=1').fetchone()
+        if catalog is None or catalog[0] is None:
+            raise QuestionBankSnapshotUnavailable('筛选名称尚未整理，请先完成题库资料维护。')
+        catalog = json.loads(catalog[0])
+        taxonomy_snapshot = catalog['snapshot']
+        taxonomy_identity_lookup = catalog['identity_lookup']
         result: dict[str, list[dict[str, Any]]] = {}
         with _read_connection(self.db_path) as conn:
             for (sql, parameters), names in grouped.items():
@@ -2497,7 +2452,14 @@ class QuestionBankReadService:
         return build_tier_data(rows, needed, snapshot["knowledge_by_question"])
 
     def entrance_exam_profile(self, volume_id: str | None = None) -> dict:
-        return self.exam_references().summary()
+        from question_bank.services.question_projection import attach_projection
+        with _read_connection(self.db_path) as conn:
+            attach_projection(conn, self.db_path, self.data_root)
+            row = conn.execute("SELECT json_extract(basis,'$.summary') "
+                               'FROM proj.exam_reference_state WHERE id=1').fetchone()
+            if row is None or row[0] is None:
+                raise QuestionBankSnapshotUnavailable('中考参照统计尚未整理，请先完成题库资料维护。')
+            return json.loads(row[0])
 
     def entrance_correspondence(self, question_id: int, tier: str) -> dict:
         """Other-region questions matching one reference question at a tier."""
@@ -3009,7 +2971,7 @@ class QuestionBankReadService:
         )
         item["criteria_needs_review"] = int(question_id) in review_ids
         snapshot = self._skill_snapshot(question_ids=(int(question_id),))
-        item["labels"] = _question_labels(snapshot, int(question_id), self.current_knowledge)
+        item["labels"] = _question_labels(snapshot, int(question_id))
         item["selectable_skills"] = selectable_skills
         item["error_patterns"] = [
             {
@@ -3841,7 +3803,6 @@ def _taxonomy_filter_expansions(
     *,
     current_knowledge: CurrentKnowledgeResolver | None = None,
 ) -> dict[str, tuple[str, ...]]:
-    governance = get_taxonomy_governance()
     result: dict[str, tuple[str, ...]] = {}
     for dimension, values in (
         ("curriculum", filters.exam_scopes),
@@ -3880,7 +3841,7 @@ def _taxonomy_filter_expansions(
                 )
             )
         else:
-            result[dimension] = governance.expand_filter_values(
+            result[dimension] = get_taxonomy_governance().expand_filter_values(
                 dimension, values
             )
     return result
@@ -4810,8 +4771,7 @@ def _release_label(release_id: str) -> str:
     return f"v{match.group(1)}" if match else release_id
 
 
-def _question_labels(snapshot: dict[str, Any], question_id: int,
-                     resolver: CurrentKnowledgeResolver | None) -> dict[str, Any]:
+def _question_labels(snapshot: dict[str, Any], question_id: int) -> dict[str, Any]:
     from question_bank.services.question_skill_index import short_node_name
     key = snapshot.get('primary_types', {}).get(question_id, '')
     def label(value: str) -> dict[str, str]:

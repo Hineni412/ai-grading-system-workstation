@@ -13,7 +13,6 @@ from backend.api.dependencies import (
     get_data_root,
     get_grading_db,
     get_scan_grading_workspace,
-    get_review_application_service,
 )
 from backend.api.routers.jobs import _job_response
 from backend.api.schemas.jobs import JobResponse
@@ -55,32 +54,12 @@ OPS_MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
 @router.get("/storage")
 def get_storage(db=Depends(get_grading_db), data_root: Path=Depends(get_data_root),
-                workspace=Depends(get_scan_grading_workspace), review_service=Depends(get_review_application_service)):
-    from backend.files.session_originals import storage_overview
-    from backend.api.routers.sessions import _originals_snapshot
-    from backend.files.session_cleanup import session_lifecycle_guard, _collect_session_file_paths
-    overview = storage_overview(data_root)
-    sessions = db.sessions.list_grading_sessions(include_deleted=True)
-    # Reuse file ownership only within this read. Clear/release actions still
-    # collect current references independently under their lifecycle guards.
-    references = {int(session["id"]): _collect_session_file_paths(db, int(session["id"]), data_root)
-                  for session in sessions}
-    rows = []
-    for session in sorted(sessions, key=lambda s: (str(s.get("created_at") or ""), int(s["id"])), reverse=True):
-        if session.get("is_deleted"):
-            continue
-        sid = int(session["id"])
-        shared = set().union(*(paths for owner, paths in references.items() if owner != sid))
-        with session_lifecycle_guard(sid):
-            snapshot = _originals_snapshot(sid, db, data_root, workspace, review_service, shared_refs=shared, check_review=False)
-        rows.append({"session_id": sid, "name": session["session_name"], "created_at": session.get("created_at"),
-                     "status_label": {"completed": "已完成", "graded": "已完成", "grading": "批改中", "reviewing": "复核中"}.get(session.get("status"), "未开始"),
-                     "originals_state": snapshot["originals_state"], "scan_bytes": snapshot["scan_bytes"],
-                     "page_bytes": snapshot["page_bytes"] + snapshot["annotation_bytes"],
-                     "release_bytes": snapshot["release_bytes"], "clear_bytes": snapshot["clear_bytes"],
-                     "can_release_scans": snapshot["can_release_scans"], "can_clear": snapshot["can_clear"],
-                     "blocked_reason": snapshot["blocked_reason"]})
-    return {**overview, "sessions": rows}
+                workspace=Depends(get_scan_grading_workspace)):
+    from backend.files.storage_ledger import read_storage_ledger, StorageLedgerUnavailable
+    try:
+        return read_storage_ledger(data_root, db, workspace)
+    except StorageLedgerUnavailable as exc:
+        raise ApiError(409, "storage_ledger_unavailable", str(exc)) from exc
 
 
 @router.get("/storage/{category}/cleanup")

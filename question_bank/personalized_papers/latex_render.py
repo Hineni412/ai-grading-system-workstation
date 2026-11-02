@@ -467,10 +467,14 @@ def _prepare_image(asset: Path, *, data_root: Path) -> Path:
                 )
             if has_alpha:
                 target = cache_dir / f"{digest}.png"
-                image.save(target, format="PNG", optimize=True)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(target):
+                    image.save(target, format="PNG", optimize=True)
             else:
                 target = cache_dir / f"{digest}.jpg"
-                image.save(target, format="JPEG", quality=85, optimize=True)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(target):
+                    image.save(target, format="JPEG", quality=85, optimize=True)
         return target
     except Exception as exc:
         raise LatexRenderError("question image could not be recompressed") from exc
@@ -920,61 +924,74 @@ class TectonicCompiler:
             raise LatexRenderError("no tectonic engine is available")
         destination = Path(output_pdf).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix="latex-render-",
-            ignore_cleanup_errors=True,
-        ) as temporary:
-            work = Path(temporary)
-            tex_path = work / "paper.tex"
-            tex_path.write_text(tex_source, encoding="utf-8")
-            options = ["--only-cached", "--untrusted"] if offline else []
-            if auxiliary_directory is not None:
-                options.append("--keep-intermediates")
-            environment = os.environ.copy()
-            if offline and os.name == "nt":
-                from xml.sax.saxutils import escape
-                fonts = Path(environment.get("WINDIR", "C:/Windows")) / "Fonts"
-                fontconfig = work / "fonts.conf"
-                fontconfig.write_text(
-                    '<fontconfig><dir>' + escape(fonts.as_posix()) + '</dir><cachedir>'
-                    + escape((work / "font-cache").as_posix()) + '</cachedir></fontconfig>',
-                    encoding="utf-8",
+        from contextlib import ExitStack as _StorageExitStack
+        from pathlib import Path as _StoragePath
+        from backend.files.storage_ledger import track_storage_files
+        with _StorageExitStack() as _storage_lifecycle_927:
+            with tempfile.TemporaryDirectory(
+                prefix="latex-render-",
+                ignore_cleanup_errors=True,
+            ) as temporary:
+                _storage_lifecycle_927.enter_context(track_storage_files(_StoragePath(temporary)))
+                work = Path(temporary)
+                tex_path = work / "paper.tex"
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(tex_path):
+                    tex_path.write_text(tex_source, encoding="utf-8")
+                options = ["--only-cached", "--untrusted"] if offline else []
+                if auxiliary_directory is not None:
+                    options.append("--keep-intermediates")
+                environment = os.environ.copy()
+                if offline and os.name == "nt":
+                    from xml.sax.saxutils import escape
+                    fonts = Path(environment.get("WINDIR", "C:/Windows")) / "Fonts"
+                    fontconfig = work / "fonts.conf"
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(fontconfig):
+                        fontconfig.write_text(
+                            '<fontconfig><dir>' + escape(fonts.as_posix()) + '</dir><cachedir>'
+                            + escape((work / "font-cache").as_posix()) + '</cachedir></fontconfig>',
+                            encoding="utf-8",
+                        )
+                    environment["FONTCONFIG_FILE"] = str(fontconfig)
+                completed = subprocess.run(
+                    [
+                        str(self.executable),
+                        *options,
+                        "--keep-logs",
+                        "--outdir",
+                        str(work),
+                        str(tex_path),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_seconds,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    env=environment,
                 )
-                environment["FONTCONFIG_FILE"] = str(fontconfig)
-            completed = subprocess.run(
-                [
-                    str(self.executable),
-                    *options,
-                    "--keep-logs",
-                    "--outdir",
-                    str(work),
-                    str(tex_path),
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_seconds,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                env=environment,
-            )
-            produced = work / "paper.pdf"
-            if completed.returncode != 0 or not produced.is_file():
-                log_tail = (completed.stdout or "")[-600:]
-                raise LatexRenderError(
-                    f"tectonic failed to compile the paper: {log_tail}"
-                )
-            diagnostics = (completed.stdout or "") + (completed.stderr or "")
-            if validate_layout and any(marker in diagnostics for marker in (
-                "Missing character:", r"Overfull \hbox", r"Overfull \vbox",
-            )):
-                raise LatexRenderError("LaTeX layout contains missing glyphs or overflowing content")
-            shutil.copyfile(produced, destination)
-            if auxiliary_directory is not None:
-                auxiliary_directory.mkdir(parents=True, exist_ok=True)
-                for suffix in (".positions", ".measures"):
-                    source = work / ("paper" + suffix)
-                    if source.is_file():
-                        shutil.copyfile(source, auxiliary_directory / source.name)
+                produced = work / "paper.pdf"
+                if completed.returncode != 0 or not produced.is_file():
+                    log_tail = (completed.stdout or "")[-600:]
+                    raise LatexRenderError(
+                        f"tectonic failed to compile the paper: {log_tail}"
+                    )
+                diagnostics = (completed.stdout or "") + (completed.stderr or "")
+                if validate_layout and any(marker in diagnostics for marker in (
+                    "Missing character:", r"Overfull \hbox", r"Overfull \vbox",
+                )):
+                    raise LatexRenderError("LaTeX layout contains missing glyphs or overflowing content")
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(destination):
+                    shutil.copyfile(produced, destination)
+                if auxiliary_directory is not None:
+                    auxiliary_directory.mkdir(parents=True, exist_ok=True)
+                    for suffix in (".positions", ".measures"):
+                        source = work / ("paper" + suffix)
+                        if source.is_file():
+                            from backend.files.storage_ledger import track_storage_files
+                            with track_storage_files(auxiliary_directory / source.name):
+                                shutil.copyfile(source, auxiliary_directory / source.name)
 
 
 def _default_tectonic() -> Path | None:

@@ -872,6 +872,26 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         named = propose_page(named_target, {'questions': [{'question_id': q} for q in ('Q3', 'Q4')]}, roster, api_e2e.paths.data_root, layouts=[named_source])
     assert named['student_id'] == student_ids['SYN-002'] and named['layout_source_id'] == named_source['id']
     assert named['regions'] == first['regions']
+    # Whole-page OCR reads the last clear label "13." as "3". A compact
+    # frame read must repair that label before this layout is shared.
+    import cv2
+    import numpy as np
+    from backend.score_import.card_regions import propose_card_frames
+    card_pixels = np.full((350, 1200, 3), 255, dtype=np.uint8)
+    cv2.rectangle(card_pixels, (40, 100), (540, 170), (0, 0, 0), 2)
+    full_labels = [('9.', .99), ('10.', .99), ('12.', .99), ('3', .624)]
+    frame_labels = [('9.', 1.), ('10.', 1.), ('12.', 1.), ('13.', 1.)]
+    detected = propose_card_frames(card_pixels, {'questions': [
+        {'question_id': f'Q{n}', 'question_type': 'choice' if n == 3 else 'fill_blank'}
+        for n in (3, 9, 10, 11, 12, 13)]}, ocr_engine=lambda pixels: [
+            ([[x, y], [x+30, y], [x+30, y+20], [x, y+20]], text, confidence)
+            for x, (text, confidence) in zip(
+                (55, 150, 350, 450) if pixels.shape[1] == 1200 else (15, 110, 310, 410),
+                full_labels if pixels.shape[1] == 1200 else frame_labels)
+            for y in (120 if pixels.shape[1] == 1200 else 20,)
+        ])
+    assert [region['question_id'] for region in detected] == ['Q9', 'Q10', 'Q11', 'Q12', 'Q13']
+    assert len({tuple(region[key] for key in ('x', 'y', 'w', 'h')) for region in detected}) == 1
     mappings = [{'page_id': p['id'], 'revision': p['revision'], 'regions': first['regions'],
                  'student_id': student_c_id if i == 0 else student_ids['SYN-002']}
                 for i, p in enumerate(cards[:2])]
@@ -1139,7 +1159,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert missing_rubric_path.read_bytes() == legacy_source
 
     # 新导入真实保存 null；旧版带缺失标记的 0 只在读取时兼容，不改源文件。
-    from backend.score_import.source_scores import normalize_import_score_state, preserve_source_scores
+    from backend.score_import.source_scores import normalize_import_score_state, prepare_import_criteria
     from backend.config_workspace.publish import publish_generated_config
     # 旧单题重分析会丢失来源标记；同一旧导入中明确标注的零满分仍保留。
     legacy_retry = json.loads(json.dumps(missing_rubric))
@@ -1154,15 +1174,18 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert all(part['part_score'] is None for part in legacy_retry['questions'][0]['parts'])
     assert legacy_retry['questions'][1]['max_score'] == 0.0
     assert legacy_retry['questions'][1]['parts'][0]['steps'][0]['step_score'] == 0.0
-    source_payload = preserve_source_scores(
+    source_payload = prepare_import_criteria(
         {'rubric': missing_rubric, 'answer_key': json.loads(missing_answer_path.read_text(encoding='utf-8')),
-         'meta': {'warnings': []}},
-        [{'question_id': 'Q1', 'question_text': '1. Synthetic calculation.'}],
-        '三、解答题（本大题共1小题，共8分）\n1. Synthetic calculation.')
+         'meta': {'warnings': []}})
     assert source_payload['rubric']['total_score'] is None
     assert source_payload['rubric']['questions'][0]['max_score'] is None
     assert all(part['part_score'] is None and all(step['step_score'] is None for step in part['steps'])
                for part in source_payload['rubric']['questions'][0]['parts'])
+    assert source_payload['meta']['score_allocation_mode'] == 'not_required'
+    # Compatibility input: section totals saved by an older import still constrain
+    # the later score-import preview. New intake no longer reads these from paper.
+    source_payload['rubric']['import_section_totals'] = [
+        {'label': '三、解答题', 'total': 8.0, 'question_ids': ['Q1']}]
     from backend.config_generation.targeted import merge_targeted_regeneration
     regenerated = json.loads(json.dumps(source_payload))
     regenerated['rubric']['questions'][0]['max_score'] = 20.0
@@ -1179,13 +1202,17 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     # 整题满分明确、小问未赋分时，合并沿用整题满分；明确的 0 不等于未知。
     from backend.score_import.writer import apply_import_structure
     from backend.config_workspace.editor import validate_config_editor_candidate
-    marked = preserve_source_scores(source_payload,
-        [{'question_id': 'Q1', 'question_text': '1.（8分）Synthetic calculation.'}], '')
+    marked = json.loads(json.dumps(source_payload))
+    marked['rubric']['questions'][0].update(max_score=8.0, import_max_source='original')
+    marked['answer_key']['questions'][0]['max_score'] = 8.0
+    marked['rubric']['total_score'] = 8.0
     whole_marked = apply_import_structure(marked, collapses=['Q1'], item_max={})
     validate_config_editor_candidate(whole_marked)
     assert whole_marked['rubric']['total_score'] == 8.0
-    zero_marked = preserve_source_scores(source_payload,
-        [{'question_id': 'Q1', 'question_text': '1.（0分）Synthetic calculation.'}], '')
+    zero_marked = json.loads(json.dumps(marked))
+    zero_marked['rubric']['questions'][0]['max_score'] = 0.0
+    zero_marked['answer_key']['questions'][0]['max_score'] = 0.0
+    zero_marked['rubric']['total_score'] = 0.0
     assert zero_marked['rubric']['questions'][0]['max_score'] == 0.0
     whole_zero = apply_import_structure(zero_marked, collapses=['Q1'], item_max={})
     validate_config_editor_candidate(whole_zero)

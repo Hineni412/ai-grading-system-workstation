@@ -15,6 +15,8 @@ import threading
 from collections import Counter, OrderedDict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,90 @@ MIGRATED_KIND = "migrated_from_embedded"
 TEACHER_KIND = "teacher"
 _LINK_ROLES = ("direct", "supporting_prerequisite")
 _RELEASE_REASON_PREFIX = "current_release:"
+_PARENT_TARGETS: ContextVar[tuple | None] = ContextVar('knowledge_parent_write_batch', default=None)
+
+
+def constrain_skill_links(links: Sequence[Mapping[str, Any]], *, objective: bool) -> list:
+    """One key-step policy for imported evidence and model link results."""
+    result, direct_seen = [], False
+    for link in links:
+        skill = str(link.get('stable_key') or link.get('term_id') or '').startswith('sk_')
+        if skill and objective:
+            continue
+        if skill and link.get('role') == 'direct':
+            if direct_seen:
+                continue
+            direct_seen = True
+        result.append(link)
+    return result
+
+
+def reviewed_skill_points(connection, question_ids) -> dict[str, dict[str, str]]:
+    """Teacher decisions are bound to evidence versions, not vocabulary releases."""
+    ids = sorted(set(int(qid) for qid in question_ids))
+    result: dict[str, dict[str, str]] = {}
+    if not ids:
+        return result
+    for row in connection.execute(
+            "SELECT tag_value FROM question_tags WHERE tag_type='tag_status' "
+            "AND question_id IN (SELECT value FROM json_each(?)) "
+            "AND json_valid(tag_value)=1 "
+            "AND json_extract(tag_value,'$.status')='skill_requirement_review' ORDER BY id",
+            (json.dumps(ids),)):
+        record = json.loads(row[0])
+        version = str(record.get('evidence_version_id') or '')
+        if not version or record.get('review_source') != 'teacher':
+            continue
+        points = result.setdefault(version, {})
+        for pid, reason in (record.get('point_reasons') or {}).items():
+            if record.get('required') is True:
+                points.pop(str(pid), None)
+            elif record.get('required') is False and isinstance(reason, str) and reason.strip():
+                points[str(pid)] = reason.strip()
+    return result
+
+
+def review_skill_requirement(connection, *, question_id: int, evidence_version_id: str,
+                             point_reasons: Mapping[str, str], source_reference: str,
+                             required: bool = False) -> None:
+    """Save a confirmed per-point decision inside the caller's write transaction."""
+    row = connection.execute(
+        "SELECT evidence_json FROM question_solution_evidence_versions "
+        "WHERE evidence_version_id=? AND question_id=? AND status IN ('approved','proposed')",
+        (evidence_version_id, question_id)).fetchone()
+    if row is None:
+        raise ValueError('判定资料已变化，不能保存关键步骤审定')
+    evidence = load_stored_json(row[0])
+    points = {str(p.get('evidence_point_id') or '') for part in evidence.get('parts', [])
+              if part.get('response_mode') != 'exact_objective' for p in part.get('evidence_points', [])}
+    if (not point_reasons or not set(point_reasons) <= points
+            or any(not isinstance(r, str) or not r.strip() for r in point_reasons.values())):
+        raise ValueError('关键步骤审定必须指定当前解答步骤，并填写理由')
+    record = {'status': 'skill_requirement_review', 'review_source': 'teacher',
+        'evidence_version_id': evidence_version_id, 'required': required,
+        'point_reasons': {str(pid): reason.strip() for pid, reason in point_reasons.items()},
+        'source_reference': source_reference}
+    value = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    existing = reviewed_skill_points(connection, [question_id]).get(evidence_version_id, {})
+    if all((pid not in existing if required else existing.get(pid) == reason.strip())
+           for pid, reason in point_reasons.items()):
+        return
+    connection.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+        "VALUES(?,'tag_status',?,'teacher','')", (question_id, value))
+
+
+@contextmanager
+def parent_target_batch(connection):
+    """Prepare parent lookups once inside the caller's bank write transaction."""
+    by_key: dict[str, list[tuple[str, str]]] = {}
+    for key, target, release in connection.execute(
+            "SELECT source_key,target_key,release_id FROM knowledge_graph_release_relations WHERE relation_type='parent'"):
+        by_key.setdefault(str(key), []).append((str(release), str(target)))
+    token = _PARENT_TARGETS.set((connection, by_key))
+    try:
+        yield
+    finally:
+        _PARENT_TARGETS.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,6 +466,11 @@ def skill_parent_targets(
     keys = [key for key in dict.fromkeys(skill_keys) if str(key or "").strip()]
     if not keys:
         return {}
+    prepared = _PARENT_TARGETS.get()
+    if prepared is not None and prepared[0] is conn:
+        preferred = str(preferred_release_id or '').strip()
+        return {key: next((target for release, target in rows if release == preferred), rows[0][1])
+                for key in keys if (rows := prepared[1].get(key))}
     marks = ",".join("?" for _ in keys)
     rows = _rows_as_dicts(
         conn.execute(
@@ -899,18 +990,12 @@ def project_embedded_links(
         if isinstance(part, Mapping)
         and str(part.get("response_mode") or "") == "exact_objective"
     }
-    seen_direct_skill: set[tuple[str, str]] = set()
-    constrained: list[dict[str, Any]] = []
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in projected:
         point_key = (str(item["part_id"]), str(item["evidence_point_id"]))
-        if str(item.get("stable_key") or "").startswith("sk_"):
-            if point_key[0] in objective_parts:
-                continue
-            if item["role"] == "direct":
-                if point_key in seen_direct_skill:
-                    continue
-                seen_direct_skill.add(point_key)
-        constrained.append(item)
+        grouped.setdefault(point_key, []).append(item)
+    constrained = [item for key, rows in grouped.items()
+                   for item in constrain_skill_links(rows, objective=key[0] in objective_parts)]
     inserted = 0
     prepared_releases: set[str] = set()
     for item in constrained:
@@ -983,6 +1068,28 @@ def replace_point_links(
     release = str(graph_release_id or "").strip()
     if not release:
         raise ValueError("graph_release_id is required")
+    # Validate before any replacement. Appends must include the saved rows of
+    # this source group; otherwise two individually valid writes could add two skills.
+    evidence_row = connection.execute(
+        "SELECT evidence_json FROM question_solution_evidence_versions WHERE evidence_version_id=?",
+        (str(evidence_version_id),)).fetchone()
+    evidence = load_stored_json(evidence_row[0]) if evidence_row else {}
+    objective_parts = {str(part.get('part_id') or '') for part in evidence.get('parts', [])
+                       if part.get('response_mode') == 'exact_objective'}
+    grouped: dict[tuple[str, str], list] = {}
+    for point in points:
+        key = (str(point.get('part_id') or ''), str(point.get('evidence_point_id') or ''))
+        grouped.setdefault(key, []).extend(point.get('links', []))
+    if not replace:
+        for part_id, pid, role, stable_key in connection.execute(
+                "SELECT part_id,evidence_point_id,role,stable_key FROM effective_evidence_point_knowledge_links "
+                "WHERE evidence_version_id=? AND graph_release_id=? AND source_kind=?",
+                (str(evidence_version_id), release, source_kind)):
+            if (key := (str(part_id), str(pid))) in grouped:
+                grouped[key].append({'role': role, 'stable_key': stable_key})
+    for (part_id, pid), links in grouped.items():
+        if len(constrain_skill_links(links, objective=part_id in objective_parts)) != len(links):
+            raise ValueError(f'判定点 {pid} 的关键步骤关联无效：客观结果点不挂关键步骤，解答步骤最多一个直接关键步骤')
     materialize_release_links(connection, str(evidence_version_id), release)
     if replace:
         connection.execute(
@@ -1348,8 +1455,8 @@ def link_points_to_skill(
     does not silently drop the other points' links.  For each target point
     its existing ``link_job`` rows under the release are replaced by one
     ``direct`` link to the skill (weight 1.0) plus copies of the point's
-    effective non-direct links; the previous direct link is intentionally
-    dropped.  Returns the number of inserted rows.
+    effective knowledge, type and prerequisite links; only previous direct
+    skill links are dropped. Returns the number of inserted rows.
     """
     release = str(graph_release_id or "").strip()
     if not release:
@@ -1414,7 +1521,7 @@ def _link_points_to_skill_locked(
             }
         ]
         for link in effective.get(str(point_id), ()):
-            if link.role == "direct":
+            if link.role == "direct" and link.stable_key.startswith('sk_'):
                 continue
             links.append(
                 {

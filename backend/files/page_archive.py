@@ -181,11 +181,14 @@ def archive_session_pages(db, root: Path, session_id: int, workspace, review_ser
                           backup_path: Path, ops_state_dir: Path, apply: bool = False,
                           now: datetime | None = None) -> dict:
     root = Path(root)
+    from backend.files.storage_ledger import track_storage_paths
     if not apply:
         with session_lifecycle_guard(session_id):
             return preview_page_archive(db, root, session_id, workspace, review_service,
                                         backup_path=backup_path, now=now)
-    with session_lifecycle_guard(session_id), OpsOperationLock(ops_state_dir).acquire():
+    with session_lifecycle_guard(session_id), OpsOperationLock(ops_state_dir).acquire(), track_storage_paths(
+        root, root / "exams" / f"session_{session_id}", root / "cache" / "page_archive" / f"session_{session_id}",
+    ):
         if OpsOperationJournal(ops_state_dir).pending_exists():
             raise ValueError("有待执行的恢复或更新，暂时不能压缩页面")
         plan = preview_page_archive(db, root, session_id, workspace, review_service,
@@ -216,40 +219,44 @@ def archive_session_pages(db, root: Path, session_id: int, workspace, review_ser
 def restore_archived_pages(root: Path, session_id: int) -> int:
     """Restore exact bytes, including after an interrupted archive or restore."""
     root = Path(root)
+    from backend.files.storage_ledger import track_storage_paths
     with session_lifecycle_guard(session_id):
         receipt = _load(root, session_id)
         if receipt is None or receipt["state"] == "restored":
             return 0
-        if receipt.get("version") == 2:
-            return _restore_v2_pages(root.resolve(), session_id, receipt)
-        # Verify every original before changing the first page.
-        for item in receipt["files"]:
-            path = root / item["path"]
-            ensure_controlled_path(path, root)
-            if _hash(path) not in {item["original_sha256"], item["archive_sha256"]}:
-                raise ValueError("页面已被替换，停止存档恢复")
-            _verify_original(root, item)
-        receipt["state"] = "restoring"
-        _save(root, session_id, receipt)
-        restored = 0
-        for item in receipt["files"]:
-            path = root / item["path"]
-            if _hash(path) == item["original_sha256"]:
-                if item.get("original_mtime_ns") is not None:
-                    os.utime(path, ns=(item["original_mtime_ns"], item["original_mtime_ns"]))
-                continue
-            temporary = path.with_name(f".{uuid4().hex}.tmp")
-            try:
-                _verify_original(root, item, temporary)
-                os.replace(temporary, path)
-                if item.get("original_mtime_ns") is not None:
-                    os.utime(path, ns=(item["original_mtime_ns"], item["original_mtime_ns"]))
-                restored += 1
-            finally:
-                temporary.unlink(missing_ok=True)
-        receipt["state"] = "restored"
-        _save(root, session_id, receipt)
-        return restored
+        with track_storage_paths(
+            root, root / 'exams' / f'session_{session_id}', root / 'cache' / 'page_archive' / f'session_{session_id}',
+        ):
+            if receipt.get("version") == 2:
+                return _restore_v2_pages(root.resolve(), session_id, receipt)
+            # Verify every original before changing the first page.
+            for item in receipt["files"]:
+                path = root / item["path"]
+                ensure_controlled_path(path, root)
+                if _hash(path) not in {item["original_sha256"], item["archive_sha256"]}:
+                    raise ValueError("页面已被替换，停止存档恢复")
+                _verify_original(root, item)
+            receipt["state"] = "restoring"
+            _save(root, session_id, receipt)
+            restored = 0
+            for item in receipt["files"]:
+                path = root / item["path"]
+                if _hash(path) == item["original_sha256"]:
+                    if item.get("original_mtime_ns") is not None:
+                        os.utime(path, ns=(item["original_mtime_ns"], item["original_mtime_ns"]))
+                    continue
+                temporary = path.with_name(f".{uuid4().hex}.tmp")
+                try:
+                    _verify_original(root, item, temporary)
+                    os.replace(temporary, path)
+                    if item.get("original_mtime_ns") is not None:
+                        os.utime(path, ns=(item["original_mtime_ns"], item["original_mtime_ns"]))
+                    restored += 1
+                finally:
+                    temporary.unlink(missing_ok=True)
+            receipt["state"] = "restored"
+            _save(root, session_id, receipt)
+            return restored
 
 
 # --- Reviewed color compression (receipt version 2) ---------------------------
@@ -596,7 +603,10 @@ def prepare_reviewed_page_archive(db: Any, root: Path, session_id: int,
                                   backup_path: Path) -> dict:
     """Encode color candidates once; nothing touches live pages or databases."""
     resolved_root = Path(root).resolve()
-    with session_lifecycle_guard(session_id):
+    from backend.files.storage_ledger import track_storage_paths
+    with session_lifecycle_guard(session_id), track_storage_paths(
+        resolved_root, resolved_root / "exams" / f"session_{session_id}", resolved_root / "cache" / "page_archive" / f"session_{session_id}",
+    ):
         _impact, blocked, _latest = originals_blocked_reason(
             db, resolved_root, session_id, workspace, review_service)
         if originals_state(resolved_root, session_id) in {"clearing", "cleared"}:
@@ -669,7 +679,10 @@ def apply_reviewed_page_archive(db: Any, root: Path, session_id: int,
                                 expected_revision: str) -> dict:
     """Publish prepared JPEGs page by page, then release each original PNG."""
     resolved_root = Path(root).resolve()
-    with session_lifecycle_guard(session_id):
+    from backend.files.storage_ledger import track_storage_paths
+    with session_lifecycle_guard(session_id), track_storage_paths(
+        resolved_root, resolved_root / "exams" / f"session_{session_id}", resolved_root / "cache" / "page_archive" / f"session_{session_id}",
+    ):
         receipt = _load(resolved_root, session_id)
         if receipt is None or receipt.get("version") != 2:
             raise ValueError("没有已准备的页面压缩预览，请先生成压缩预览")

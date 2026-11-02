@@ -12,7 +12,7 @@ export interface ClassificationReviewJob {
 }
 export interface TypeReviewJob { job_id: number; source: string; volume_id: string | null; proposal_count: number }
 export interface ClassificationOverview {
-  fields: { key: ClassificationField; label: string; question_count: number; item_count: number; items: ClassificationItem[]; question_ids: number[] }[]
+  fields: { key: ClassificationField; label: string; question_count: number; ready_question_count?: number; item_count: number; items: ClassificationItem[]; question_ids: number[] }[]
   question_count: number; question_meta: Record<string, { number: string; paper: string }>
   legacy_skill_reviews?: { volume_id: string; proposal_count: number }[]
   notices: string[]; review_jobs: ClassificationReviewJob[]; type_review_jobs: TypeReviewJob[]
@@ -22,7 +22,7 @@ export interface ClassificationPreparation {
   input_fingerprint: string; base_release_id: string; model_name?: string | null; question_count: number; item_count: number; planned_requests: number
 }
 export interface ClassificationGroup {
-  id: string; action: 'existing' | 'new' | 'keep'; target_id: string; name: string; definition: string
+  id: string; action: 'existing' | 'new' | 'keep' | 'not_applicable'; target_id: string; name: string; definition: string
   include_scope: string; exclude_scope: string; section_id: string; section_label: string; reason: string
   members: string[]; question_ids: number[]; question_count: number
   evidence: { id: string; question_id: number; target: string }[]

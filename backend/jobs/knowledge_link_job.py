@@ -27,6 +27,8 @@ from question_bank.solution_evidence.knowledge_links import (
     replace_point_links,
     load_point_links,
     skill_layer_report,
+    constrain_skill_links as _constrain_skill_links,
+    reviewed_skill_points,
 )
 from question_bank.solution_evidence.part_assessments import load_profiles
 from question_bank.taxonomy.governance import TaxonomyGovernance
@@ -67,28 +69,6 @@ _LINK_RULES = (
     '不能因题目情境、最终答案或文字相似就推断具体技能。无法确定具体技能时只选有依据的小节；'
     '连小节也不能确定时返回空 links。不得创造身份。每题每点原样保留编号并只返回一次。'
 )
-
-
-def _constrain_skill_links(
-    links: list[dict[str, Any]], *, objective: bool
-) -> list[dict[str, Any]]:
-    """Enforce key-step write rules on model-produced links.
-
-    Objective (final-answer-only) points never carry ``sk_`` links, and each
-    point keeps at most one direct ``sk_`` link (first in model order).
-    """
-    out: list[dict[str, Any]] = []
-    seen_direct_skill = False
-    for link in links:
-        is_skill = str(link.get("stable_key") or "").startswith("sk_")
-        if objective and is_skill:
-            continue
-        if is_skill and link.get("role") == "direct":
-            if seen_direct_skill:
-                continue
-            seen_direct_skill = True
-        out.append(link)
-    return out
 
 
 def _link_batches(items, key_of, batch_size, point_limit=_MAX_LINK_POINTS):
@@ -346,7 +326,9 @@ def run_knowledge_link_job(**kwargs: Any) -> dict[str, object]:
     database = Path(kwargs['question_bank_db_path']).resolve(strict=False)
     keys = [f"question-bank-analysis:{database}"]
     keys.extend(f"tagging-sync:{database}:{int(qid)}" for qid in (ids or []))
-    with keyed_execution_locks(keys, cancel_check=context.raise_if_cancelled):
+    from question_bank.services.question_projection import read_model_write_batch
+    with keyed_execution_locks(keys, cancel_check=context.raise_if_cancelled), read_model_write_batch(
+            kwargs['question_bank_db_path'], kwargs['data_root']):
         return _run_knowledge_link_job(**kwargs)
 
 
@@ -389,7 +371,7 @@ def _run_knowledge_link_job(
     resolver = CurrentFineTermResolver.from_active_database(db_path)
     context.report(0.02, "knowledge_link", "loading evidence")
 
-    with connect(db_path) as connection:
+    with connect(db_path, data_root=data_root) as connection:
         rows = connection.execute(
             """
             SELECT DISTINCT v.question_id
@@ -412,7 +394,7 @@ def _run_knowledge_link_job(
             load_failures=load_failures,
         )
     }
-    with connect(db_path) as connection:
+    with connect(db_path, data_root=data_root) as connection:
         profiles = load_profiles(db_path, ids, connection=connection,
             data_root=data_root, question_inputs=inputs, verify_source=True)
         protected = {str(row[0]) for row in connection.execute(
@@ -432,9 +414,11 @@ def _run_knowledge_link_job(
 
     # Per (version, release) already-linked points drive missing_only.
     covered: dict[str, set[str]] = {}
+    with connect(db_path, data_root=data_root) as connection:
+        skill_reviews = reviewed_skill_points(connection, [v['question_id'] for v in versions])
     if mode in {"missing_only", "missing_skills", "missing_knowledge"} and versions:
         marks = ",".join("?" for _ in versions)
-        with connect(db_path) as connection:
+        with connect(db_path, data_root=data_root) as connection:
             covered_rows = connection.execute(
                 f"""
                 SELECT evidence_version_id, evidence_point_id, stable_key
@@ -453,9 +437,12 @@ def _run_knowledge_link_job(
             covered.setdefault(str(row["evidence_version_id"]), set()).add(
                 str(row["evidence_point_id"])
             )
+    if mode == 'missing_skills':
+        for version, points in skill_reviews.items():
+            covered.setdefault(version, set()).update(points)
 
     def _pending_links(version: dict[str, Any]) -> list[dict[str, Any]]:
-        with connect(db_path) as connection:
+        with connect(db_path, data_root=data_root) as connection:
             effective = load_point_links(db_path, [version['evidence_version_id']], release_id,
                 connection=connection).get(version['evidence_version_id'], {})
             markers = []
@@ -485,7 +472,8 @@ def _run_knowledge_link_job(
             for point in part.get('evidence_points', []):
                 pid = str(point.get('evidence_point_id') or '')
                 needs_skill = (not entrance and not no_skills and part.get('response_mode') != 'exact_objective'
-                    and pid not in reasons and not any(link.stable_key.startswith('sk_')
+                    and pid not in reasons and pid not in skill_reviews.get(version['evidence_version_id'], {})
+                    and not any(link.stable_key.startswith('sk_')
                     and link.resolution_status == 'resolved' and link.role in _VALID_ROLES for link in effective.get(pid, ())))
                 if knowledge_missing or needs_skill:
                     points.append({key: point.get(key, [] if key == 'depends_on' else '')
@@ -727,7 +715,7 @@ def _run_knowledge_link_job(
             'point_ids': point_ids,
         }
         try:
-            with connect(db_path) as connection:
+            with connect(db_path, data_root=data_root) as connection:
                 connection.execute('BEGIN IMMEDIATE')
                 current_profile = load_profiles(
                     db_path, [item['question_id']], connection=connection,
@@ -772,7 +760,7 @@ def _run_knowledge_link_job(
 
     def _section_fallback(question_id: int, allowed: Mapping[str, Any]) -> str:
         """Deterministic section fallback: the question's own section tag."""
-        with connect(db_path) as connection:
+        with connect(db_path, data_root=data_root) as connection:
             tag_rows = connection.execute(
                 """
                 SELECT tag_type, tag_value FROM question_tags
@@ -1225,7 +1213,7 @@ def _run_knowledge_link_job(
                     no_match_attempts.append(item)
                 continue
             try:
-                with connect(db_path) as connection:
+                with connect(db_path, data_root=data_root) as connection:
                     if mode in {'missing_skills', 'missing_only', 'missing_knowledge', 'missing_links'}:
                         connection.execute('BEGIN IMMEDIATE')
                     if mode == 'missing_links':
@@ -1381,7 +1369,7 @@ def _run_knowledge_link_job(
     if mode == 'missing_links':
         summary['questions_linked'] = len(linked_questions)
         summary['not_sent'] = sorted(set(summary['not_sent']))
-        with connect(db_path) as connection:
+        with connect(db_path, data_root=data_root) as connection:
             for row in connection.execute("SELECT tag_value FROM question_tags WHERE tag_type='tag_status' AND question_id IN (SELECT value FROM json_each(?))",
                                           (json.dumps(ids),)):
                 try:

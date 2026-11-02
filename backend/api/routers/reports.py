@@ -64,6 +64,9 @@ from backend.review.service import ReviewApplicationService
 from backend.scan_grading.workspace import ScanGradingWorkspace
 
 router = APIRouter(prefix="/api", tags=["reports"])
+from backend.api.routers.review_lessons import router as review_lessons_router
+
+router.include_router(review_lessons_router)
 
 
 def _parse_student_ids(value: str | None):
@@ -272,7 +275,7 @@ def get_session_report_context(
     offset = 0
     while True:
         batch, total = manager.list(
-            session_id=int(session_id), job_types=("report_export",), limit=100, offset=offset,
+            session_id=int(session_id), job_types=("report_export", "review_lesson_export"), limit=100, offset=offset,
         )
         jobs.extend(job for job in batch if job.payload.get("publish", True))
         offset += len(batch)
@@ -407,7 +410,8 @@ def get_analysis_review_notes(
 def get_class_analysis(
     session_id: int,
     class_name: str | None = Query(default=None),
-    view: Literal["full", "summary"] = Query(default="full"),
+    view: Literal["full", "summary", "overview"] = Query(default="full"),
+    question_id: str | None = Query(default=None),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manager: JobManager = Depends(get_job_manager),
     reports_dir: Path = Depends(get_reports_dir),
@@ -416,24 +420,37 @@ def get_class_analysis(
     from backend.class_analysis import (
         apply_answer_distribution,
         apply_cause_results,
-        assemble_cause_data,
-        build_cause_inputs,
-        known_cause_patterns,
+        display_cause_inputs,
     )
-    from backend.session_analysis import split_session_analysis_by_class
+    from backend.session_analysis import assemble_session_analysis, split_session_analysis_by_class
 
     _require_session(db.sessions, session_id)
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
+    evidence_question_ids = (question_id,) if question_id is not None else None
+    if view == "overview":
+        saved_questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
+        # 已存成员直接按编号展示；旧输入仍补读本题及前问的作答证据。
+        evidence_question_ids = tuple(sorted(
+            qid for qid, saved in saved_questions.items()
+            if (question_id is None or qid == question_id)
+            and isinstance((saved or {}).get("result"), dict)
+            and (
+                not isinstance(source := (saved or {}).get("input"), dict)
+                or not source.get("evidence")
+                or not isinstance(source.get("evidence_students"), dict)
+            )
+        ))
     # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
-    data = assemble_cause_data(db, int(session_id))
+    data = assemble_session_analysis(
+        db, int(session_id), page_only=True,
+        include_answer_evidence=view != "overview" or bool(evidence_question_ids),
+        evidence_question_ids=evidence_question_ids,
+    )
     from backend.session_analysis import question_bank_db_path
 
-    cause_inputs = build_cause_inputs(
-        data,
-        known_patterns=known_cause_patterns(
-            store, question_bank_db_path(Path(db.db_path)), int(session_id),
-        ),
+    cause_inputs = display_cause_inputs(
+        data, state, question_ids={question_id} if question_id is not None else None,
     )
     groups = split_session_analysis_by_class(data)
     class_names = list(groups)
@@ -455,7 +472,14 @@ def get_class_analysis(
         limit=1,
     )
     active_job_id = active_jobs[0].id if active_jobs else None
-    page_data = build_class_page_data(data, compact=view == "summary") if has_data else None
+    if question_id is not None:
+        from dataclasses import replace
+        if not any(info.question_id == question_id for info in data.questions):
+            raise ApiError(404, "question_not_found", "Question not found")
+        data = replace(data, questions=[info for info in data.questions if info.question_id == question_id])
+    page_data = build_class_page_data(
+        data, compact=view != "full", include_records=view != "overview",
+    ) if has_data else None
     from backend.score_import.context import is_import_session_data_root
     from backend.session_analysis import infer_data_root
 
@@ -465,8 +489,10 @@ def get_class_analysis(
         question_bank_path=question_bank_db_path(Path(db.db_path)),
         option_only=is_import_session_data_root(
             infer_data_root(Path(db.db_path)), int(session_id)),
+        include_evidence_details=view != "overview",
     )
-    apply_answer_distribution(page_data, data, state)
+    if view != "overview":
+        apply_answer_distribution(page_data, data, state)
     bank_path = question_bank_db_path(Path(db.db_path))
     if page_data is not None:
         from backend.error_patterns import session_primary_types

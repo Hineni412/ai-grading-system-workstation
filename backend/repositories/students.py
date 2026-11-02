@@ -474,54 +474,56 @@ class StudentRepositoryGateway:
         *,
         expected_revision: str | None = None,
     ) -> dict[str, Any]:
-        with self._sessions.session() as session:
-            with session.transaction(immediate=True):
-                repository = StudentRepository(session)
-                current_rows = repository.list_students()
-                student = next(
-                    (
-                        row
-                        for row in current_rows
-                        if int(row["id"]) == int(student_id)
-                    ),
-                    None,
-                )
-                if student is None:
-                    raise ValueError(f"未找到学生记录: {student_id}")
-                if (
-                    expected_revision is not None
-                    and student_roster_revision(session.connection)
-                    != str(expected_revision)
-                ):
-                    raise StudentRosterRevisionConflict(
-                        "Student roster changed before delete"
+        from backend.files.storage_ledger import track_storage_reference_update
+        with track_storage_reference_update(self._sessions):
+            with self._sessions.session() as session:
+                with session.transaction(immediate=True):
+                    repository = StudentRepository(session)
+                    current_rows = repository.list_students()
+                    student = next(
+                        (
+                            row
+                            for row in current_rows
+                            if int(row["id"]) == int(student_id)
+                        ),
+                        None,
                     )
-                if repository.has_active_grading():
-                    raise StudentGradingActiveError(
-                        "Student has an active grading run"
-                    )
-                try:
-                    backup_path = (
-                        None
-                        if self._create_backup is None
-                        else self._create_backup("delete_student")
-                    )
-                except Exception as exc:
-                    raise StudentBackupFailedError(
-                        "Student backup failed before delete"
-                    ) from exc
-                if backup_path is None:
-                    raise StudentBackupFailedError(
-                        "Student backup was not created before delete"
-                    )
-                result = repository.delete_student_history(student_id)
-                next_revision = student_roster_revision(session.connection)
-        self._invalidate_name_cache()
-        return {
-            **result,
-            "backup_created": True,
-            "roster_revision": next_revision,
-        }
+                    if student is None:
+                        raise ValueError(f"未找到学生记录: {student_id}")
+                    if (
+                        expected_revision is not None
+                        and student_roster_revision(session.connection)
+                        != str(expected_revision)
+                    ):
+                        raise StudentRosterRevisionConflict(
+                            "Student roster changed before delete"
+                        )
+                    if repository.has_active_grading():
+                        raise StudentGradingActiveError(
+                            "Student has an active grading run"
+                        )
+                    try:
+                        backup_path = (
+                            None
+                            if self._create_backup is None
+                            else self._create_backup("delete_student")
+                        )
+                    except Exception as exc:
+                        raise StudentBackupFailedError(
+                            "Student backup failed before delete"
+                        ) from exc
+                    if backup_path is None:
+                        raise StudentBackupFailedError(
+                            "Student backup was not created before delete"
+                        )
+                    result = repository.delete_student_history(student_id)
+                    next_revision = student_roster_revision(session.connection)
+            self._invalidate_name_cache()
+            return {
+                **result,
+                "backup_created": True,
+                "roster_revision": next_revision,
+            }
 
     def upsert_students_if_revision(
         self,

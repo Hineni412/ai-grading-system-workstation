@@ -35,6 +35,10 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   onScopeDispose(() => window.removeEventListener('api-data-written', invalidate))
 
   async function load(volumeId: string | null, force = false, persistScope = true): Promise<void> {
+    if (keyStepKey) {
+      if (force) keyStepKey = ''
+      ensureKeySteps(volumeId)
+    }
     if (!volumeId) {
       controller?.abort(); overview.value = null; loadState.value = 'idle'; resultKey = ''; requestKey = ''
       refreshing.value = false; refreshMessage.value = ''
@@ -63,6 +67,7 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
     refreshing.value = false
     refreshMessage.value = ''
     request = (async () => {
+      let sawRefreshing = false
       try {
         await requestWithRefresh(
           onRefreshing => trainingApi.overview(
@@ -72,6 +77,7 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
           {
             apply: value => { overview.value = value; resultKey = key; loadState.value = 'ready' },
             report: (value, exhausted) => {
+              sawRefreshing ||= value
               refreshing.value = value
               refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
             },
@@ -82,6 +88,10 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
         if (overview.value && !refreshing.value) {
           results.delete(key); results.set(key, overview.value)
           while (results.size > 16) results.delete(results.keys().next().value!)
+          if (sawRefreshing && keyStepKey === key) {
+            keyStepKey = ''
+            ensureKeySteps(volumeId)
+          }
         }
       } catch {
         if (current.signal.aborted) return
@@ -111,8 +121,9 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
     const classes = saved?.class_ids?.length ? saved.class_ids : saved?.class_id ? [saved.class_id] : []
     scopeSelection.value = saved?.mode === 'class' && classes.length === 1 ? classes[0]! : 'all'
   }
-  function peek(volumeId: string | null) {
+  function peek(volumeId: string | null, includeKeySteps = false) {
     restoreScope()
+    if (includeKeySteps) ensureKeySteps(volumeId)
     return load(volumeId, false, false)
   }
   function activate(volumeId: string | null) {

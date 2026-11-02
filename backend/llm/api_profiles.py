@@ -111,53 +111,64 @@ def _exclusive_profile_lock(file_path: Path) -> Iterator[None]:
 
 
 def _atomic_write_profiles(file_path: Path, profiles: list[dict[str, Any]]) -> None:
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    serialized_profiles = [
-        _serialized_profile_copy(profile)
-        for profile in profiles
-        if isinstance(profile, dict)
-    ]
-    _validated_profiles(serialized_profiles, source=file_path)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(file_path) as storage_temporary:
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized_profiles = [
+            _serialized_profile_copy(profile)
+            for profile in profiles
+            if isinstance(profile, dict)
+        ]
+        _validated_profiles(serialized_profiles, source=file_path)
 
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f"{file_path.name}.",
-        suffix=".tmp",
-        dir=file_path.parent,
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file_handle:
-            json.dump(serialized_profiles, file_handle, ensure_ascii=False, indent=2)
-            file_handle.flush()
-            os.fsync(file_handle.fileno())
-
-        _read_profiles_file(temporary_path)
-
-        # Publish the same validated state to the recovery slot first. Keeping
-        # a previous-state backup would retain a key after the teacher cleared
-        # it. If the following primary replace fails, the existing primary is
-        # still authoritative and the operation reports failure.
-        backup_path = _backup_path(file_path)
-        backup_descriptor, backup_temporary_name = tempfile.mkstemp(
-            prefix=f"{backup_path.name}.",
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f"{file_path.name}.",
             suffix=".tmp",
             dir=file_path.parent,
         )
-        backup_temporary_path = Path(backup_temporary_name)
+        temporary_path = Path(temporary_name)
+        storage_temporary.append(temporary_path)
         try:
-            with os.fdopen(backup_descriptor, "w", encoding="utf-8") as backup_handle:
-                json.dump(serialized_profiles, backup_handle, ensure_ascii=False, indent=2)
-                backup_handle.flush()
-                os.fsync(backup_handle.fileno())
-            _read_profiles_file(backup_temporary_path)
-            os.replace(backup_temporary_path, backup_path)
-            os.replace(temporary_path, file_path)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file_handle:
+                json.dump(serialized_profiles, file_handle, ensure_ascii=False, indent=2)
+                file_handle.flush()
+                os.fsync(file_handle.fileno())
+
+            _read_profiles_file(temporary_path)
+
+            # Publish the same validated state to the recovery slot first. Keeping
+            # a previous-state backup would retain a key after the teacher cleared
+            # it. If the following primary replace fails, the existing primary is
+            # still authoritative and the operation reports failure.
+            backup_path = _backup_path(file_path)
+            backup_descriptor, backup_temporary_name = tempfile.mkstemp(
+                prefix=f"{backup_path.name}.",
+                suffix=".tmp",
+                dir=file_path.parent,
+            )
+            backup_temporary_path = Path(backup_temporary_name)
+            try:
+                with os.fdopen(backup_descriptor, "w", encoding="utf-8") as backup_handle:
+                    json.dump(serialized_profiles, backup_handle, ensure_ascii=False, indent=2)
+                    backup_handle.flush()
+                    os.fsync(backup_handle.fileno())
+                _read_profiles_file(backup_temporary_path)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(backup_temporary_path, backup_path):
+                    os.replace(backup_temporary_path, backup_path)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(temporary_path, file_path):
+                    os.replace(temporary_path, file_path)
+            finally:
+                if backup_temporary_path.exists():
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(backup_temporary_path):
+                        backup_temporary_path.unlink()
         finally:
-            if backup_temporary_path.exists():
-                backup_temporary_path.unlink()
-    finally:
-        if temporary_path.exists():
-            temporary_path.unlink()
+            if temporary_path.exists():
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(temporary_path):
+                    temporary_path.unlink()
 
 
 def _is_blank(value: Any) -> bool:
@@ -227,26 +238,33 @@ class ApiProfileStore:
         self,
         bindings: Mapping[str, Mapping[str, Any]],
     ) -> None:
-        normalized = _validated_task_bindings(dict(bindings))
-        path = self.task_bindings_path
-        with _exclusive_profile_lock(path):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
-            )
-            temporary_path = Path(temporary_name)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    json.dump(normalized, handle, ensure_ascii=False, indent=2)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                _validated_task_bindings(
-                    json.loads(temporary_path.read_text(encoding="utf-8"))
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.task_bindings_path) as storage_temporary:
+            normalized = _validated_task_bindings(dict(bindings))
+            path = self.task_bindings_path
+            with _exclusive_profile_lock(path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
                 )
-                os.replace(temporary_path, path)
-            finally:
-                if temporary_path.exists():
-                    temporary_path.unlink()
+                temporary_path = Path(temporary_name)
+                storage_temporary.append(temporary_path)
+                try:
+                    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                        json.dump(normalized, handle, ensure_ascii=False, indent=2)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    _validated_task_bindings(
+                        json.loads(temporary_path.read_text(encoding="utf-8"))
+                    )
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(temporary_path, path):
+                        os.replace(temporary_path, path)
+                finally:
+                    if temporary_path.exists():
+                        from backend.files.storage_ledger import track_storage_files
+                        with track_storage_files(temporary_path):
+                            temporary_path.unlink()
 
     def profile_for_task(self, task: str) -> dict[str, Any]:
         profiles = self.load()
@@ -330,7 +348,9 @@ class ApiProfileStore:
             _atomic_write_profiles(self.path, current_profiles)
         marker = _migration_marker_path(self.path)
         marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("migration-v1-complete\n", encoding="utf-8")
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(marker):
+            marker.write_text("migration-v1-complete\n", encoding="utf-8")
         logger.info("Completed one-time API profile migration into %s", self.path)
 
     def _load_unlocked(self) -> list[dict[str, Any]]:

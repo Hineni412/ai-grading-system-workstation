@@ -34,7 +34,8 @@ import { useJobStore } from '../../stores/jobs'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
-import { FileText, Layers, Info } from '@lucide/vue'
+import { taskDetail } from '../shell/task-center-format'
+import { Info, Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
 
 const props = withDefaults(defineProps<{
   sessionName?: string
@@ -47,6 +48,7 @@ const props = withDefaults(defineProps<{
     questionIds: string[],
     requestToken: string,
     confirmUncertainRetry?: boolean,
+    localOnly?: boolean,
   ) => Promise<JobResponse>
   editorLoader?: (sessionId: number) => Promise<ConfigEditorResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
@@ -63,6 +65,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   continue: []
   review: [questionId: string]
+  back: []
 }>()
 
 const configStore = useConfigWorkspaceStore()
@@ -295,17 +298,11 @@ const intakeSummaryCopy = computed(() => {
   const reused = analysisReusedIds.value.length
   const imported = safeCount(job.value?.result.question_bank_imported_count)
   if (reused === 0 && imported === 0) return ''
-  return `复用 ${reused} 题 · 新入库 ${imported} 题`
+  return `已入库 ${imported} 题 · 复用分析 ${reused} 题`
 })
 const intakeQuestionIds = computed(() => {
   const value = job.value?.result.exam_intake_failed_question_ids
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && /^Q\d+$/.test(id)) : []
-})
-const intakeProgressCopy = computed(() => {
-  const total = totalQuestionCount.value || generatedCount.value
-  const imported = safeCount(job.value?.result.question_bank_imported_count)
-  const tagged = safeCount(job.value?.result.question_bank_tagged_count)
-  return `已分析 ${generatedCount.value}/${total} 题 · 已入库 ${imported}/${total} 题 · 已保存标签 ${tagged}/${total} 题`
 })
 const canResumeIntake = computed(() => terminal.value && intakeBlocked.value
   && failedBatches.value.length === 0 && generatedCount.value > 0
@@ -398,10 +395,41 @@ const sourceDiffersFromPublishedConfig = computed(() => {
   return configStore.editor?.source?.sha256_prefix !== configStore.source.sha256_prefix
 })
 const safeDetail = computed(() => {
-  if (terminal.value) return ''
-  const detail = job.value?.detail.trim() ?? ''
-  if (!detail || detail.length > 240 || /(?:[a-z]:[\\/]|\\\\|\/[^ ]+\/)/i.test(detail)) return ''
-  return detail
+  const current = job.value
+  if (current === null || terminal.value) return ''
+  if (current.stage === 'question_bank_intake' && current.detail.trim() === 'complete') {
+    return '题目记录已导入，正在保存标签与判定资料。'
+  }
+  return taskDetail(current)
+})
+const failureDetail = computed(() => {
+  const current = job.value
+  return current?.error ? taskDetail({ ...current, detail: current.error }) : ''
+})
+const questionStatusCopy = computed(() => {
+  const total = totalQuestionCount.value || includedSourceQuestionCount.value
+  const parts = [`分析通过 ${passedStateCount.value}/${total} 题`]
+  if (redStateCount.value > 0) parts.push(`${redStateCount.value} 题需处理`)
+  const pending = Math.max(0, total - passedStateCount.value - redStateCount.value)
+  if (active.value && pending > 0) parts.push(`${pending} 题待完成`)
+  return parts.join(' · ')
+})
+const importBarStatus = computed(() => {
+  if (job.value === null) {
+    return generationBlockReason.value || '确认范围后开始；先显示费用预估，确认后才发送请求'
+  }
+  if (active.value) return '分析进行中，可离开此页稍后回来'
+  if (intakeBlocked.value) return '入库资料未完成，补齐后才能导入成绩'
+  if (completeSuccess.value || (terminal.value && outcome.value === 'complete')) {
+    return '判定依据已就绪，可以导入学生成绩'
+  }
+  return '分析未全部完成，请先处理上方提示'
+})
+const importBarTone = computed(() => {
+  if (job.value === null || active.value) return ''
+  if (intakeBlocked.value) return 'warning'
+  if (completeSuccess.value || (terminal.value && outcome.value === 'complete')) return 'success'
+  return 'warning'
 })
 const mappingNotice = computed(() => {
   if (job.value?.status !== 'succeeded' || outcome.value !== 'complete') return ''
@@ -438,15 +466,20 @@ function statusCopy(value: JobResponse): string {
     return '已请求取消'
   }
   if (value.status === 'queued') return '等待开始'
-  if (value.status === 'running') return '正在生成'
+  if (value.status === 'running') {
+    if (['question_bank_intake', 'question_bank_analysis_adoption'].includes(value.stage)) return '正在保存入库资料'
+    if (value.stage === 'question_analysis') return '正在分析题目'
+    if (value.progress >= 0.97) return props.importLayout ? '正在整理入库结果' : '正在整理本场评分依据'
+    return '正在准备题目分析'
+  }
   if (value.status === 'paused') return '生成已暂停'
   if (value.status === 'cancelled') return '已取消'
-  if (intakeBlocked.value) return '入库未完成，尚未赋分'
+  if (intakeBlocked.value) return props.importLayout ? '入库未完成' : '入库未完成，尚未赋分'
   if (outcome.value === 'partial' && uncertainQuestionIds.value.length > 0) {
     return '部分题目等待处理'
   }
   if (value.status === 'failed') return '生成失败'
-  return outcome.value === 'partial' ? '评分标准生成失败' : '评分依据已生成'
+  return outcome.value === 'partial' ? '评分标准生成失败' : props.importLayout ? '题目资料已入库' : '评分依据已生成'
 }
 
 function continueToEditor(): void {
@@ -604,6 +637,7 @@ async function retrySelected(
   if (current === null || submitting.value || workspacePending.value
     || configStore.sessionId === null) return
   const selectedBatches = failedBatches.value.filter((item) => selectedFailed.value.includes(item.batch_id))
+  const resumeIntakeLocally = resumeComplete && canResumeIntake.value
   const ids = resumeComplete
     ? []
     : confirmUncertainRetry
@@ -627,15 +661,10 @@ async function retrySelected(
   submitting.value = true
   requestError.value = ''
   try {
-    const next = confirmUncertainRetry
-      ? await props.retryer(
-        configStore.sessionId,
-        current.id,
-        ids,
-        requestToken,
-        true,
-      )
-      : await props.retryer(configStore.sessionId, current.id, ids, requestToken)
+    const next = await props.retryer(
+      configStore.sessionId, current.id, ids, requestToken,
+      confirmUncertainRetry, resumeIntakeLocally,
+    )
     jobStore.track(next)
     configStore.attachJob(next.id, context, retainedSummary)
   } catch (error) {
@@ -694,9 +723,10 @@ watch(
 </script>
 
 <template>
-  <section class="config-generation" :class="{ 'import-generation': importLayout }" aria-labelledby="config-generation-title">
+  <section class="config-generation" :class="{ 'import-generation': importLayout, 'config-generation--has-job': job !== null }" aria-labelledby="config-generation-title">
     <header class="config-generation__header">
-      <h2 id="config-generation-title" :class="{ 'sr-only': completeSuccess }">{{ importLayout ? '准备分析本次试卷' : '分析并入库' }}</h2>
+      <h2 id="config-generation-title" :class="{ 'sr-only': importLayout ? job !== null : completeSuccess }">{{ importLayout && job === null ? '本次分析范围' : '分析并入库' }}</h2>
+      <span v-if="importLayout && job !== null && !completeSuccess" class="config-generation__scope">{{ selectedVolume?.label }} · {{ totalQuestionCount || includedSourceQuestionCount }} 题</span>
     </header>
 
     <p
@@ -705,29 +735,42 @@ watch(
       role="status"
     >
       {{ sourceDiffersFromPublishedConfig ? '当前上传的是新的候选试卷。' : '当前正式评分依据仍然有效。' }}
-      <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后重新核对原卷分值。</template>
+      <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后继续导入已有成绩。</template>
       <template v-else>新评分依据完整成功后才替换正式版；替换后需重新确认样卷题框和扫描预检。</template>
     </p>
 
-    <div v-if="importLayout && job === null" class="import-facts">
-      <div><FileText aria-hidden="true" /><div><strong>本次范围：{{ configStore.source?.questions.filter(q => !configStore.decisions.some(d => d.question_id === q.question_id && d.excluded)).length ?? 0 }} 道题</strong><p>使用已核对的题干、参考答案和图片归属。</p></div></div>
-      <div><Layers aria-hidden="true" /><div><strong>题库关联与判定点</strong><p>分析题目并入库，完成后核对原卷分值。</p></div></div>
-      <div><Info aria-hidden="true" /><div><strong>开始前确认费用</strong><p>点击开始后查看费用预览，确认后才发送模型请求。</p></div></div>
-    </div>
+    <template v-if="importLayout && job === null">
+      <div class="import-scope-row">
+        <span class="import-scope-row__count"><strong>{{ includedSourceQuestionCount }}</strong> 道题</span>
+        <label class="import-scope-row__volume">
+          <span>教材册别</span>
+          <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading || active" @change="requestError = ''; volumeManuallyChanged = true">
+            <TOption value="" label="请选择" />
+            <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="volume.label" :title="[volume.label, volume.textbook_version].filter(Boolean).join(' · ')" />
+          </TSelect>
+        </label>
+        <span v-if="reusablePreviewCount > 0" class="import-scope-row__reuse">{{ reusablePreviewCount }} 题复用题库分析</span>
+        <span v-if="curriculumError" role="alert">{{ curriculumError }}
+          <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
+        </span>
+      </div>
+      <p class="import-inline-note"><Info aria-hidden="true" />点击开始后先查看费用预估，确认后才发送模型请求。</p>
+    </template>
     <div v-else-if="job === null" class="config-generation__flow" role="note">
       <strong>先分析并完整入库，再为本场赋分。</strong>
       <span>系统会按题分析标签和详细判定点并写入题库。只有全部题目入库成功后，才会给本场考试挂分。入库失败时会留下失败类别和题号。</span>
     </div>
 
-    <Teleport :to="volumeTeleportTarget ?? 'body'" :disabled="importLayout || volumeTeleportTarget === null">
+    <Teleport v-if="!importLayout" :to="volumeTeleportTarget ?? 'body'" :disabled="volumeTeleportTarget === null">
       <div
+        v-if="!importLayout || job === null || (terminal && redStateCount > 0 && retryable && !canResumeIntake)"
         class="config-generation__console"
         role="group"
         aria-labelledby="config-generation-volume-title"
       >
-        <label class="config-generation__console-volume">
+        <label v-if="!importLayout || job === null" class="config-generation__console-volume">
           <span id="config-generation-volume-title">选择教材册别</span>
-          <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading" @change="requestError = ''; volumeManuallyChanged = true">
+          <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading || active" @change="requestError = ''; volumeManuallyChanged = true">
             <TOption value="" label="请选择" />
             <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="volume.label" :title="[volume.label, volume.textbook_version].filter(Boolean).join(' · ')" />
           </TSelect>
@@ -736,7 +779,7 @@ watch(
           {{ curriculumError }}
           <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
         </span>
-        <span class="config-generation__console-count">通过 {{ passedStateCount }} · 异常 {{ redStateCount }}</span>
+        <span v-if="!importLayout" class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理</span>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"
@@ -760,7 +803,7 @@ watch(
     </Teleport>
 
     <p
-      v-if="job !== null && questionBankSyncCopy && !intakeBlocked && !completeSuccess"
+      v-if="terminal && questionBankSyncCopy && !intakeBlocked && !completeSuccess"
       class="config-generation__retained"
       role="status"
     >
@@ -769,29 +812,58 @@ watch(
 
     <template v-if="job === null">
       <p
-        v-if="generationBlockReason"
+        v-if="generationBlockReason && !importLayout"
         class="config-generation__blocking-reason"
         role="status"
       >{{ generationBlockReason }}</p>
     </template>
 
-    <div v-else class="config-generation__job" :class="{ 'config-generation__job--success': completeSuccess }" aria-live="polite">
-      <div v-if="completeSuccess" class="config-generation__success" role="status">
-        <span class="config-generation__success-icon" aria-hidden="true">✓</span>
-        <span class="config-generation__success-copy">
-          评分依据已生成<template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template> · {{ passedStateCount }} 通过 · {{ redStateCount }} 需处理
-        </span>
-        <AppButton
-          name="进入评分标准编辑"
-          variant="primary"
-          class="config-generation__primary"
-          @click="continueToEditor"
-        >{{ importLayout ? '核对原卷分值' : '检查本场赋分' }}</AppButton>
+    <div v-else class="config-generation__job" :class="{ 'config-generation__job--success': completeSuccess, 'config-generation__job--blocked': intakeBlocked }" aria-live="polite">
+      <div class="config-generation__work">
+      <div v-if="completeSuccess && !(importLayout && intakeBlocked)" class="config-generation__success" role="status">
+        <template v-if="importLayout">
+          <div class="import-success-head"><Check class="config-generation__success-icon" aria-hidden="true" /><h2>{{ totalQuestionCount }} 道题已分析并入库</h2></div>
+          <p class="import-success-sub">判定依据已生成</p>
+          <div class="import-metrics">
+            <div class="import-metric"><b>{{ passedStateCount }}</b><span>分析通过</span></div>
+            <div class="import-metric"><b>{{ safeCount(job.result.question_bank_imported_count) }}</b><span>已入库</span></div>
+            <div class="import-metric"><b>{{ analysisReusedIds.length }}</b><span>复用分析</span></div>
+            <div class="import-metric"><b>{{ redStateCount }}</b><span>需处理</span></div>
+          </div>
+        </template>
+        <template v-else>
+          <Check class="config-generation__success-icon" aria-hidden="true" />
+          <span class="config-generation__success-copy">
+            评分依据已生成<template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template> · {{ passedStateCount }} 通过 · {{ redStateCount }} 需处理
+          </span>
+          <AppButton
+            name="进入评分标准编辑"
+            variant="primary"
+            class="config-generation__primary"
+            @click="continueToEditor"
+          >检查本场赋分</AppButton>
+        </template>
       </div>
       <div v-else class="config-generation__status-line">
-        <strong>{{ statusCopy(job) }}</strong>
-        <span>{{ passedStateCount }} 题通过 · {{ redStateCount }} 题需处理 · {{ questionStates.length - passedStateCount - redStateCount }} 题处理中</span>
+        <LoaderCircle v-if="active" class="config-generation__state-icon config-generation__state-icon--running" aria-hidden="true" />
+        <CircleAlert v-else class="config-generation__state-icon" aria-hidden="true" />
+        <div class="config-generation__status-copy">
+          <strong>{{ statusCopy(job) }}</strong>
+          <span>{{ questionStatusCopy }}</span>
+        </div>
+        <span v-if="active" class="config-generation__percentage">{{ Math.round(progress * 100) }}%</span>
+        <AppButton
+          v-if="active && !job.cancel_requested"
+          name="取消生成"
+          variant="ghost"
+          size="small"
+          :disabled="workspacePending"
+          @click="jobStore.cancel(job.id)"
+        >取消任务</AppButton>
       </div>
+      <progress v-if="active" class="config-generation__progress" :value="progress" max="1" aria-label="分析与入库进度" />
+      <p v-if="waitingForCancel" class="config-generation__stage-detail">已收到取消请求，正在等待已发出的请求返回；当前任务尚未取消。</p>
+      <p v-else-if="safeDetail" class="config-generation__stage-detail">{{ safeDetail }}</p>
       <details v-if="chapterTypeSummary?.chapters.length" class="config-generation__retained">
         <summary>{{ chapterTypeSummary.note }}</summary>
         <div v-for="chapter in chapterTypeSummary.chapters" :key="chapter.label">
@@ -800,26 +872,26 @@ watch(
         </div>
       </details>
       <p v-else-if="chapterTypeSummary" class="config-generation__retained" role="status">{{ chapterTypeSummary.note }}</p>
-      <progress class="sr-only" :value="progress" max="1" aria-label="评分依据生成进度" />
       <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="importLayout || intakeTeleportTarget === null">
       <div v-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
-        <p><strong>题库入库未完成，统一赋分尚未开始。</strong></p>
-        <p>{{ intakeProgressCopy }}</p>
-        <p>{{ questionBankSyncCopy }}</p>
-        <p v-if="intakeQuestionIds.length > 0">
-          需要核对：
-          <AppButton v-for="id in intakeQuestionIds" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">定位 {{ id }}</AppButton>
+        <dl class="config-generation__intake-counts">
+          <div><dt>题目记录</dt><dd>{{ job.result.question_bank_imported_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
+          <div><dt>标签已保存</dt><dd :class="{ 'is-incomplete': safeCount(job.result.question_bank_tagged_count) < totalQuestionCount }">{{ job.result.question_bank_tagged_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
+          <div><dt>判定资料已保存</dt><dd :class="{ 'is-incomplete': safeCount(job.result.question_bank_evidence_count) < totalQuestionCount }">{{ job.result.question_bank_evidence_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
+        </dl>
+        <p class="config-generation__intake-reason">
+          <template v-if="intakeQuestionIds.length > 0"><AppButton v-for="id in intakeQuestionIds" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">第 {{ id.replace(/^Q/, '') }} 题</AppButton>的入库资料尚未完成。</template>
+          <template v-else>仍有题目的入库资料未保存完整。</template>补齐后才能继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
         </p>
+        <details v-if="questionBankSyncCopy" class="config-generation__intake-details"><summary>查看具体原因</summary><p>{{ questionBankSyncCopy }}</p></details>
         <template v-if="canResumeIntake">
-          <p>继续时复用已保存的分析，不会重新发送已完成的题目。</p>
-          <AppButton name="继续入库并赋分" variant="primary" :disabled="submitting || workspacePending" @click="retrySelected(true)">继续入库并赋分</AppButton>
+          <div class="config-generation__resume">
+            <AppButton v-if="!importLayout" name="继续入库并赋分" variant="primary" :disabled="submitting || workspacePending" @click="retrySelected(true)">继续保存入库资料</AppButton>
+            <span>复用已保存的分析，无需再次调用模型。</span>
+          </div>
         </template>
       </div>
       </Teleport>
-      <p v-if="waitingForCancel">
-        已收到取消请求，正在等待已经发出的模型请求返回；服务器确认前任务仍未取消。
-      </p>
-      <p v-else-if="safeDetail">{{ safeDetail }}</p>
       <p v-if="mappingNotice && !importLayout" class="config-generation__mapping" role="status">{{ mappingNotice }}</p>
       <p v-if="localJsonRepairs.length > 0" class="config-generation__retained" role="status">
         本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
@@ -841,12 +913,12 @@ watch(
         其中 {{ taxonomyReviewCount }} 道题的知识标签需要稍后重试或人工归并；评分依据不受影响，未知词尚未写入正式标签。
       </p>
       <AppButton
-        v-if="terminal && outcome === 'complete' && !completeSuccess"
+        v-if="terminal && outcome === 'complete' && !completeSuccess && !importLayout"
         name="进入评分标准编辑"
         variant="primary"
         class="config-generation__primary"
         @click="continueToEditor"
-      >{{ importLayout ? '核对原卷分值' : '检查本场赋分' }}</AppButton>
+      >{{ importLayout ? '导入成绩' : '检查本场赋分' }}</AppButton>
 
       <div
         v-if="terminal && outcome === 'partial' && uncertainQuestionIds.length > 0"
@@ -928,17 +1000,10 @@ watch(
         role="alert"
       >
         <strong>评分标准生成失败。</strong>
-        <span v-if="job.error">{{ job.error }}</span>
+        <span v-if="failureDetail">{{ failureDetail }}</span>
         模型请求、返回格式或本地处理没有完成，因此没有发布任何新评分标准。
       </p>
 
-      <AppButton
-        v-if="active && !job.cancel_requested"
-        name="取消生成"
-        variant="secondary"
-        :disabled="workspacePending"
-        @click="jobStore.cancel(job.id)"
-      >取消生成</AppButton>
       <AppButton
         v-if="job.status === 'failed' && outcome !== 'partial' && outcome !== 'complete'"
         name="重新生成"
@@ -947,6 +1012,7 @@ watch(
         :disabled="submitting || workspacePending"
         @click="startGeneration()"
       >重新生成</AppButton>
+      </div>
     </div>
 
     <div v-if="syncError" class="config-generation__warning" role="alert">
@@ -967,6 +1033,45 @@ watch(
         @click="reconcileUnknownSubmission"
       >重新核对</AppButton>
     </div>
+
+    <footer v-if="importLayout" class="import-sticky-bar">
+      <p class="import-sticky-bar__status" :class="{ 'is-success': importBarTone === 'success', 'is-warning': importBarTone === 'warning' }">
+        <CircleCheck v-if="importBarTone === 'success'" aria-hidden="true" />
+        <CircleAlert v-else-if="importBarTone === 'warning'" aria-hidden="true" />
+        <span>{{ importBarStatus }}</span>
+      </p>
+      <div class="import-sticky-bar__actions">
+        <AppButton variant="ghost" @click="emit('back')">返回核对题目</AppButton>
+        <AppButton
+          v-if="job === null"
+          name="开始生成"
+          variant="primary"
+          :disabled="!generationAvailable || curriculumLoading || selectedVolume === null || submitting || workspacePending"
+          :loading="submitting"
+          @click="startGeneration()"
+        >开始分析并入库</AppButton>
+        <AppButton
+          v-else-if="canResumeIntake"
+          name="继续入库并赋分"
+          variant="primary"
+          :disabled="submitting || workspacePending"
+          @click="retrySelected(true)"
+        >继续保存入库资料</AppButton>
+        <AppButton
+          v-else-if="terminal && redStateCount > 0 && retryable && !canResumeIntake"
+          variant="primary"
+          :disabled="submitting || workspacePending"
+          @click="retryRedQuestions"
+        >重试红灯题</AppButton>
+        <AppButton
+          v-else-if="!intakeBlocked && (completeSuccess || (terminal && outcome === 'complete'))"
+          name="进入评分标准编辑"
+          variant="primary"
+          @click="continueToEditor"
+        >下一步：导入成绩</AppButton>
+        <AppButton v-else-if="active" variant="primary" disabled>分析进行中…</AppButton>
+      </div>
+    </footer>
   </section>
 </template>
 
@@ -974,6 +1079,7 @@ watch(
 .config-generation { min-width: 0; margin-block-start: var(--space-4); }
 .config-generation__header { display: flex; align-items: center; gap: var(--space-3); }
 .config-generation__header h2 { margin: 0; font-size: var(--font-size-h3); line-height: var(--line-height-tight); }
+.config-generation__scope { margin-inline-start: auto; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__flow { display: grid; gap: 2px; margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__flow strong { color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
 .config-generation__blocking-reason { margin: var(--space-2) 0 0; color: var(--color-warning); font-size: var(--font-size-caption); }
@@ -994,11 +1100,22 @@ watch(
 .config-generation__primary { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-primary-foreground); font-weight: var(--font-weight-medium); }
 .config-generation__primary:hover:not(:disabled) { background: var(--color-accent-hover); }
 button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
-.config-generation__job { padding: var(--space-4); border: var(--border-width) solid var(--border); border-inline-start: var(--border-selected-width) solid var(--color-accent); border-radius: var(--radius-control); background: var(--card); }
-.config-generation__status-line { display: flex; justify-content: space-between; gap: var(--space-3); }
-.config-generation__job--success { padding: var(--space-2) var(--space-3); }
+.config-generation__job { margin-block-start: var(--space-4); padding-block-start: var(--space-4); border-block-start: var(--border-width) solid var(--color-border-subtle); }
+.config-generation__status-line { display: flex; align-items: center; gap: var(--space-3); }
+.config-generation__status-copy { display: grid; flex: 1; gap: var(--space-1); min-width: 0; }
+.config-generation__status-copy strong { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.config-generation__status-copy > span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__state-icon { width: 22px; height: 22px; flex: none; color: var(--color-warning); }
+.config-generation__state-icon--running { color: var(--color-accent); animation: generation-spin 1.2s linear infinite; }
+.config-generation__percentage { color: var(--color-accent); font-size: var(--font-size-dense); font-variant-numeric: tabular-nums; }
+.config-generation__progress { display: block; appearance: none; width: 100%; height: 5px; margin-block: var(--space-4) var(--space-2); overflow: hidden; border: 0; border-radius: var(--radius-control); background: var(--color-bg-subtle); color: var(--color-accent); }
+.config-generation__progress::-webkit-progress-bar { background: var(--color-bg-subtle); }
+.config-generation__progress::-webkit-progress-value { border-radius: var(--radius-control); background: var(--color-accent); }
+.config-generation__progress::-moz-progress-bar { border-radius: var(--radius-control); background: var(--color-accent); }
+.config-generation__job .config-generation__stage-detail { margin: 0; font-size: var(--font-size-caption); line-height: var(--line-height-body); }
+.config-generation__job--success { padding-block-start: var(--space-3); }
 .config-generation__success { display: flex; flex-wrap: wrap; width: 100%; align-items: center; gap: var(--space-2); }
-.config-generation__success-icon { color: var(--color-success); font-weight: var(--font-weight-semibold); }
+.config-generation__success-icon { width: 20px; height: 20px; flex: none; color: var(--color-success); }
 .config-generation__success-copy { flex: 1 1 12rem; color: var(--color-text-primary); font-size: var(--font-size-dense); }
 .config-generation__success .config-generation__primary { flex-shrink: 0; margin-inline-start: auto; }
 .config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-start: var(--space-3); padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
@@ -1009,8 +1126,40 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
 .config-generation__job .config-generation__retained { padding: var(--space-3); border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-text-primary); }
 .config-generation__partial { padding-block: var(--space-3); border-block-start: var(--border-width) solid var(--color-border-subtle); }
-.config-generation__intake-alert { margin-block: var(--space-3); padding: var(--space-4); border: 0; border-inline-start: 4px solid var(--color-warning); border-radius: var(--radius-control); background: var(--color-warning-subtle); color: var(--color-text-primary); }
+.config-generation__intake-alert { margin-block-start: var(--space-4); padding: 0; border: 0; color: var(--color-text-primary); }
 .config-generation__intake-alert p { margin: 0 0 var(--space-3); line-height: 1.6; }
+.config-generation__intake-counts { display: flex; flex-wrap: wrap; gap: var(--space-6); margin: 0 0 var(--space-4); padding-block: var(--space-3); border-block: var(--border-width) solid var(--color-border-subtle); }
+.config-generation__intake-counts > div { display: grid; gap: var(--space-1); }
+.config-generation__intake-counts dt { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__intake-counts dd { margin: 0; font-size: var(--font-size-body); font-variant-numeric: tabular-nums; }
+.config-generation__job .config-generation__intake-reason { color: var(--color-text-primary); font-size: var(--font-size-dense); }
+.config-generation__intake-details { margin-block-end: var(--space-4); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__intake-details summary { width: fit-content; cursor: pointer; }
+.config-generation__intake-details p { margin-block-start: var(--space-2); max-width: 70ch; }
+.config-generation__resume { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.config-generation__resume span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-generation.config-generation--has-job .config-generation__header { margin-block-end: var(--space-5); }
+.import-generation.config-generation--has-job .config-generation__scope { margin-inline-start: 0; }
+.import-generation.config-generation--has-job .config-generation__job { margin: 0; padding: 0; border: 0; }
+.import-generation .config-generation__work { min-width: 0; }
+.import-generation .config-generation__status-line { align-items: flex-start; gap: var(--space-2); }
+.import-generation .config-generation__state-icon { margin-block-start: 1px; width: 20px; height: 20px; }
+.import-generation .config-generation__status-copy { gap: var(--space-2); }
+.import-generation .config-generation__status-line > .app-button { margin-block-start: calc(-1 * var(--space-1)); }
+.import-generation .config-generation__percentage { padding-block-start: 2px; }
+.import-generation .config-generation__intake-counts { display: grid; gap: 0; margin-block: 0 var(--space-4); padding: 0; border: 0; }
+.import-generation .config-generation__intake-counts > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-5); padding-block: var(--space-3); border-block-end: var(--border-width) solid var(--color-border-subtle); }
+.import-generation .config-generation__intake-counts dt { font-size: var(--font-size-dense); }
+.import-generation .config-generation__intake-counts dd { flex: none; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
+.import-generation .config-generation__intake-counts .is-incomplete { color: var(--color-warning); }
+.import-generation .config-generation__intake-reason .app-button { min-height: var(--control-height-small); padding-inline: 0; color: var(--color-accent); text-decoration: underline; text-underline-offset: 3px; }
+.import-generation .config-generation__intake-details p { overflow-wrap: anywhere; }
+.import-generation .config-generation__resume { align-items: flex-start; flex-direction: column; gap: var(--space-2); }
+.import-generation .config-generation__success { display: block; }
+.import-generation .config-generation__success-copy { flex-basis: calc(100% - var(--space-6)); line-height: var(--line-height-body); }
+.import-generation .config-generation__success .config-generation__primary { margin-inline-start: var(--space-6); }
+@keyframes generation-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .config-generation__state-icon--running { animation: none; } }
 .config-generation__partial fieldset { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: 0 0 var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-control); }
 .config-generation__partial label { display: inline-flex; align-items: center; gap: var(--space-2); }
 .config-generation__warning,

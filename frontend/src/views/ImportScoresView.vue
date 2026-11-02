@@ -4,9 +4,10 @@ import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesi
 import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Upload, FileSpreadsheet, Trash2, ChevronRight } from '@lucide/vue'
+import { Upload, FileSpreadsheet, Trash2, ChevronRight, Pencil, CircleCheck, CircleAlert, Plus } from '@lucide/vue'
 import ConfigStageRail from '../components/config/ConfigStageRail.vue'
 import { useSessionStore } from '../stores/session'
+import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { sessionRouteDefinition } from '../navigation'
 import { fetchConfigEditor } from '../api/config-workspace'
@@ -34,6 +35,8 @@ import ImportAnswerCards from '../components/config/ImportAnswerCards.vue'
 import StudentMatchSelect from '../components/scan-grading/StudentMatchSelect.vue'
 import { fetchStudents, type StudentSummary } from '../api/students'
 import AppButton from '../components/design-system/AppButton.vue'
+import AppIconButton from '../components/design-system/AppIconButton.vue'
+import StatusBadge from '../components/design-system/StatusBadge.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
@@ -42,7 +45,11 @@ const route = useRoute()
 const sessionId = computed(() => Number(route.params.sessionId))
 const sessionStore = useSessionStore()
 const configStore = useConfigWorkspaceStore()
+const curriculumScope = useCurriculumScopeStore()
 const currentSession = computed(() => sessionStore.sessions.find(session => session.id === sessionId.value))
+const importVolumeLabel = computed(() => curriculumScope.volumes.find(
+  volume => volume.id === currentSession.value?.curriculum_volume_id,
+)?.label ?? '暂不归类')
 const editorReady = ref(false)
 const sourceReady = ref(false)
 function selectConfigStage(stage: string): void {
@@ -209,10 +216,52 @@ const confirmBlockedReason = computed(() => {
   if (!preview.value) return '请先生成导入预览'
   if (blockIssues.value.length > 0) return `还有 ${blockIssues.value.length} 个阻断问题`
   if (unresolvedRows.value.length > 0) return `还有 ${unresolvedRows.value.length} 行学生未对应`
-  if (preview.value.has_results && !replaceExisting.value) return '请勾选「覆盖已有成绩」'
+  if (preview.value.has_results && !replaceExisting.value) return '请勾选右侧「覆盖本场上次导入的全部成绩」'
   return ''
 })
 const canConfirm = computed(() => !confirming.value && confirmBlockedReason.value === '')
+const sheetBadge = computed(() => {
+  if (!uploads.value.length) return null
+  if (previewError.value) return { tone: 'danger' as const, label: '预览失败' }
+  if (previewLoading.value) return { tone: 'neutral' as const, label: '正在核对…' }
+  if (issueGroups.value.some(group => group.level === 'block' && group.target === 'import-upload-title')) return { tone: 'warning' as const, label: '需校正' }
+  return { tone: 'success' as const, label: '已完成' }
+})
+const studentsBadge = computed(() => unresolvedRows.value.length
+  ? { tone: 'warning' as const, label: `${unresolvedRows.value.length} 行待对应` }
+  : { tone: 'success' as const, label: '已完成' })
+const questionsBadge = computed(() => attentionQuestions.value.length
+  ? { tone: 'warning' as const, label: `${attentionQuestions.value.length} 题需核对` }
+  : { tone: 'success' as const, label: '已完成' })
+const totalVerdict = computed(() => {
+  const total = preview.value?.proposed_rubric_total
+  if (total === null || total === undefined) return '满分待确定'
+  if (total === observedTotal.value) return '一致'
+  return `相差 ${Math.abs(total - observedTotal.value)} 分`
+})
+const totalVerdictOk = computed(() => {
+  const total = preview.value?.proposed_rubric_total
+  return total !== null && total !== undefined && total === observedTotal.value
+})
+const barStatus = computed(() => {
+  if (confirming.value) return '正在导入…'
+  if (confirmBlockedReason.value) return confirmBlockedReason.value
+  if (preview.value) return `核对完成：${preview.value.students.matched} 名学生有成绩 · 满分合计 ${preview.value.proposed_rubric_total ?? '待确定'} 分`
+  return ''
+})
+const handleTarget = computed(() => {
+  if (editingSheet.value) return 'import-upload-title'
+  const block = issueGroups.value.find(group => group.level === 'block')
+  if (block) return block.target
+  if (unresolvedRows.value.length) return 'import-students'
+  return ''
+})
+const inProgressReason = computed(() => !!uploadBusy.value || !!removingId.value || previewLoading.value)
+function goHandle(): void {
+  const target = handleTarget.value
+  if (!target) return
+  document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 const observedTotal = computed(() => (preview.value?.questions ?? []).reduce(
   (total, question) => total + question.items.reduce(
     (sum, item) => sum + (item.observed_max ?? 0), 0,
@@ -539,6 +588,18 @@ watch(sessionId, () => {
 <template>
   <article class="import-scores import-workspace" aria-labelledby="import-scores-title">
     <PageHeader title="考试配置" title-id="import-scores-title">
+      <template v-if="loadState === 'ready' && currentSession" #meta>
+        <div class="import-exam-chip">
+          <div class="import-exam-chip__line">
+            <span class="import-exam-chip__name" :title="currentSession.name">{{ currentSession.name }}</span>
+            <StatusBadge tone="neutral" label="已有成绩导入" />
+            <AppIconButton label="编辑考试信息" size="small" @click="selectConfigStage('draft')">
+              <Pencil :size="15" aria-hidden="true" />
+            </AppIconButton>
+          </div>
+          <span class="import-exam-chip__meta">{{ importVolumeLabel }} · {{ currentSession.exam_date || state?.exam_date || '未记录日期' }}</span>
+        </div>
+      </template>
       <template v-if="loadState === 'ready'" #actions>
         <ConfigStageRail phase="editor" active-stage="import" :session-ready="true"
           :source-ready="sourceReady" :generation-submitted="configStore.sessionId === sessionId && configStore.jobId !== null"
@@ -556,40 +617,46 @@ watch(sessionId, () => {
       retry-label="重新加载" @retry="refresh" />
 
     <template v-else>
-      <div class="import-work-head">
-        <div><h2>导入已有成绩</h2><p>先核对成绩列与学生对应，再确认保存。</p></div>
-        <div class="import-exam-summary">
-          <strong>{{ currentSession?.name }}</strong><span>{{ state?.exam_date || '未记录日期' }}</span>
-          <AppButton variant="ghost" size="small" @click="selectConfigStage('editor')">返回原卷分值核对</AppButton>
+      <div class="import-panel">
+        <FeedbackBanner v-if="confirmResult" tone="success" class="import-panel__banner"
+          :description="`已导入 ${confirmResult.imported_students} 名学生、${confirmResult.teacher_final_items} 个评分项${confirmResult.absent_students ? `，另有 ${confirmResult.absent_students} 人无有效成绩` : ''}。`" />
+        <div v-if="confirmResult" class="import-links">
+          <a href="/results">去成绩中心查看 →</a>
+          <a href="/knowledge-overview">去学情总览 →</a>
         </div>
-      </div>
-      <section class="import-section import-upload-section" aria-labelledby="import-upload-title">
-        <header class="import-section-heading">
-          <div><h2 id="import-upload-title">学生成绩表</h2><p>上传题目得分或学生选项表，先预览列对应和学生成绩。</p></div>
-          <span v-if="state?.receipt" class="import-note">上次导入 {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.imported_at.replace('T', ' ') }}</span>
-        </header>
-        <div class="import-upload-layout" :class="{ 'has-files': uploads.length }">
-          <div class="import-upload-actions">
-            <div class="import-file-picker" @dragover.prevent @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
-              <Upload aria-hidden="true" />
-              <div><strong>{{ uploads.length ? '添加本次考试的其他成绩表' : '上传本次考试成绩表' }}</strong><p>拖入文件或点击选择 · XLSX、XLS、CSV · 可多选</p></div>
-              <input
-                ref="fileInput"
-                type="file"
-                multiple
-                accept=".xlsx,.xls,.csv"
-                class="import-file-input"
-                :disabled="uploadBusy"
-                aria-label="选择成绩表"
-                @change="uploadFiles(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''"
-              >
-              <AppButton variant="secondary" :disabled="uploadBusy" @click="fileInput?.click()">
-                {{ uploadBusy ? '正在上传…' : '选择成绩表' }}
-              </AppButton>
+        <section class="import-sec import-upload-section" aria-labelledby="import-upload-title">
+          <header class="import-sec__head">
+            <span class="import-sec__n">1</span>
+            <h2 id="import-upload-title">成绩表</h2>
+            <div class="import-sec__side">
+              <StatusBadge v-if="sheetBadge" :tone="sheetBadge.tone" :label="sheetBadge.label" />
+              <AppButton v-if="uploads.length" variant="ghost" size="small" :disabled="uploadBusy" @click="fileInput?.click()"><Plus :size="15" aria-hidden="true" />添加成绩表</AppButton>
             </div>
-            <p v-if="uploadMessage" class="import-warn" role="alert">{{ uploadMessage }}</p>
+          </header>
+          <p class="import-sec__desc">上传题目得分或学生选项表，先预览列对应和学生成绩。<template v-if="state?.receipt">上次导入 {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.imported_at.replace('T', ' ') }}。</template></p>
+          <input
+            ref="fileInput"
+            type="file"
+            multiple
+            accept=".xlsx,.xls,.csv"
+            class="import-file-input"
+            :disabled="uploadBusy"
+            aria-label="选择成绩表"
+            @change="uploadFiles(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''"
+          >
+          <div v-if="!uploads.length" class="import-upload-layout">
+            <div class="import-upload-actions">
+              <div class="import-file-picker" @dragover.prevent @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
+                <Upload aria-hidden="true" />
+                <div><strong>上传本次考试成绩表</strong><p>拖入文件或点击选择 · XLSX、XLS、CSV · 可多选</p></div>
+                <AppButton variant="secondary" :disabled="uploadBusy" @click="fileInput?.click()">
+                  {{ uploadBusy ? '正在上传…' : '选择成绩表' }}
+                </AppButton>
+              </div>
+            </div>
           </div>
-          <div v-if="uploads.length" class="import-files">
+          <p v-if="uploadMessage" class="import-warn" role="alert">{{ uploadMessage }}</p>
+          <div v-if="uploads.length" class="import-files" @dragover.prevent @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
             <p class="import-note import-files-note">总表会读取全部学生行，并按表内班级对应名册。只选总表或分班明细中的一套，避免重复导入。</p>
             <div v-for="upload in uploads" :key="upload.upload_id" class="import-file-group">
               <header class="import-file-heading">
@@ -599,29 +666,21 @@ watch(sessionId, () => {
               </header>
               <div v-for="original in upload.sheets" :key="original.name" class="import-sheet" :class="{ 'import-sheet--ignored': !includedUploadIds.has(upload.upload_id) || sheetMappings[upload.upload_id]?.[original.name]?.ignore }">
                 <div v-for="sheet in [displayedSheet(upload.upload_id, original)]" :key="sheet.name" class="import-sheet-row">
-                  <TCheckbox class="import-sheet-name" :checked="includedUploadIds.has(upload.upload_id) && !sheetMappings[upload.upload_id]?.[sheet.name]?.ignore" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`使用工作表 ${sheet.name}`" @change="checked => setSheetMapping(upload.upload_id, sheet.name, { ...sheetMappings[upload.upload_id]?.[sheet.name], ignore: !checked })"><span>{{ sheet.name }}<small>{{ sheetMappings[upload.upload_id]?.[sheet.name]?.ignore ? '已跳过' : '参与预览' }}</small></span></TCheckbox>
+                  <TCheckbox class="import-sheet-name" :checked="includedUploadIds.has(upload.upload_id) && !sheetMappings[upload.upload_id]?.[sheet.name]?.ignore" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`使用工作表 ${sheet.name}`" @change="checked => setSheetMapping(upload.upload_id, sheet.name, { ...sheetMappings[upload.upload_id]?.[sheet.name], ignore: !checked })"><span>{{ sheet.name }}<small v-if="sheetMappings[upload.upload_id]?.[sheet.name]?.ignore">已跳过</small></span></TCheckbox>
                   <span class="import-sheet-type">{{ sheetLabel(sheet) }}</span>
                   <span class="import-sheet-count">{{ sheet.row_count }} 行</span>
                   <div class="import-sheet-class"><span v-if="sheetHasClass(sheet)">全部班级 · 按表内班级</span>
                     <TSelect v-select-input v-else-if="sheetNeedsClass(sheet)" class="app-select" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-label="`${sheet.name} 对应班级`" :value="sheetClassValue(upload.upload_id, sheet.name)" @change="setSheetClass(upload.upload_id, sheet.name, $event as string)"><TOption value="" :label="sheet.class_hint ? classChoiceLabel(sheet.class_hint) + '（自动）' : '自动对应'" :title="sheet.class_hint ? '自动识别：' + classChoiceLabel(sheet.class_hint) : '全部学生 · 自动对应'" /><TOption v-for="className in rosterClasses" :key="className" :value="className" :label="classChoiceLabel(className)" :title="'补充班级：' + classChoiceLabel(className)" /></TSelect>
                     <span v-else>{{ isSummary(sheet) ? '无需导入' : '按学号 / 姓名对应' }}</span></div>
-                  <AppButton variant="ghost" size="small" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-expanded="editingSheet === sheetKey(upload.upload_id, sheet.name)" @click="editingSheet = editingSheet === sheetKey(upload.upload_id, sheet.name) ? '' : sheetKey(upload.upload_id, sheet.name)">{{ editingSheet === sheetKey(upload.upload_id, sheet.name) ? '收起校正' : '校正表格' }}</AppButton>
+                  <AppButton variant="secondary" size="small" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-expanded="editingSheet === sheetKey(upload.upload_id, sheet.name)" @click="editingSheet = editingSheet === sheetKey(upload.upload_id, sheet.name) ? '' : sheetKey(upload.upload_id, sheet.name)">{{ editingSheet === sheetKey(upload.upload_id, sheet.name) ? '收起校正' : '校正表格' }}</AppButton>
                 </div>
                 <ScoreSheetMappingEditor v-if="editingSheet === sheetKey(upload.upload_id, original.name)" :sheet="displayedSheet(upload.upload_id, original)" :model-value="sheetMappings[upload.upload_id]?.[original.name] ?? {}" @cancel="editingSheet = ''" @update:model-value="setSheetMapping(upload.upload_id, original.name, { ...$event, ignore: false }); editingSheet = ''" />
               </div>
             </div>
           </div>
-        </div>
-      </section>
-
-      <section v-if="uploads.length" class="import-section" aria-labelledby="import-preview-title">
-        <header class="import-preview-heading">
-          <h2 id="import-preview-title">导入预览</h2>
           <p v-if="previewLoading" role="status" class="import-check-summary">正在核对成绩表…</p>
           <p v-else-if="previewError" class="import-warn" role="alert">{{ previewError }}</p>
-          <p v-else-if="preview" class="import-check-summary" role="status">{{ confirmBlockedReason || '已完成核对，可以确认导入' }}</p>
-        </header>
-        <template v-if="preview">
+          <template v-if="preview">
           <div v-if="issueGroups.length" class="import-issues" aria-label="导入检查结果">
             <div class="import-issue-triggers">
               <AppButton
@@ -636,34 +695,16 @@ watch(sessionId, () => {
               <a :href="`#${activeIssueGroup.target}`">{{ activeIssueGroup.target === 'import-students' ? '去处理学生对应' : activeIssueGroup.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }} →</a>
             </div>
           </div>
-
-          <template v-if="preview.diff && preview.diff.length">
-            <h3>重新导入的变化</h3>
-            <div class="import-table-wrap"><table class="app-table">
-              <thead>
-                <tr><th>学生</th><th>题</th><th>原分 → 新分</th><th></th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="(entry, index) in preview.diff" :key="index">
-                  <td>{{ studentNameOf.get(entry.student_id) ?? `学生 ${entry.student_id}` }}</td>
-                  <td>{{ diffItemLabel(entry.item_id) }}</td>
-                  <td class="is-num">{{ entry.old_score ?? '—' }} → {{ entry.new_score }}</td>
-                  <td><span v-if="entry.teacher_edited" class="import-tag">导入后教师改过</span></td>
-                </tr>
-              </tbody>
-            </table></div>
           </template>
-          <TCheckbox v-if="preview.has_results" class="import-radio import-replace" v-model="replaceExisting">
+        </section>
 
-            覆盖已有成绩（重新导入会替换本场上次导入的全部成绩）
-          </TCheckbox>
-
-          <section id="import-students" class="import-mapping-section" aria-labelledby="import-students-title">
-            <header class="import-mapping-heading">
-              <h3 id="import-students-title">学生对应</h3>
-              <p class="import-student-counts import-note"><span>有成绩 <strong>{{ preview.students.matched }}</strong> 人</span><span>待对应 <strong>{{ unresolvedRows.length }}</strong> 行</span><span>无有效成绩 <strong>{{ preview.students.absent.length }}</strong> 人</span></p>
-              <span v-if="!unresolvedRows.length" class="import-good">已完成</span>
-            </header>
+        <section v-if="preview" id="import-students" class="import-sec" aria-labelledby="import-students-title">
+          <header class="import-sec__head">
+            <span class="import-sec__n">2</span>
+            <h2 id="import-students-title">学生对应</h2>
+            <div class="import-sec__side"><StatusBadge :tone="studentsBadge.tone" :label="studentsBadge.label" /></div>
+          </header>
+          <p class="import-student-counts import-note"><span>有成绩 <strong>{{ preview.students.matched }}</strong> 人</span><span>待对应 <strong>{{ unresolvedRows.length }}</strong> 行</span><span>无有效成绩 <strong>{{ preview.students.absent.length }}</strong> 人</span></p>
             <p v-if="unresolvedRows.length" class="import-note">搜索名册中的姓名或学号完成对应；与本次考试无关的行可跳过。</p>
             <div v-if="unresolvedRows.length" class="import-student-headings" aria-hidden="true"><span>表中学生 · 需要处理</span><span>来源</span><span>对应到名册</span></div>
             <ul v-if="unresolvedRows.length" class="import-student-list" aria-label="待对应的学生">
@@ -693,36 +734,45 @@ watch(sessionId, () => {
             <p v-if="Object.keys(preview.students.skipped_by_class).length" class="import-note">名册外班级已跳过：{{ Object.entries(preview.students.skipped_by_class).map(([name, count]) => `${name} 班 ${count} 行`).join('、') }}</p>
           </section>
 
-          <section id="import-questions" class="import-mapping-section" aria-labelledby="import-questions-title">
-            <header class="import-mapping-heading"><div><h3 id="import-questions-title">题目对应</h3><p class="import-note">共 {{ mappingQuestions.length }} 题 · {{ attentionQuestions.length ? `${attentionQuestions.length} 题需核对处理方式或满分依据` : '均已按列对应' }}</p></div><AppButton variant="ghost" size="small" @click="showAllMapping = !showAllMapping">{{ showAllMapping ? '只看本轮核对题' : `查看全部 ${mappingQuestions.length} 题` }}</AppButton></header>
-          <div v-if="orderedQuestionGroups.length" class="import-question-groups">
-            <section v-for="entry in orderedQuestionGroups" :key="entry.key" class="import-question-group" :aria-labelledby="entry.kind === 'combined' ? `import-group-${entry.group.group_id}` : `import-question-${entry.question.question_id}`">
-              <template v-if="entry.kind === 'combined'">
-                <header class="import-question-heading"><h4 :id="`import-group-${entry.group.group_id}`">{{ entry.group.label }}</h4><span class="import-note">合并给分</span></header>
-                <p class="import-group-members">包含 {{ entry.group.question_ids.map(questionNumber).join('、') }} 题</p>
-                <div class="import-question-table-wrap"><table class="app-table import-combined-table" :aria-label="`${entry.group.label} 合并给分统计`">
-                  <thead><tr><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">满分人数</th><th scope="col" class="is-num">0 分人数</th><th scope="col" class="is-num">中间分人数</th></tr></thead>
-                  <tbody><tr><td class="is-num">{{ entry.group.max_score ?? '待确定' }}</td><td class="is-num">{{ entry.group.counts.full }}</td><td class="is-num">{{ entry.group.counts.zero }}</td><td class="is-num">{{ entry.group.counts.intermediate + entry.group.counts.derived }}</td></tr></tbody>
-                </table></div>
-                <p class="import-question-note">满分和 0 分计入掌握度，中间分只计入总分和排名。</p>
-              </template>
-              <template v-else>
-                <header class="import-question-heading">
-                  <h4 :id="`import-question-${entry.question.question_id}`">第 {{ questionNumber(entry.question.question_id) }} 题</h4>
-                  <div v-if="entry.question.choice === 'parts' || (entry.question.choice === 'whole' && canChooseParts(entry.question.columns))" class="import-question-choices" role="group" :aria-label="`第 ${questionNumber(entry.question.question_id)} 题导入方式`">
-                    <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'parts'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'parts' }">按小问</TRadio>
-                    <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'whole'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'whole' }">按整题</TRadio>
-                  </div>
-                  <span v-else class="import-note">{{ CHOICE_LABELS[entry.question.choice] ?? entry.question.choice }}</span>
-                  <span v-if="entry.question.status === 'needs_confirm'" class="import-question-attention">待核对</span>
-                </header>
-                <div class="import-question-table-wrap"><table class="app-table import-question-table" :aria-label="`第 ${questionNumber(entry.question.question_id)} 题对应明细`">
-                  <colgroup><col class="import-column-source"><col class="import-column-item"><col class="import-column-max"><col class="import-column-observed"></colgroup>
-                  <thead><tr><th scope="col">成绩表列</th><th scope="col">评分项</th><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">表中最高（分）</th></tr></thead>
-                  <tbody>
-                    <tr v-for="item in entry.question.items" :key="item.item_id">
+          <section v-if="preview" id="import-questions" class="import-sec" aria-labelledby="import-questions-title">
+            <header class="import-sec__head">
+              <span class="import-sec__n">3</span>
+              <h2 id="import-questions-title">题目与满分</h2>
+              <div class="import-sec__side">
+                <StatusBadge :tone="questionsBadge.tone" :label="questionsBadge.label" />
+                <div class="app-segmented" role="group" aria-label="题目显示范围">
+                  <button type="button" :class="{ 'is-active': !showAllMapping }" :aria-pressed="!showAllMapping" @click="showAllMapping = false">需核对 {{ attentionQuestions.length }}</button>
+                  <button type="button" :class="{ 'is-active': showAllMapping }" :aria-pressed="showAllMapping" @click="showAllMapping = true">全部 {{ mappingQuestions.length }}</button>
+                </div>
+              </div>
+            </header>
+            <div class="import-table-wrap"><table class="app-table import-map-table" aria-label="题目与满分对应表">
+              <colgroup><col style="width: 88px"><col style="width: 80px"><col style="width: 170px"><col style="width: 160px"><col style="width: 96px"><col style="width: 104px"><col></colgroup>
+              <thead><tr><th scope="col">题号</th><th scope="col">评分项</th><th scope="col">成绩表列</th><th scope="col">导入方式</th><th scope="col" class="is-num">满分（分）</th><th scope="col" class="is-num">表中最高（分）</th><th scope="col">满分依据</th></tr></thead>
+              <tbody>
+                <template v-for="entry in orderedQuestionGroups" :key="entry.key">
+                  <tr v-if="entry.kind === 'combined'">
+                    <th scope="row">{{ entry.group.label }}</th>
+                    <td>合并给分</td>
+                    <td>包含 {{ entry.group.question_ids.map(questionNumber).join('、') }} 题</td>
+                    <td>合并给分</td>
+                    <td class="is-num">{{ entry.group.max_score ?? '待确定' }}</td>
+                    <td class="is-num">{{ entry.group.observed_max ?? '—' }}</td>
+                    <td class="import-basis">满分 {{ entry.group.counts.full }} 人 · 0 分 {{ entry.group.counts.zero }} 人 · 中间分 {{ entry.group.counts.intermediate + entry.group.counts.derived }} 人；满分和 0 分计入掌握度，中间分只计入总分和排名</td>
+                  </tr>
+                  <template v-else>
+                    <tr v-for="(item, itemIndex) in entry.question.items" :key="item.item_id"
+                      :class="{ 'is-attention': attentionQuestions.some(q => q.question_id === entry.question.question_id) }">
+                      <th v-if="itemIndex === 0" scope="row" :rowspan="entry.question.items.length">第 {{ questionNumber(entry.question.question_id) }} 题</th>
+                      <td>{{ partLabel(item.item_id).replace(/^（(.+)）$/, '小问$1') }}</td>
                       <td>{{ itemColumns(entry.question, item.item_id) }}</td>
-                      <th scope="row">{{ partLabel(item.item_id).replace(/^（(.+)）$/, '小问$1') }}</th>
+                      <td v-if="itemIndex === 0" :rowspan="entry.question.items.length">
+                        <div v-if="entry.question.choice === 'parts' || (entry.question.choice === 'whole' && canChooseParts(entry.question.columns))" class="import-question-choices" role="group" :aria-label="`第 ${questionNumber(entry.question.question_id)} 题导入方式`">
+                          <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'parts'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'parts' }">按小问</TRadio>
+                          <TRadio class="import-radio" :name="`part-${entry.question.question_id}`" :checked="entry.question.choice === 'whole'" @change="partChoices = { ...partChoices, [entry.question.question_id]: 'whole' }">按整题</TRadio>
+                        </div>
+                        <span v-else class="import-note">{{ CHOICE_LABELS[entry.question.choice] ?? entry.question.choice }}</span>
+                      </td>
                       <td class="is-num">
                         <input
                           class="app-input import-max__input" type="number" min="0" step="0.5"
@@ -733,132 +783,126 @@ watch(sessionId, () => {
                         >
                       </td>
                       <td class="is-num" :class="{ 'import-observed--over': observedExceedsMax(item) }">{{ item.observed_max ?? '—' }}</td>
+                      <td v-if="itemIndex === 0" :rowspan="entry.question.items.length" class="import-basis">
+                        <p v-for="note in maxSourceNotes(entry.question)" :key="note">{{ note.replace(/^满分依据：/, '') }}</p>
+                        <p v-if="parentCheckColumns(entry.question)">整题列 {{ parentCheckColumns(entry.question) }} 仅用于核对小问合计。</p>
+                        <p v-if="entry.question.status === 'needs_confirm'" class="import-question-attention">请核对成绩表小问与原卷是否对应；确认一致后可按小问导入。</p>
+                      </td>
                     </tr>
-                  </tbody>
-                </table></div>
-                <div class="import-question-notes">
-                  <details v-if="entry.question.choice === 'parts'" class="import-question-evidence">
-                    <summary :aria-label="`第 ${questionNumber(entry.question.question_id)} 题满分依据与校验`">满分依据与校验</summary>
-                    <div class="import-question-evidence-lines">
-                      <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
-                      <p v-if="parentCheckColumns(entry.question)" class="import-question-note">整题列 {{ parentCheckColumns(entry.question) }} 仅用于核对小问合计。</p>
-                    </div>
-                  </details>
-                  <template v-else>
-                    <p v-for="note in maxSourceNotes(entry.question)" :key="note" class="import-question-note">{{ note }}</p>
                   </template>
-                  <p v-if="entry.question.status === 'needs_confirm'" class="import-question-note import-question-attention">请核对成绩表小问与原卷是否对应；确认一致后可按小问导入。</p>
-                </div>
-              </template>
-            </section>
-          </div>
-          <div class="import-mapping-totals"><span>评分依据满分合计 <strong>{{ preview.proposed_rubric_total ?? '待确定' }}</strong> 分</span><span>表中最高分合计 <strong>{{ observedTotal }}</strong> 分</span></div>
-          <div v-if="preview.section_checks.length" class="import-section-checks">
-            <p v-for="check in preview.section_checks" :key="check.label" class="import-note">{{ sectionCheckText(check) }}</p>
-          </div>
+                </template>
+                <tr v-if="!orderedQuestionGroups.length"><td colspan="7">本轮没有需核对的题目，可切换到“全部”查看</td></tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="4">全卷合计</td>
+                  <td class="is-num">{{ preview.proposed_rubric_total ?? '待确定' }}</td>
+                  <td class="is-num">{{ observedTotal }}</td>
+                  <td :class="{ 'is-success': totalVerdictOk }"><span class="import-verdict"><CircleCheck v-if="totalVerdictOk" :size="15" aria-hidden="true" class="import-verdict-icon" />{{ totalVerdict }}</span></td>
+                </tr>
+              </tfoot>
+            </table></div>
+            <div v-if="preview.section_checks.length" class="import-section-checks">
+              <p v-for="check in preview.section_checks" :key="check.label" class="import-note">{{ sectionCheckText(check) }}</p>
+            </div>
           </section>
-        </template>
-      </section>
 
-      <section v-if="uploads.length" class="import-section import-confirm" aria-labelledby="import-confirm-title">
-        <header class="import-confirm__heading">
-          <h2 id="import-confirm-title">确认导入</h2>
-        <div class="import-confirm__bar">
-          <AppButton
-            variant="primary"
-            :disabled="!canConfirm"
-            @click="confirm"
-          >{{ confirming ? '正在导入…' : '确认导入' }}</AppButton>
-          <span v-if="confirmBlockedReason && !confirming" class="import-note">{{ confirmBlockedReason }}</span>
-        </div>
-        </header>
-        <FeedbackBanner v-if="confirmResult" tone="success"
-          :description="`已导入 ${confirmResult.imported_students} 名学生、${confirmResult.teacher_final_items} 个评分项${confirmResult.absent_students ? `，另有 ${confirmResult.absent_students} 人无有效成绩` : ''}。`" />
-        <div v-if="confirmResult" class="import-links">
-          <a href="/results">去成绩中心查看 →</a>
-          <a href="/knowledge-overview">去学情总览 →</a>
-        </div>
+          <div v-if="preview?.diff?.length" class="import-sec">
+            <h3 class="import-sec__subhead">重新导入的变化</h3>
+            <div class="import-table-wrap"><table class="app-table">
+              <thead>
+                <tr><th>学生</th><th>题</th><th>原分 → 新分</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(entry, index) in preview?.diff ?? []" :key="index">
+                  <td>{{ studentNameOf.get(entry.student_id) ?? `学生 ${entry.student_id}` }}</td>
+                  <td>{{ diffItemLabel(entry.item_id) }}</td>
+                  <td class="is-num">{{ entry.old_score ?? '—' }} → {{ entry.new_score }}</td>
+                  <td><span v-if="entry.teacher_edited" class="import-tag">导入后教师改过</span></td>
+                </tr>
+              </tbody>
+            </table></div>
+          </div>
+
+        <section class="import-sec" aria-labelledby="import-cards-title">
+          <header class="import-sec__head">
+            <span class="import-sec__n">4</span>
+            <h2 id="import-cards-title">答题卡（可选）</h2>
+          </header>
+          <details class="import-cards">
+            <summary>上传后可按学生与题号查看原卷</summary>
+            <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
+          </details>
+        </section>
+
         <FeedbackBanner v-if="staleNotice" tone="warning" :description="staleNotice" />
         <FeedbackBanner v-if="confirmError" tone="error" :description="confirmError" />
-
-      </section>
-      <details class="import-section import-cards">
-        <summary>答题卡 <span>可选 · 按学生与题号查看</span></summary>
-        <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
-      </details>
+        <footer class="import-sticky-bar">
+          <p class="import-sticky-bar__status" :class="{ 'is-warning': !confirming && !!confirmBlockedReason && !inProgressReason, 'is-success': !confirming && !confirmBlockedReason && !!preview }">
+            <CircleAlert v-if="!confirming && confirmBlockedReason && !inProgressReason" aria-hidden="true" />
+            <CircleCheck v-else-if="!confirming && preview && !confirmBlockedReason" aria-hidden="true" />
+            <span>{{ barStatus }}</span>
+            <a v-if="!confirming && confirmBlockedReason && handleTarget" href="" @click.prevent="goHandle">去处理</a>
+          </p>
+          <div class="import-sticky-bar__actions">
+            <TCheckbox v-if="preview?.has_results" id="import-overwrite" class="import-radio import-replace" v-model="replaceExisting">
+              覆盖本场上次导入的全部成绩<template v-if="state?.receipt">（{{ state.receipt.counts.students }} 名学生）</template>
+            </TCheckbox>
+            <AppButton variant="ghost" @click="selectConfigStage('generation')">返回题目资料</AppButton>
+            <AppButton
+              variant="primary"
+              :disabled="!canConfirm"
+              @click="confirm"
+            >{{ confirming ? '正在导入…' : '确认导入' }}</AppButton>
+          </div>
+        </footer>
+      </div>
     </template>
   </article>
 </template>
 
 <style scoped>
 .import-scores { padding-bottom: var(--space-8); }
-.import-work-head { margin-inline: var(--page-inset-x); }
-.import-section { margin: 0 var(--page-inset-x) var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-surface); }
-.import-section .import-section-heading h2 { margin: 0; }
 .import-upload-section { container: import-upload / inline-size; }
 .import-upload-layout { display: grid; gap: var(--space-4) var(--space-6); align-items: start; }
 .import-upload-actions, .import-files { min-width: 0; }
 .import-files { container: import-files / inline-size; }
-.import-section .import-file-picker { margin: 0; }
+.import-sec .import-file-picker { margin: 0; }
 .import-table-wrap { width: 100%; overflow-x: auto; }
-.import-section .app-table { width: 100%; min-width: 640px; }
-.import-section .app-table :is(th, td) { overflow-wrap: anywhere; }
+.import-sec .app-table { width: 100%; min-width: 640px; }
+.import-sec .app-table :is(th, td) { overflow-wrap: anywhere; }
 .import-cards summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); cursor: pointer; font-weight: var(--font-weight-medium); }
 .import-cards summary span { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
 .import-cards :deep(.import-originals) { margin: 0; border: 0; }
 .import-cards :deep(.import-originals > h2) { display: none; }
-.import-section h2 { margin: 0 0 var(--space-3); }
-.import-section h3 { margin: var(--space-4) 0 var(--space-2); }
-.import-hint { color: var(--color-text-secondary); margin: 0 0 var(--space-2); }
+.import-sec__subhead { margin: 0 0 var(--space-3); font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
 .import-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin: 4px 0 0; }
 .import-warn { color: var(--color-warning); margin: var(--space-2) 0 0; }
-.import-upload-bar { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .import-radio { display: inline-flex; align-items: center; gap: 4px; margin-right: var(--space-3); white-space: nowrap; }
-.import-replace { display: flex; align-items: flex-start; margin-top: var(--space-3); white-space: normal; }
+.import-replace { display: flex; align-items: flex-start; white-space: normal; }
 .import-max__input { --app-control-height: var(--control-height-small); width: 4.25rem; max-width: 100%; min-height: var(--control-height-small); text-align: end; }
 .import-observed--over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 .import-tag { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
-.import-links { display: flex; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
+.import-links { display: flex; gap: var(--space-4); }
 .import-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.import-link { border: none; background: none; padding: 0; color: var(--color-primary); cursor: pointer; font: inherit; }
-.import-link:hover { text-decoration: underline; }
-.import-confirm {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
-  margin-bottom: var(--space-5);
-  padding: var(--space-3) var(--space-4);
-  border-top: var(--border-width-thin) solid var(--color-border-subtle);
-  background: var(--color-bg-surface);
-}
-.import-confirm__heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
-.import-confirm__heading h2 { margin: 0; font-size: var(--font-size-h3); }
-.import-confirm__bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
-.import-confirm__bar .import-note { order: -1; }
-.import-confirm :deep(.feedback-banner) { margin-top: var(--space-3); }
-@media (max-width: 720px) {
-  .import-section { padding: var(--space-4); }
-  .import-links { flex-wrap: wrap; }
-}
-
 .import-files-note { margin: 0 0 var(--space-3); }
 .import-file-group { border-block-start: 1px solid var(--color-border-default); }
 .import-file-heading { display: flex; align-items: center; gap: var(--space-3); padding-block: var(--space-3); }
+.import-file-heading :deep(.t-checkbox__label) { display: inline-flex; align-items: center; gap: var(--space-3); }
 .import-file-heading label { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; }
 .import-file-heading strong { overflow-wrap: anywhere; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
 .import-file-heading svg { flex: none; width: 18px; height: 18px; color: var(--color-text-secondary); }
 .import-file-heading .app-button, .import-file-heading > span { flex: none; }
-.import-sheet-row { display: grid; grid-template-columns: minmax(9rem, 1.4fr) minmax(7rem, 1fr) 4rem minmax(11rem, 1.2fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-2) var(--space-3); margin-inline-start: var(--space-5); border-block-start: 1px solid var(--color-border-subtle); font-size: var(--font-size-dense); }
+.import-sheet-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-2) var(--space-3); margin-inline-start: var(--space-5); border-block-start: 1px solid var(--color-border-subtle); font-size: var(--font-size-dense); }
+.import-sheet-row > .app-button { margin-inline-start: auto; }
 .import-sheet-name { display: flex; gap: var(--space-3); align-items: center; min-width: 0; }
-.import-sheet-name small { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); margin-top: var(--space-1); }
-.import-sheet-count { text-align: end; font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
-.import-sheet-class, .import-sheet-type { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.import-sheet-class .app-input { width: 100%; }
+.import-sheet-name small { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin-inline-start: var(--space-2); }
+.import-sheet-count { font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+.import-sheet-class, .import-sheet-type { color: var(--color-text-secondary); font-size: var(--font-size-caption); white-space: nowrap; }
+.import-sheet-class .app-select { max-width: 240px; }
 .import-sheet--ignored .import-sheet-row { background: var(--color-bg-subtle); }
-.import-preview-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-3); }
-.import-section .import-preview-heading h2 { margin: 0; }
-.import-check-summary { font-size: var(--font-size-caption); color: var(--color-text-secondary); margin: 0; }
-.import-issues { margin-block: var(--space-3) var(--space-4); }
+.import-check-summary { font-size: var(--font-size-caption); color: var(--color-text-secondary); margin: var(--space-2) 0 0; }
+.import-issues { margin-block: var(--space-3) var(--space-2); }
 .import-issue-triggers { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 .import-issue-trigger :deep(.app-button__label) { gap: var(--space-2); }
 .import-issue-trigger svg { flex: none; }
@@ -871,18 +915,16 @@ watch(sessionId, () => {
 .import-issue-messages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-2) var(--space-6); max-height: 18rem; overflow: auto; }
 .import-issue-messages p { margin: 0; line-height: var(--line-height-body); overflow-wrap: anywhere; }
 .import-issue-details a { display: inline-block; margin-top: var(--space-2); color: var(--color-accent); text-underline-offset: 3px; }
-.import-mapping-section { container: import-mapping / inline-size; padding-block: var(--space-4); border-block-start: 1px solid var(--color-border-default); scroll-margin-top: 8rem; }
-.import-mapping-heading, .import-mapping-heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); }
-.import-mapping-heading { margin-bottom: var(--space-3); }
-.import-section .import-mapping-heading h3, .import-mapping-heading .import-note { margin: 0; }
-.import-good { color: var(--color-success); font-size: var(--font-size-caption); }
-.import-student-counts { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.import-student-counts strong { font-weight: var(--font-weight-medium); color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.import-student-counts { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: baseline; margin: 0 0 var(--space-3); }
+.import-student-counts strong { font-weight: var(--font-weight-semibold); font-size: var(--font-size-h3); color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.import-verdict-icon { color: var(--color-success); }
+.import-verdict { display: inline-flex; align-items: center; gap: var(--space-1); white-space: nowrap; }
 .import-student-list { list-style: none; padding: 0; margin: 0; }
 .import-student-headings, .import-student-row { display: grid; grid-template-columns: minmax(10rem, .9fr) minmax(10rem, 1fr) minmax(19rem, 1.3fr); gap: var(--space-5); align-items: center; }
 .import-student-headings { margin-top: var(--space-3); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--color-border-strong); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .import-student-row { padding-block: var(--space-3); }
 .import-student-row + .import-student-row { border-top: var(--border-width) solid var(--color-border-subtle); }
+.import-sec[id="import-students"], .import-sec[id="import-questions"] { scroll-margin-top: 8rem; }
 .import-student-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); font-size: var(--font-size-dense); }
 .import-student-identity > span, .import-student-identity p, .import-student-source { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .import-student-identity p { flex-basis: 100%; margin: 0; }
@@ -891,7 +933,7 @@ watch(sessionId, () => {
 .import-source-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .import-student-match { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .import-student-picker { min-width: 0; flex: 1; }
-.import-student-summaries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-4); align-items: start; }
+.import-student-summaries { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); align-items: flex-start; }
 .import-student-details { font-size: var(--font-size-dense); min-width: 0; }
 .import-student-details summary { padding-block: var(--space-2); cursor: pointer; }
 .import-absent-group { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3); padding-block: var(--space-2); font-size: var(--font-size-caption); }
@@ -900,40 +942,9 @@ watch(sessionId, () => {
 .import-section-checks .import-note { margin: 0; }
 .import-override { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--font-size-caption); }
 .import-override > span { flex: 1; overflow-wrap: anywhere; }
-.import-question-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3) var(--space-6); align-items: start; margin-bottom: var(--space-3); }
-.import-question-group { min-width: 0; padding-top: var(--space-2); border-top: var(--border-width) solid var(--color-border-strong); }
-.import-question-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin-bottom: var(--space-1); }
-.import-question-heading h4 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
-.import-question-heading .import-note { margin: 0; }
 .import-question-choices { display: flex; gap: var(--space-3); font-size: var(--font-size-caption); }
 .import-question-choices .import-radio { margin: 0; }
-.import-question-attention { color: var(--color-warning); font-size: var(--font-size-caption); }
-.import-question-table-wrap { width: 100%; overflow-x: auto; }
-.import-section :is(.import-question-table, .import-combined-table) { table-layout: fixed; min-width: 22rem; }
-.import-section :is(.import-question-table, .import-combined-table) :is(th, td) { padding: var(--space-1) var(--space-2); }
-.import-section .import-question-table tbody :is(th, td) { padding-block: var(--space-1); }
-.import-question-table .import-column-max { background: var(--color-accent-subtle); }
-.import-question-table .import-column-source { width: 28%; }
-.import-question-table .import-column-item { width: 18%; }
-.import-question-table .import-column-max { width: 24%; }
-.import-question-table .import-column-observed { width: 30%; }
-.import-question-table tbody th { font-weight: var(--font-weight-medium); }
-.import-question-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin-top: var(--space-1); }
-.import-question-evidence { min-width: 0; font-size: var(--font-size-caption); }
-.import-question-evidence[open] { flex-basis: 100%; }
-.import-question-evidence summary { min-height: var(--control-height-small); line-height: var(--control-height-small); color: var(--color-accent); cursor: pointer; }
-.import-question-evidence-lines { display: grid; gap: var(--space-1); margin-block: var(--space-1); }
-.import-question-note, .import-group-members { color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: var(--line-height-body); margin: 0; }
-.import-question-note.import-question-attention { color: var(--color-warning); }
-.import-group-members { margin-bottom: var(--space-2); }
-.import-question-table-wrap + .import-question-note { margin-top: var(--space-2); }
-.import-mapping-totals { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); padding-top: var(--space-3); border-top: var(--border-width) solid var(--color-border-default); font-size: var(--font-size-dense); }
-.import-mapping-totals strong { font-variant-numeric: tabular-nums; }
-@container import-upload (min-width: 56rem) {
-  .import-upload-layout.has-files { grid-template-columns: 18rem minmax(0, 1fr); }
-  .has-files .import-file-picker { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-content: start; gap: var(--space-3); padding: var(--space-4); }
-  .has-files .import-file-picker > .app-button { grid-column: 2; justify-self: start; margin-inline-start: 0; }
-}
+.import-question-attention { color: var(--color-warning); }
 @container import-files (max-width: 50rem) {
   .import-sheet-row { grid-template-columns: minmax(8rem, 1fr) 8rem 4rem auto; gap: var(--space-2); }
   .import-sheet-class { grid-column: 1 / 4; grid-row: 2; }
@@ -949,21 +960,16 @@ watch(sessionId, () => {
   .import-sheet-count { grid-column: 2; grid-row: 1; }
   .import-sheet-row > .app-button { grid-column: 3; grid-row: 1 / 4; }
 }
-@container import-mapping (min-width: 54rem) {
-  .import-question-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@container import-mapping (min-width: 82rem) {
-  .import-question-groups { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
 @media (max-width: 1100px) {
   .import-student-headings { display: none; }
   .import-student-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-4); }
   .import-student-match { grid-column: 1 / -1; max-width: 32rem; }
 }
 @media (max-width: 720px) {
+  .import-sec { padding: var(--space-4); }
+  .import-links { flex-wrap: wrap; }
   .import-student-row { grid-template-columns: minmax(0, 1fr); }
   .import-student-match { max-width: none; }
   .import-absent-group { grid-template-columns: 1fr; gap: var(--space-1); }
 }
-
 </style>

@@ -37,6 +37,10 @@ RETAINED_REPORT_TYPES = frozenset({"personal_analysis_html"})
 
 
 JOB_FILE_RULES = {
+    "review_lesson_export": JobFileRule(
+        result_field="file_path", allowed_suffixes=frozenset({".html"}),
+        root_name="reports_dir", data_root_depth=1, consume_after_download=True,
+    ),
     "personal_report_bundle": JobFileRule(
         result_field="file_path", allowed_suffixes=frozenset({".html", ".zip"}),
         root_name="reports_dir", data_root_depth=1, consume_after_download=True,
@@ -208,7 +212,9 @@ class JobFileService:
                 return False
             if modified_ns is not None and path.stat().st_mtime_ns != modified_ns:
                 return False
-            path.unlink(missing_ok=True)
+            from backend.files.storage_ledger import track_storage_paths
+            with track_storage_paths(self.reports_dir.parent, path):
+                path.unlink(missing_ok=True)
             return True
         except FileNotFoundError:
             return True
@@ -241,6 +247,8 @@ def obsolete_derived_files(data_root: Path, *, apply: bool = False) -> dict:
         result["files"].append(path.relative_to(root).as_posix())
         result["bytes"] += path.stat().st_size
         if apply:
-            path.unlink()
+            from backend.files.storage_ledger import track_storage_paths
+            with track_storage_paths(root, path):
+                path.unlink()
     return result
 

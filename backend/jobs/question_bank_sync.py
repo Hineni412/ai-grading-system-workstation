@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -14,10 +16,13 @@ from backend.config_workspace.deferred_analysis import (
 )
 from backend.config_workspace.publish import LoadedEditorConfig, load_editor_config
 from path_manager import resolve_stored_file_path
-from question_bank.current_knowledge import CurrentFineTermResolver
+from question_bank.current_knowledge import CurrentFineTermResolver, CurrentKnowledgeResolver
 from question_bank.database.schema import connect
 from question_bank.parsers.type_detector import question_type_from_rubric
 from question_bank.services.question_write_service import QuestionBankWriteService
+from question_bank.services.question_projection import read_model_write_batch
+from question_bank.services.file_cache import batch_file_reads
+from question_bank.services.duplicate_analysis_copy_service import stored_reusable_fields
 from question_bank.services.source_question_link_service import (
     SourceQuestionLinkService,
     _normalize_question_number,
@@ -37,6 +42,7 @@ from question_bank.training_criteria import (
 from question_bank.training_criteria.adapters import (
     BankQuestionTypeSuggestionWriter,
 )
+from question_bank.training_criteria.analysis import source_content_hash_reuse
 
 from .manager import JobCancellationRequested, JobContext
 from .question_import import run_question_import_job
@@ -609,14 +615,17 @@ def _result(
         import_result.get("successful_question_ids"),
         allow_empty=True,
     )
-    unresolved = [
+    unresolved = list(dict.fromkeys([
         str(item)
-        for item in link_result.get("unresolved_question_ids", [])
+        for item in [
+            *link_result.get("unresolved_question_ids", []),
+            *tagging_result.get("unresolved_question_ids", []),
+        ]
         if str(item).strip()
-    ] if isinstance(link_result.get("unresolved_question_ids"), list) else []
+    ]))
     import_complete = str(import_result.get("outcome") or "") == "complete"
     tagging_complete = str(tagging_result.get("outcome") or "") == "complete"
-    unresolved_count = int(link_result.get("unresolved") or 0)
+    unresolved_count = max(len(unresolved), int(link_result.get("unresolved") or 0))
     if import_complete and tagging_complete and unresolved_count == 0:
         outcome = "complete"
     elif successful_ids or (mode != "tag_retry" and imported_ids):
@@ -963,6 +972,7 @@ def _adopt_deferred_analysis_with_links(
     confirmed_rubrics: dict[str, dict[str, Any]] | None = None,
     confirmed_answers: dict[str, dict[str, Any]] | None = None,
     cancel_check: Callable[[], None] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, object]:
     if cancel_check is not None:
         cancel_check()
@@ -994,115 +1004,192 @@ def _adopt_deferred_analysis_with_links(
             "retryable": True,
         }
 
-    ai_service = ai_service_factory()
-    loader = QuestionAnalysisInputLoader(
-        db_path=question_bank_db_path,
-        data_root=data_root,
-    )
-    adoption_ids = sorted({
-        int(link["bank_question_id"])
-        for item, link in linked_items
-        if isinstance(link, dict) and item.reused_from_question_id is None
-    })
-    load_failures: dict[int, str] = {}
-    provisional = loader.load(
-        adoption_ids,
-        curriculum_volume_id=artifact.curriculum_volume_id,
-        load_failures=load_failures,
-    ) if adoption_ids else ()
-    contracts = ai_service.taxonomy_contracts(
-        {item.question_id: item.tagging_context for item in provisional}
-    ) if provisional else {}
-    questions = {
-        item.question_id: replace(
-            item, taxonomy_contract=contracts.get(item.question_id, {})
+    # Confirmed links come from the already-initialized import/source-link flow.
+    with (
+        batch_file_reads(data_root),
+        source_content_hash_reuse(),
+        taxonomy_governance.read_batch() if hasattr(taxonomy_governance, 'read_batch') else nullcontext(),
+        read_model_write_batch(question_bank_db_path, data_root, require_ready=True),
+        connect(question_bank_db_path, data_root=data_root, update_read_models=False) as connection,
+    ):
+        connection.execute("BEGIN IMMEDIATE")
+        ai_service = ai_service_factory()
+        loader = QuestionAnalysisInputLoader(
+            db_path=question_bank_db_path,
+            data_root=data_root,
+            external_connection=connection,
         )
-        for item in provisional
-    }
-    mapping_repository = CurrentFineTermResolver.from_active_database(
-        question_bank_db_path
-    )
-    baseline_result = {
-        "status": "current_standard",
-        "release_id": mapping_repository.release_id,
-    }
-    bank_write_service = QuestionBankWriteService(
-        question_bank_db_path,
-        data_root=data_root,
-    )
-    tag_writer = ExistingTagProjectionWriter(
-        write_service=bank_write_service,
-        tagging_service=ai_service,
-    )
-    writer = DeferredCombinedProjectionWriter(
-        tag_writer=tag_writer,
-        mapping_repository=mapping_repository,
-        evidence_repository=SolutionEvidenceRepository(question_bank_db_path),
-        taxonomy_governance=taxonomy_governance,
-        criterion_module=TrainingCriterionModule(question_bank_db_path),
-        question_type_writer=BankQuestionTypeSuggestionWriter(
+        adoption_ids = sorted({
+            int(link["bank_question_id"])
+            for item, link in linked_items
+            if isinstance(link, dict) and item.reused_from_question_id != int(link["bank_question_id"])
+        })
+        load_failures: dict[int, str] = {}
+        provisional = loader.load(
+            adoption_ids,
+            curriculum_volume_id=artifact.curriculum_volume_id,
+            load_failures=load_failures,
+        ) if adoption_ids else ()
+        # Keep the full allowed-id list and its receipt fingerprint. Materialize
+        # definitions only for links already present in a classified saved result.
+        # No-match decisions retain every definition for their original review key.
+        knowledge_ids = {
+            int(link['bank_question_id']): {
+                *(candidate.fine_term_id for candidate in item.knowledge_candidates),
+                str(item.question_type_labels['primary_type_id']),
+                *item.question_type_labels['secondary_type_ids'],
+            }
+            for item, link in linked_items if isinstance(link, dict) and item.question_type_labels
+            and item.question_type_labels.get('primary_type_id')
+        }
+        contracts = ai_service.taxonomy_contracts(
+            {item.question_id: item.tagging_context for item in provisional},
+            **({'knowledge_ids': knowledge_ids} if knowledge_ids else {}),
+        ) if provisional else {}
+        questions = {
+            item.question_id: replace(
+                item, taxonomy_contract=contracts.get(item.question_id, {})
+            )
+            for item in provisional
+        }
+        reused_ids = sorted({
+            int(item.reused_from_question_id)
+            for item, link in linked_items
+            if isinstance(link, dict) and item.reused_from_question_id is not None
+            and item.reused_from_question_id != int(link["bank_question_id"])
+        })
+        reused_fields: dict[int, dict[str, Any]] = {}
+        for question_id in reused_ids:
+            try:
+                reused_fields[question_id] = stored_reusable_fields(
+                    question_bank_db_path, question_id, connection=connection)
+            except ValueError:
+                LOGGER.warning("canonical fields unavailable for question %s", question_id)
+        mapping_repository = CurrentFineTermResolver(CurrentKnowledgeResolver.from_connection(connection))
+        baseline_result = {
+            "status": "current_standard",
+            "release_id": mapping_repository.release_id,
+        }
+        bank_write_service = QuestionBankWriteService(
+            question_bank_db_path,
+            data_root=data_root,
+        )
+        tag_writer = ExistingTagProjectionWriter(
             write_service=bank_write_service,
-        ),
-    )
-    adoption_results: list[dict[str, Any]] = []
-    missing_links = 0
-    for item, raw_link in linked_items:
-        if cancel_check is not None:
-            cancel_check()
-        if not isinstance(raw_link, dict):
-            missing_links += 1
-            continue
-        bank_question_id = int(raw_link["bank_question_id"])
-        # Exact-duplicate reuse: the canonical question already owns the
-        # analysis products, so adoption must not write them back.
-        if item.reused_from_question_id is not None:
-            if int(item.reused_from_question_id) != bank_question_id:
-                missing_links += 1
-                continue
-            adoption_results.append(
-                {
-                    "question_id": bank_question_id,
-                    "source_question_ref": item.source_question_ref,
-                    "tag_status": "reused",
-                    "evidence_status": "reused",
-                    "criteria_status": "reused",
-                    "reused_from_question_id": bank_question_id,
-                }
-            )
-            continue
-        question = questions.get(bank_question_id)
-        if question is None:
-            reason_code = load_failures[bank_question_id]
-            adoption_results.append({
-                'question_id': bank_question_id,
-                'source_question_ref': item.source_question_ref,
-                'tag_status': 'failed',
-                'tag_error_category': 'validation',
-                'evidence_status': 'failed',
-                'evidence_error_category': 'validation',
-                'criteria_status': 'failed',
-                'criteria_error_category': 'validation',
-                'input_error_code': reason_code,
-                'message': _failure(bank_question_id, 'validation', reason_code=reason_code)['message'],
-            })
-            continue
-        adoption_results.append(
-            writer.adopt_linked(
-                item,
-                question=question,
-                link=ConfirmedQuestionAdoptionLink(
-                    source_question_ref=item.source_question_ref,
-                    bank_question_id=bank_question_id,
-                    confirmed_by=f"question-bank-sync:{session_id}",
-                ),
-                confirmed_rubric=(confirmed_rubrics or {}).get(
-                    item.source_question_ref
-                ),
-                confirmed_answer=(confirmed_answers or {}).get(
-                    item.source_question_ref
-                ),
-            )
+            tagging_service=ai_service,
+            connection=connection,
         )
+        writer = DeferredCombinedProjectionWriter(
+            tag_writer=tag_writer,
+            mapping_repository=mapping_repository,
+            evidence_repository=SolutionEvidenceRepository(question_bank_db_path, data_root=data_root),
+            taxonomy_governance=taxonomy_governance,
+            criterion_module=TrainingCriterionModule(question_bank_db_path, data_root=data_root),
+            connection=connection,
+            question_type_writer=BankQuestionTypeSuggestionWriter(
+                write_service=bank_write_service,
+            ),
+        )
+        adoption_results: list[dict[str, Any]] = []
+        missing_links = 0
+        unresolved_source_refs: list[str] = []
+        try:
+            with bank_write_service.tag_analysis_batch(connection=connection, question_inputs=questions):
+                for index, (item, raw_link) in enumerate(linked_items):
+                    if cancel_check is not None:
+                        cancel_check()
+                    if on_progress is not None:
+                        on_progress(index, len(linked_items))
+                    if not isinstance(raw_link, dict):
+                        missing_links += 1
+                        unresolved_source_refs.append(item.source_question_ref)
+                        continue
+                    bank_question_id = int(raw_link["bank_question_id"])
+                    # The canonical row already owns its products. An older import
+                    # may instead have created a separate row for this paper-local
+                    # source reference. Adopt the saved source result through the
+                    # same confirmed-link seam as other parsed/normalized imports.
+                    if item.reused_from_question_id == bank_question_id:
+                        adoption_results.append(
+                            {
+                                "question_id": bank_question_id,
+                                "source_question_ref": item.source_question_ref,
+                                "tag_status": "reused",
+                                "evidence_status": "reused",
+                                "criteria_status": "reused",
+                                "reused_from_question_id": bank_question_id,
+                            }
+                        )
+                        continue
+                    question = questions.get(bank_question_id)
+                    if question is None:
+                        reason_code = load_failures[bank_question_id]
+                        adoption_results.append({
+                            'question_id': bank_question_id,
+                            'source_question_ref': item.source_question_ref,
+                            'tag_status': 'failed',
+                            'tag_error_category': 'validation',
+                            'evidence_status': 'failed',
+                            'evidence_error_category': 'validation',
+                            'criteria_status': 'failed',
+                            'criteria_error_category': 'validation',
+                            'input_error_code': reason_code,
+                            'message': _failure(bank_question_id, 'validation', reason_code=reason_code)['message'],
+                        })
+                        continue
+                    if item.reused_from_question_id is not None:
+                        # Older checkpoints omitted whole-question fields. Recover
+                        # them from the canonical row through the same local writer.
+                        fields = reused_fields.get(int(item.reused_from_question_id))
+                        if fields is None:
+                            missing_links += 1
+                            unresolved_source_refs.append(item.source_question_ref)
+                            continue
+                        item = item.with_reused_fields(question, **fields)
+                    adoption_results.append(
+                        writer.adopt_linked(
+                            item,
+                            question=question,
+                            link=ConfirmedQuestionAdoptionLink(
+                                source_question_ref=item.source_question_ref,
+                                bank_question_id=bank_question_id,
+                                confirmed_by=f"question-bank-sync:{session_id}",
+                            ),
+                            confirmed_rubric=(confirmed_rubrics or {}).get(
+                                item.source_question_ref
+                            ),
+                            confirmed_answer=(confirmed_answers or {}).get(
+                                item.source_question_ref
+                            ),
+                        )
+                    )
+        except JobCancellationRequested:
+            # Finished fields stay available for a free local continuation.
+            connection.commit()
+            raise
+    if on_progress is not None:
+        on_progress(len(linked_items), len(linked_items))
+    # A successful write is not proof that all required analysis fields exist.
+    # Reuse the bank's write-side completion rules after its projections commit.
+    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.question_read_service import QuestionBankReadService
+    saved_ids = sorted({int(item['question_id']) for item in adoption_results
+        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
+    completion = repair_preview(
+        QuestionBankReadService(question_bank_db_path, data_root=data_root), 'all', saved_ids,
+    ) if saved_ids else {'items': [], 'completion_by_question': {}}
+    gaps = {int(item['id']): item for item in completion['items']}
+    for item in adoption_results:
+        qid = int(item['question_id'])
+        state = completion['completion_by_question'].get(qid, {})
+        item['intake_complete'] = state.get('workflow') in {'complete', 'awaiting_classification'}
+        if qid in saved_ids and not item['intake_complete']:
+            gap = gaps.get(qid, {})
+            item['missing_required_fields'] = [field for field in gap.get('missing', [])
+                if not (gap.get('no_match') or {}).get(field)]
+            item['completeness_error'] = gap.get('attention_reason') or gap.get('blocked_reason') or '必出资料未完整保存'
     successful_ids = [
         int(item["question_id"])
         for item in adoption_results
@@ -1112,6 +1199,7 @@ def _adopt_deferred_analysis_with_links(
         in {"succeeded", "needs_taxonomy_review", "reused"}
         and item.get("criteria_status")
         in {"succeeded", "not_requested", "reused"}
+        and item.get('intake_complete') is True
     ]
     failed_ids = [
         int(item["question_id"])
@@ -1122,6 +1210,7 @@ def _adopt_deferred_analysis_with_links(
         not in {"succeeded", "needs_taxonomy_review", "reused"}
         or item.get("criteria_status")
         not in {"succeeded", "not_requested", "reused"}
+        or item.get('intake_complete') is not True
     ]
     tagged_count = sum(
         item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
@@ -1223,13 +1312,14 @@ def _adopt_deferred_analysis_with_links(
         "tagged_count": tagged_count,
         "reused_count": len(reused_ids),
         "reused_question_ids": reused_ids,
-        "complete_tagged_count": tagged_count,
+        "complete_tagged_count": len(successful_ids),
         "evidence_count": evidence_count,
         "criteria_count": criteria_count,
         "criteria_failed_question_ids": criteria_failed_ids,
         "successful_question_ids": successful_ids,
         "failed_question_ids": failed_ids,
         "failed_count": failed_count,
+        "unresolved_question_ids": unresolved_source_refs,
         "review_count": len(proposal_ids),
         "proposal_ids": proposal_ids,
         "taxonomy_review_count": len(taxonomy_review_ids),
@@ -1242,7 +1332,11 @@ def _adopt_deferred_analysis_with_links(
         "failures": [
             _failure(int(item['question_id']), 'validation', reason_code=str(item['input_error_code']))
             for item in adoption_results if item.get('input_error_code')
-        ],
+        ] + [dict(question_id=int(item['question_id']),
+            source_question_ref=item['source_question_ref'], category='validation',
+            reason_code='required_analysis_incomplete', message=item['completeness_error'],
+            missing_required_fields=item['missing_required_fields'])
+            for item in adoption_results if item.get('completeness_error')],
     }
 
 
@@ -1291,6 +1385,17 @@ def run_deferred_question_bank_intake(
         if str(number).strip() and str(bank_id).strip().lstrip("-").isdigit()
         and int(bank_id) > 0
     }
+    # Analysis already bound reused results to a canonical bank question.
+    # Carry that identity through import, whose parsed text can differ from
+    # the analysis source after Word/PDF normalization.
+    for item in artifact.bundle.items:
+        if item.reused_from_question_id is None:
+            continue
+        number = _normalize_question_number(item.source_question_ref)
+        bank_id = int(item.reused_from_question_id)
+        if number in clean_confirmed_duplicates and clean_confirmed_duplicates[number] != bank_id:
+            raise ValueError("已保存的复用题目与同题确认不一致，请先核对题目。")
+        clean_confirmed_duplicates[number] = bank_id
 
     write_service = QuestionBankWriteService(
         Path(question_bank_db_path),
@@ -1324,6 +1429,7 @@ def run_deferred_question_bank_intake(
         write_service=write_service,
     )
     context.raise_if_cancelled()
+    context.report(0.95, "question_bank_analysis_adoption", "题目记录已导入，正在准备保存判定资料。")
     question_ids = _question_ids(
         import_result.get("successful_question_ids"),
         allow_empty=True,
@@ -1348,6 +1454,13 @@ def run_deferred_question_bank_intake(
             raw_matches.items() if isinstance(raw_matches, dict) else []
         )
     }
+    def report_adoption(completed: int, total: int) -> None:
+        context.report(
+            0.95 + 0.02 * completed / max(1, total),
+            "question_bank_analysis_adoption",
+            f"正在保存标签与判定资料：已处理 {completed}/{total} 题。",
+        )
+
     tagging_result = _adopt_deferred_analysis_with_links(
         artifact=artifact,
         session_id=session_id,
@@ -1357,6 +1470,7 @@ def run_deferred_question_bank_intake(
         ai_service_factory=ai_service_factory,
         taxonomy_governance=taxonomy_governance,
         cancel_check=context.raise_if_cancelled,
+        on_progress=report_adoption,
     )
     result = _result(
         session_id=session_id,

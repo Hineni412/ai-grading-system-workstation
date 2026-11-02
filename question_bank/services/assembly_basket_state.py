@@ -130,19 +130,8 @@ def save_basket_draft(
             payload["sections"] = sections_payload
         else:
             payload.pop("sections", None)
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            delete=False,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        from question_bank.atomic_files import write_json_atomic
+        write_json_atomic(path, payload)
     except Exception:
         pass
 

@@ -160,9 +160,11 @@ def generate_pending_personal_reports(
         exporter_factory = AnalysisReportGenerator
     lo, hi = progress_band
     total = len(targets)
-    with tempfile.TemporaryDirectory(
+    from backend.files.storage_ledger import track_storage_paths
+    staging_dir = tempfile.TemporaryDirectory(
         dir=Path(reports_dir), prefix=f".pipeline-{context.job_id}-"
-    ) as staging:
+    )
+    with track_storage_paths(data_root or Path(reports_dir).parent, Path(staging_dir.name)), staging_dir as staging:
         exporter = exporter_factory(
             db,
             Path(staging),
@@ -386,10 +388,10 @@ def _report_pipeline_plan(
     configured = resolve_content_generation_settings() is not None
     service_name, model_name = content_generation_public_info()
 
-    from backend.class_analysis import assemble_cause_data
+    from backend.session_analysis import assemble_session_analysis
 
     # 同一份成绩快照只装配一次，错因预估与个人报告状态共用。
-    cause_data = assemble_cause_data(repositories, int(session_id))
+    cause_data = assemble_session_analysis(repositories, int(session_id), page_only=True)
     cause_plan = plan_cause_calls(
         repositories,
         int(session_id),

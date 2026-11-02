@@ -62,7 +62,7 @@ def _cached_context(cache, key, compute):
 def _student_change_times(repositories, session_id: int) -> dict[int, str]:
     """只读取本场评分和教师确认时间，提醒不限制旧报告使用。"""
     changed = {}
-    for row in [*repositories.results.get_session_results(int(session_id)),
+    for row in [*repositories.results.get_session_results(int(session_id), include_raw_json=False),
                 *repositories.reviews.list_teacher_score_locks(int(session_id))]:
         student_id = int(row.get('student_id') or 0)
         timestamp = str(row.get('updated_at') or row.get('graded_at') or '').replace('T', ' ')

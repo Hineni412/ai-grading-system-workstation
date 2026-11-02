@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="供教师评审的考后讲评交互原型。学生、作答与练习全部为合成示例。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>考后讲评 · AI 阅卷系统（合成数据原型）</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="lesson.css">
+  <script defer src="data.js"></script>
+  <script defer src="shared.js"></script>
+  <script defer src="prepare.js"></script>
+  <script defer src="evidence.js"></script>
+  <script defer src="lesson.js"></script>
+  <script defer src="practice.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到讲评内容</a>
+  <div id="app"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="detail-dialog" class="detail-dialog" aria-labelledby="dialog-title"></dialog>
+  <noscript>请在浏览器中启用 JavaScript，以操作本地原型。</noscript>
+</body>
+</html>

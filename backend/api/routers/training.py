@@ -435,15 +435,13 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
 
 
 def _grouped_asset_state(service):
-    from question_bank.services.question_read_service import _skill_asset_manifest
-    manifest = _skill_asset_manifest(service.data_root)
-    return tuple(sorted(manifest.items())) if manifest is not None else None
+    return data_version_token(_service_paths(service).qb_db_path, 'materials')
 
 
 def _grouped_diagnosis_response_bytes(service, module, *, scope, exam_scope, grouping,
                                      include_student_detail=True, response_mode='full') -> bytes:
-    # Reuse the existing complete asset manifest. Database versions do not
-    # detect edits to rich content, image fallbacks or preview files.
+    # Reuse the existing materials version; ordinary reads do not scan assets.
+    # Resource writes participate in that same question-bank category.
     asset_state = _grouped_asset_state(service)
     factory = lambda: _build_grouped_diagnosis(service, module() if callable(module) else module,
         scope_dump=scope, exam_scope_dump=exam_scope, grouping=grouping,
@@ -480,9 +478,12 @@ def _overview_response_bytes(
     exam_scope: Mapping[str, Any],
     volume_id: str,
     include_student_detail: bool,
+    prepared_profile=None,
+    resolver=None,
 ) -> bytes:
     overview = overview_payload(
-        service, scope=scope, exam_scope=exam_scope, volume_id=volume_id)
+        service, scope=scope, exam_scope=exam_scope, volume_id=volume_id,
+        prepared_profile=prepared_profile, resolver=resolver)
     if not include_student_detail:
         overview = {
             **overview,
@@ -540,7 +541,7 @@ def _saved_page_response(service, kind, scope_dump, exam_scope_dump, grouping=No
     return bytes(content) if saved_validity == validity else None
 
 
-def semester_page_responses(service: DiagnosisProfileService, volume_id: str):
+def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *, prepared):
     """Yield (request_key, validity, content) for the semester page bodies."""
     exam_model = TrainingExamScopeRequest(
         mode="semester", session_ids=[], curriculum_volume_id=volume_id)
@@ -551,6 +552,9 @@ def semester_page_responses(service: DiagnosisProfileService, volume_id: str):
         scope_dump = scope_model.model_dump(exclude_none=True)
         overview_body = TrainingOverviewRequest(
             scope=scope_model, exam_scope=exam_model)
+        overview_input = service.read_semester_profile(
+            scope=scope_dump, exam_scope=exam_scope_dump, view_kind="overview",
+            prepared=(prepared["overview"], prepared["mastery"]))
         yield (_page_request_key("overview", scope_dump, exam_scope_dump,
                                  volume_id=volume_id,
                                  include_student_detail=overview_body.include_student_detail),
@@ -558,16 +562,23 @@ def semester_page_responses(service: DiagnosisProfileService, volume_id: str):
                _overview_response_bytes(
                    service, scope=scope_dump, exam_scope=exam_scope_dump,
                    volume_id=volume_id,
-                   include_student_detail=overview_body.include_student_detail))
-        content = _diagnosis_response_bytes(
-            service, scope=scope_dump, exam_scope=exam_scope_dump,
-            include_student_detail=True, response_mode="display_shared")
+                   include_student_detail=overview_body.include_student_detail,
+                   prepared_profile=overview_input, resolver=prepared["resolver"]))
+        diagnosis = service.read_semester_profile(
+            scope=scope_dump, exam_scope=exam_scope_dump, resolver=prepared["resolver"],
+            prepared=(prepared["diagnosis"], prepared["mastery"]))
+        content = _validated_diagnosis_json(diagnosis, response_mode="display_shared")
         yield (_page_request_key("diagnosis", scope_dump, exam_scope_dump,
                                  response_mode="display_shared",
                                  include_student_detail=True),
                "", content)
-        display = json.loads(content)
-        return display
+        selected = {str(student["student_id"]) for student in diagnosis["students"]}
+        evidence = prepared["key_steps"]
+        stats = _key_step_type_stats({**evidence, "students": diagnosis["students"],
+            "rows": {student: rows for student, rows in evidence["rows"].items() if student in selected}})
+        yield (_page_request_key("key-step-type-stats", scope_dump, exam_scope_dump),
+               "", stats.model_dump_json().encode())
+        return diagnosis
 
     display = yield from pages(
         {"mode": "all", "student_ids": [], "use_historical_fallback": False})
@@ -727,34 +738,165 @@ def _parent_question_label(question_id: str) -> str:
     return question_id.rsplit("(P", 1)[0] if "(P" in question_id else question_id
 
 
-_KEY_STEP_STATS_CACHE = ResultCache(16, max_bytes=8 * 1024 * 1024)
-
-
-def _key_step_stats_token(
-    service: DiagnosisProfileService,
-    scope_dump: Mapping[str, Any],
-    exam_scope_dump: Mapping[str, Any],
-):
-    """Exactness token for the key-step-stats payload; None disables caching.
-
-    Keys on every non-deleted session — a superset of what the profile uses —
-    so the expensive profile build stays out of the token path.
-    """
-    from backend.step_diagnosis import session_step_diagnosis_token
-
-    parts = [
-        service.tag_profile_cache_key(scope=scope_dump, exam_scope=exam_scope_dump)
-    ]
-    for session in service.db.sessions.list_grading_sessions():
-        if session.get("is_deleted"):
-            continue
-        part = session_step_diagnosis_token(
-            service.db, int(session["id"]), service.question_bank_db_path
+def _key_step_type_evidence(service, profile, *, assessment_rows=None):
+    """Prepare the existing step diagnosis once in the semester publish job."""
+    student_ids = [int(student["student_id"]) for student in profile.get("students") or []]
+    sessions = profile.get("exam_scope", {}).get("sessions") or []
+    session_ids = [int(session["session_id"]) for session in sessions]
+    if not student_ids or not session_ids:
+        return {"students": profile.get("students") or [], "sessions": sessions, "rows": {}}
+    from backend.step_diagnosis import build_session_step_diagnosis
+    by_session = {}
+    if assessment_rows is not None:
+        for row in assessment_rows:
+            by_session.setdefault(int(row["session_id"]), []).append(row)
+    diagnoses = [
+        build_session_step_diagnosis(
+            service.db, session_id, student_ids=student_ids,
+            question_bank_path=service.question_bank_db_path,
+            assessment_rows=by_session.get(session_id, []) if assessment_rows is not None else None,
         )
-        if part is None:
-            return None
-        parts.append(part)
-    return tuple(parts)
+        for session_id in session_ids
+    ]
+    from backend.students.exam_evidence import confirmed_bank_question_links, lookup_bank_question_id
+    links = confirmed_bank_question_links(service.question_bank_db_path, session_ids)
+    bank_ids = sorted({bank_id for session_id in session_ids for diagnosis in diagnoses
+                       if diagnosis.session_id == session_id
+                       for student_items in diagnosis.students.values()
+                       for qid in student_items
+                       if (bank_id := lookup_bank_question_id(links, session_id, qid)) is not None})
+    type_by_bank: dict[int, str] = {}
+    if bank_ids:
+        marks = ",".join("?" for _ in bank_ids)
+        tag_sql = (
+            "SELECT question_id,tag_value FROM question_tags "
+            "WHERE tag_type='knowledge_point' AND tag_value LIKE 'kp\\_%' ESCAPE '\\' "
+            f"AND question_id IN ({marks}) ORDER BY id"
+        )
+        if service.question_bank_connection is not None:
+            tag_rows = service.question_bank_connection.execute(tag_sql, bank_ids).fetchall()
+        else:
+            from contextlib import closing
+            from question_bank.services.question_read_service import _open_direct_read_connection
+            with closing(_open_direct_read_connection(service.question_bank_db_path)) as bank:
+                tag_rows = bank.execute(tag_sql, bank_ids).fetchall()
+        for row in tag_rows:
+            type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
+    rows = {}
+    order = 0
+    for diagnosis in diagnoses:
+        for student_id, student_items in diagnosis.students.items():
+            for qid, item in student_items.items():
+                bank_id = lookup_bank_question_id(links, diagnosis.session_id, str(qid))
+                type_key = type_by_bank.get(bank_id or -1)
+                if not type_key:
+                    continue
+                for step in item.get("steps") or []:
+                    state = str(step.get("state") or "")
+                    if state not in {"independent", "met"}:
+                        continue
+                    for target in step.get("key_steps") or []:
+                        key = str(target.get("key") or "")
+                        if key:
+                            rows.setdefault(str(student_id), []).append((
+                                order, diagnosis.session_id, str(qid), type_key, key,
+                                str(target.get("name") or key), state))
+                            order += 1
+    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows}
+
+
+def _key_step_type_stats(evidence):
+    """Aggregate only selected students' saved observations, preserving sets and groups."""
+    student_names = {
+        str(student["student_id"]): str(student.get("student_name") or
+            student.get("student_code") or student["student_id"])
+        for student in evidence["students"]}
+    session_names = {int(session["session_id"]): str(session.get("session_name") or "")
+                     for session in evidence["sessions"]}
+    grouped: dict[str, dict[str, Any]] = {}
+    rows = sorted(((*row, student_id)
+                   for student_id, items in evidence["rows"].items() for row in items),
+                  key=lambda row: row[0])
+    for _order, session_id, qid, type_key, key, name, state, student_id in rows:
+        bucket = grouped.setdefault(type_key, {}).setdefault(key, {
+            "key": key, "name": name, "observed": set(), "independent": set(),
+            "fails": {}, "questions": {}})
+        bucket["observed"].add(student_id)
+        question_group = bucket["questions"].setdefault(
+            (session_id, _parent_question_label(qid)),
+            {"session_id": session_id, "session_name": session_names.get(session_id, ""),
+             "parent_label": _parent_question_label(qid), "question_ids": set()})
+        question_group["question_ids"].add(qid)
+        if state == "independent":
+            bucket["independent"].add(student_id)
+            bucket["fails"].setdefault(student_id, set()).add(qid)
+    rates_by_type = {
+        type_key: {
+            key: len(values["independent"]) / len(values["observed"])
+            for key, values in type_steps.items() if values["observed"]
+        }
+        for type_key, type_steps in grouped.items()
+    }
+    common_counts = {
+        key: sum(1 for type_rates in rates_by_type.values()
+                 if type_rates.get(key, 0) >= 0.30)
+        for type_rates in rates_by_type.values() for key in type_rates
+    }
+    result: dict[str, list[dict[str, Any]]] = {}
+    for type_key, steps in grouped.items():
+        result[type_key] = sorted((
+            {
+                "key": key,
+                "name": values["name"],
+                "independent": len(values["independent"]),
+                "observed": len(values["observed"]),
+                "rate": rates_by_type[type_key][key],
+                "common": common_counts.get(key, 0) >= 2,
+                "repeated_students": sorted((
+                    {"student_id": str(student_id),
+                     "student_name": student_names.get(str(student_id), f"学生 {student_id}"),
+                     "fails": len(question_ids)}
+                    for student_id, question_ids in values["fails"].items()
+                    if len(question_ids) >= 2),
+                    key=lambda item: (-item["fails"], item["student_name"], item["student_id"])),
+                "questions": sorted((
+                    {"session_id": group["session_id"],
+                     "session_name": group["session_name"],
+                     "parent_label": group["parent_label"],
+                     "sub_count": len(group["question_ids"])}
+                    for group in values["questions"].values()),
+                    key=lambda item: (item["session_id"], item["parent_label"])),
+            }
+            for key, values in steps.items() if values["observed"]),
+            key=lambda item: (-item["rate"], -item["independent"], item["name"]))
+    return TrainingKeyStepTypeStatsResponse(types=result)
+
+
+def _published_key_step_type_stats(service, scope, exam_scope):
+    from integration.diagnosis_profile_service import _normalized_profile_scope
+    from integration.evidence_scope import EvidenceScopeResolver
+
+    volume = str(exam_scope.get("curriculum_volume_id") or "")
+    if exam_scope.get("mode") != "semester" or not volume:
+        return None
+    scope = _normalized_profile_scope(scope, exam_scope)
+
+    def select(metadata):
+        index = [{"id": student["student_id"], "name": student["student_name"],
+                  "student_code": student["student_code"], "class_name": student["class_id"]}
+                 for student in metadata["students"]]
+        return [str(student["id"]) for student in EvidenceScopeResolver(service.db)._resolve_students(
+            index, scope, metadata["score_profiles"], [])]
+
+    evidence = service._read_semester_publication(
+        lambda store, revision: store.read_key_step_evidence(
+            volume, revision, datetime.now(UTC), select), volume_id=volume)
+    if evidence is not None:
+        return _key_step_type_stats(evidence)
+    if service.materialized_mastery:
+        service.stale_semester_publication = True
+        raise QuestionBankSnapshotError("学情统计正在后台发布，请稍后重读。")
+    return None
 
 
 @router.post(
@@ -765,150 +907,19 @@ def _key_step_stats_token(
 def build_key_step_type_stats(
     body: TrainingOverviewRequest,
     service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
-) -> TrainingKeyStepTypeStatsResponse:
-    """Read-only semester key-step concentration by current primary question type."""
-    scope_dump = body.scope.model_dump(exclude_none=True)
-    exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
-
-    def _payload() -> TrainingKeyStepTypeStatsResponse:
-        profile = service.build_profiles(
-            scope=scope_dump,
-            exam_scope=exam_scope_dump,
-        )
-        student_ids = [int(student["student_id"]) for student in profile.get("students") or []]
-        sessions = profile.get("exam_scope", {}).get("sessions") or []
-        session_ids = [int(session["session_id"]) for session in sessions]
-        if not student_ids or not session_ids:
-            return TrainingKeyStepTypeStatsResponse()
-        student_names = {
-            str(student.get("student_id")): str(student.get("student_name") or student.get("student_code") or student.get("student_id"))
-            for student in profile.get("students") or []
-        }
-        session_names = {
-            int(session["session_id"]): str(session.get("session_name") or "")
-            for session in sessions
-        }
-        from backend.step_diagnosis import build_session_step_diagnosis
-        diagnoses = [
-            build_session_step_diagnosis(
-                service.db, session_id, student_ids=student_ids,
-                question_bank_path=service.question_bank_db_path,
-            )
-            for session_id in session_ids
-        ]
-        from backend.students.exam_evidence import confirmed_bank_question_links, lookup_bank_question_id
-        links = confirmed_bank_question_links(service.question_bank_db_path, session_ids)
-        bank_ids = sorted({bank_id for session_id in session_ids for diagnosis in diagnoses
-                           if diagnosis.session_id == session_id
-                           for student_items in diagnosis.students.values()
-                           for qid in student_items
-                           if (bank_id := lookup_bank_question_id(links, session_id, qid)) is not None})
-        type_by_bank: dict[int, str] = {}
-        if bank_ids:
-            marks = ",".join("?" for _ in bank_ids)
-            tag_sql = (
-                "SELECT question_id,tag_value FROM question_tags "
-                "WHERE tag_type='knowledge_point' AND tag_value LIKE 'kp\\_%' ESCAPE '\\' "
-                f"AND question_id IN ({marks}) ORDER BY id"
-            )
-            if service.question_bank_connection is not None:
-                tag_rows = service.question_bank_connection.execute(tag_sql, bank_ids).fetchall()
-            else:
-                from contextlib import closing
-                from question_bank.services.question_read_service import _open_direct_read_connection
-                with closing(_open_direct_read_connection(service.question_bank_db_path)) as bank:
-                    tag_rows = bank.execute(tag_sql, bank_ids).fetchall()
-            for row in tag_rows:
-                type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
-        grouped: dict[str, dict[str, Any]] = {}
-        for diagnosis in diagnoses:
-            for student_id, student_items in diagnosis.students.items():
-                for qid, item in student_items.items():
-                    bank_id = lookup_bank_question_id(links, diagnosis.session_id, str(qid))
-                    type_key = type_by_bank.get(bank_id or -1)
-                    if not type_key:
-                        continue
-                    for step in item.get("steps") or []:
-                        state = str(step.get("state") or "")
-                        if state not in {"independent", "met"}:
-                            continue
-                        for target in step.get("key_steps") or []:
-                            key = str(target.get("key") or "")
-                            if not key:
-                                continue
-                            bucket = grouped.setdefault(type_key, {}).setdefault(key, {
-                                "key": key, "name": str(target.get("name") or key),
-                                "observed": set(), "independent": set(),
-                                "fails": {}, "questions": {},
-                            })
-                            bucket["observed"].add(student_id)
-                            question_group = bucket["questions"].setdefault(
-                                (diagnosis.session_id, _parent_question_label(str(qid))),
-                                {"session_id": diagnosis.session_id,
-                                 "session_name": session_names.get(diagnosis.session_id, diagnosis.session_name),
-                                 "parent_label": _parent_question_label(str(qid)),
-                                 "question_ids": set()},
-                            )
-                            question_group["question_ids"].add(str(qid))
-                            if state == "independent":
-                                bucket["independent"].add(student_id)
-                                bucket["fails"].setdefault(student_id, set()).add(str(qid))
-        rates_by_type = {
-            type_key: {
-                key: len(values["independent"]) / len(values["observed"])
-                for key, values in type_steps.items() if values["observed"]
-            }
-            for type_key, type_steps in grouped.items()
-        }
-        common_counts = {
-            key: sum(1 for type_rates in rates_by_type.values()
-                     if type_rates.get(key, 0) >= 0.30)
-            for type_rates in rates_by_type.values() for key in type_rates
-        }
-        result: dict[str, list[dict[str, Any]]] = {}
-        for type_key, steps in grouped.items():
-            result[type_key] = sorted((
-                {
-                    "key": key,
-                    "name": values["name"],
-                    "independent": len(values["independent"]),
-                    "observed": len(values["observed"]),
-                    "rate": rates_by_type[type_key][key],
-                    "common": common_counts.get(key, 0) >= 2,
-                    "repeated_students": sorted((
-                        {"student_id": str(student_id),
-                         "student_name": student_names.get(str(student_id), f"学生 {student_id}"),
-                         "fails": len(question_ids)}
-                        for student_id, question_ids in values["fails"].items()
-                        if len(question_ids) >= 2),
-                        key=lambda item: (-item["fails"], item["student_name"], item["student_id"])),
-                    "questions": sorted((
-                        {"session_id": group["session_id"],
-                         "session_name": group["session_name"],
-                         "parent_label": group["parent_label"],
-                         "sub_count": len(group["question_ids"])}
-                        for group in values["questions"].values()),
-                        key=lambda item: (item["session_id"], item["parent_label"])),
-                }
-                for key, values in steps.items() if values["observed"]),
-                key=lambda item: (-item["rate"], -item["independent"], item["name"]))
-        return TrainingKeyStepTypeStatsResponse(types=result)
-
+) -> TrainingKeyStepTypeStatsResponse | Response:
+    """Read saved semester observations for the requested student scope."""
+    scope = body.scope.model_dump(exclude_none=True)
+    exam_scope = body.exam_scope.model_dump(exclude_none=True)
     try:
-        return get_or_compute_versioned(
-            _KEY_STEP_STATS_CACHE,
-            (
-                "key-step-type-stats",
-                json.dumps(
-                    {"scope": scope_dump, "exam_scope": exam_scope_dump},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    default=str,
-                ),
-            ),
-            lambda: _key_step_stats_token(service, scope_dump, exam_scope_dump),
-            _payload,
-        )
+        saved = _saved_page_response(service, "key-step-type-stats", scope, exam_scope)
+        if saved is not None:
+            return _display_response(saved, service.stale_semester_publication)
+        result = _published_key_step_type_stats(service, scope, exam_scope)
+        if result is None:
+            profile = service.build_profiles(scope=scope, exam_scope=exam_scope)
+            result = _key_step_type_stats(_key_step_type_evidence(service, profile))
+        return _display_response(result.model_dump_json().encode(), service.stale_semester_publication)
     except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError, ValueError) as exc:
         raise ApiError(503, "training_database_unavailable", "Training data is temporarily unavailable") from exc
 

@@ -14,38 +14,40 @@ from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
 
 
 def attach_cards(db_path, data_root, session_id, filename, content):
-    repository = ImportDiagnosisRepository(db_path)
-    upload_id = hashlib.sha256(content).hexdigest()
-    existing = [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
-    if existing:
-        return existing
-    root = score_import_dir(data_root, session_id) / 'cards' / upload_id
-    root.mkdir(parents=True, exist_ok=True)
-    rows = []
-    suffix = Path(filename).suffix.lower()
-    if suffix == '.pdf':
-        import fitz
-        with fitz.open(stream=content, filetype='pdf') as document:
-            if not 0 < len(document) <= 1000:
-                raise ValueError('答题卡 PDF 页数须在 1 至 1000 页之间')
-            for i, page in enumerate(document):
-                pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                path = root / f'page-{i + 1}.jpg'
-                Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples).save(
-                    path, "JPEG", **JPEG_PAGE_OPTIONS)
-                rows.append((session_id, upload_id, filename, i + 1,
-                    str(path.relative_to(data_root)), pixmap.width, pixmap.height))
-    else:
-        with Image.open(io.BytesIO(content)) as source:
-            for index in range(getattr(source, 'n_frames', 1)):
-                source.seek(index)
-                image = ImageOps.exif_transpose(source).convert('RGB')
-                path = root / f'page-{index + 1}.jpg'
-                image.save(path, "JPEG", **JPEG_PAGE_OPTIONS)
-                rows.append((session_id, upload_id, filename, index + 1,
-                    str(path.relative_to(data_root)), image.width, image.height))
-    repository.add_pages(rows)
-    return [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(data_root, data_root / "exams" / f"session_{session_id}"):
+        repository = ImportDiagnosisRepository(db_path)
+        upload_id = hashlib.sha256(content).hexdigest()
+        existing = [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
+        if existing:
+            return existing
+        root = score_import_dir(data_root, session_id) / 'cards' / upload_id
+        root.mkdir(parents=True, exist_ok=True)
+        rows = []
+        suffix = Path(filename).suffix.lower()
+        if suffix == '.pdf':
+            import fitz
+            with fitz.open(stream=content, filetype='pdf') as document:
+                if not 0 < len(document) <= 1000:
+                    raise ValueError('答题卡 PDF 页数须在 1 至 1000 页之间')
+                for i, page in enumerate(document):
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                    path = root / f'page-{i + 1}.jpg'
+                    Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples).save(
+                        path, "JPEG", **JPEG_PAGE_OPTIONS)
+                    rows.append((session_id, upload_id, filename, i + 1,
+                        str(path.relative_to(data_root)), pixmap.width, pixmap.height))
+        else:
+            with Image.open(io.BytesIO(content)) as source:
+                for index in range(getattr(source, 'n_frames', 1)):
+                    source.seek(index)
+                    image = ImageOps.exif_transpose(source).convert('RGB')
+                    path = root / f'page-{index + 1}.jpg'
+                    image.save(path, "JPEG", **JPEG_PAGE_OPTIONS)
+                    rows.append((session_id, upload_id, filename, index + 1,
+                        str(path.relative_to(data_root)), image.width, image.height))
+        repository.add_pages(rows)
+        return [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
 
 
 def filename_metadata(page, roster=()):

@@ -84,6 +84,12 @@ def alias_from_hashes(entry: SourceHash, expected: str) -> str | None:
 
 @contextmanager
 def reading(db_path: Path, connection: sqlite3.Connection | None = None) -> Iterator[sqlite3.Connection]:
+    if connection is None:
+        from question_bank.services.question_read_service import _ACTIVE_READ_SCOPE
+        scope = _ACTIVE_READ_SCOPE.get()
+        if scope is not None and (Path(db_path) == scope.source
+                                  or Path(db_path).resolve() == scope.source):
+            connection = scope.connection
     if connection is not None:
         original_factory = connection.row_factory
         connection.row_factory = sqlite3.Row

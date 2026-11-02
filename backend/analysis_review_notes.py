@@ -64,6 +64,10 @@ def merge_session_notes(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "items": merged,
     }
-    temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    temp.replace(target)
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(temp):
+        temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(temp, target):
+        temp.replace(target)
     return len(merged)

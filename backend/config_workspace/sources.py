@@ -420,169 +420,171 @@ class ConfigSourceService:
             answer_safe_filename, answer_suffix = _safe_filename(answer_filename)
         clean_source_id = uuid.uuid4().hex
         source_dir = self._source_dir(clean_session_id, clean_source_id)
-        self._prepare_source_dir(source_dir)
-        temporary_path = source_dir / f".source.{uuid.uuid4().hex}.tmp"
-        source_path = source_dir / f"source{suffix}"
-        registry = _OwnedFileRegistry(self._files)
-        digest = hashlib.sha256()
-        size_bytes = 0
-        completed = False
-        try:
-            registry.register(temporary_path)
-            with self._files.create_exclusive(temporary_path) as stream:
-                async for raw_chunk in chunks:
-                    chunk = bytes(raw_chunk or b"")
-                    if not chunk:
-                        continue
-                    size_bytes += len(chunk)
-                    if size_bytes > self.max_upload_bytes:
-                        raise ConfigSourceTooLargeError()
-                    stream.write(chunk)
-                    digest.update(chunk)
-                stream.flush()
-            if size_bytes <= 0:
-                raise ConfigSourceInvalidError()
-            # 试卷与答案分两个文件上传时，正文为试卷内容后接答案内容；
-            # 答案只用于本次拆题，不持久化、不计入来源清单。
-            answer_bytes: bytes | None = None
-            if answer_safe_filename is not None:
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(source_dir):
+            self._prepare_source_dir(source_dir)
+            temporary_path = source_dir / f".source.{uuid.uuid4().hex}.tmp"
+            source_path = source_dir / f"source{suffix}"
+            registry = _OwnedFileRegistry(self._files)
+            digest = hashlib.sha256()
+            size_bytes = 0
+            completed = False
+            try:
+                registry.register(temporary_path)
+                with self._files.create_exclusive(temporary_path) as stream:
+                    async for raw_chunk in chunks:
+                        chunk = bytes(raw_chunk or b"")
+                        if not chunk:
+                            continue
+                        size_bytes += len(chunk)
+                        if size_bytes > self.max_upload_bytes:
+                            raise ConfigSourceTooLargeError()
+                        stream.write(chunk)
+                        digest.update(chunk)
+                    stream.flush()
+                if size_bytes <= 0:
+                    raise ConfigSourceInvalidError()
+                # 试卷与答案分两个文件上传时，正文为试卷内容后接答案内容；
+                # 答案只用于本次拆题，不持久化、不计入来源清单。
+                answer_bytes: bytes | None = None
+                if answer_safe_filename is not None:
+                    if (
+                        answer_size is None
+                        or answer_size <= 0
+                        or answer_size >= size_bytes
+                    ):
+                        raise ConfigSourceInvalidError()
+                    staged = self._files.read_bytes(temporary_path)
+                    paper_content = staged[: size_bytes - answer_size]
+                    answer_bytes = staged[size_bytes - answer_size :]
+                    _validate_magic(paper_content[:1024], suffix)
+                    _validate_magic(answer_bytes[:1024], answer_suffix)
+                    self._files.atomic_write_bytes(temporary_path, paper_content)
+                    size_bytes = len(paper_content)
+                    digest = hashlib.sha256(paper_content)
+                else:
+                    _validate_magic(
+                        self._files.read_bytes(temporary_path)[:1024], suffix
+                    )
+                registry.register(source_path, manifest_owned=True)
+                self._files.replace(temporary_path, source_path)
+
+                parse_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        self._parse_staged_source,
+                        clean_session_id,
+                        suffix,
+                        source_path,
+                        source_dir,
+                        registry,
+                        answer_bytes,
+                        answer_suffix,
+                    )
+                )
+                try:
+                    blocks, document_text, asset_files, whole_page_files = await asyncio.shield(parse_task)
+                except asyncio.CancelledError:
+                    await parse_task
+                    raise
+                self._enforce_asset_budget(
+                    source_dir, asset_files, whole_page_files, blocks=blocks
+                )
+                for block in blocks:
+                    _strip_embedded_question_section_heading(block)
+                    _align_question_type_with_visible_blank(block)
+                questions = _question_previews(blocks, asset_files)
+                source_sha256 = digest.hexdigest()
+                manifest_path = source_dir / "manifest.json"
+                registry.register(manifest_path, manifest_owned=True)
+                expected_roles = _expected_inventory_roles(
+                    source_dir=source_dir,
+                    source_file=source_path.name,
+                    private_blocks=blocks,
+                    asset_files=asset_files,
+                    whole_page_files=whole_page_files,
+                )
+                registered_names = [
+                    path.name
+                    for path in registry.owned_paths
+                    if path.name != "manifest.json"
+                ]
                 if (
-                    answer_size is None
-                    or answer_size <= 0
-                    or answer_size >= size_bytes
+                    len(registered_names) != len(set(registered_names))
+                    or set(registered_names) != set(expected_roles)
                 ):
                     raise ConfigSourceInvalidError()
-                staged = self._files.read_bytes(temporary_path)
-                paper_content = staged[: size_bytes - answer_size]
-                answer_bytes = staged[size_bytes - answer_size :]
-                _validate_magic(paper_content[:1024], suffix)
-                _validate_magic(answer_bytes[:1024], answer_suffix)
-                self._files.atomic_write_bytes(temporary_path, paper_content)
-                size_bytes = len(paper_content)
-                digest = hashlib.sha256(paper_content)
-            else:
-                _validate_magic(
-                    self._files.read_bytes(temporary_path)[:1024], suffix
-                )
-            registry.register(source_path, manifest_owned=True)
-            self._files.replace(temporary_path, source_path)
-
-            parse_task = asyncio.create_task(
-                asyncio.to_thread(
-                    self._parse_staged_source,
-                    clean_session_id,
-                    suffix,
-                    source_path,
-                    source_dir,
-                    registry,
-                    answer_bytes,
-                    answer_suffix,
-                )
-            )
-            try:
-                blocks, document_text, asset_files, whole_page_files = await asyncio.shield(parse_task)
-            except asyncio.CancelledError:
-                await parse_task
-                raise
-            self._enforce_asset_budget(
-                source_dir, asset_files, whole_page_files, blocks=blocks
-            )
-            for block in blocks:
-                _strip_embedded_question_section_heading(block)
-                _align_question_type_with_visible_blank(block)
-            questions = _question_previews(blocks, asset_files)
-            source_sha256 = digest.hexdigest()
-            manifest_path = source_dir / "manifest.json"
-            registry.register(manifest_path, manifest_owned=True)
-            expected_roles = _expected_inventory_roles(
-                source_dir=source_dir,
-                source_file=source_path.name,
-                private_blocks=blocks,
-                asset_files=asset_files,
-                whole_page_files=whole_page_files,
-            )
-            registered_names = [
-                path.name
-                for path in registry.owned_paths
-                if path.name != "manifest.json"
-            ]
-            if (
-                len(registered_names) != len(set(registered_names))
-                or set(registered_names) != set(expected_roles)
-            ):
-                raise ConfigSourceInvalidError()
-            file_inventory: dict[str, dict[str, Any]] = {}
-            for owned_name in sorted(expected_roles):
-                content = self._files.read_bytes(
-                    self._owned_path(source_dir, owned_name)
-                )
-                file_inventory[owned_name] = {
-                    **expected_roles[owned_name],
-                    "size_bytes": len(content),
-                    "sha256": hashlib.sha256(content).hexdigest(),
+                file_inventory: dict[str, dict[str, Any]] = {}
+                for owned_name in sorted(expected_roles):
+                    content = self._files.read_bytes(
+                        self._owned_path(source_dir, owned_name)
+                    )
+                    file_inventory[owned_name] = {
+                        **expected_roles[owned_name],
+                        "size_bytes": len(content),
+                        "sha256": hashlib.sha256(content).hexdigest(),
+                    }
+                source_inventory = file_inventory.get(source_path.name)
+                if source_inventory != {
+                    "role": "source",
+                    "size_bytes": size_bytes,
+                    "sha256": source_sha256,
+                }:
+                    raise ConfigSourceInvalidError()
+                owned_names = sorted({*expected_roles, "manifest.json"})
+                manifest = {
+                    "version": 2,
+                    "session_id": clean_session_id,
+                    "source_id": clean_source_id,
+                    "source_revision": "",
+                    "safe_filename": safe_filename,
+                    "suffix": suffix,
+                    "size_bytes": size_bytes,
+                    "sha256": source_sha256,
+                    "parse_state": "ready",
+                    "source_file": source_path.name,
+                    "owned_files": owned_names,
+                    "file_inventory": file_inventory,
+                    "questions": [asdict(question) for question in questions],
+                    "private_blocks": blocks,
+                    "private_document_text": document_text,
+                    "asset_files": asset_files,
+                    "whole_page_files": whole_page_files,
                 }
-            source_inventory = file_inventory.get(source_path.name)
-            if source_inventory != {
-                "role": "source",
-                "size_bytes": size_bytes,
-                "sha256": source_sha256,
-            }:
-                raise ConfigSourceInvalidError()
-            owned_names = sorted({*expected_roles, "manifest.json"})
-            manifest = {
-                "version": 2,
-                "session_id": clean_session_id,
-                "source_id": clean_source_id,
-                "source_revision": "",
-                "safe_filename": safe_filename,
-                "suffix": suffix,
-                "size_bytes": size_bytes,
-                "sha256": source_sha256,
-                "parse_state": "ready",
-                "source_file": source_path.name,
-                "owned_files": owned_names,
-                "file_inventory": file_inventory,
-                "questions": [asdict(question) for question in questions],
-                "private_blocks": blocks,
-                "private_document_text": document_text,
-                "asset_files": asset_files,
-                "whole_page_files": whole_page_files,
-            }
-            if answer_safe_filename is not None:
-                manifest["answer_safe_filename"] = answer_safe_filename
-            source_revision = _canonical_source_revision(manifest)
-            manifest["source_revision"] = source_revision
-            if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
-                # Preview acceleration must not reduce the accepted document
-                # size. Large sources can use the existing read-time fallback.
-                for block in blocks:
-                    block.pop("_word_paragraphs", None)
+                if answer_safe_filename is not None:
+                    manifest["answer_safe_filename"] = answer_safe_filename
                 source_revision = _canonical_source_revision(manifest)
                 manifest["source_revision"] = source_revision
-            if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
-                raise ConfigSourceInvalidError()
-            with session_config_lock(self.upload_config_dir, clean_session_id):
-                guard = activation_guard() if activation_guard is not None else None
-                if guard is None:
-                    record = self._activate_source_locked(
-                        clean_session_id, source_dir, manifest_path, manifest,
-                        clean_source_id, source_revision,
-                    )
-                else:
-                    with guard:
+                if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
+                    # Preview acceleration must not reduce the accepted document
+                    # size. Large sources can use the existing read-time fallback.
+                    for block in blocks:
+                        block.pop("_word_paragraphs", None)
+                    source_revision = _canonical_source_revision(manifest)
+                    manifest["source_revision"] = source_revision
+                if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
+                    raise ConfigSourceInvalidError()
+                with session_config_lock(self.upload_config_dir, clean_session_id):
+                    guard = activation_guard() if activation_guard is not None else None
+                    if guard is None:
                         record = self._activate_source_locked(
                             clean_session_id, source_dir, manifest_path, manifest,
                             clean_source_id, source_revision,
                         )
-            completed = True
-            return record
-        except ConfigSourceError:
-            raise
-        except Exception:
-            raise ConfigSourceInvalidError() from None
-        finally:
-            if not completed:
-                registry.cleanup()
+                    else:
+                        with guard:
+                            record = self._activate_source_locked(
+                                clean_session_id, source_dir, manifest_path, manifest,
+                                clean_source_id, source_revision,
+                            )
+                completed = True
+                return record
+            except ConfigSourceError:
+                raise
+            except Exception:
+                raise ConfigSourceInvalidError() from None
+            finally:
+                if not completed:
+                    registry.cleanup()
 
     def _activate_source_locked(
         self,
@@ -641,67 +643,74 @@ class ConfigSourceService:
 
     def _attach_separate_answers(self, result, content, suffix, source_dir, registry) -> None:
         """Reuse the same rich Word reader and PDF answer cropper for separate sources."""
-        blocks, _text, assets, _pages = result
-        if suffix == ".pdf":
-            from backend.document_parsing.rubric_auto_cropper import extract_pdf_question_images
-            from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
-            from question_bank.importers.batch_importer import _extract_paper
-            with tempfile.TemporaryDirectory(prefix="config-answer-") as temporary:
-                root = Path(temporary)
-                path = root / "answer.pdf"
-                path.write_bytes(content)
-                extracted = _extract_paper(path, asset_root=root / "images",
-                    document_pipeline=QuestionDocumentPipeline(root / "ocr"),
-                    operation_id="config-source-answer", colored_layers=False)
-                raw = extract_pdf_question_images(content, blocks, include_answer=False,
-                    whole_document_is_answer=True, layout_pages=(extracted.pdf_layout or {}).get("pages"))
-            for block in blocks:
-                qid = str(block["question_id"])
-                image = raw.get(qid, {}).get("question")
-                if image:
-                    ext, _ = _image_type(image)
-                    output = source_dir / f"asset-{qid}-answer{ext}"
-                    _write_bytes_atomic(output, image, registry=registry, filesystem=self._files)
-                    assets.setdefault(qid, {"question": None})["answer"] = output.name
-                else:
-                    block["needs_review"] = True
-            if not any(raw.get(str(block['question_id']), {}).get('question') for block in blocks):
-                raise ConfigSourceParseError('answer_unmatched')
-            return
-        from backend.document_parsing.docx import separate_docx_answer_blocks
-        _validate_docx_archive(content, max_member_bytes=self.max_docx_member_bytes,
-            max_expanded_bytes=self.max_docx_expanded_bytes)
-        parser_root = source_dir / "a"
-        self._files.ensure_directory(parser_root)
-        parser_registry = _OwnedFileRegistry(self._files)
-        def write_asset(path, data):
-            parser_registry.register(path)
-            self._files.ensure_directory(path.parent)
-            self._files.atomic_write_bytes(path, data)
-        try:
-            answer_blocks = separate_docx_answer_blocks(content, blocks,
-                asset_root=parser_root, write_created_file=write_asset)
-            copied, answer_assets = _copy_docx_assets(answer_blocks, source_dir=source_dir,
-                parser_root=parser_root, registry=registry, filesystem=self._files)
-            by_id = {b["question_id"]: b for b in copied}
-            for block in blocks:
-                answer = by_id.get(block["question_id"], {})
-                block['answer_semantic_source'] = 'text'
-                for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted", "answer_evidence"):
-                    if key in answer:
-                        block[key] = answer[key]
-                if answer.get("parse_warnings"):
-                    block.setdefault("parse_warnings", []).extend(answer["parse_warnings"])
-                    block["needs_review"] = True
-                qid = str(block["question_id"])
-                if answer_assets.get(qid, {}).get("answer"):
-                    assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
-                if not answer.get("answer_text") and not answer.get("answer_html"):
-                    block["needs_review"] = True
-            if not any(b.get('answer_text') or b.get('answer_html') or b.get('canonical_answer') for b in copied):
-                raise ConfigSourceParseError('answer_unmatched')
-        finally:
-            parser_registry.cleanup()
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(source_dir):
+            blocks, _text, assets, _pages = result
+            if suffix == ".pdf":
+                from backend.document_parsing.rubric_auto_cropper import extract_pdf_question_images
+                from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
+                from question_bank.importers.batch_importer import _extract_paper
+                from contextlib import ExitStack as _StorageExitStack
+                from pathlib import Path as _StoragePath
+                from backend.files.storage_ledger import track_storage_files
+                with _StorageExitStack() as _storage_lifecycle_653:
+                    with tempfile.TemporaryDirectory(prefix="config-answer-") as temporary:
+                        _storage_lifecycle_653.enter_context(track_storage_files(_StoragePath(temporary)))
+                        root = Path(temporary)
+                        path = root / "answer.pdf"
+                        path.write_bytes(content)
+                        extracted = _extract_paper(path, asset_root=root / "images",
+                            document_pipeline=QuestionDocumentPipeline(root / "ocr"),
+                            operation_id="config-source-answer", colored_layers=False)
+                        raw = extract_pdf_question_images(content, blocks, include_answer=False,
+                            whole_document_is_answer=True, layout_pages=(extracted.pdf_layout or {}).get("pages"))
+                for block in blocks:
+                    qid = str(block["question_id"])
+                    image = raw.get(qid, {}).get("question")
+                    if image:
+                        ext, _ = _image_type(image)
+                        output = source_dir / f"asset-{qid}-answer{ext}"
+                        _write_bytes_atomic(output, image, registry=registry, filesystem=self._files)
+                        assets.setdefault(qid, {"question": None})["answer"] = output.name
+                    else:
+                        block["needs_review"] = True
+                if not any(raw.get(str(block['question_id']), {}).get('question') for block in blocks):
+                    raise ConfigSourceParseError('answer_unmatched')
+                return
+            from backend.document_parsing.docx import separate_docx_answer_blocks
+            _validate_docx_archive(content, max_member_bytes=self.max_docx_member_bytes,
+                max_expanded_bytes=self.max_docx_expanded_bytes)
+            parser_root = source_dir / "a"
+            self._files.ensure_directory(parser_root)
+            parser_registry = _OwnedFileRegistry(self._files)
+            def write_asset(path, data):
+                parser_registry.register(path)
+                self._files.ensure_directory(path.parent)
+                self._files.atomic_write_bytes(path, data)
+            try:
+                answer_blocks = separate_docx_answer_blocks(content, blocks,
+                    asset_root=parser_root, write_created_file=write_asset)
+                copied, answer_assets = _copy_docx_assets(answer_blocks, source_dir=source_dir,
+                    parser_root=parser_root, registry=registry, filesystem=self._files)
+                by_id = {b["question_id"]: b for b in copied}
+                for block in blocks:
+                    answer = by_id.get(block["question_id"], {})
+                    block['answer_semantic_source'] = 'text'
+                    for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted", "answer_evidence"):
+                        if key in answer:
+                            block[key] = answer[key]
+                    if answer.get("parse_warnings"):
+                        block.setdefault("parse_warnings", []).extend(answer["parse_warnings"])
+                        block["needs_review"] = True
+                    qid = str(block["question_id"])
+                    if answer_assets.get(qid, {}).get("answer"):
+                        assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
+                    if not answer.get("answer_text") and not answer.get("answer_html"):
+                        block["needs_review"] = True
+                if not any(b.get('answer_text') or b.get('answer_html') or b.get('canonical_answer') for b in copied):
+                    raise ConfigSourceParseError('answer_unmatched')
+            finally:
+                parser_registry.cleanup()
 
     def _enforce_asset_budget(
         self,
@@ -739,6 +748,7 @@ class ConfigSourceService:
         source_id: str,
         require_active: bool = True,
         include_media: bool = True,
+        question_media_only: bool = False,
     ) -> ConfigSourceRecord:
         metadata = self._load_metadata(
             session_id=session_id,
@@ -746,7 +756,9 @@ class ConfigSourceService:
             require_active=require_active,
             include_media=include_media,
         )
-        return self._record_from_metadata(metadata, include_media=include_media)
+        return self._record_from_metadata(
+            metadata, include_media=include_media, question_media_only=question_media_only,
+        )
 
     def load_for_generation(
         self,
@@ -813,7 +825,9 @@ class ConfigSourceService:
         except SecureFilesystemError:
             return None
 
-    def load_active_record(self, *, session_id: int, include_media: bool = True) -> ConfigSourceRecord:
+    def load_active_record(
+        self, *, session_id: int, include_media: bool = True, question_media_only: bool = False,
+    ) -> ConfigSourceRecord:
         clean_session_id = _positive_session_id(session_id)
         source_id, _source_revision = self._read_active(clean_session_id)
         return self.load(
@@ -821,6 +835,7 @@ class ConfigSourceService:
             source_id=source_id,
             require_active=True,
             include_media=include_media,
+            question_media_only=question_media_only,
         )
 
     def _load_metadata(
@@ -1418,158 +1433,165 @@ class ConfigSourceService:
         dict[str, dict[str, str | None]],
         list[str],
     ]:
-        try:
-            import fitz
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(source_dir):
+            try:
+                import fitz
 
-            file_bytes = self._files.read_bytes(source_path)
-            document = fitz.open(stream=file_bytes, filetype="pdf")
-            try:
-                page_count = len(document)
-            finally:
-                document.close()
-        except Exception:
-            raise ConfigSourceInvalidError() from None
-        if page_count > self.max_pdf_pages:
-            raise ConfigSourceTooLargeError()
-        if page_count <= 0:
-            raise ConfigSourceInvalidError()
-        if answer_bytes is not None:
-            try:
-                answer_document = fitz.open(stream=answer_bytes, filetype="pdf")
+                file_bytes = self._files.read_bytes(source_path)
+                document = fitz.open(stream=file_bytes, filetype="pdf")
                 try:
-                    answer_page_count = len(answer_document)
+                    page_count = len(document)
                 finally:
-                    answer_document.close()
+                    document.close()
             except Exception:
                 raise ConfigSourceInvalidError() from None
-            if answer_page_count > self.max_pdf_pages:
+            if page_count > self.max_pdf_pages:
                 raise ConfigSourceTooLargeError()
-            if answer_page_count <= 0:
+            if page_count <= 0:
                 raise ConfigSourceInvalidError()
-
-        from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
-        from question_bank.importers.batch_importer import _extract_paper
-        from backend.document_parsing.rubric_auto_cropper import (
-            extract_pdf_images,
-            extract_pdf_question_images,
-            locate_pdf_question_regions,
-            parse_pdf_question_blocks,
-        )
-
-        # Reuse the bank's local PDF extraction, including layout coordinates.
-        # Temporary OCR assets never become persistent source references.
-        # The separately uploaded answer file is parsed inside the same
-        # temporary directory and never becomes a persisted source file.
-        with tempfile.TemporaryDirectory(prefix="config-pdf-") as workdir:
-            extracted = _extract_paper(
-                source_path, asset_root=Path(workdir) / "images",
-                document_pipeline=QuestionDocumentPipeline(Path(workdir) / "ocr"),
-                operation_id="config-source",
-            )
-            document_text = extracted.text
-            layout = extracted.pdf_layout
-            answer_layout_pages = None
             if answer_bytes is not None:
-                answer_path = Path(workdir) / "answer.pdf"
-                answer_path.write_bytes(answer_bytes)
-                # 答案文件里的红字分数不是彩色答案层，跳过按颜色拆层。
-                answer_extracted = _extract_paper(
-                    answer_path, asset_root=Path(workdir) / "answer-images",
-                    document_pipeline=QuestionDocumentPipeline(
-                        Path(workdir) / "answer-ocr"
-                    ),
-                    operation_id="config-source-answer",
-                    colored_layers=False,
+                try:
+                    answer_document = fitz.open(stream=answer_bytes, filetype="pdf")
+                    try:
+                        answer_page_count = len(answer_document)
+                    finally:
+                        answer_document.close()
+                except Exception:
+                    raise ConfigSourceInvalidError() from None
+                if answer_page_count > self.max_pdf_pages:
+                    raise ConfigSourceTooLargeError()
+                if answer_page_count <= 0:
+                    raise ConfigSourceInvalidError()
+
+            from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
+            from question_bank.importers.batch_importer import _extract_paper
+            from backend.document_parsing.rubric_auto_cropper import (
+                extract_pdf_images,
+                extract_pdf_question_images,
+                locate_pdf_question_regions,
+                parse_pdf_question_blocks,
+            )
+
+            # Reuse the bank's local PDF extraction, including layout coordinates.
+            # Temporary OCR assets never become persistent source references.
+            # The separately uploaded answer file is parsed inside the same
+            # temporary directory and never becomes a persisted source file.
+            from contextlib import ExitStack as _StorageExitStack
+            from pathlib import Path as _StoragePath
+            from backend.files.storage_ledger import track_storage_files
+            with _StorageExitStack() as _storage_lifecycle_1469:
+                with tempfile.TemporaryDirectory(prefix="config-pdf-") as workdir:
+                    _storage_lifecycle_1469.enter_context(track_storage_files(_StoragePath(workdir)))
+                    extracted = _extract_paper(
+                        source_path, asset_root=Path(workdir) / "images",
+                        document_pipeline=QuestionDocumentPipeline(Path(workdir) / "ocr"),
+                        operation_id="config-source",
+                    )
+                    document_text = extracted.text
+                    layout = extracted.pdf_layout
+                    answer_layout_pages = None
+                    if answer_bytes is not None:
+                        answer_path = Path(workdir) / "answer.pdf"
+                        answer_path.write_bytes(answer_bytes)
+                        # 答案文件里的红字分数不是彩色答案层，跳过按颜色拆层。
+                        answer_extracted = _extract_paper(
+                            answer_path, asset_root=Path(workdir) / "answer-images",
+                            document_pipeline=QuestionDocumentPipeline(
+                                Path(workdir) / "answer-ocr"
+                            ),
+                            operation_id="config-source-answer",
+                            colored_layers=False,
+                        )
+                        answer_layout = answer_extracted.pdf_layout or {}
+                        answer_layout_pages = answer_layout.get("pages")
+            question_pdf = layout.get("question_pdf", file_bytes)
+            regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"))
+            blocks = flag_question_number_gaps(parse_pdf_question_blocks(
+                regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
+            ))
+            for block in blocks:
+                if isinstance(block, dict):
+                    block["semantic_source"] = "images"
+            crop_options = {"question_regions": regions}
+            if layout.get("answer_pdf"):
+                raw_assets = extract_pdf_question_images(question_pdf, blocks, include_answer=False, **crop_options)
+                answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False, **crop_options)
+                for qid, values in raw_assets.items():
+                    values["answer"] = answer_assets.get(qid, {}).get("question")
+            else:
+                raw_assets = extract_pdf_question_images(file_bytes, blocks, **crop_options) if blocks else {}
+            if answer_bytes is not None and blocks:
+                # 答案文件整本都按答案区裁图，题号行表格也按同一题号配对。
+                answer_table_numbers: set[int] = set()
+                answer_crop_options = (
+                    {"layout_pages": answer_layout_pages}
+                    if answer_layout_pages
+                    else {}
                 )
-                answer_layout = answer_extracted.pdf_layout or {}
-                answer_layout_pages = answer_layout.get("pages")
-        question_pdf = layout.get("question_pdf", file_bytes)
-        regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"))
-        blocks = flag_question_number_gaps(parse_pdf_question_blocks(
-            regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
-        ))
-        for block in blocks:
-            if isinstance(block, dict):
-                block["semantic_source"] = "images"
-        crop_options = {"question_regions": regions}
-        if layout.get("answer_pdf"):
-            raw_assets = extract_pdf_question_images(question_pdf, blocks, include_answer=False, **crop_options)
-            answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False, **crop_options)
-            for qid, values in raw_assets.items():
-                values["answer"] = answer_assets.get(qid, {}).get("question")
-        else:
-            raw_assets = extract_pdf_question_images(file_bytes, blocks, **crop_options) if blocks else {}
-        if answer_bytes is not None and blocks:
-            # 答案文件整本都按答案区裁图，题号行表格也按同一题号配对。
-            answer_table_numbers: set[int] = set()
-            answer_crop_options = (
-                {"layout_pages": answer_layout_pages}
-                if answer_layout_pages
-                else {}
-            )
-            answer_assets = extract_pdf_question_images(
-                answer_bytes,
-                blocks,
-                include_answer=False,
-                whole_document_is_answer=True,
-                answer_table_numbers=answer_table_numbers,
-                **answer_crop_options,
-            )
-            paper_numbers = {
-                str(block.get("question_id") or "").lstrip("Qq")
-                for block in blocks
-            }
-            if any(
-                str(number) not in paper_numbers
-                for number in answer_table_numbers
-            ):
-                raise ConfigSourceParseError("answer_numbering_mismatch")
-            matched = 0
-            for qid, values in raw_assets.items():
-                paired = answer_assets.get(qid, {}).get("question")
-                if paired:
-                    values["answer"] = paired
-                    matched += 1
-            if matched == 0:
-                raise ConfigSourceParseError("answer_unmatched")
-        if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
-            raise ConfigSourceParseError("missing_crops")
-        raw_pages = extract_pdf_images(file_bytes)
-        asset_files: dict[str, dict[str, str | None]] = {}
-        known_ids = {str(block.get("question_id") or "") for block in blocks}
-        for question_id, values in raw_assets.items():
-            if question_id not in known_ids or not isinstance(values, dict):
-                continue
-            entry: dict[str, str | None] = {"question": None, "answer": None}
-            for kind in ("question", "answer"):
-                content = values.get(kind)
-                if not isinstance(content, bytes) or not content:
+                answer_assets = extract_pdf_question_images(
+                    answer_bytes,
+                    blocks,
+                    include_answer=False,
+                    whole_document_is_answer=True,
+                    answer_table_numbers=answer_table_numbers,
+                    **answer_crop_options,
+                )
+                paper_numbers = {
+                    str(block.get("question_id") or "").lstrip("Qq")
+                    for block in blocks
+                }
+                if any(
+                    str(number) not in paper_numbers
+                    for number in answer_table_numbers
+                ):
+                    raise ConfigSourceParseError("answer_numbering_mismatch")
+                matched = 0
+                for qid, values in raw_assets.items():
+                    paired = answer_assets.get(qid, {}).get("question")
+                    if paired:
+                        values["answer"] = paired
+                        matched += 1
+                if matched == 0:
+                    raise ConfigSourceParseError("answer_unmatched")
+            if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
+                raise ConfigSourceParseError("missing_crops")
+            raw_pages = extract_pdf_images(file_bytes)
+            asset_files: dict[str, dict[str, str | None]] = {}
+            known_ids = {str(block.get("question_id") or "") for block in blocks}
+            for question_id, values in raw_assets.items():
+                if question_id not in known_ids or not isinstance(values, dict):
                     continue
+                entry: dict[str, str | None] = {"question": None, "answer": None}
+                for kind in ("question", "answer"):
+                    content = values.get(kind)
+                    if not isinstance(content, bytes) or not content:
+                        continue
+                    suffix, _media_type = _image_type(content)
+                    output = source_dir / f"asset-{question_id}-{kind}{suffix}"
+                    _write_bytes_atomic(
+                        output,
+                        content,
+                        registry=registry,
+                        filesystem=self._files,
+                    )
+                    entry[kind] = output.name
+                if entry["question"] or entry["answer"]:
+                    asset_files[question_id] = entry
+            whole_page_files: list[str] = []
+            for index, content in enumerate(raw_pages, start=1):
+                if not isinstance(content, bytes) or not content:
+                    raise ConfigSourceInvalidError()
                 suffix, _media_type = _image_type(content)
-                output = source_dir / f"asset-{question_id}-{kind}{suffix}"
+                output = source_dir / f"whole-page-{index:04d}{suffix}"
                 _write_bytes_atomic(
                     output,
                     content,
                     registry=registry,
                     filesystem=self._files,
                 )
-                entry[kind] = output.name
-            if entry["question"] or entry["answer"]:
-                asset_files[question_id] = entry
-        whole_page_files: list[str] = []
-        for index, content in enumerate(raw_pages, start=1):
-            if not isinstance(content, bytes) or not content:
-                raise ConfigSourceInvalidError()
-            suffix, _media_type = _image_type(content)
-            output = source_dir / f"whole-page-{index:04d}{suffix}"
-            _write_bytes_atomic(
-                output,
-                content,
-                registry=registry,
-                filesystem=self._files,
-            )
-            whole_page_files.append(output.name)
-        return blocks, document_text, asset_files, whole_page_files
+                whole_page_files.append(output.name)
+            return blocks, document_text, asset_files, whole_page_files
 
     def _record_from_manifest(
         self,
@@ -1796,9 +1818,11 @@ class ConfigSourceService:
         metadata: _ConfigSourceMetadata,
         *,
         include_media: bool = True,
+        question_media_only: bool = False,
     ) -> ConfigSourceRecord:
-        source_content = self._files.read_bytes(metadata.source_path) if include_media else b""
-        if include_media:
+        include_document_media = include_media and not question_media_only
+        source_content = self._files.read_bytes(metadata.source_path) if include_document_media else b""
+        if include_document_media:
             self._validate_inventory_content(
                 metadata,
                 metadata.source_path.name,
@@ -1833,7 +1857,7 @@ class ConfigSourceService:
                     encoded[kind] = values
             private_images[question_id] = encoded
         whole_pages: list[bytes] = []
-        for filename in (metadata.whole_page_files if include_media else ()):
+        for filename in (metadata.whole_page_files if include_document_media else ()):
             content = self._owned_path(
                 metadata.manifest_path.parent,
                 filename,

@@ -379,20 +379,22 @@ class ReviewMediaService:
 
     def clear_detail_crop_cache(self) -> int:
         """Remove only rebuildable review crop derivatives."""
-        with self._crop_cache_lock:
-            if not self.crop_cache_dir.exists():
-                return 0
-            removed = 0
-            for path in self.crop_cache_dir.iterdir():
-                if path.is_file() and (
-                    path.suffix.lower() == ".jpg" or path.name.endswith(".tmp")
-                ):
-                    try:
-                        path.unlink()
-                    except FileNotFoundError:
-                        continue
-                    removed += 1
-            return removed
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(self.crop_cache_dir):
+            with self._crop_cache_lock:
+                if not self.crop_cache_dir.exists():
+                    return 0
+                removed = 0
+                for path in self.crop_cache_dir.iterdir():
+                    if path.is_file() and (
+                        path.suffix.lower() == ".jpg" or path.name.endswith(".tmp")
+                    ):
+                        try:
+                            path.unlink()
+                        except FileNotFoundError:
+                            continue
+                        removed += 1
+                return removed
 
     def _prepare_crop_cache(self) -> None:
         """Repair bounded derivative-cache state once per process start."""
@@ -408,7 +410,9 @@ class ReviewMediaService:
             for path in candidates:
                 if path.is_file() and path.name.endswith(".tmp"):
                     try:
-                        path.unlink()
+                        from backend.files.storage_ledger import track_storage_files
+                        with track_storage_files(path):
+                            path.unlink()
                     except OSError:
                         pass
             _trim_cache(
@@ -420,27 +424,30 @@ class ReviewMediaService:
             _MAINTAINED_CACHE_DIRS.add(key)
 
     def _publish_crop_cache(self, cache_path: Path, payload: bytes) -> None:
-        if len(payload) > self.max_crop_cache_bytes:
-            return
-        temp_path = cache_path.with_name(
-            f".{cache_path.stem}.{uuid4().hex}.tmp"
-        )
-        try:
-            self.crop_cache_dir.mkdir(parents=True, exist_ok=True)
-            temp_path.write_bytes(payload)
-            os.replace(temp_path, cache_path)
-        except OSError:
-            return
-        finally:
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(cache_path) as storage_temporary:
+            if len(payload) > self.max_crop_cache_bytes:
+                return
+            temp_path = cache_path.with_name(
+                f".{cache_path.stem}.{uuid4().hex}.tmp"
+            )
+            storage_temporary.append(temp_path)
             try:
-                temp_path.unlink(missing_ok=True)
+                self.crop_cache_dir.mkdir(parents=True, exist_ok=True)
+                temp_path.write_bytes(payload)
+                os.replace(temp_path, cache_path)
             except OSError:
-                pass
-        _trim_cache(
-            self.crop_cache_dir,
-            max_bytes=self.max_crop_cache_bytes,
-            keep=cache_path,
-        )
+                return
+            finally:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            _trim_cache(
+                self.crop_cache_dir,
+                max_bytes=self.max_crop_cache_bytes,
+                keep=cache_path,
+            )
 
     def _find_regions(
         self,
@@ -848,7 +855,9 @@ def _trim_cache(cache_dir: Path, *, max_bytes: int, keep: Path | None) -> None:
             continue
         try:
             size = path.stat().st_size
-            path.unlink()
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(path):
+                path.unlink()
         except OSError:
             continue
         total -= int(size)

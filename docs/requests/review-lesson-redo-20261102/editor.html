@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>编排讲评 · 只读原型</title>
+  <link rel="icon" href="data:,">
+  <!--MATH_ASSETS-->
+  <link rel="stylesheet" href="player.css">
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <header id="topbar"></header>
+  <main id="layout">
+    <nav id="outline" aria-label="讲评大纲"></nav>
+    <section id="stage" aria-label="预览"></section>
+    <aside id="materials" aria-label="素材"></aside>
+  </main>
+  <div id="overlay" hidden></div>
+  <script src="player_dom.js"></script>
+  <script src="player.js"></script>
+  <script src="editor_materials.js"></script>
+  <script src="editor_outline.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

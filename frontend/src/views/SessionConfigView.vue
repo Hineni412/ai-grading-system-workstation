@@ -14,7 +14,10 @@ import RubricEditorTable from '../components/config/RubricEditorTable.vue'
 import ScoringUnitEditor from '../components/config/ScoringUnitEditor.vue'
 import SessionDraftPanel from '../components/config/SessionDraftPanel.vue'
 import AppButton from '../components/design-system/AppButton.vue'
+import AppIconButton from '../components/design-system/AppIconButton.vue'
+import StatusBadge from '../components/design-system/StatusBadge.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
+import { Pencil } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
 import {
@@ -104,15 +107,6 @@ const isImportSession = computed(
 const importVolumeLabel = computed(() => curriculumScope.volumes.find(
   volume => volume.id === sessionStore.currentSession?.curriculum_volume_id,
 )?.label ?? '暂不归类')
-const importStageCopy = computed(() => ({
-  draft: ['导入已有考试成绩', '先建立考试，再准备试卷、核对原卷分值和导入成绩。'],
-  source: ['准备本次试卷', '上传后核对题干、参考答案和图片归属。'],
-  generation: ['分析并入库', '确认范围与费用后开始分析，进度与失败恢复留在当前步骤。'],
-  editor: ['核对原卷分值', '按照原卷确认各题满分，学生已有成绩保持原值。'],
-  template: ['', ''],
-  import: ['导入已有成绩', '先核对成绩列与学生对应，再确认保存。'],
-})[activeStage.value])
-
 async function reviewImportQuestion(questionId: string): Promise<void> {
   await selectStage('source')
   await nextTick()
@@ -204,6 +198,11 @@ const activeStage = computed<StageId>(() => activePanel.value === 'editor'
 watch([() => configStore.phase, pageLoading], ([phase, loading]) => {
   if (loading || requestedStage.value !== null) return
   if (phase === 'editor') {
+    if (isImportSession.value) {
+      activePanel.value = 'source'
+      sourceStage.value = 'generation'
+      return
+    }
     if (activePanel.value !== 'editor') transitionName.value = 'fx-stage-forward'
     activePanel.value = 'editor'
     return
@@ -710,6 +709,21 @@ watch(
   >
     <PageHeader title="考试配置">
       <template
+        v-if="isImportSession && sessionStore.currentSession && !pageLoading && sessionStore.loadState !== 'error'"
+        #meta
+      >
+        <div class="import-exam-chip">
+          <div class="import-exam-chip__line">
+            <span class="import-exam-chip__name" :title="sessionStore.currentSession.name">{{ sessionStore.currentSession.name }}</span>
+            <StatusBadge tone="neutral" label="已有成绩导入" />
+            <AppIconButton v-if="activeStage !== 'draft'" label="编辑考试信息" size="small" @click="selectStage('draft')">
+              <Pencil :size="15" aria-hidden="true" />
+            </AppIconButton>
+          </div>
+          <span class="import-exam-chip__meta">{{ importVolumeLabel }} · {{ sessionStore.currentSession.exam_date || '未记录日期' }}</span>
+        </div>
+      </template>
+      <template
         v-if="!pageLoading && sessionStore.loadState !== 'error'"
         #actions
       >
@@ -746,14 +760,6 @@ watch(
       @retry="sessionStore.initialize()"
     />
     <template v-else>
-      <div v-if="isImportSession" class="import-work-head">
-        <div><h2>{{ importStageCopy[0] }}</h2><p>{{ importStageCopy[1] }}</p></div>
-        <div v-if="sessionStore.currentSession && activeStage !== 'draft'" class="import-exam-summary">
-          <strong>{{ sessionStore.currentSession.name }}</strong>
-          <span>{{ importVolumeLabel }} · {{ sessionStore.currentSession.exam_date || '未记录日期' }}</span>
-          <AppButton variant="ghost" size="small" @click="selectStage('draft')">编辑考试信息</AppButton>
-        </div>
-      </div>
       <div id="config-intake-status-slot" />
       <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
       <Transition :name="transitionName" mode="out-in" @after-enter="focusPendingStage">
@@ -786,9 +792,12 @@ watch(
                 @update:asset-decisions="configStore.updateAssetDecisions"
               />
               <div v-if="configStore.source && !isImportSession" id="config-curriculum-volume-slot" />
-              <footer v-if="isImportSession && sourceStage === 'source' && configStore.source" class="import-actions-bar import-review-actions">
-                <p>{{ configStore.canGenerate ? '确认题干、答案和图片归属后继续。' : '请先处理未归属图片，并至少保留一道题。' }}</p>
-                <AppButton variant="primary" :disabled="!configStore.canGenerate" @click="selectStage('generation')">确认题目，继续</AppButton>
+              <footer v-if="isImportSession && sourceStage === 'source' && configStore.source" class="import-sticky-bar">
+                <p class="import-sticky-bar__status">{{ configStore.canGenerate ? '确认题干、答案和图片归属后继续。' : '请先处理未归属图片，并至少保留一道题。' }}</p>
+                <div class="import-sticky-bar__actions">
+                  <AppButton variant="ghost" @click="selectStage('draft')">返回</AppButton>
+                  <AppButton variant="primary" :disabled="!configStore.canGenerate" @click="selectStage('generation')">确认题目，继续</AppButton>
+                </div>
               </footer>
             </template>
           </div>
@@ -802,10 +811,10 @@ watch(
               :session-name="sessionStore.currentSession.name"
               :curriculum-volume-id="sessionStore.currentSession.curriculum_volume_id"
               :import-layout="isImportSession"
-              @continue="selectStage('editor')"
+              @continue="selectStage(isImportSession ? 'import' : 'editor')"
               @review="reviewImportQuestion"
+              @back="selectStage('source')"
             />
-            <AppButton v-if="isImportSession" variant="ghost" @click="selectStage('source')">返回核对题目</AppButton>
           </div>
         </section>
         <section

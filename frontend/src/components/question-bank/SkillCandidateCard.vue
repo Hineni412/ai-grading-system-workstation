@@ -59,7 +59,7 @@ function init() {
 const decisionLabels: Record<string, string> = {
   link_existing: '归入已有关键步骤',
   new_skill: '新关键步骤',
-  keep_section: '保持只归小节',
+  keep_section: '无需独立关键步骤',
 }
 const skills = computed(() => {
   const chapter = props.chapter
@@ -89,7 +89,7 @@ const explanation = computed(() => draft.choice === 'link_existing'
   ? '采纳后立即为这些判定点挂上该关键步骤，会影响失分步骤诊断；以关键步骤作为训练目标的章节还会影响掌握度和推荐。'
   : draft.choice === 'new_skill' || draft.choice === 'merge_into_approved'
     ? '采纳后进入“已批准待发布”，暂不影响掌握度和推荐。'
-    : '')
+    : '确认这些判定点不独立考查数学操作，数学推理由其他判定点考查。采纳后退出缺口；缺少候选词或暂时无法判断时请驳回，继续保留问题。')
 
 function submit() {
   let edits: SkillCandidateReviewEdits | null = null
@@ -143,7 +143,7 @@ function submit() {
       <TSelect v-select-input v-if="draft.choice === 'merge_into_approved'" v-model="draft.approvedSkillId" class="app-select">
         <TOption v-for="skill in approved" :key="skill.skill_id" :value="skill.skill_id" :label="(skill.name)" />
       </TSelect>
-      <TRadio :checked="draft.choice === 'keep_section'" @change="draft.choice = 'keep_section'" value="keep_section"> 保持只归小节</TRadio>
+      <TRadio :checked="draft.choice === 'keep_section'" @change="draft.choice = 'keep_section'" value="keep_section"> 无需独立关键步骤</TRadio>
     </fieldset>
     <p v-if="explanation" class="sc-card__explain">{{ explanation }}</p>
     <p v-if="notice" role="alert" class="qb-feedback is-error">{{ notice }}</p>

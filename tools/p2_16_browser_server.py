@@ -358,6 +358,8 @@ def main() -> None:
     paths = _prepare_paths(args.data_root, fresh=args.fresh)
     _seed_question_bank(paths)
     _seed_skill_browsing(paths)
+    from question_bank.services.question_projection import maintain_read_models
+    maintain_read_models(paths.qb_db_path, paths.data_root)
 
     from backend.api.app import create_app
     from backend.api.dependencies import get_job_manager

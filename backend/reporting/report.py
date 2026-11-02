@@ -373,7 +373,9 @@ class ReportGenerator:
             self._apply_used_range_borders(sheet)
         workbook.calculation.fullCalcOnLoad = True
         workbook.calculation.forceFullCalc = True
-        workbook.save(output_path)
+        from backend.files.storage_ledger import track_storage_files
+        with track_storage_files(output_path):
+            workbook.save(output_path)
 
         return output_path
 

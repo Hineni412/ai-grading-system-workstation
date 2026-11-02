@@ -329,32 +329,34 @@ def _restore_staged_storage(
         return
     staging_dir, payload = loaded
     entries = _manifest_paths(data_root, staging_dir, payload)
-    failed = False
-    for original, staged in reversed(entries):
-        if staged.exists() and original.exists():
-            failed = True
-            continue
-        if staged.exists():
-            try:
-                original.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged, original)
-            except OSError:
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(data_root, staging_dir, *(p for pair in entries for p in pair)):
+        failed = False
+        for original, staged in reversed(entries):
+            if staged.exists() and original.exists():
                 failed = True
-        elif not original.exists():
-            failed = True
-    if failed:
-        raise SessionPermanentDeletionRecoveryFailed(
-            "storage_restore",
-            deletion_committed=False,
-        )
-    try:
-        shutil.rmtree(staging_dir)
-    except OSError as exc:
-        raise SessionPermanentDeletionRecoveryFailed(
-            "storage_restore_cleanup",
-            deletion_committed=False,
-        ) from exc
-    _remove_empty_staging_parent(staging_dir)
+                continue
+            if staged.exists():
+                try:
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(staged, original)
+                except OSError:
+                    failed = True
+            elif not original.exists():
+                failed = True
+        if failed:
+            raise SessionPermanentDeletionRecoveryFailed(
+                "storage_restore",
+                deletion_committed=False,
+            )
+        try:
+            shutil.rmtree(staging_dir)
+        except OSError as exc:
+            raise SessionPermanentDeletionRecoveryFailed(
+                "storage_restore_cleanup",
+                deletion_committed=False,
+            ) from exc
+        _remove_empty_staging_parent(staging_dir)
 
 
 def _stage_collected_storage(
@@ -365,46 +367,48 @@ def _stage_collected_storage(
     directories: set[Path],
     shared_refs: set[Path],
 ) -> tuple[Path, dict[str, Any]]:
-    standalone_files, directories_to_delete, storage_counts = _storage_deletion_plan(
-        files,
-        directories,
-        shared_refs,
-    )
-    staging_dir = _session_delete_staging_dir(data_root, int(session_id))
-    if staging_dir.exists():
-        _restore_staged_storage(data_root, int(session_id))
-    planned_paths = [
-        *(("file", path) for path in standalone_files),
-        *(("directory", path) for path in directories_to_delete),
-    ]
-    entries = [
-        {
-            "kind": kind,
-            "original": path.resolve().relative_to(data_root.resolve()).as_posix(),
-            "staged": f"items/{index:04d}",
-        }
-        for index, (kind, path) in enumerate(planned_paths, start=1)
-    ]
-    payload: dict[str, Any] = {
-        "version": 1,
-        "session_id": int(session_id),
-        "state": "prepared",
-        "storage_counts": storage_counts,
-        "entries": entries,
-    }
-    _write_staging_manifest(staging_dir, payload)
-    manifest_paths = _manifest_paths(data_root, staging_dir, payload)
-    try:
-        for original, staged in manifest_paths:
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(original, staged)
-    except OSError as exc:
-        try:
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(data_root, *files, *directories, _session_delete_staging_dir(data_root, session_id)):
+        standalone_files, directories_to_delete, storage_counts = _storage_deletion_plan(
+            files,
+            directories,
+            shared_refs,
+        )
+        staging_dir = _session_delete_staging_dir(data_root, int(session_id))
+        if staging_dir.exists():
             _restore_staged_storage(data_root, int(session_id))
-        except SessionPermanentDeletionRecoveryFailed as recovery_exc:
-            raise recovery_exc from exc
-        raise SessionStorageDeletionIncomplete([str(original)]) from exc
-    return staging_dir, payload
+        planned_paths = [
+            *(("file", path) for path in standalone_files),
+            *(("directory", path) for path in directories_to_delete),
+        ]
+        entries = [
+            {
+                "kind": kind,
+                "original": path.resolve().relative_to(data_root.resolve()).as_posix(),
+                "staged": f"items/{index:04d}",
+            }
+            for index, (kind, path) in enumerate(planned_paths, start=1)
+        ]
+        payload: dict[str, Any] = {
+            "version": 1,
+            "session_id": int(session_id),
+            "state": "prepared",
+            "storage_counts": storage_counts,
+            "entries": entries,
+        }
+        _write_staging_manifest(staging_dir, payload)
+        manifest_paths = _manifest_paths(data_root, staging_dir, payload)
+        try:
+            for original, staged in manifest_paths:
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(original, staged)
+        except OSError as exc:
+            try:
+                _restore_staged_storage(data_root, int(session_id))
+            except SessionPermanentDeletionRecoveryFailed as recovery_exc:
+                raise recovery_exc from exc
+            raise SessionStorageDeletionIncomplete([str(original)]) from exc
+        return staging_dir, payload
 
 
 def _purge_staged_storage(
@@ -412,14 +416,16 @@ def _purge_staged_storage(
     session_id: int,
 ) -> bool:
     staging_dir = _session_delete_staging_dir(data_root, int(session_id))
-    if not staging_dir.exists():
+    from backend.files.storage_ledger import track_storage_paths
+    with track_storage_paths(data_root, staging_dir):
+        if not staging_dir.exists():
+            return True
+        try:
+            shutil.rmtree(staging_dir)
+        except OSError:
+            return False
+        _remove_empty_staging_parent(staging_dir)
         return True
-    try:
-        shutil.rmtree(staging_dir)
-    except OSError:
-        return False
-    _remove_empty_staging_parent(staging_dir)
-    return True
 
 
 def list_pending_session_permanent_deletions(

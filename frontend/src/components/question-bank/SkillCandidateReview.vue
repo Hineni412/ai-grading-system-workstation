@@ -60,7 +60,7 @@ function outcomeOf(suggestion: SkillCandidateSuggestion): string {
     const name = approved.value.find((skill) => skill.skill_id === result.approved_skill_id)?.name
     return `已采纳 · 已批准待发布${name ? `「${name}」` : ''}`
   }
-  if (Array.isArray(result.dismissed)) return '已采纳 · 保持只归小节'
+  if (Array.isArray(result.dismissed)) return '已采纳 · 无需独立关键步骤'
   return '已采纳'
 }
 function canRetract(suggestion: SkillCandidateSuggestion): boolean {

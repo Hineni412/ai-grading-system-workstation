@@ -148,7 +148,7 @@ def _pdf_text_layer_covers_all_pages(path: Path) -> bool:
 
 
 def _materialize_markdown_images(
-    text: str, image_dir: Path | None
+    text: str, image_dir: Path | None, *, data_root: Path | None = None,
 ) -> tuple[str, list[str]]:
     """把 Markdown 图片引用落盘并改写成题库通用的 [[IMAGE:path]] 标记。"""
     saved: list[str] = []
@@ -180,7 +180,9 @@ def _materialize_markdown_images(
             output_path = image_dir / f"mineru_{digest}{ext}"
             image_dir.mkdir(parents=True, exist_ok=True)
             if not output_path.exists():
-                output_path.write_bytes(blob)
+                from backend.files.storage_ledger import track_storage_paths
+                with track_storage_paths(data_root, output_path) if data_root is not None else nullcontext():
+                    output_path.write_bytes(blob)
             saved.append(str(output_path))
             alt = re.sub(r"[\[\]|]", " ", (match.group("alt") or "").strip())
             alt = re.sub(r"\s+", " ", alt).strip()
@@ -1002,7 +1004,7 @@ def _import_scanned_paper(
     pending_analysis_reuse: list[tuple[int, str]] = []
     inserted_questions: list[tuple[int, ParsedQuestion]] = []
 
-    with connect(db_path) as conn:
+    with connect(db_path, update_read_models=False) as conn:
         # The source may have taken long enough to parse for another request to
         # finish importing it.  Serialize the final active-paper check and the
         # insert so retries and concurrent workers still create at most one new
@@ -1225,6 +1227,12 @@ def _import_scanned_paper(
                 key=exact_keys.get(item.question_number),
             )
 
+    from question_bank.services.question_projection import maintain_read_models
+    try:
+        maintain_read_models(db_path, (rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
+    except Exception:
+        LOGGER.warning("题库导入已保存；展示资料未发布，请运行题库展示资料维护。")
+
     return PaperImportFileResult(
         source_file=source_value,
         status=import_status,
@@ -1335,7 +1343,8 @@ def _extract_paper(
                 normalized = _normalize_mineru_formulas(normalized)
                 # 空格线的各种 OCR 形态统一成 "____"。
                 normalized = _normalize_ocr_blanks(normalized)
-                normalized, saved_images = _materialize_markdown_images(normalized, image_dir)
+                normalized, saved_images = _materialize_markdown_images(normalized, image_dir,
+                    data_root=asset_root.parent.parent if asset_root is not None else None)
                 normalized = _merge_image_caption_lines(normalized)
                 return replace(
                     extracted,

@@ -62,13 +62,13 @@ def inspect_zip(
     policy: OpsArchivePolicy,
     allowed_roots: set[str],
 ) -> OpsArchiveInspection:
+    from update_tools.backup_core import _is_storage_ledger_member
     path = Path(archive_path)
     if not zipfile.is_zipfile(path):
         raise OpsArchiveInvalid("invalid_zip")
     members: list[OpsArchiveMember] = []
     seen_targets: set[str] = set()
     total_expanded = 0
-    file_count = 0
     try:
         with zipfile.ZipFile(path, "r") as archive:
             infos = archive.infolist()
@@ -84,7 +84,6 @@ def inspect_zip(
                 is_dir = info.is_dir()
                 size_bytes = max(0, int(info.file_size))
                 if not is_dir:
-                    file_count += 1
                     if size_bytes > int(policy.max_member_bytes):
                         raise OpsArchiveTooLarge("member_too_large")
                     total_expanded += size_bytes
@@ -96,6 +95,8 @@ def inspect_zip(
                     )
                     if ratio > float(policy.max_compression_ratio):
                         raise OpsArchiveTooLarge("compression_ratio")
+                if _is_storage_ledger_member(Path(*parts)):
+                    continue
                 members.append(
                     OpsArchiveMember(
                         archive_name=info.filename,
@@ -113,8 +114,8 @@ def inspect_zip(
         raise OpsArchiveInvalid("invalid_zip") from exc
     return OpsArchiveInspection(
         members=tuple(members),
-        file_count=file_count,
-        total_expanded_bytes=total_expanded,
+        file_count=sum(not member.is_dir for member in members),
+        total_expanded_bytes=sum(member.size_bytes for member in members if not member.is_dir),
     )
 
 
@@ -164,48 +165,50 @@ async def stage_zip_upload(
     policy: OpsArchivePolicy,
     upload_id_factory: Callable[[], str],
 ) -> StagedZipUpload:
-    safe_filename = Path(str(filename or "")).name
-    if safe_filename != str(filename or "") or Path(safe_filename).suffix.lower() != ".zip":
-        raise OpsArchiveInvalid("unsupported_upload_type")
-    upload_id = str(upload_id_factory() or "").lower()
-    if not _UPLOAD_ID_RE.fullmatch(upload_id):
-        raise OpsArchiveInvalid("invalid_upload_id")
-    root = Path(staging_root)
-    if root.exists() and (_is_reparse_point(root) or not root.is_dir()):
-        raise OpsArchiveInvalid("unsafe_upload_root")
-    root.mkdir(parents=True, exist_ok=True)
-    final_path = root / f"{upload_id}.zip"
-    if final_path.exists():
-        raise OpsArchiveInvalid("upload_id_conflict")
-    fd, temporary_value = tempfile.mkstemp(dir=root, prefix=f".{upload_id}.", suffix=".tmp")
-    temporary = Path(temporary_value)
-    size_bytes = 0
-    digest = hashlib.sha256()
-    try:
-        with os.fdopen(fd, "wb") as output:
-            async for chunk in chunks:
-                data = bytes(chunk)
-                size_bytes += len(data)
-                if size_bytes > int(policy.max_upload_bytes):
-                    raise OpsArchiveTooLarge("upload_too_large")
-                output.write(data)
-                digest.update(data)
-            output.flush()
-            os.fsync(output.fileno())
-        if not zipfile.is_zipfile(temporary):
-            raise OpsArchiveInvalid("invalid_zip")
-        os.replace(temporary, final_path)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        final_path.unlink(missing_ok=True)
-        raise
-    return StagedZipUpload(
-        upload_id=upload_id,
-        filename=safe_filename,
-        size_bytes=size_bytes,
-        sha256=digest.hexdigest(),
-        path=final_path,
-    )
+    from backend.files.storage_ledger import track_storage_files
+    with track_storage_files(staging_root):
+        safe_filename = Path(str(filename or "")).name
+        if safe_filename != str(filename or "") or Path(safe_filename).suffix.lower() != ".zip":
+            raise OpsArchiveInvalid("unsupported_upload_type")
+        upload_id = str(upload_id_factory() or "").lower()
+        if not _UPLOAD_ID_RE.fullmatch(upload_id):
+            raise OpsArchiveInvalid("invalid_upload_id")
+        root = Path(staging_root)
+        if root.exists() and (_is_reparse_point(root) or not root.is_dir()):
+            raise OpsArchiveInvalid("unsafe_upload_root")
+        root.mkdir(parents=True, exist_ok=True)
+        final_path = root / f"{upload_id}.zip"
+        if final_path.exists():
+            raise OpsArchiveInvalid("upload_id_conflict")
+        fd, temporary_value = tempfile.mkstemp(dir=root, prefix=f".{upload_id}.", suffix=".tmp")
+        temporary = Path(temporary_value)
+        size_bytes = 0
+        digest = hashlib.sha256()
+        try:
+            with os.fdopen(fd, "wb") as output:
+                async for chunk in chunks:
+                    data = bytes(chunk)
+                    size_bytes += len(data)
+                    if size_bytes > int(policy.max_upload_bytes):
+                        raise OpsArchiveTooLarge("upload_too_large")
+                    output.write(data)
+                    digest.update(data)
+                output.flush()
+                os.fsync(output.fileno())
+            if not zipfile.is_zipfile(temporary):
+                raise OpsArchiveInvalid("invalid_zip")
+            os.replace(temporary, final_path)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            final_path.unlink(missing_ok=True)
+            raise
+        return StagedZipUpload(
+            upload_id=upload_id,
+            filename=safe_filename,
+            size_bytes=size_bytes,
+            sha256=digest.hexdigest(),
+            path=final_path,
+        )
 
 
 def _normalized_member(name: str, allowed_roots: set[str]) -> tuple[str, ...]:

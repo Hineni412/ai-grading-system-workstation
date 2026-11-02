@@ -29,10 +29,13 @@ class AssistantTasks:
             raise HTTPException(422, "任务编号无效") from exc
 
     def _save(self, task_id: str, state: dict) -> None:
+        from backend.files.storage_ledger import track_storage_files
         path = self._folder(task_id) / "state.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({**state, "prompt_file": "prompt.json"}, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-        temporary.replace(path)
+        with track_storage_files(path) as storage_temporary:
+            temporary = path.with_suffix(".tmp")
+            storage_temporary.append(temporary)
+            temporary.write_text(json.dumps({**state, "prompt_file": "prompt.json"}, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+            temporary.replace(path)
 
     def read(self, task_id: str) -> dict:
         path = self._folder(task_id) / "state.json"
@@ -66,7 +69,9 @@ class AssistantTasks:
                     suffix = ".png" if "png" in header else ".jpg"
                     image = folder / f"image_{counter}{suffix}"
                     try:
-                        image.write_bytes(base64.b64decode(encoded, validate=True))
+                        from backend.files.storage_ledger import track_storage_files
+                        with track_storage_files(image):
+                            image.write_bytes(base64.b64decode(encoded, validate=True))
                     except ValueError as exc:
                         raise HTTPException(422, "图片数据无效") from exc
                     return {"local_image": image.name}
@@ -76,7 +81,9 @@ class AssistantTasks:
                     return [materialize(v) for v in value]
                 return value
             prompt = materialize(payload)
-            (folder / "prompt.json").write_text(json.dumps(prompt, ensure_ascii=False, indent=2), encoding="utf-8")
+            from backend.files.storage_ledger import track_storage_files
+            with track_storage_files(folder / 'prompt.json'):
+                (folder / "prompt.json").write_text(json.dumps(prompt, ensure_ascii=False, indent=2), encoding="utf-8")
             self._save(task_id, {"id": task_id, "status": "pending", "protocol": protocol,
                 "requested_model": payload.get("model", ""), "input_fingerprint": fingerprint,
                 "created_at": datetime.now(timezone.utc).isoformat(),

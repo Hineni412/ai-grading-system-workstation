@@ -883,10 +883,14 @@ class TrainingSubmissionModule:
                     handle.write(bytes(page["image_bytes"]))
                     handle.flush()
                     os.fsync(handle.fileno())
-                os.replace(temporary, target)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(temporary, target):
+                    os.replace(temporary, target)
             finally:
                 if temporary.exists():
-                    temporary.unlink()
+                    from backend.files.storage_ledger import track_storage_files
+                    with track_storage_files(temporary):
+                        temporary.unlink()
 
     def _insert_analyzed_page(
         self,
