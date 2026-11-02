@@ -456,13 +456,21 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <article class="model-profiles-view">
+    <div v-if="profilesStore.errorMessage || localError || profilesStore.loadState === 'loading' || profilesStore.loadState === 'error'" class="settings-model-feedback">
     <FeedbackBanner v-if="profilesStore.errorMessage || localError" role="alert" tone="error" :description="localError || profilesStore.errorMessage" />
     <StatePanel v-if="profilesStore.loadState === 'loading'" kind="loading" title="正在读取本机 AI 服务…" />
     <StatePanel v-else-if="profilesStore.loadState === 'error'" kind="error" title="服务列表暂时无法读取" retry-label="重新加载" @retry="reloadProfiles" />
-    <template v-else>
-      <div class="ai-services-grid">
-        <section class="settings-panel" aria-labelledby="model-task-routing-title">
-          <header class="settings-panel__heading"><h2 id="model-task-routing-title">用哪个 AI</h2></header>
+    </div>
+    <template v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'">
+        <section class="settings-panel model-task-routing" aria-labelledby="model-task-routing-title">
+          <header class="settings-panel__heading">
+            <h2 id="model-task-routing-title">用哪个 AI</h2>
+            <div class="settings-inline model-task-actions">
+              <span class="settings-note settings-saved" :style="{ visibility: profilesStore.noticeMessage ? 'visible' : 'hidden' }" :aria-label="profilesStore.noticeMessage" role="status">已保存</span>
+              <AppButton variant="primary" :disabled="isBusy || !bindingsDirty || !profilesStore.profiles.length" @click="saveTaskBindings">保存</AppButton>
+            </div>
+          </header>
+          <div class="ai-task-grid">
           <div v-for="row in taskRows" :key="row.key" class="ai-task">
             <h3>{{ row.title }}</h3>
             <ul class="ai-task__features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul>
@@ -471,25 +479,26 @@ onBeforeUnmount(() => {
               <label class="settings-field"><span>模型</span><input v-model="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !profilesStore.profiles.length" placeholder="填写模型名称"></label>
             </div>
           </div>
-          <div class="settings-panel__body settings-inline model-task-actions"><AppButton variant="primary" :disabled="isBusy || !bindingsDirty || !profilesStore.profiles.length" @click="saveTaskBindings">保存</AppButton><span class="settings-note settings-saved" :style="{ visibility: profilesStore.noticeMessage ? 'visible' : 'hidden' }" :aria-label="profilesStore.noticeMessage" role="status">已保存</span></div>
+          </div>
         </section>
-        <section class="settings-panel" aria-labelledby="model-accounts-title">
+        <section class="settings-panel model-service-accounts" aria-labelledby="model-accounts-title">
           <header class="settings-panel__heading"><h2 id="model-accounts-title">服务账号</h2><AppButton variant="secondary" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton></header>
           <div class="model-accounts">
             <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号">
               <template #actions><AppButton variant="ghost" @click="beginNewProfile">添加服务</AppButton></template>
             </StatePanel>
             <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
-              <strong>{{ profile.name }}</strong><span class="model-account-host">{{ hostname(profile.base_url) }}</span>
-              <StatusBadge :tone="profile.has_api_key ? 'success' : 'warning'" :label="profile.has_api_key ? '密钥已保存' : '未保存密钥'" />
-              <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
+              <div class="model-account-identity">
+                <strong>{{ profile.name }}</strong><span class="model-account-host">{{ hostname(profile.base_url) }}</span>
+                <StatusBadge :tone="profile.has_api_key ? 'success' : 'warning'" :label="profile.has_api_key ? '密钥已保存' : '未保存密钥'" />
+                <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
+              </div>
               <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime">运行中：{{ accountStatuses[profile.name]!.active }} 个请求，排队 {{ accountStatuses[profile.name]!.queued }} 个</span>
               <span class="model-account-usage">{{ tasksUsingProfile(profile.name) }}</span>
               <div class="model-account-actions"><AppButton variant="ghost" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton><AppButton variant="ghost" class="settings-danger-ghost" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton></div>
             </div>
           </div>
         </section>
-      </div>
     </template>
     <Sheet :open="drawerOpen" @update:open="closeDrawer">
       <SheetContent class="settings-drawer" :aria-describedby="undefined" @interact-outside="event => { if (isBusy) event.preventDefault() }" @escape-key-down="event => { if (isBusy) event.preventDefault() }">

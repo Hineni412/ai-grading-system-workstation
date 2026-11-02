@@ -281,37 +281,53 @@ onBeforeUnmount(() => controller.abort())
 
 <template>
   <section class="settings-data" aria-label="数据部分">
+    <div v-if="outcome || error || notice" class="settings-data-feedback">
     <div v-if="outcome" class="settings-outcome" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
     <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="ghost" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
     <FeedbackBanner v-if="notice" role="status" tone="success" :description="notice" />
-    <div class="settings-data__top">
-    <section class="settings-panel">
+    </div>
+    <section class="settings-panel settings-backup">
+      <header class="settings-panel__heading">
+        <h2>备份</h2>
+        <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
+      </header>
+      <div class="settings-panel__body settings-backup-body">
+        <p class="settings-backup-latest">{{ backupSucceeded ? `备份完成 · ${formatBytes(latest?.size_bytes ?? 0)}` : `最近备份：${time(latest?.created_at)}${latest ? ` · ${formatBytes(latest.size_bytes)}` : ''}` }}</p>
+        <div v-if="backupRunning" class="settings-inline"><progress class="settings-progress" :value="ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ ops.activeJob?.detail || '正在准备…' }}</span></div>
+        <div class="settings-backup-actions">
+          <div class="settings-backup-policy">
+            <span class="settings-note">手动与自动备份默认共留最新 1 份</span>
+            <AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip>
+          </div>
+          <AppButton v-if="backupSucceeded" variant="secondary" @click="downloadResult">下载</AppButton>
+          <AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
+        </div>
+      </div>
+      <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
+      <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
+      <FeedbackBanner v-if="ops.resultUnknown" tone="error" description="提交结果未知，请刷新状态，不要重复操作。"><AppButton variant="ghost" size="small" @click="jobs.initialize().then(() => ops.initialize(opsApi))">刷新状态</AppButton></FeedbackBanner>
+    </section>
+    <section class="settings-panel settings-storage">
       <header class="settings-panel__heading"><h2>空间占用</h2></header>
       <div class="settings-panel__body">
         <p v-if="!storage" class="settings-note">{{ loading ? '正在统计空间…' : '空间占用暂时无法读取' }}</p>
         <StorageSpacePanel v-else :storage="storage" :busy="busy" @clean="openCleanup" @manage-backups="openRestorePicker" @go-originals="goOriginals" @clean-legacy="dialog = 'legacy'" @manage-ai="manageAi" />
       </div>
     </section>
-    <section class="settings-panel">
-      <header class="settings-panel__heading"><h2>备份</h2></header>
-      <div class="settings-panel__body settings-inline">
-        <span>{{ backupSucceeded ? `备份完成 · ${formatBytes(latest?.size_bytes ?? 0)}` : `最近备份：${time(latest?.created_at)}${latest ? ` · ${formatBytes(latest.size_bytes)}` : ''}` }}</span>
-        <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
-        <template v-if="backupRunning"><progress class="settings-progress" :value="ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ ops.activeJob?.detail || '正在准备…' }}</span></template>
-        <AppButton v-if="backupSucceeded" variant="secondary" @click="downloadResult">下载</AppButton>
-      </div>
-      <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
-      <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
-      <FeedbackBanner v-if="ops.resultUnknown" tone="error" description="提交结果未知，请刷新状态，不要重复操作。"><AppButton variant="ghost" size="small" @click="jobs.initialize().then(() => ops.initialize(opsApi))">刷新状态</AppButton></FeedbackBanner>
-      <div class="settings-panel__body"><p class="settings-note">手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p><AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton></div>
-    </section>
-    </div>
-    <section class="settings-panel">
-      <header class="settings-panel__heading"><h2 ref="originalsHeading" tabindex="-1">学生原卷 · 按考试</h2><span v-if="clearableBytes > 0" class="settings-note">最多可腾出 {{ formatBytes(clearableBytes) }}</span></header>
-      <div v-if="selectedRows.length" class="settings-selection-bar"><span>已选 {{ selectedRows.length }} 场 · 可腾出 {{ formatBytes(selectedRows.reduce((sum, row) => sum + row.clear_bytes, 0)) }}</span><div><AppButton variant="secondary" :disabled="!canReleaseBatch || busy" @click="beginCleanup('release', selectedRows)">删除扫描 PDF</AppButton><AppButton variant="danger" class="settings-danger-outline" :disabled="!canClearBatch || busy" @click="beginCleanup('clear', selectedRows)">删除答卷图片</AppButton></div></div>
+    <section class="settings-panel settings-originals">
+      <header class="settings-panel__heading settings-originals-heading" :class="{ 'has-selection': selectedRows.length > 0 }">
+        <h2 ref="originalsHeading" tabindex="-1">学生原卷 · 按考试</h2>
+        <div class="settings-originals-toolbar">
+          <span class="settings-selection-summary" role="status" aria-live="polite" aria-atomic="true"><template v-if="selectedRows.length">已选 {{ selectedRows.length }} 场 · 可腾出 {{ formatBytes(selectedRows.reduce((sum, row) => sum + row.clear_bytes, 0)) }}</template><template v-else-if="clearableBytes > 0">最多可腾出 {{ formatBytes(clearableBytes) }}</template></span>
+          <div class="settings-selection-actions" :style="{ visibility: selectedRows.length ? 'visible' : 'hidden' }">
+            <AppButton variant="secondary" :disabled="!canReleaseBatch || busy" @click="beginCleanup('release', selectedRows)">删除扫描 PDF</AppButton>
+            <AppButton variant="danger" class="settings-danger-outline" :disabled="!canClearBatch || busy" @click="beginCleanup('clear', selectedRows)">删除答卷图片</AppButton>
+          </div>
+        </div>
+      </header>
       <div class="settings-table-scroll"><table class="app-table settings-originals-table">
         <thead><tr><th><TCheckbox aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="checked => toggleAll(checked)" /></th><th>考试</th><th class="is-num">占用</th><th>现在保存</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="row in storage?.sessions" :key="row.session_id">
+        <tbody><tr v-for="row in storage?.sessions" :key="row.session_id" :class="{ 'is-selected': selected.includes(row.session_id) }">
           <td><TCheckbox :checked="selected.includes(row.session_id)" @change="checked => selected = checked ? [...selected, row.session_id] : selected.filter(value => value !== row.session_id)" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)" /></td>
           <td><strong>{{ row.name }}</strong><small>{{ time(row.created_at).slice(0, 10) }} · {{ row.status_label }}</small></td>
           <td class="settings-num is-num">{{ row.scan_bytes + row.page_bytes ? formatBytes(row.scan_bytes + row.page_bytes) : '—' }}</td>

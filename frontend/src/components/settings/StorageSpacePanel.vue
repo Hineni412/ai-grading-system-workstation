@@ -85,13 +85,18 @@ function runAction(key: string, label: string) {
 
 <template>
   <p v-if="storage.unreadable_count" class="settings-note">有 {{ storage.unreadable_count }} 处文件暂时无法读取，空间统计未包含这些文件。</p>
-  <p class="settings-space-total">业务数据共 {{ formatBytes(storage.total_bytes) }}</p>
-  <p class="settings-note settings-space-scope">仅统计业务数据，不含程序和开发临时文件。</p>
-  <div class="settings-space-bar" aria-hidden="true"><i v-for="category in storage.categories" :key="category.key" :title="`${category.label} ${formatBytes(category.bytes)}`" :style="{ width: `${storage.total_bytes ? category.bytes / storage.total_bytes * 100 : 0}%`, background: color(category.key) }" /></div>
+  <div class="settings-space-overview">
+    <div>
+      <p class="settings-space-total">业务数据共 {{ formatBytes(storage.total_bytes) }}</p>
+      <p class="settings-note settings-space-scope">仅统计业务数据，不含程序和开发临时文件。</p>
+    </div>
+    <div class="settings-space-bar" aria-hidden="true"><i v-for="category in storage.categories" :key="category.key" :title="`${category.label} ${formatBytes(category.bytes)}`" :style="{ width: `${storage.total_bytes ? category.bytes / storage.total_bytes * 100 : 0}%`, background: color(category.key) }" /></div>
+  </div>
+  <div class="settings-space-groups">
   <section v-for="group in visibleGroups" :key="group.key" class="settings-space-group">
     <h3>{{ group.label }} · {{ formatBytes(group.bytes) }}</h3>
     <div class="settings-space-cards">
-      <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ borderLeftColor: color(category.key) }">
+      <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ '--storage-category-color': color(category.key) }">
         <div class="settings-space-card__row">
           <button v-if="category.parts.length" type="button" class="settings-space-card__head" :aria-expanded="Boolean(expanded[category.key])" @click="toggle(category.key)">
             <span class="settings-space-card__name">{{ category.label }}</span>
@@ -120,5 +125,6 @@ function runAction(key: string, label: string) {
       </article>
     </div>
   </section>
+  </div>
   <div v-if="storage.legacy_annotations.bytes" class="settings-inline settings-legacy"><span class="settings-note">旧批注图 {{ formatBytes(storage.legacy_annotations.bytes) }} · 已不再使用，可清理</span><AppButton variant="ghost" :disabled="busy" @click="emit('cleanLegacy')">清理</AppButton></div>
 </template>

@@ -66,7 +66,7 @@ watch(() => [route.query.section, route.hash], ([value]) => {
         </nav>
       </template>
     </PageHeader>
-    <div class="settings-content" :class="{ 'settings-content--wide': section === 'log' || section === 'students' }">
+    <div class="settings-content">
       <AiDiagnosticsPanel v-if="section === 'log'" />
       <div v-else-if="section === 'ai'" class="settings-ai-data">
         <ModelProfilesView ref="modelView" />
