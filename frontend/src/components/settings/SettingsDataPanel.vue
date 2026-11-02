@@ -282,36 +282,35 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <section class="settings-data" aria-label="数据部分">
     <div v-if="outcome || error || notice" class="settings-data-feedback">
-    <div v-if="outcome" class="settings-outcome" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
-    <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="ghost" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
-    <FeedbackBanner v-if="notice" role="status" tone="success" :description="notice" />
+      <div v-if="outcome" class="settings-outcome" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
+      <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="ghost" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
+      <FeedbackBanner v-if="notice" role="status" tone="success" :description="notice" />
     </div>
-    <section class="settings-panel settings-backup">
+    <section class="settings-panel settings-maintenance" aria-labelledby="settings-maintenance-title">
       <header class="settings-panel__heading">
-        <h2>备份</h2>
-        <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
+        <h2 id="settings-maintenance-title">数据与备份</h2>
+        <div v-if="storage" class="settings-data-total"><span>业务数据共</span><strong>{{ formatBytes(storage.total_bytes) }}</strong><AppHelpTooltip label="空间统计范围"><p>仅统计业务数据，不含程序和开发临时文件。</p></AppHelpTooltip></div>
       </header>
-      <div class="settings-panel__body settings-backup-body">
-        <p class="settings-backup-latest">{{ backupSucceeded ? `备份完成 · ${formatBytes(latest?.size_bytes ?? 0)}` : `最近备份：${time(latest?.created_at)}${latest ? ` · ${formatBytes(latest.size_bytes)}` : ''}` }}</p>
-        <div v-if="backupRunning" class="settings-inline"><progress class="settings-progress" :value="ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ ops.activeJob?.detail || '正在准备…' }}</span></div>
-        <div class="settings-backup-actions">
-          <div class="settings-backup-policy">
-            <span class="settings-note">手动与自动备份默认共留最新 1 份</span>
-            <AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip>
-          </div>
-          <AppButton v-if="backupSucceeded" variant="secondary" @click="downloadResult">下载</AppButton>
-          <AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
-        </div>
-      </div>
-      <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
-      <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
-      <FeedbackBanner v-if="ops.resultUnknown" tone="error" description="提交结果未知，请刷新状态，不要重复操作。"><AppButton variant="ghost" size="small" @click="jobs.initialize().then(() => ops.initialize(opsApi))">刷新状态</AppButton></FeedbackBanner>
-    </section>
-    <section class="settings-panel settings-storage">
-      <header class="settings-panel__heading"><h2>空间占用</h2></header>
-      <div class="settings-panel__body">
+      <div class="settings-maintenance-layout">
         <p v-if="!storage" class="settings-note">{{ loading ? '正在统计空间…' : '空间占用暂时无法读取' }}</p>
         <StorageSpacePanel v-else :storage="storage" :busy="busy" @clean="openCleanup" @manage-backups="openRestorePicker" @go-originals="goOriginals" @clean-legacy="dialog = 'legacy'" @manage-ai="manageAi" />
+        <section class="settings-backup" aria-labelledby="settings-backup-title">
+          <h3 id="settings-backup-title">备份</h3>
+          <div class="settings-backup-last">
+            <span class="settings-note">{{ backupSucceeded ? '备份完成' : '最近备份' }}</span>
+            <div class="settings-backup-file"><span>{{ time(latest?.created_at) }}</span><span v-if="latest" class="settings-note settings-num">{{ formatBytes(latest.size_bytes) }}</span></div>
+          </div>
+          <div v-if="backupRunning" class="settings-inline"><progress class="settings-progress" :value="ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ ops.activeJob?.detail || '正在准备…' }}</span></div>
+          <div class="settings-backup-actions">
+            <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
+            <AppButton v-if="backupSucceeded" variant="secondary" @click="downloadResult">下载</AppButton>
+            <AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
+          </div>
+          <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip></div>
+          <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
+          <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
+          <FeedbackBanner v-if="ops.resultUnknown" tone="error" description="提交结果未知，请刷新状态，不要重复操作。"><AppButton variant="ghost" size="small" @click="jobs.initialize().then(() => ops.initialize(opsApi))">刷新状态</AppButton></FeedbackBanner>
+        </section>
       </div>
     </section>
     <section class="settings-panel settings-originals">
