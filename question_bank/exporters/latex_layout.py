@@ -400,8 +400,9 @@ def _cell_fragments(tc, relationships, data_root):
 class PaperLatexLayout:
     """One paper's table probes and actual page positions."""
 
-    def __init__(self, table_choices=None):
+    def __init__(self, table_choices=None, entry_templates=None):
         self.table_choices = table_choices or {}
+        self.entry_templates = entry_templates
         self.probes = []
         self.table_count = 0
         self.merge_count = 0
@@ -907,7 +908,12 @@ class PaperLatexLayout:
     def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in=''):
         self.number = number
         self._lead_in = lead_in
-        entries = self.question_entries(blocks, data_root=data_root, number=number)
+        template = self.entry_templates.get((id(blocks), self.mode)) if self.entry_templates is not None else None
+        entries = (
+            [(kind, body.replace(r'\LayoutNumber', str(number)), info) for kind, body, info in template]
+            if template is not None
+            else self.question_entries(blocks, data_root=data_root, number=number)
+        )
         chunks = []
         pending = []
         i = 0

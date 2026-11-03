@@ -7,11 +7,14 @@ PDF is explicit: unsupported content fails without publishing a partial file.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from pathlib import Path
 
 from docx import Document
@@ -222,8 +225,9 @@ def _render_source(
     include_choice_answer_table=True,
     answer_space_cap=None,
     question_notes=None,
+    entry_templates=None,
 ):
-    layout = PaperLatexLayout(choices)
+    layout = PaperLatexLayout(choices, entry_templates)
     body = [r"\begin{center}{\Large\bfseries " + escape_text(title) + r"}\end{center}"]
     if header_text:
         body.append(r"\begin{center}" + escape_text(header_text) + r"\end{center}")
@@ -499,85 +503,123 @@ def export_question_paper_pdf_batch(db_path, papers: list[dict], output_dir, *, 
         contents.append((_groups(questions, False, paper.get('sections')), prepared))
     root = Path(output_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    # Convert each table-free rich variant once; numbering belongs to its paper.
+    # Real tables keep their paper-local measurements and continuation labels.
+    entry_templates = {}
+    template_layout = PaperLatexLayout()
+    for question_blocks, answer_blocks in prepared_variants.values():
+        for mode, blocks in (('question', question_blocks), ('answer', answer_blocks)):
+            if any(lr._local_name(ET.fromstring(str(block['xml'])).tag) == 'tbl'
+                   for block in blocks if block.get('xml')):
+                continue
+            template_layout.mode = mode
+            entry_templates[id(blocks), mode] = template_layout.question_entries(
+                blocks, data_root=data_root, number=r'\LayoutNumber')
+    total_questions = sum(len(paper['prepared_questions']) for paper in papers)
+    worker_count = min(2, len(papers), max(1, (os.cpu_count() or 1) // 2),
+                       max(1, (total_questions + 749) // 750))
+    parts, assigned = [[]], 0
+    for index, paper in enumerate(papers):
+        if parts[-1] and len(parts) < worker_count and assigned >= total_questions * len(parts) / worker_count:
+            parts.append([])
+        parts[-1].append(index)
+        assigned += len(paper['prepared_questions'])
     with tempfile.TemporaryDirectory(dir=root, prefix='.pdf-batch-') as temporary:
-        work = Path(temporary)
-        with track_storage_files(work):
-            choices = [{} for _ in papers]
-            footers = ['' for _ in papers]
-            boundaries = []
-            for attempt in range(4):
-                if check_cancelled:
-                    check_cancelled()
-                bodies, preamble = [], ''
-                for index, (paper, (groups, prepared)) in enumerate(zip(papers, contents)):
-                    source = _render_source(groups, prepared, data_root=data_root, title=paper['title'],
-                        header_text=paper.get('header_text'), include_answer=paper.get('include_answer', False),
-                        include_answer_space=paper.get('include_answer_space', True), include_student_fields=False,
-                        include_choice_answer_table=False, question_notes=paper.get('question_notes'),
-                        choices=choices[index], footer='', probes=attempt == 0)
-                    preamble, _, body = source.partition(r'\begin{document}')
-                    body = body.rsplit(r'\end{document}', 1)[0]
-                    bodies.append(r'\clearpage\setcounter{page}{1}\begingroup' + '\n'
-                        + rf'\immediate\write\LayoutPositions{{S|{index}|\the\ExportAbsolutePage}}' + '\n'
-                        + rf'\immediate\write\LayoutMeasures{{S|{index}}}' + '\n'
-                        + footers[index] + '\n' + body + r'\clearpage\endgroup' + '\n')
-                source = preamble + r'''
+        work_root = Path(temporary)
+        with track_storage_files(work_root):
+            render_lock = Lock()
+
+            def compile_part(indexes):
+                part_papers = [papers[index] for index in indexes]
+                part_contents = [contents[index] for index in indexes]
+                work = work_root / str(indexes[0])
+                work.mkdir()
+                choices = [{} for _ in part_papers]
+                footers = ['' for _ in part_papers]
+                boundaries = []
+                for attempt in range(4):
+                    if check_cancelled:
+                        check_cancelled()
+                    with render_lock:
+                        bodies, preamble = [], ''
+                        for index, (paper, (groups, prepared)) in enumerate(zip(part_papers, part_contents)):
+                            source = _render_source(groups, prepared, data_root=data_root, title=paper['title'],
+                                header_text=paper.get('header_text'), include_answer=paper.get('include_answer', False),
+                                include_answer_space=paper.get('include_answer_space', True), include_student_fields=False,
+                                include_choice_answer_table=False, question_notes=paper.get('question_notes'),
+                                choices=choices[index], footer='', probes=attempt == 0, entry_templates=entry_templates)
+                            preamble, _, body = source.partition(r'\begin{document}')
+                            body = body.rsplit(r'\end{document}', 1)[0]
+                            bodies.append(r'\clearpage\setcounter{page}{1}\begingroup' + '\n'
+                                + rf'\immediate\write\LayoutPositions{{S|{index}|\the\ExportAbsolutePage}}' + '\n'
+                                + rf'\immediate\write\LayoutMeasures{{S|{index}}}' + '\n'
+                                + footers[index] + '\n' + body + r'\clearpage\endgroup' + '\n')
+                        source = preamble + r'''
 \newcount\ExportAbsolutePage
 \ExportAbsolutePage=0
 \AddToHook{shipout/after}{\global\advance\ExportAbsolutePage by1}
 \begin{document}
-''' + ''.join(bodies) + rf'\immediate\write\LayoutPositions{{S|{len(papers)}|\the\ExportAbsolutePage}}' + '\n' + lr._FOOTER
-                try:
-                    engine.compile(source, work / 'paper.pdf', auxiliary_directory=work,
-                                   offline=True, validate_layout=attempt > 0, measure_only=attempt == 0)
-                except (RuntimeError, OSError, subprocess.SubprocessError, UnicodeError):
-                    raise LatexRenderError('PDF 批量排版失败，请核对题目或选择 Word 导出') from None
-                if check_cancelled:
-                    check_cancelled()
-                position_groups = [[] for _ in papers]
-                boundaries = []
-                active = 0
-                for line in (work / 'paper.positions').read_text(encoding='utf-8').splitlines():
-                    if line.startswith('S|'):
-                        _, index, page = line.split('|')
-                        active = int(index)
-                        if active != len(boundaries):
-                            raise LatexRenderError('PDF 学生分页边界不完整')
-                        boundaries.append(int(page))
-                    elif active < len(papers) and line:
-                        position_groups[active].append(line)
-                next_footers = [continuation_footer('\n'.join(lines)) for lines in position_groups]
-                next_choices = choices
-                if attempt == 0:
-                    measurements = [[] for _ in papers]
-                    active = 0
-                    for line in (work / 'paper.measures').read_text(encoding='utf-8').splitlines():
-                        if line.startswith('S|'):
-                            active = int(line.split('|')[1])
-                        elif line:
-                            measurements[active].append(line)
-                    next_choices = [table_choices('\n'.join(lines)) for lines in measurements]
-                if attempt > 0 and next_choices == choices and next_footers == footers:
-                    break
-                choices, footers = next_choices, next_footers
-            else:
-                raise LatexRenderError('PDF 批量分页未稳定，请选择 Word 导出')
-            files = []
-            with fitz.open(work / 'paper.pdf') as reader:
-                if (len(boundaries) != len(papers) + 1 or boundaries[0] != 0
-                        or boundaries[-1] != reader.page_count or any(a >= b for a, b in zip(boundaries, boundaries[1:]))):
-                    raise LatexRenderError('PDF 学生分页范围不完整，未发布下载文件')
-                for index, paper in enumerate(papers):
+''' + ''.join(bodies) + rf'\immediate\write\LayoutPositions{{S|{len(part_papers)}|\the\ExportAbsolutePage}}' + '\n' + lr._FOOTER
+                    try:
+                        engine.compile(source, work / 'paper.pdf', auxiliary_directory=work,
+                                       offline=True, validate_layout=attempt > 0, measure_only=attempt == 0)
+                    except (RuntimeError, OSError, subprocess.SubprocessError, UnicodeError):
+                        raise LatexRenderError('PDF 批量排版失败，请核对题目或选择 Word 导出') from None
                     if check_cancelled:
                         check_cancelled()
-                    target = Path(paper['output_dir']) / ((_safe_filename(paper['title']) or 'question_paper') + '.pdf')
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with fitz.open() as writer:
-                        writer.insert_pdf(reader, from_page=boundaries[index], to_page=boundaries[index + 1] - 1)
-                        with track_storage_files(target):
-                            writer.save(target, garbage=3, deflate=True)
-                    files.append(target)
+                    position_groups = [[] for _ in part_papers]
+                    boundaries = []
+                    active = 0
+                    for line in (work / 'paper.positions').read_text(encoding='utf-8').splitlines():
+                        if line.startswith('S|'):
+                            _, index, page = line.split('|')
+                            active = int(index)
+                            if active != len(boundaries):
+                                raise LatexRenderError('PDF 学生分页边界不完整')
+                            boundaries.append(int(page))
+                        elif active < len(part_papers) and line:
+                            position_groups[active].append(line)
+                    next_footers = [continuation_footer('\n'.join(lines)) for lines in position_groups]
+                    next_choices = choices
+                    if attempt == 0:
+                        measurements = [[] for _ in part_papers]
+                        active = 0
+                        for line in (work / 'paper.measures').read_text(encoding='utf-8').splitlines():
+                            if line.startswith('S|'):
+                                active = int(line.split('|')[1])
+                            elif line:
+                                measurements[active].append(line)
+                        next_choices = [table_choices('\n'.join(lines)) for lines in measurements]
+                    if attempt > 0 and next_choices == choices and next_footers == footers:
+                        break
+                    choices, footers = next_choices, next_footers
+                else:
+                    raise LatexRenderError('PDF 批量分页未稳定，请选择 Word 导出')
+                return work, part_papers, boundaries
+
+            # Only the external TeX engines run concurrently. Rich conversion is
+            # serialized, and PyMuPDF splitting stays in this calling thread.
+            files = []
+            with ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix='pdf-compile') as pool:
+                futures = [pool.submit(compile_part, indexes) for indexes in parts]
+                for future in futures:
+                    work, part_papers, boundaries = future.result()
+                    with fitz.open(work / 'paper.pdf') as reader:
+                        if (len(boundaries) != len(part_papers) + 1 or boundaries[0] != 0
+                                or boundaries[-1] != reader.page_count or any(a >= b for a, b in zip(boundaries, boundaries[1:]))):
+                            raise LatexRenderError('PDF 学生分页范围不完整，未发布下载文件')
+                        for index, paper in enumerate(part_papers):
+                            if check_cancelled:
+                                check_cancelled()
+                            target = Path(paper['output_dir']) / ((_safe_filename(paper['title']) or 'question_paper') + '.pdf')
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            with fitz.open() as writer:
+                                writer.insert_pdf(reader, from_page=boundaries[index], to_page=boundaries[index + 1] - 1)
+                                with track_storage_files(target):
+                                    writer.save(target, garbage=3, deflate=True)
+                            files.append(target)
             return files
+
 
 
 __all__ = ["export_question_paper_pdf", "export_question_paper_pdf_batch"]
