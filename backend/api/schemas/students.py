@@ -37,6 +37,7 @@ class WrongQuestionBookSubmitRequest(WrongQuestionBookPreviewRequest):
     session_ids: list[int] = Field(min_length=1)
     include_source_label: bool = True
     include_answer_space: bool = True
+    format: Literal['pdf', 'docx'] = 'pdf'
 
 
 class StudentUpsertItem(BaseModel):

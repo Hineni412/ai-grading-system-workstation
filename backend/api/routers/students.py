@@ -74,18 +74,11 @@ def preview_wrong_question_books(
 @router.post("/students/wrong-question-books", response_model=JobResponse, status_code=202)
 def submit_wrong_question_books(
     body: WrongQuestionBookSubmitRequest,
-    db: GradingRepositoryAccess = Depends(get_grading_db),
-    question_bank_db_path: Path = Depends(get_question_bank_db_path),
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     # Replay the exact submitted scope even if marks/roster changed after submission.
     payload = body.model_dump()
     payload["client_request_token"] = uuid.uuid4().hex
-    try:
-        build_wrong_question_books(db, question_bank_db_path, body.student_ids,
-                                   body.curriculum_volume_id, body.session_ids, body.scope_keys)
-    except ValueError as exc:
-        raise ApiError(422, "wrong_question_scope_invalid", str(exc)) from exc
     try:
         job, _created = manager.submit_idempotent_export("wrong_question_export", payload)
     except ValueError as exc:

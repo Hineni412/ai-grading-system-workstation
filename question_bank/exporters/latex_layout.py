@@ -73,7 +73,7 @@ def tag(node):
 
 def escape_text(text):
     return "".join(
-        "{\\LayoutGlyph " + lr._escape_latex(c) + "}"
+        '~' if c == '\u00a0' else "{\\LayoutGlyph " + lr._escape_latex(c) + "}"
         if ord(c) > 127
         and not (
             0x3400 <= ord(c) <= 0x9FFF
@@ -167,7 +167,7 @@ def run_segments(
     table_cell=False,
     option=False,
 ):
-    if any(tag(n) == "pict" for n in paragraph.iter()):
+    if any(tag(n) == "pict" and lr._vml_line_tex(n) is None for n in paragraph.iter()):
         raise lr.LatexRenderError("unsupported VML picture")
     supported = {
         "pPr",
@@ -829,7 +829,8 @@ class PaperLatexLayout:
             if tag(el) != "p":
                 raise lr.LatexRenderError("unsupported block")
             for pict in [n for n in el.iter() if tag(n) == "pict"]:
-                entries.append(("image", "", asset_info(pict, rels, data_root)))
+                if lr._vml_line_tex(pict) is None:
+                    entries.append(("image", "", asset_info(pict, rels, data_root)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
             if not visible and drawings:

@@ -61,6 +61,7 @@ export function previewWrongQuestionBooks(body: {
 export function submitWrongQuestionBooks(body: {
   curriculum_volume_id: string; student_ids: number[]; session_ids: number[]
   scope_keys?: string[]; include_source_label?: boolean; include_answer_space?: boolean
+  format?: 'pdf' | 'docx'
 }): Promise<JobResponse> {
   return apiClient.request('/api/students/wrong-question-books', { method: 'POST', body, decode: decodeJobResponse })
 }

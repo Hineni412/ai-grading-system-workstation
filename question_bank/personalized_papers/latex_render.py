@@ -106,7 +106,8 @@ def _math_latex(node: ET.Element) -> str:
         "mPr": {"baseJc", "mcs", "plcHide", "rSp", "rSpRule", "cGp", "cGpRule", "cSp", "ctrlPr"},
         "eqArrPr": {"baseJc", "maxDist", "objDist", "rSp", "rSpRule", "ctrlPr"},
         "oMathParaPr": {"jc"}, "argPr": {"argSz"}, "ctrlPr": {"rPr"},
-        "rPr": {"sty", "nor", "lit", "brk", "scr", "aln", "rFonts", "b", "bCs", "i", "iCs", "color", "sz", "szCs", "lang"},
+        "rPr": {"sty", "nor", "lit", "brk", "scr", "aln", "rFonts", "b", "bCs", "i", "iCs", "color", "sz", "szCs", "lang", "kern"},
+        "boxPr": {"opEmu", "noBreak", "diff", "brk", "aln", "ctrlPr"},
     }
     if node.tag in {f"{{{_W}}}bookmarkStart", f"{{{_W}}}bookmarkEnd"}:
         return ""
@@ -131,15 +132,17 @@ def _math_latex(node: ET.Element) -> str:
             "θ": r"\theta ", "Δ": r"\Delta ", "·": r"\cdot ", "…": r"\ldots ",
             "△": r"\triangle ", "∥": r"\parallel ", "⊥": r"\perp ", "∴": r"\therefore ", "∵": r"\because ",
             "′": "'", "＝": "=", "﹣": "-", "（": "(", "）": ")", "＞": ">", "＜": "<",
-            "²": r"{}^{2}", "³": r"{}^{3}", "⋅": r"\cdot ",
+            "²": r"{}^{2}", "³": r"{}^{3}", "⋅": r"\cdot ", "→": r"\rightarrow ",
             "⋯": r"\cdots ", "⊙": r"\odot ", "□": r"\square ", "⌢": r"\frown ",
             "★": r"\text{\fontspec{SimSun}★}",
             "―": r"\text{\fontspec{SimSun}―}",
             "▱": r"\text{\fontspec{Segoe UI Symbol}▱}",
             "，": r"\text{，}", "：": r"\text{：}", "．": r"\text{．}",
             "；": r"\text{；}", "？": r"\text{？}", "ㅤ": r"\quad ", " ": r"\;",
+            "≌": r"\mathrel{\text{\fontspec{Cambria Math}≌}}",
             **{char: r"\text{\fontspec{SimSun}" + char + "}" for char in "①②③④"},
-            " ": r"\,", "{": r"\{", "}": r"\}", "_": r"\_", "^": r"\wedge ",
+            " ": r"\,", "\u2009": r"\,", "\u2004": r"\;", "▵": r"\triangle ",
+            "{": r"\{", "}": r"\}", "_": r"\_", "^": r"\wedge ",
         }
         chunks = re.split(r"([\u3400-\u9fff]+)", node.text or "")
         if any(ord(char) > 127 and char not in symbols and not re.fullmatch(r"[\u3400-\u9fff]", char)
@@ -150,7 +153,7 @@ def _math_latex(node: ET.Element) -> str:
             else "".join(symbols.get(char, _escape_latex(char)) for char in chunk)
             for chunk in chunks
         )
-    if name in {"oMath", "oMathPara", "r", "e", "num", "den", "deg", "sub", "sup", "fName", "lim"}:
+    if name in {"oMath", "oMathPara", "r", "e", "num", "den", "deg", "sub", "sup", "fName", "lim", "box"}:
         return "".join(_math_latex(child) for child in node)
     if name == "rad":
         degree = node.find(f"{{{_M}}}deg")
@@ -207,6 +210,40 @@ def _math_latex(node: ET.Element) -> str:
     raise LatexRenderError(f"unsupported Word math structure: {name}")
 
 
+def _vml_line_tex(picture: ET.Element) -> str | None:
+    """Preserve a legacy straight rule at its stored paragraph-relative offset."""
+    lines = [node for node in picture if _local_name(node.tag) == 'line']
+    if (len(lines) != 1 or len(picture) != 1
+            or any(_local_name(node.tag) not in {'pict', 'line', 'path', 'fill', 'stroke', 'imagedata', 'lock'}
+                   for node in picture.iter())
+            or any(node.get(f'{{{_R}}}id') for node in picture.iter())):
+        return None
+    line = lines[0]
+    if line.get('strokecolor') not in {None, 'black', '#000000'} or line.get('stroked') not in {None, 't', 'true', '1'}:
+        return None
+    for stroke in line:
+        if _local_name(stroke.tag) == 'stroke' and any(
+                key.endswith('arrow') and value != 'none' or key == 'dashstyle' and value != 'solid'
+                for key, value in stroke.attrib.items()):
+            return None
+    style = dict(item.split(':', 1) for item in str(line.get('style') or '').split(';') if ':' in item)
+    def points(value):
+        match = re.fullmatch(r'(-?\d+(?:\.\d+)?)(pt|mm|cm|in)?', str(value or '0').strip())
+        if not match:
+            raise ValueError('unsupported VML line measurement')
+        return float(match[1]) * {'pt': 1, 'mm': 72/25.4, 'cm': 72/2.54, 'in': 72, None: 1}[match[2]]
+    try:
+        width, height = points(style.get('width')), points(style.get('height'))
+        left, top = points(style.get('margin-left', style.get('left'))), points(style.get('margin-top', style.get('top')))
+    except ValueError:
+        return None
+    if min(width, height) < 0 or min(width, height) > 1 or max(width, height) <= 0:
+        return None
+    width, height = max(width, .4), max(height, .4)
+    return (rf'\raisebox{{-{height + top:.3f}pt}}[0pt][0pt]{{\makebox[0pt][l]{{'
+            rf'\hspace{{{left:.3f}pt}}\rule{{{width:.3f}pt}}{{{height:.3f}pt}}}}}}')
+
+
 def _run_content(
     run: ET.Element,
     relationships: Mapping[str, str],
@@ -232,6 +269,9 @@ def _run_content(
             parts.append(line_break)
         elif name == "tab":
             parts.append("\\hspace{2em}")
+        elif name == 'pict' and _vml_line_tex(node) is not None:
+            parts.append(_vml_line_tex(node))
+            return
         elif name == "drawing":
             parts.append((render_image or _inline_image)(
                 node,

@@ -19,7 +19,7 @@ from question_bank.taxonomy.curriculum_catalog import (
 
 
 def short_node_name(value: str) -> str:
-    return value.replace("/", "｜").replace("|", "｜").split("｜")[-1].strip().removeprefix("技能·")
+    return value.replace("/", "｜").replace("|", "｜").split("｜")[-1].strip().removeprefix("技能·").removeprefix("题型·")
 
 
 def _anchor_names(volume: dict[str, Any]) -> dict[str, str]:

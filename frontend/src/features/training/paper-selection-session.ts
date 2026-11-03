@@ -42,7 +42,7 @@ export interface PaperSelectionSession {
   selectedStudentIds?: string[]
   trainingRules?: PracticeRules
   handoutRules?: PracticeRules
-  wrongBook?: { sessionIds: number[] | null; includeSourceLabel: boolean; includeAnswerSpace: boolean }
+  wrongBook?: { sessionIds: number[] | null; includeSourceLabel: boolean; includeAnswerSpace: boolean; jobId?: number | null; format?: 'pdf' | 'docx' }
   maxQuestionsPerSkill?: number
   maxWrittenQuestions?: number
   recentActivityCount?: number
@@ -103,6 +103,8 @@ export function loadPaperSelectionSession(): PaperSelectionSession | null {
       trainingRules: restoreRules(parsed.trainingRules, parsed.purpose !== 'handout' ? parsed : {}, DEFAULT_TRAINING_RULES),
       handoutRules: restoreRules(parsed.handoutRules, parsed.purpose === 'handout' ? parsed : {}, DEFAULT_HANDOUT_RULES),
       wrongBook: { sessionIds: Array.isArray(parsed.wrongBook?.sessionIds) && parsed.wrongBook.sessionIds.every(id => Number.isSafeInteger(id) && id > 0) ? parsed.wrongBook.sessionIds : null,
+        jobId: Number.isSafeInteger(parsed.wrongBook?.jobId) && Number(parsed.wrongBook?.jobId) > 0 ? parsed.wrongBook!.jobId : null,
+        format: parsed.wrongBook?.format === 'docx' ? 'docx' : 'pdf',
         includeSourceLabel: parsed.wrongBook?.includeSourceLabel !== false, includeAnswerSpace: parsed.wrongBook?.includeAnswerSpace !== false },
       maxQuestionsPerSkill: parsed.maxQuestionsPerSkill ?? 1,
       maxWrittenQuestions: parsed.maxWrittenQuestions ?? 2,

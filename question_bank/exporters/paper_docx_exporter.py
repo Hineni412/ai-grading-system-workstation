@@ -122,7 +122,7 @@ def _render_question_body(
             _rich_blocks(rich_content, "question_blocks"),
             question_number=str(question.get("question_number") or ""),
         ),
-        strip_leading_number=True,
+        strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
         inline_prefix=inline_prefix,
         config=config,
         compact_standalone_images_with_text=(minimum_lines == 0),
@@ -163,7 +163,7 @@ def _render_question_body(
                 question_number=str(question.get("question_number") or ""),
             ),
             extra_image_paths=question_image_extras,
-            strip_leading_number=True,
+            strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
             config=config,
             question_id=f"question-{int(question['id'])}",
             expressions=metadata.expressions,
@@ -216,7 +216,7 @@ def _render_answer_body(
     appended, embedded_paths = _add_rich_blocks(
         document,
         answer_blocks,
-        strip_leading_number=True,
+        strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
         inline_prefix=inline_prefix,
         config=config,
         data_root=data_root,
@@ -234,7 +234,7 @@ def _render_answer_body(
         _add_text_and_images(
             document,
             question.get("answer_text") or "暂无答案",
-            strip_leading_number=True,
+            strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
             config=config,
             question_id=f"question-{int(question['id'])}-answer",
             fallback_sink=fallbacks,
@@ -440,9 +440,10 @@ def export_question_paper_docx(
     question_notes: Mapping[int, str] | None = None,
     keep_question_together: bool = False,
     strip_answer_echo: bool = False,
+    prepared_questions: list[dict[str, Any]] | None = None,
+    prepared_metadata: Mapping[int, PublishedMathMetadata] | None = None,
 ) -> Path:
-    service = QuestionBankReadService(Path(db_path))
-    questions = service.get_questions_for_export(question_ids)
+    questions = prepared_questions if prepared_questions is not None else QuestionBankReadService(Path(db_path)).get_questions_for_export(question_ids)
     questions = [question for question in questions if question is not None]
     if not questions:
         raise ValueError("试题篮为空，无法导出 Word")
@@ -454,7 +455,7 @@ def export_question_paper_docx(
     data_root = data_root_for_database(db_path)
     style_profile = WordStyleProfile.from_export_config(active_config)
     metadata_by_id = {
-        int(question["id"]): published_math_metadata(
+        int(question["id"]): prepared_metadata[int(question['id'])] if prepared_metadata is not None else published_math_metadata(
             int(question["id"]),
             data_root=data_root,
             question_text=str(question.get("question_text") or ""),

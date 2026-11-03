@@ -227,12 +227,14 @@ const pageTargets: Record<string, { path: string; source: WorkspaceRouteId }> = 
   question_type_pool_publish: { path: '/question-bank', source: 'question-bank' },
   assembly_export: { path: '/question-assembly', source: 'question-assembly' },
   ai_assembly_spec: { path: '/question-assembly', source: 'question-assembly' },
-  wrong_question_export: { path: '/training', source: 'training' },
   personalized_handout_export: { path: '/training', source: 'training' },
 }
 
 export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | null {
   const sessionId = taskSessionId(job)
+  if (job.job_type === 'wrong_question_export') {
+    return { route: { path: '/training', query: { wrong_book_job: job.id } }, source: 'training', sessionId: null }
+  }
   if (['review_lesson_export', 'review_lesson_ai'].includes(job.job_type)) {
     return sessionId === null ? null : { route: { path: '/results', query: { session: sessionId, tab: 'analysis', lesson: '1',
       class: String(job.payload.class_name ?? '') } }, source: 'results', sessionId: null }

@@ -5,6 +5,7 @@ import { useRoute, useRouter, RouterLink } from 'vue-router'
 
 import type { GraphQueryInput } from '../api/graph'
 import { fetchStudents, type StudentSummary } from '../api/students'
+import { knowledgeLeafLabel } from '../api/question-bank'
 import {
   trainingApi,
   type TrainingDiagnosis, type TrainingPaperDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent,
@@ -56,6 +57,8 @@ const initialRules = purpose.value === 'handout' ? handoutRules.value : training
 const maxConsolidationQuestions = ref(initialRules.maxConsolidationQuestions)
 const maxUnmeasuredQuestions = ref(initialRules.maxUnmeasuredQuestions)
 const wrongBookSessionIds = ref<number[] | null>(savedPaperSelection?.wrongBook?.sessionIds ?? null)
+const wrongBookJobId = ref<number | null>(savedPaperSelection?.wrongBook?.jobId ?? null)
+const wrongBookFormat = ref<'pdf' | 'docx'>(savedPaperSelection?.wrongBook?.format ?? 'pdf')
 const includeSourceLabel = ref(savedPaperSelection?.wrongBook?.includeSourceLabel !== false)
 const includeAnswerSpace = ref(savedPaperSelection?.wrongBook?.includeAnswerSpace !== false)
 const quickStudent = shallowRef<TrainingReadStudent | null>(null)
@@ -73,7 +76,7 @@ const learnedScope = computed(() => resolvePaperScope(curriculumScope.selectedVo
   selectedStudentIds.value.length ? selectionDiagnosis.value : training.diagnosis,
   [], teachingProgressChapterId.value, 'comprehensive'))
 const targetNames = computed(() => adoptedGroup.value ? [] : selectedTargetKeys.value.map(key =>
-  (training.diagnosis?.knowledge_catalog ?? []).find(node => node.knowledge_key === key)?.knowledge_point.split(/[|｜]/).pop() ?? key))
+  knowledgeLeafLabel((training.diagnosis?.knowledge_catalog ?? []).find(node => node.knowledge_key === key)?.knowledge_point ?? key)))
 const difficultyMax = ref(initialRules.difficultyMax)
 const progressChapters = computed(() => (curriculumScope.selectedVolume ? [curriculumScope.selectedVolume] : curriculumScope.volumes)
   .flatMap(volume => volume.chapters.map(chapter => ({ id: chapter.id, label: `${volume.label} · ${chapter.label}` }))))
@@ -496,7 +499,7 @@ watch(
     selectedTargetKeys,
     selectedRangeKeys,
     questionCount, purpose, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, selectedStudentIds,
-    maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, includeSourceLabel, includeAnswerSpace,
+    maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, wrongBookJobId, wrongBookFormat, includeSourceLabel, includeAnswerSpace,
     difficultyMax,
     teachingProgressChapterId,
     scopeMode,
@@ -511,7 +514,7 @@ watch(
       rangeKeys: [...selectedRangeKeys.value],
       questionCount: questionCount.value,
       purpose: purpose.value, selectedStudentIds: [...selectedStudentIds.value], trainingRules: { ...trainingRules.value }, handoutRules: { ...handoutRules.value },
-      wrongBook: { sessionIds: wrongBookSessionIds.value, includeSourceLabel: includeSourceLabel.value, includeAnswerSpace: includeAnswerSpace.value }, maxQuestionsPerSkill: maxQuestionsPerSkill.value,
+      wrongBook: { sessionIds: wrongBookSessionIds.value, jobId: wrongBookJobId.value, format: wrongBookFormat.value, includeSourceLabel: includeSourceLabel.value, includeAnswerSpace: includeAnswerSpace.value }, maxQuestionsPerSkill: maxQuestionsPerSkill.value,
       maxWrittenQuestions: maxWrittenQuestions.value, recentActivityCount: recentActivityCount.value,
       difficultyMax: difficultyMax.value,
       teachingProgressChapterId: teachingProgressChapterId.value,
@@ -524,6 +527,21 @@ watch(
     })
   },
 )
+
+watch(() => route.query.wrong_book_job, value => {
+  const id = typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  wrongBookJobId.value = id
+  purpose.value = 'wrong_book'
+}, { immediate: true })
+watch(wrongBookJobId, id => {
+  if (id === null && route.query.wrong_book_job === undefined) return
+  if (id !== null && route.query.wrong_book_job === String(id)) return
+  const query = { ...route.query }
+  if (id === null) delete query.wrong_book_job
+  else query.wrong_book_job = String(id)
+  void router.replace({ query })
+})
 
 watch([trainingMode, () => training.diagnosis, paperSourceKey], () => {
   paperSourceController?.abort()
@@ -603,7 +621,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
           v-model:question-count="questionCount" v-model:difficulty-max="difficultyMax" v-model:max-questions-per-skill="maxQuestionsPerSkill"
           v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount"
           v-model:max-consolidation-questions="maxConsolidationQuestions" v-model:max-unmeasured-questions="maxUnmeasuredQuestions"
-          v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace"
+          v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:wrong-book-job-id="wrongBookJobId" v-model:wrong-book-format="wrongBookFormat" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace"
           @go-paper="goPaper(paperMode)" @remove-student="removeSelectedStudent">
           <template #range>
             <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"

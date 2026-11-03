@@ -166,7 +166,10 @@ def _similar_neighbors(entries: list[OrderEntry]) -> list[OrderEntry]:
     for index in range(len(remaining) - 1):
         current = remaining[index]
         scores = [(text_similarity(current.question_text, entry.question_text), position)
-                  for position, entry in enumerate(remaining[index + 1:], index + 1)]
+                  for position, entry in enumerate(remaining[index + 1:], index + 1)
+                  if _question_sort(entry)[0] == _question_sort(current)[0]]
+        if not scores:
+            continue
         score, position = max(scores, key=lambda pair: (pair[0], -pair[1]))
         if score >= .7:
             remaining.insert(index + 1, remaining.pop(position))

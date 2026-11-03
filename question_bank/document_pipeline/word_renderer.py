@@ -950,16 +950,12 @@ def _build_borderless_layout_table(
 def _paragraph_visible_text(paragraph) -> str:
     return "".join(
         child.text or ""
-        for child in paragraph.iter()
-        if child.tag in {qn("w:t"), qn("m:t")}
+        for child in paragraph.iter(qn("w:t"), qn("m:t"))
     ).strip()
 
 
 def _paragraph_has_picture(paragraph) -> bool:
-    return any(
-        child.tag in {qn("w:drawing"), qn("w:pict")}
-        for child in paragraph.iter()
-    )
+    return next(paragraph.iter(qn("w:drawing"), qn("w:pict")), None) is not None
 
 
 def _is_standalone_picture_paragraph(paragraph) -> bool:
@@ -1023,11 +1019,7 @@ def _cap_option_picture_height(element) -> None:
     """选项（A./B./C./D.）行内的图片限高，避免选项图撑满整行。"""
     max_height_emu = int(_OPTION_PICTURE_MAX_HEIGHT_MM * 36000)
     for paragraph in element.iter(qn("w:p")):
-        visible_text = "".join(
-            child.text or ""
-            for child in paragraph.iter()
-            if child.tag in {qn("w:t"), qn("m:t")}
-        ).strip()
+        visible_text = _paragraph_visible_text(paragraph)
         if not _OPTION_LETTER_PREFIX.match(visible_text):
             continue
         for extent in paragraph.iter(qn("wp:extent")):
@@ -1042,23 +1034,15 @@ def _cap_option_picture_height(element) -> None:
             new_width = int(round(width * ratio))
             extent.set("cx", str(new_width))
             extent.set("cy", str(max_height_emu))
-            for child in paragraph.iter():
-                if child.tag == qn("a:ext"):
-                    child.set("cx", str(new_width))
-                    child.set("cy", str(max_height_emu))
+            for child in paragraph.iter(qn("a:ext")):
+                child.set("cx", str(new_width))
+                child.set("cy", str(max_height_emu))
 
 
 def _align_standalone_picture_paragraphs_right(element) -> None:
     for paragraph in element.iter(qn("w:p")):
-        has_picture = any(
-            child.tag in {qn("w:drawing"), qn("w:pict")}
-            for child in paragraph.iter()
-        )
-        visible_text = "".join(
-            child.text or ""
-            for child in paragraph.iter()
-            if child.tag in {qn("w:t"), qn("m:t")}
-        ).strip()
+        has_picture = _paragraph_has_picture(paragraph)
+        visible_text = _paragraph_visible_text(paragraph)
         if not has_picture or visible_text:
             continue
         properties = paragraph.find(qn("w:pPr"))
@@ -1083,15 +1067,8 @@ def _prepend_inline_prefix(
     for element in elements:
         if element.tag != qn("w:p"):
             continue
-        has_picture = any(
-            child.tag in {qn("w:drawing"), qn("w:pict")}
-            for child in element.iter()
-        )
-        visible_text = "".join(
-            child.text or ""
-            for child in element.iter()
-            if child.tag in {qn("w:t"), qn("m:t")}
-        ).strip()
+        has_picture = _paragraph_has_picture(element)
+        visible_text = _paragraph_visible_text(element)
         if has_picture and not visible_text:
             continue
         run = OxmlElement("w:r")
@@ -1119,10 +1096,7 @@ def _keep_text_with_following_picture(elements: Sequence[object]) -> None:
     for index, element in enumerate(elements):
         if element.tag != qn("w:p"):
             continue
-        has_picture = any(
-            child.tag in {qn("w:drawing"), qn("w:pict")}
-            for child in element.iter()
-        )
+        has_picture = _paragraph_has_picture(element)
         if not has_picture:
             continue
         # 只锁定图片前的最后一个文本段落：图与引言不分页即可；

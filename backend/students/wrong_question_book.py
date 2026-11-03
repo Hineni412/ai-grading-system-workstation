@@ -27,6 +27,21 @@ def _parent_id(question_id: str) -> str:
     return f"Q{coordinates[0]}" if coordinates else question_id
 
 
+def _outcome(row: dict) -> str:
+    if row.get('diagnosis_source') == 'import_diagnosis' and row.get('teacher_final_revision') is None:
+        if not row.get('import_diagnosis_usable'):
+            return 'unknown'
+        value = row.get('diagnosis_is_wrong')
+        if value is True:
+            return 'wrong'
+        points = (row.get('import_diagnosis') or {}).get('points', [])
+        return 'achieved' if value is False and points and all(point.get('state') == 'met' for point in points) else 'unknown'
+    awarded, maximum = row.get('score_awarded'), row.get('max_score')
+    if awarded is None or maximum is None or not math.isfinite(float(awarded)) or not math.isfinite(float(maximum)) or float(maximum) <= 0:
+        return 'unknown'
+    return 'wrong' if float(awarded) < float(maximum) else 'correct'
+
+
 def build_wrong_question_books(
     db: GradingRepositoryAccess,
     question_bank_db_path: Path,
@@ -34,6 +49,7 @@ def build_wrong_question_books(
     curriculum_volume_id: str,
     session_ids: list[int] | None = None,
     scope_keys=(),
+    *, for_export: bool = False,
 ) -> dict:
     volume = curriculum_volume(volume_id=curriculum_volume_id)
     if volume is None:
@@ -54,8 +70,10 @@ def build_wrong_question_books(
         raise ValueError("所选考试不属于当前学期的学生成绩范围，请刷新考试列表")
     rows.sort(key=lambda row: (row.get("exam_created_at") or "", int(row["session_id"]),
                                _question_order(str(row["question_id"])), int(row["detail_id"])))
-    bank_ids = sorted({int(row["bank_question_id"]) for row in rows if row.get("bank_question_id") is not None})
-    questions = {int(row["id"]): row for row in QuestionBankReadService(question_bank_db_path).get_questions(bank_ids)}         if bank_ids and question_bank_db_path.exists() else {}
+    bank_ids = sorted({int(row["bank_question_id"]) for row in rows if row.get("bank_question_id") is not None and _outcome(row) == 'wrong'})
+    service = QuestionBankReadService(question_bank_db_path)
+    read = service.get_questions_for_export if for_export else service.get_questions
+    questions = {int(row["id"]): row for row in read(bank_ids)} if bank_ids and question_bank_db_path.exists() else {}
     placements = {}
     if questions:
         conn = sqlite3.connect(question_bank_db_path.resolve().as_uri() + '?mode=ro', uri=True)
@@ -69,22 +87,22 @@ def build_wrong_question_books(
         finally:
             conn.close()
     books = {int(student["id"]): dict(student=student, sections=[], notes={}, sources={},
-              missing_items=[], wrong_count=0, out_of_scope_count=0) for student in students}
+              missing_items=[], wrong_count=0, out_of_scope_count=0, part_results={}, wrong_parts={}, history_notes={}) for student in students}
     seen_source = set()
     seen_questions = {student_id: set() for student_id in books}
     counts = {sid: set() for sid in session_map}
     scope = set(scope_keys)
     for row in rows:
-        awarded, maximum = row.get("score_awarded"), row.get("max_score")
-        if row.get('diagnosis_source') == 'import_diagnosis':
-            if not row.get('diagnosis_is_wrong'):
-                continue
-        else:
-            if awarded is None or maximum is None:
-                continue
-            if not math.isfinite(float(awarded)) or not math.isfinite(float(maximum)) or float(awarded) >= float(maximum):
-                continue
         student_id, session_id = int(row["student_id"]), int(row["session_id"])
+        bank_id = row.get('bank_question_id')
+        coordinates = question_id_coordinates(str(row['question_id']))
+        outcome = _outcome(row)
+        if session_id in selected and bank_id in questions and coordinates and coordinates[1] is not None:
+            books[student_id]['part_results'].setdefault(bank_id, {}).setdefault(session_id, {})[coordinates[1]] = outcome
+        if outcome != 'wrong':
+            continue
+        if session_id in selected and bank_id in questions:
+            books[student_id]['wrong_parts'].setdefault(bank_id, set()).add(coordinates[1] if coordinates else None)
         parent_id = _parent_id(str(row["question_id"]))
         source_key = student_id, session_id, parent_id
         if source_key in seen_source:
@@ -124,10 +142,18 @@ def build_wrong_question_books(
             skill_note = f"{target_label(placement.skill_key)}：{placement.skill_name} · " if placement and placement.skill_name else ''
             source_note = '、'.join(f"{source['session_name']} {source['question_label']}" for source in sources)
             book['notes'][qid] = f"{skill_note}来源：{source_note}"
+            labels = {'correct': '已得满分', 'achieved': '诊断达成', 'wrong': '需重做', 'unknown': '结果未知'}
+            history = []
+            for source in sources:
+                results = book['part_results'].get(qid, {}).get(source['session_id'], {})
+                if results:
+                    history.append(f"{source['session_name']} {source['question_label']}：" + '；'.join(
+                        f"第（{number}）小问{labels[status]}" for number, status in sorted(results.items())))
+            book['history_notes'][qid] = '；'.join(history)
         if not entries:
             reason = '没有错题' if not book['wrong_count'] else '错题均不在所选章节'                 if book['out_of_scope_count'] else '错题均缺少题库原题'
             empty_students.append(dict(student_id=book['student']['id'], student_name=book['student']['name'], reason=reason))
-    return {
+    result = {
         "students": students, "sessions": sessions,
         "session_ids": [row["session_id"] for row in sessions if row["session_id"] in selected],
         "semester_label": str(volume.get("label") or volume.get("title") or f"{volume['grade']} {volume['semester']}"),
@@ -138,3 +164,6 @@ def build_wrong_question_books(
         "out_of_scope_count": sum(book['out_of_scope_count'] for book in books.values()),
         "empty_students": empty_students,
     }
+    if for_export:
+        result['export_questions'] = questions
+    return result

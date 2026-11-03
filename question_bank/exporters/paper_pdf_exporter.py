@@ -19,6 +19,7 @@ from docx import Document
 from question_bank.document_pipeline.legacy_exports import (
     data_root_for_database,
     published_math_metadata,
+    PublishedMathMetadata,
 )
 from question_bank.document_pipeline.word_renderer import answer_space_lines
 from question_bank.personalized_papers import latex_render as lr
@@ -325,19 +326,19 @@ def export_question_paper_pdf(
     compiler: TectonicCompiler | None = None,
     check_cancelled=None,
     strip_answer_echo: bool = False,
+    prepared_questions: list[dict] | None = None,
+    prepared_metadata: Mapping[int, PublishedMathMetadata] | None = None,
 ) -> Path:
     engine = compiler or TectonicCompiler()
     if not engine.available:
         raise LatexRenderError("本机缺少 PDF 排版引擎，请选择 Word 导出")
-    questions = QuestionBankReadService(Path(db_path)).get_questions_for_export(
-        question_ids
-    )
+    questions = prepared_questions if prepared_questions is not None else QuestionBankReadService(Path(db_path)).get_questions_for_export(question_ids)
     if not questions or len(questions) != len(question_ids):
         raise ValueError("题目为空或已不可用，请重新核对草稿")
     data_root = data_root_for_database(db_path)
     prepared = {}
     for question in questions:
-        metadata = published_math_metadata(
+        metadata = prepared_metadata[int(question['id'])] if prepared_metadata is not None else published_math_metadata(
             int(question["id"]),
             data_root=data_root,
             question_text=str(question.get("question_text") or ""),
@@ -461,4 +462,111 @@ def export_question_paper_pdf(
             return destination
 
 
-__all__ = ["export_question_paper_pdf"]
+def export_question_paper_pdf_batch(db_path, papers: list[dict], output_dir, *, compiler=None, check_cancelled=None) -> list[Path]:
+    """Compile independent papers together; split only at measured page boundaries."""
+    import fitz
+    from backend.files.storage_ledger import track_storage_files
+
+    if not papers:
+        return []
+    engine = compiler or TectonicCompiler()
+    if not engine.available:
+        raise LatexRenderError('本机缺少 PDF 排版引擎，请选择 Word 导出')
+    data_root = data_root_for_database(db_path)
+    contents, prepared_variants = [], {}
+    for paper in papers:
+        questions = paper['prepared_questions']
+        prepared = {}
+        for question in questions:
+            qid = int(question['id'])
+            metadata = paper['prepared_metadata'][qid]
+            key = qid, id(metadata)
+            if key not in prepared_variants:
+                prepared_variants[key] = (_blocks(question, metadata, 'question_blocks', data_root),
+                    _blocks(question, metadata, 'answer_blocks', data_root) if paper.get('include_answer') else [])
+            prepared[qid] = prepared_variants[key]
+        contents.append((_groups(questions, False, paper.get('sections')), prepared))
+    root = Path(output_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix='.pdf-batch-') as temporary:
+        work = Path(temporary)
+        with track_storage_files(work):
+            choices = [{} for _ in papers]
+            footers = ['' for _ in papers]
+            boundaries = []
+            for attempt in range(4):
+                if check_cancelled:
+                    check_cancelled()
+                bodies, preamble = [], ''
+                for index, (paper, (groups, prepared)) in enumerate(zip(papers, contents)):
+                    source = _render_source(groups, prepared, data_root=data_root, title=paper['title'],
+                        header_text=paper.get('header_text'), include_answer=paper.get('include_answer', False),
+                        include_answer_space=paper.get('include_answer_space', True), include_student_fields=False,
+                        include_choice_answer_table=False, question_notes=paper.get('question_notes'),
+                        choices=choices[index], footer='', probes=attempt == 0)
+                    preamble, _, body = source.partition(r'\begin{document}')
+                    body = body.rsplit(r'\end{document}', 1)[0]
+                    bodies.append(r'\clearpage\setcounter{page}{1}\begingroup' + '\n'
+                        + rf'\immediate\write\LayoutPositions{{S|{index}|\the\ExportAbsolutePage}}' + '\n'
+                        + rf'\immediate\write\LayoutMeasures{{S|{index}}}' + '\n'
+                        + footers[index] + '\n' + body + r'\clearpage\endgroup' + '\n')
+                source = preamble + r'''
+\newcount\ExportAbsolutePage
+\ExportAbsolutePage=0
+\AddToHook{shipout/after}{\global\advance\ExportAbsolutePage by1}
+\begin{document}
+''' + ''.join(bodies) + rf'\immediate\write\LayoutPositions{{S|{len(papers)}|\the\ExportAbsolutePage}}' + '\n' + lr._FOOTER
+                try:
+                    engine.compile(source, work / 'paper.pdf', auxiliary_directory=work,
+                                   offline=True, validate_layout=attempt > 0)
+                except (RuntimeError, OSError, subprocess.SubprocessError, UnicodeError):
+                    raise LatexRenderError('PDF 批量排版失败，请核对题目或选择 Word 导出') from None
+                if check_cancelled:
+                    check_cancelled()
+                position_groups = [[] for _ in papers]
+                boundaries = []
+                active = 0
+                for line in (work / 'paper.positions').read_text(encoding='utf-8').splitlines():
+                    if line.startswith('S|'):
+                        _, index, page = line.split('|')
+                        active = int(index)
+                        if active != len(boundaries):
+                            raise LatexRenderError('PDF 学生分页边界不完整')
+                        boundaries.append(int(page))
+                    elif active < len(papers) and line:
+                        position_groups[active].append(line)
+                next_footers = [continuation_footer('\n'.join(lines)) for lines in position_groups]
+                next_choices = choices
+                if attempt == 0:
+                    measurements = [[] for _ in papers]
+                    active = 0
+                    for line in (work / 'paper.measures').read_text(encoding='utf-8').splitlines():
+                        if line.startswith('S|'):
+                            active = int(line.split('|')[1])
+                        elif line:
+                            measurements[active].append(line)
+                    next_choices = [table_choices('\n'.join(lines)) for lines in measurements]
+                if attempt > 0 and next_choices == choices and next_footers == footers:
+                    break
+                choices, footers = next_choices, next_footers
+            else:
+                raise LatexRenderError('PDF 批量分页未稳定，请选择 Word 导出')
+            files = []
+            with fitz.open(work / 'paper.pdf') as reader:
+                if (len(boundaries) != len(papers) + 1 or boundaries[0] != 0
+                        or boundaries[-1] != reader.page_count or any(a >= b for a, b in zip(boundaries, boundaries[1:]))):
+                    raise LatexRenderError('PDF 学生分页范围不完整，未发布下载文件')
+                for index, paper in enumerate(papers):
+                    if check_cancelled:
+                        check_cancelled()
+                    target = Path(paper['output_dir']) / ((_safe_filename(paper['title']) or 'question_paper') + '.pdf')
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with fitz.open() as writer:
+                        writer.insert_pdf(reader, from_page=boundaries[index], to_page=boundaries[index + 1] - 1)
+                        with track_storage_files(target):
+                            writer.save(target, garbage=3, deflate=True)
+                    files.append(target)
+            return files
+
+
+__all__ = ["export_question_paper_pdf", "export_question_paper_pdf_batch"]
