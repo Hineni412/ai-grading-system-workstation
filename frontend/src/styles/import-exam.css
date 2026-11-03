@@ -54,33 +54,78 @@
 .import-sticky-bar__actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); flex: none; }
 .import-sticky-bar__actions .import-replace { margin: 0; }
 
-/* 面板内的吸底条：贴合面板底部，不再自成浮层 */
-:is(.import-draft, .import-generation, .import-scores .import-panel) > .import-sticky-bar {
+/* 导入成绩页面板内的吸底条：贴合面板底部，不再自成浮层 */
+.import-scores .import-panel > .import-sticky-bar {
   border: 0;
   border-block-start: var(--border-width) solid var(--color-border-subtle);
-  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
   box-shadow: none;
   margin-block-start: var(--space-5);
-  margin-inline: calc(-1 * var(--space-6));
-  margin-block-end: calc(-1 * var(--space-5));
-}
-.import-scores .import-panel > .import-sticky-bar {
-  margin-inline: 0;
-  margin-block-end: 0;
-  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
 }
 
+/* 顶部“资料”面板：草稿行 + 上传行，同一张白卡 */
 .import-workspace .config-intake-bar { display: block; margin: 0; padding: 0; border: 0; background: transparent; }
-.import-workspace .config-intake-bar > .session-draft-panel { display: block; }
-.import-draft,
-.import-workspace .config-intake-bar > .import-source,
-.import-workspace .import-generation {
-  margin: 0;
-  padding: var(--space-5) var(--space-6);
+.import-workspace .config-intake-bar--import {
+  padding: 20px 24px;
   border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-panel);
   background: var(--color-bg-surface);
 }
+.config-intake-bar--import > .session-draft-panel { display: block; }
+.config-intake-bar--import > :is(.import-draft, .import-source) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.config-intake-bar--import > .import-draft + .import-source {
+  margin-block-start: 20px;
+  padding-block-start: 20px;
+  border-block-start: var(--border-width) solid var(--color-border-subtle);
+}
+
+/* 已有考试后的紧凑草稿行 */
+.import-draft__form--compact { display: block; }
+.import-draft__row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto; gap: var(--space-4); align-items: end; }
+.import-draft__field { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-draft__row .import-draft__field :is(.app-input, .app-select) { width: 100%; max-width: none; }
+.import-draft__field--date strong { line-height: normal; }
+.import-draft__field > span { font-size: var(--font-size-caption); }
+.import-draft__field--date strong { display: flex; align-items: center; min-height: var(--control-height-small); font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); color: var(--color-text-primary); }
+.import-draft__save { justify-self: end; }
+
+.import-section-heading--small { margin-block-end: var(--space-3); }
+.import-section-heading--small h3 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
+.import-section-heading--small .app-segmented { flex-shrink: 0; }
+
+/* 导入准备页：吸底动作槽（槽位吸底，内部条不吸底） */
+.import-action-slot { position: sticky; bottom: 0; z-index: 8; }
+.import-action-slot .import-sticky-bar { position: static; margin-block-start: var(--space-4); }
+.import-sticky-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.import-sticky-bar__sub { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-sticky-bar__sub.is-warning { color: var(--color-warning); }
+.import-sticky-bar__sub svg { width: 14px; height: 14px; flex: none; }
+.import-action-bar__progress {
+  position: absolute; inset-block-start: -1px; inset-inline: -1px;
+  height: 3px; border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  appearance: none; overflow: hidden;
+}
+.import-action-bar__progress::-webkit-progress-bar { background: transparent; }
+.import-action-bar__progress::-webkit-progress-value { background: var(--color-accent); }
+.import-action-bar__progress::-moz-progress-bar { background: var(--color-accent); }
+
+/* 分析结果面板（准备页第三段） */
+.import-details-panel {
+  display: block;
+  margin-block-start: var(--space-4);
+  padding: 20px 24px;
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-panel);
+  background: var(--color-bg-surface);
+}
+.import-details-panel__title { margin: 0 0 var(--space-4); font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
+
+.import-draft, .import-workspace .import-generation { margin: 0; }
 .import-section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin-block-end: var(--space-5); }
 .import-section-heading h2 { margin: 0; font-size: var(--font-size-h3); line-height: var(--line-height-tight); }
 .import-workspace .import-section-heading p { margin-block-start: var(--space-1); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
@@ -126,14 +171,6 @@
 .import-scope-row__volume { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
 .import-scope-row__volume .app-select { max-width: 220px; }
 .import-scope-row__reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
-.import-success-head { display: flex; align-items: center; gap: var(--space-3); }
-.import-success-head h2 { margin: 0; font-size: var(--font-size-h2); font-weight: var(--font-weight-semibold); }
-.import-success-sub { margin: var(--space-1) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.import-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-block-start: var(--space-4); }
-.import-metric { padding: var(--space-3) var(--space-4); border-radius: var(--radius-panel); background: var(--color-bg-subtle); }
-.import-metric b { display: block; font-size: var(--font-size-display); font-weight: var(--font-weight-semibold); line-height: 1.2; font-variant-numeric: tabular-nums; }
-.import-metric span { display: block; white-space: nowrap; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-
 /* 导入成绩页：整块面板内的编号分区 */
 .import-scores .import-panel { padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
 .import-scores .import-panel > .feedback-banner { margin: var(--space-4) var(--space-6); }
@@ -169,7 +206,7 @@
   .import-source__files.is-separate { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .import-draft, .import-workspace .config-intake-bar > .import-source, .import-workspace .import-generation { padding: var(--space-4); }
+  .config-intake-bar--import, .import-details-panel { padding: var(--space-4); }
   .import-draft__fields, .import-facts { grid-template-columns: minmax(0, 1fr); }
   .import-section-heading .app-segmented { width: 100%; min-width: 0; }
   .import-section-heading .app-segmented button { flex: 1; min-width: 0; white-space: normal; }

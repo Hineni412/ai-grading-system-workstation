@@ -14,10 +14,8 @@ import RubricEditorTable from '../components/config/RubricEditorTable.vue'
 import ScoringUnitEditor from '../components/config/ScoringUnitEditor.vue'
 import SessionDraftPanel from '../components/config/SessionDraftPanel.vue'
 import AppButton from '../components/design-system/AppButton.vue'
-import AppIconButton from '../components/design-system/AppIconButton.vue'
 import StatusBadge from '../components/design-system/StatusBadge.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
-import { Pencil } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
 import {
@@ -716,9 +714,6 @@ watch(
           <div class="import-exam-chip__line">
             <span class="import-exam-chip__name" :title="sessionStore.currentSession.name">{{ sessionStore.currentSession.name }}</span>
             <StatusBadge tone="neutral" label="已有成绩导入" />
-            <AppIconButton v-if="activeStage !== 'draft'" label="编辑考试信息" size="small" @click="selectStage('draft')">
-              <Pencil :size="15" aria-hidden="true" />
-            </AppIconButton>
           </div>
           <span class="import-exam-chip__meta">{{ importVolumeLabel }} · {{ sessionStore.currentSession.exam_date || '未记录日期' }}</span>
         </div>
@@ -764,24 +759,21 @@ watch(
       <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
       <Transition :name="transitionName" mode="out-in" @after-enter="focusPendingStage">
         <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
-          <div v-show="!isImportSession || sourceStage !== 'generation'" id="config-source-stage" tabindex="-1">
-            <div class="config-intake-bar">
-              <SessionDraftPanel v-show="!isImportSession || sourceStage === 'draft'" v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
+          <div id="config-source-stage" tabindex="-1">
+            <div class="config-intake-bar" :class="{ 'config-intake-bar--import': isImportSession }">
+              <SessionDraftPanel v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
               <ConfigSourceUpload
                 v-if="sessionStore.currentSession"
-                v-show="!isImportSession || sourceStage === 'source'"
                 :import-layout="isImportSession"
                 :session-id="sessionStore.currentSession.id"
                 :source="configStore.source"
                 :before-upload="confirmSourceUpload"
                 @uploaded="configStore.acceptUploadedSource"
-                @back="selectStage('draft')"
               />
             </div>
             <template v-if="sessionStore.currentSession">
               <QuestionBlockReview
                 v-if="configStore.source"
-                v-show="!isImportSession || sourceStage === 'source'"
                 :source="configStore.source"
                 :decisions="configStore.decisions"
                 :asset-decisions="configStore.assetDecisions"
@@ -792,18 +784,10 @@ watch(
                 @update:asset-decisions="configStore.updateAssetDecisions"
               />
               <div v-if="configStore.source && !isImportSession" id="config-curriculum-volume-slot" />
-              <footer v-if="isImportSession && sourceStage === 'source' && configStore.source" class="import-sticky-bar">
-                <p class="import-sticky-bar__status">{{ configStore.canGenerate ? '确认题干、答案和图片归属后继续。' : '请先处理未归属图片，并至少保留一道题。' }}</p>
-                <div class="import-sticky-bar__actions">
-                  <AppButton variant="ghost" @click="selectStage('draft')">返回</AppButton>
-                  <AppButton variant="primary" :disabled="!configStore.canGenerate" @click="selectStage('generation')">确认题目，继续</AppButton>
-                </div>
-              </footer>
             </template>
           </div>
           <div
             v-if="sessionStore.currentSession && (configStore.source || configStore.pendingJobRequestToken !== null || configStore.jobId !== null)"
-            v-show="!isImportSession || sourceStage === 'generation'"
             id="config-generation-stage"
             tabindex="-1"
           >
@@ -813,9 +797,9 @@ watch(
               :import-layout="isImportSession"
               @continue="selectStage(isImportSession ? 'import' : 'editor')"
               @review="reviewImportQuestion"
-              @back="selectStage('source')"
             />
           </div>
+          <div v-if="isImportSession" id="import-action-slot" class="import-action-slot" />
         </section>
         <section
           v-else-if="sessionStore.currentSession && configStore.editor?.configured"

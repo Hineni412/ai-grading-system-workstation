@@ -111,10 +111,31 @@ async function renameDraft(): Promise<void> {
     aria-label="考试草稿"
   >
     <form v-if="importLayout" class="import-draft__form"
+      :class="{ 'import-draft__form--compact': sessionStore.currentSession }"
       @submit.prevent="sessionStore.currentSession ? renameDraft() : createDraft()">
+      <template v-if="sessionStore.currentSession">
+        <div class="import-draft__row">
+          <label class="import-draft__field"><span>考试名称</span>
+            <input id="session-draft-name" v-model="name" class="app-input" :disabled="busy"
+              required maxlength="200" placeholder="例如：第七周月考" autocomplete="off">
+          </label>
+          <label class="import-draft__field import-draft__field--volume"><span>所属教学学期</span>
+            <TSelect v-select-input id="session-draft-curriculum" :value="curriculumVolumeId ?? ''" class="app-select"
+              :disabled="busy || curriculumScope.loadState === 'loading'" @change="curriculumVolumeId = typeof $event === 'string' && $event ? $event : null; volumeManuallyChanged = true">
+              <TOption value="" label="暂不归类" />
+              <TOption v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
+            </TSelect>
+          </label>
+          <div class="import-draft__field import-draft__field--date"><span>考试日期</span><strong>{{ sessionStore.currentSession.exam_date || '未记录日期' }}</strong></div>
+          <AppButton v-if="isDirty" type="submit" variant="secondary" class="import-draft__save"
+            :loading="busy" :disabled="!name.trim()">保存考试信息</AppButton>
+        </div>
+        <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
+      </template>
+      <template v-else>
       <header class="import-section-heading">
         <div><h2>考试信息</h2><p>填写本次考试的名称、教学学期和日期。</p></div>
-        <label v-if="!sessionStore.currentSession" class="import-draft__kind">
+        <label class="import-draft__kind">
           <span class="sr-only">考试方式</span>
           <TSelect v-select-input v-model="kind" class="app-select" :disabled="busy">
             <TOption value="scan" label="扫描批改" title="扫描批改（周测等）" />
@@ -136,10 +157,10 @@ async function renameDraft(): Promise<void> {
         </label>
         <label>考试日期
           <input id="session-draft-exam-date" v-model="examDate" type="date" class="app-input"
-            required :disabled="busy || sessionStore.currentSession !== null">
+            required :disabled="busy">
         </label>
       </div>
-      <div v-if="!sessionStore.currentSession" class="import-materials">
+      <div class="import-materials">
         <h3>这次需要准备的材料</h3>
         <div class="import-facts">
           <div><FileText aria-hidden="true" /><div><strong>试卷与参考答案</strong><p>Word（.docx）或 PDF，可合并或分开。</p></div></div>
@@ -148,17 +169,13 @@ async function renameDraft(): Promise<void> {
         </div>
       </div>
       <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
-      <footer class="import-sticky-bar">
-        <p class="import-sticky-bar__status">下一步：上传本次试卷与参考答案</p>
-        <div class="import-sticky-bar__actions">
-          <AppButton v-if="isDirty" type="submit" variant="primary"
-            :loading="busy" :disabled="!name.trim() || (!sessionStore.currentSession && !examDate)">
-            {{ sessionStore.currentSession ? '保存考试信息' : '创建草稿并继续' }}
-          </AppButton>
-          <AppButton v-if="sessionStore.currentSession" :variant="isDirty ? 'secondary' : 'primary'"
-            :disabled="busy || isDirty" @click="emit('continue')">继续上传试卷</AppButton>
+      <footer class="import-actions-bar">
+        <div class="import-actions-bar__actions">
+          <AppButton type="submit" variant="primary"
+            :loading="busy" :disabled="!name.trim() || !examDate">创建草稿并继续</AppButton>
         </div>
       </footer>
+      </template>
     </form>
     <form v-else
       class="session-draft-panel__form"

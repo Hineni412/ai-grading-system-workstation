@@ -32,7 +32,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   uploaded: [source: ConfigSource]
-  back: []
 }>()
 
 const uploadMode = ref<'combined' | 'separate'>('combined')
@@ -195,8 +194,8 @@ async function submit(): Promise<void> {
 <template>
   <section class="config-source" :class="{ 'import-source': importLayout }" aria-label="上传与拆题">
     <form v-if="importLayout" class="import-source__form" @submit.prevent="submit">
-      <header class="import-section-heading">
-        <div><h2>试卷与参考答案</h2><p>先拆分题目，再核对题干和答案是否对应。</p></div>
+      <header v-if="!source" class="import-section-heading import-section-heading--small">
+        <div><h3>上传试卷与参考答案</h3></div>
         <div v-if="showForm" class="app-segmented" role="group" aria-label="试卷和答案的文件形式">
           <button type="button" :class="{ 'is-active': !isSeparate }" :aria-pressed="!isSeparate"
             :disabled="uploading || workspaceLocked" @click="setUploadMode('combined')">试卷和答案在一个文件</button>
@@ -246,7 +245,6 @@ async function submit(): Promise<void> {
         <div>
           <AppButton v-if="replacing" variant="ghost" :disabled="uploading" @click="cancelReplace">取消</AppButton>
           <AppButton v-if="selectedFile || selectedAnswerFile" variant="ghost" :disabled="uploading" @click="clearFile">清除选择</AppButton>
-          <AppButton v-if="!source" :disabled="uploading" @click="emit('back')">返回</AppButton>
           <AppButton type="submit" variant="primary" :loading="uploading" :disabled="submitDisabled">{{ errorMessage ? '重新上传并拆题' : '上传并拆题' }}</AppButton>
         </div>
       </footer>

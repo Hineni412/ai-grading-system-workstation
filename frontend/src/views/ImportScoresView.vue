@@ -848,7 +848,7 @@ watch(sessionId, () => {
             <TCheckbox v-if="preview?.has_results" id="import-overwrite" class="import-radio import-replace" v-model="replaceExisting">
               覆盖本场上次导入的全部成绩<template v-if="state?.receipt">（{{ state.receipt.counts.students }} 名学生）</template>
             </TCheckbox>
-            <AppButton variant="ghost" @click="selectConfigStage('generation')">返回题目资料</AppButton>
+            <AppButton variant="ghost" @click="selectConfigStage('source')">返回题目资料</AppButton>
             <AppButton
               variant="primary"
               :disabled="!canConfirm"
