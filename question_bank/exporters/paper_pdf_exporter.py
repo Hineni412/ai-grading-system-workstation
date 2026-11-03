@@ -32,6 +32,7 @@ from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
     strip_answer_question_echo,
+    strip_leading_question_number,
     strip_question_source_score,
     strip_question_source_score_blocks,
 )
@@ -96,6 +97,7 @@ def _blocks(
         blocks = strip_question_source_score_blocks(
             blocks, question_number=str(question.get("question_number") or ""),
         )
+        blocks = strip_leading_question_number(blocks, str(question.get('question_number') or ''))
         text = strip_question_source_score(
             text, question_number=str(question.get("question_number") or ""),
         )
@@ -231,14 +233,17 @@ def _render_source(
             r"\hspace{8mm}日期：\underline{\hspace{30mm}}\par"
         )
     for section_index, (heading, group) in enumerate(groups):
+        lead_in = ''
         if heading:
-            body.append(
+            lead_in = (
                 r"\section*{"
                 + escape_text(f"{_section_index_label(section_index)}、{heading}")
                 + "}"
             )
-            if include_answer_space and include_choice_answer_table:
-                body.append(_choice_answer_table(group))
+            answer_table = _choice_answer_table(group) if include_answer_space and include_choice_answer_table else ''
+            if answer_table:
+                body.append(lead_in + answer_table)
+                lead_in = ''
         for index, question in group:
             lines = answer_space_lines(
                 question.get("question_type"), question.get("question_text")
@@ -247,7 +252,7 @@ def _render_source(
                 lines = min(lines, answer_space_cap)
             note = (question_notes or {}).get(int(question["id"]))
             if note:
-                body.append(
+                lead_in += (
                     r"\noindent{\small\color{black!60}"
                     + escape_text(note)
                     + r"}\par\nopagebreak\vspace{2pt}"
@@ -258,18 +263,21 @@ def _render_source(
                     data_root=data_root,
                     number=index,
                     answer_lines=lines if include_answer_space else 0,
+                    lead_in=lead_in,
                 )
             except (LatexRenderError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
                 raise LatexRenderError(
                     f"第 {index} 题（题库编号 {int(question['id'])}）暂不支持 PDF，请换掉这道题或选择 Word 导出"
                 ) from exc
             body.append(flow)
+            lead_in = ''
     if include_answer:
-        body.append(r"\newpage\section*{答案解析}")
+        body.append(r"\newpage")
+        lead_in = r"\section*{答案解析}"
         layout.mode = "answer"
         for section_index, (heading, group) in enumerate(groups):
             if heading:
-                body.append(
+                lead_in += (
                     r"\section*{"
                     + escape_text(
                         f"{_section_index_label(section_index)}、{heading}答案"
@@ -282,12 +290,14 @@ def _render_source(
                         prepared[int(question["id"])][1],
                         data_root=data_root,
                         number=index,
+                        lead_in=lead_in,
                     )
                 except (LatexRenderError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
                     raise LatexRenderError(
                         f"第 {index} 题（题库编号 {int(question['id'])}）暂不支持 PDF，请换掉这道题或选择 Word 导出"
                     ) from exc
                 body.append(flow)
+                lead_in = ''
     header = lr._HEADER.replace(
         r"\setmainfont{SimSun}", r"\setmainfont{Times New Roman}"
     )

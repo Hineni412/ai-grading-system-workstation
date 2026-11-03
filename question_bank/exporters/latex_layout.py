@@ -22,6 +22,10 @@ from question_bank.services.asset_path_service import (
 W = lr._W
 
 _IMAGE_MARKER = re.compile(r"\[\[IMAGE:([^\]]+?)\]\]", re.IGNORECASE | re.DOTALL)
+_TEXT_MATH_SYMBOLS = {
+    '\u2212': r'\ensuremath{-}', '\u22c5': r'\ensuremath{\cdot}',
+    '\u22ef': r'\ensuremath{\cdots}', '\u25b5': r'\ensuremath{\triangle}',
+}
 
 
 def _image_path_candidates(saved_path):
@@ -72,8 +76,12 @@ def tag(node):
 
 
 def escape_text(text):
+    # Legacy text answers contain Unicode operators outside native Word math.
+    # Preserve their meaning with math glyphs and legal formula break points.
     return "".join(
-        '~' if c == '\u00a0' else "{\\LayoutGlyph " + lr._escape_latex(c) + "}"
+        _TEXT_MATH_SYMBOLS[c] if c in _TEXT_MATH_SYMBOLS
+        else c + r'\allowbreak{}' if c in '=+<>'
+        else ' ' if c == '\u2005' else '~' if c == '\u00a0' else "{\\LayoutGlyph " + lr._escape_latex(c) + "}"
         if ord(c) > 127
         and not (
             0x3400 <= ord(c) <= 0x9FFF
@@ -248,34 +256,30 @@ def _table_options(table, relationships, data_root):
 
 MACROS = r"""
 \usepackage{longtable}
+\usepackage{needspace}
 \newfontfamily\LayoutGlyph{SimSun}
 \newsavebox{\LayoutBox}
 \newsavebox{\ChoiceA}\newsavebox{\ChoiceB}\newsavebox{\ChoiceC}\newsavebox{\ChoiceD}
 \newdimen\LayoutWidth
 \newdimen\LayoutHeight
+\newcommand{\LayoutReserve}[1]{\ifinner\else\Needspace{#1}\fi}
 \newcommand{\LayoutNeed}[1]{\par\begingroup
   \setbox\LayoutBox=\vbox{\hsize=\linewidth #1\par}
   \LayoutHeight=\dimexpr\ht\LayoutBox+\dp\LayoutBox+2\baselineskip\relax
   \ifdim\LayoutHeight<.85\textheight
-    \ifdim\pagegoal<\maxdimen
-      \ifdim\LayoutHeight>\dimexpr\pagegoal-\pagetotal\relax \newpage\fi
-    \fi
+    \LayoutReserve{\LayoutHeight}
   \fi\endgroup}
 \newcommand{\LayoutImage}[3]{\begingroup
   \LayoutWidth=#1\relax
   \ifdim\LayoutWidth>\linewidth \LayoutWidth=\linewidth\fi
   \includegraphics[width=\LayoutWidth,height=#2,keepaspectratio]{#3}\endgroup}
-\newcommand{\LayoutKeep}[1]{\par\begingroup
-  \setbox\LayoutBox=\vbox{\hsize=\linewidth #1\par}
+\newcommand{\LayoutKeep}[2][110mm]{\par\begingroup
+  \setbox\LayoutBox=\vbox{\hsize=\linewidth #2\par}
   \LayoutHeight=\dimexpr\ht\LayoutBox+\dp\LayoutBox+\baselineskip\relax
-  \ifdim\LayoutHeight<110mm
-    \ifinner\else
-    \ifdim\pagegoal<\maxdimen
-      \ifdim\LayoutHeight>\dimexpr\pagegoal-\pagetotal\relax \newpage\fi
-    \fi
-    \fi
+  \ifdim\LayoutHeight<#1
+    \LayoutReserve{\LayoutHeight}
   \fi
-  \ifdim\LayoutHeight<110mm \box\LayoutBox\else\unvbox\LayoutBox\fi\endgroup\par}
+  \penalty0\ifdim\LayoutHeight<#1 \box\LayoutBox\else\unvbox\LayoutBox\fi\endgroup\par}
 \newcommand{\LayoutChoices}[4]{\begingroup
   \sbox{\ChoiceA}{#1}\sbox{\ChoiceB}{#2}\sbox{\ChoiceC}{#3}\sbox{\ChoiceD}{#4}
   \LayoutWidth=\wd\ChoiceA
@@ -891,6 +895,8 @@ class PaperLatexLayout:
                     text = lr._LEADING_NUMBER.sub("", text, count=1)
                     text = rf"\textbf{{{number}.}} " + text
                     numbered = True
+                if sum(visible.count(symbol) for symbol in '=+<>−') >= 2 and el.find('.//{' + lr._M + '}oMath') is None:
+                    text = r'{\raggedright ' + text + r'\par}'
                 entries.append(
                     ("text", text + "\\par\n", {"plain": visible, "first": first})
                 )
@@ -898,8 +904,9 @@ class PaperLatexLayout:
             entries.insert(0, ("text", rf"\textbf{{{number}.}}\par" + "\n", None))
         return entries
 
-    def flow(self, blocks, *, data_root, number=0, answer_lines=0):
+    def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in=''):
         self.number = number
+        self._lead_in = lead_in
         entries = self.question_entries(blocks, data_root=data_root, number=number)
         chunks = []
         pending = []
@@ -941,13 +948,16 @@ class PaperLatexLayout:
                     ):
                         suffix += entries[i + 2][1]
                 prefix = "".join(e[1] for e in pending)
+                lead_in, self._lead_in = self._lead_in, ''
                 chunks.append(
                     r"\LayoutNeed{"
+                    + lead_in
                     + prefix
                     + info
                     + r"\par "
                     + suffix
                     + "}\n"
+                    + lead_in
                     + prefix
                     + body
                 )
@@ -990,10 +1000,15 @@ class PaperLatexLayout:
         if pending:
             emit(pending)
         if answer_lines > 0 and not space_used:
-            chunks.append(
+            space = (
                 rf"\LayoutPosition{{Q:{self.mode}-{number}:0:bodyend}}"
                 + rf"\LayoutAnswerSpace{{{number}}}{{{answer_lines}}}"
             )
+            # Keep the last prompt with its writing area when both fit one page.
+            # Otherwise the final blank rows can become an empty page of their own.
+            if chunks and r'\begin{longtable}' not in chunks[-1]:
+                space = r'\LayoutKeep[.85\textheight]{' + chunks.pop() + space + '}'
+            chunks.append(space)
         result = "\n".join(chunks)
         prefix = rf"\textbf{{{number}.}}"
         # Measurement boxes repeat the prefix and are never shipped out. Mark every
@@ -1002,7 +1017,10 @@ class PaperLatexLayout:
         result = result.replace(
             prefix, rf"\LayoutPosition{{Q:{self.mode}-{number}:0:start}}" + prefix
         )
-        return result + rf"\LayoutPosition{{Q:{self.mode}-{number}:0:end}}"
+        result += rf"\LayoutPosition{{Q:{self.mode}-{number}:0:end}}"
+        if self.mode == 'question' and r'\begin{longtable}' not in result:
+            result = r'\LayoutKeep[.65\textheight]{' + result + '}'
+        return result
 
     def _block_images(self, prefix, images, number, answer_lines, last):
         side = (
@@ -1055,8 +1073,8 @@ class PaperLatexLayout:
                 )
         return self._guard(group), side and answer_lines > 0 and last
 
-    @staticmethod
-    def _guard(body):
+    def _guard(self, body):
+        body, self._lead_in = self._lead_in + body, ''
         return "\n" + r"\LayoutKeep{" + body + "}\n"
 
 
