@@ -122,7 +122,10 @@ def _configured_session(
     )
     source = data_root / "question_bank" / "raw_papers" / "paper.docx"
     source.parent.mkdir(parents=True)
-    source.write_bytes(b"controlled source paper")
+    from docx import Document
+    document = Document()
+    document.add_paragraph('1. TEST 1 + 1 = ? A.1 B.2 C.3 D.4')
+    document.save(source)
     source_sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
     session_id = db.sessions.create_grading_session(
         "同步测试",
@@ -360,9 +363,24 @@ def _run_deferred_adoption(
         sources=(ConfigQuestionAnalysisSource("Q1", source_question),),
     )
     artifact_id = "a" * 32
-    source_id = "b" * 32
-    source_revision = "c" * 64
     artifact_root = tmp_path / "analysis-artifacts"
+    import asyncio
+    from io import BytesIO
+    from docx import Document
+    from backend.config_workspace.sources import ConfigSourceService
+    answer_doc = Document()
+    answer_doc.add_paragraph('参考答案')
+    answer_doc.add_paragraph('1. 【答案】B')
+    answer_doc.add_paragraph('【解析】TEST-original reasoning survives sync.')
+    answer_buffer = BytesIO()
+    answer_doc.save(answer_buffer)
+    async def chunks():
+        yield _source.read_bytes() + answer_buffer.getvalue()
+    uploaded = asyncio.run(ConfigSourceService(artifact_root).stage_and_parse(
+        session_id=session_id, filename='paper.docx', chunks=chunks(),
+        answer_filename='answer.docx', answer_size=len(answer_buffer.getvalue())))
+    source_id = uploaded.source_id
+    source_revision = uploaded.source_revision
     artifact_store = DeferredAnalysisArtifactStore(artifact_root)
     # A saved pre-upgrade rejection must recover after restart without buying
     # the same analysis again. The mathematical result is deliberately intact.
@@ -492,6 +510,7 @@ def _run_deferred_adoption(
     imported_ids: list[int] = []
 
     def import_runner(**_kwargs: Any) -> dict[str, object]:
+        assert 'TEST-original reasoning survives sync.' in _kwargs['source_answers']['1']['answer_text']
         if imported_ids:
             return {
                 "outcome": "complete",

@@ -46,12 +46,27 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
             answers.get(str(number)) or answers.get(number), choices,
             section_type=str(block.get("question_type") or ""))
         if answer:
+            answer["answer_blocks"] = answers.get(str(number)) or answers.get(number) or []
+            question_parts = subq_mark_labels(block.get("question_text", ""))
+            answer_text = rich_blocks_plain_text(answer["answer_blocks"])
+            answer_parts = subq_mark_labels(answer_text) or tuple(re.findall(r"【小题\s*(\d+)】", answer_text))
+            if question_parts and answer_parts and set(question_parts) != set(answer_parts):
+                answer.setdefault("parse_warnings", []).append(
+                    f"题面有 {len(question_parts)} 个小问，同号答案有 {len(answer_parts)} 个小问；请核对答案对应关系。")
+                answer["needs_review"] = True
+                answer["local_answer_trusted"] = False
             # An answer-only file may contain bare numbered solutions without
             # an explicit "answer" marker; the rich parser puts them in analysis.
             if not answer.get('answer_text') and (answer.get('analysis') or answer.get('canonical_answer')):
                 answer['answer_text'] = answer.get('canonical_answer') or answer['analysis']
                 answer['answer_html'] = answer.get('analysis_html') or answer['answer_text']
             result.append(answer)
+    unmatched = sorted(set(str(number) for number in answers) - set(numbers))
+    if unmatched and result:
+        result[0].setdefault("parse_warnings", []).append(
+            f"答案文件有题面未出现的题号：{'、'.join(unmatched)}；请核对原题与答案的对应关系。")
+        result[0]["needs_review"] = True
+        result[0]["local_answer_trusted"] = False
     return result
 
 

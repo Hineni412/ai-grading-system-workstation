@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ContextManager, Literal
 from urllib.parse import unquote
@@ -191,6 +191,40 @@ class ConfigSourceRecord:
     private_question_images: dict[str, dict[str, str | list[str] | None]]
     private_whole_page_images: tuple[bytes, ...]
     answer_safe_filename: str | None = None
+    private_answer_files: dict[str, str] = field(default_factory=dict)
+    private_answer_source_path: Path | None = None
+
+    def bank_answer_material(self) -> dict[str, dict[str, Any]]:
+        """Hand original solutions to bank import, never the scoring answer key."""
+        if not self.answer_safe_filename:
+            return {}
+        from backend.document_parsing.question_blocks import rich_blocks_plain_text
+        from question_bank.services.rich_content_service import strip_leading_question_number
+        result = {}
+        for block in self.private_blocks:
+            qid = str(block["question_id"])
+            paragraphs = [copy.deepcopy({key: value for key, value in paragraph.items()
+                                         if key in {"text", "xml", "image_relationships", "parse_warnings"}})
+                          for paragraph in block.get("answer_blocks") or []]
+            if self.answer_safe_filename.lower().endswith(".pdf"):
+                paragraphs = ([{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
+                              if qid in self.private_answer_files else [])
+            elif not paragraphs:
+                # Compatibility for uploads saved before rich answer paragraphs.
+                pieces = [str(block.get(rich) or block.get(plain) or "").strip()
+                          for rich, plain in (("answer_html", "answer_text"), ("analysis_html", "analysis"))]
+                paragraphs = [{"text": part} for part in dict.fromkeys(pieces) if part]
+            if not paragraphs and qid in self.private_answer_files:
+                paragraphs = [{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
+            if paragraphs:
+                paragraphs = strip_leading_question_number(paragraphs, qid.lstrip("Qq"))
+                result[qid.lstrip("Qq")] = {
+                    "answer_text": rich_blocks_plain_text(paragraphs) or "\n".join(
+                        str(paragraph.get("text") or "") for paragraph in paragraphs),
+                    "answer_blocks": paragraphs,
+                    "source_file": str(self.private_answer_source_path or ""),
+                }
+        return result
 
     def public_snapshot(self) -> dict[str, Any]:
         return {
@@ -445,8 +479,9 @@ class ConfigSourceService:
                 if size_bytes <= 0:
                     raise ConfigSourceInvalidError()
                 # 试卷与答案分两个文件上传时，正文为试卷内容后接答案内容；
-                # 答案只用于本次拆题，不持久化、不计入来源清单。
+                # 两份原文件都随来源归档；公开试卷大小仍只计题目文件。
                 answer_bytes: bytes | None = None
+                answer_source_file: str | None = None
                 if answer_safe_filename is not None:
                     if (
                         answer_size is None
@@ -462,6 +497,9 @@ class ConfigSourceService:
                     self._files.atomic_write_bytes(temporary_path, paper_content)
                     size_bytes = len(paper_content)
                     digest = hashlib.sha256(paper_content)
+                    answer_source_file = f"answer-source{answer_suffix}"
+                    _write_bytes_atomic(source_dir / answer_source_file, answer_bytes,
+                                        registry=registry, filesystem=self._files)
                 else:
                     _validate_magic(
                         self._files.read_bytes(temporary_path)[:1024], suffix
@@ -499,6 +537,7 @@ class ConfigSourceService:
                 expected_roles = _expected_inventory_roles(
                     source_dir=source_dir,
                     source_file=source_path.name,
+                    answer_source_file=answer_source_file,
                     private_blocks=blocks,
                     asset_files=asset_files,
                     whole_page_files=whole_page_files,
@@ -552,6 +591,7 @@ class ConfigSourceService:
                 }
                 if answer_safe_filename is not None:
                     manifest["answer_safe_filename"] = answer_safe_filename
+                    manifest["answer_source_file"] = answer_source_file
                 source_revision = _canonical_source_revision(manifest)
                 manifest["source_revision"] = source_revision
                 if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
@@ -696,7 +736,7 @@ class ConfigSourceService:
                 for block in blocks:
                     answer = by_id.get(block["question_id"], {})
                     block['answer_semantic_source'] = 'text'
-                    for key in ("answer_text", "answer_html", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted", "answer_evidence"):
+                    for key in ("answer_text", "answer_html", "answer_blocks", "canonical_answer", "analysis", "analysis_html", "local_answer_trusted", "answer_evidence"):
                         if key in answer:
                             block[key] = answer[key]
                     if answer.get("parse_warnings"):
@@ -1347,7 +1387,7 @@ class ConfigSourceService:
                 self._validate_inventory_content(metadata, filename, content)
                 if hashlib.sha256(content).hexdigest() != inventory_entry["sha256"]:
                     raise ConfigSourceInvalidError()
-                if inventory_entry["role"] != "source":
+                if inventory_entry["role"] not in {"source", "answer_source"}:
                     _image_type(content)
         except ConfigSourceError:
             raise
@@ -1753,6 +1793,7 @@ class ConfigSourceService:
         expected_roles = _expected_inventory_roles(
             source_dir=manifest_path.parent,
             source_file=source_file,
+            answer_source_file=manifest.get("answer_source_file"),
             private_blocks=private_blocks,
             asset_files=normalized_assets,
             whole_page_files=normalized_whole_pages,
@@ -1890,6 +1931,10 @@ class ConfigSourceService:
             private_question_images=private_images,
             private_whole_page_images=tuple(whole_pages),
             answer_safe_filename=metadata.answer_safe_filename,
+            private_answer_files={qid: str(metadata.manifest_path.parent / entry["answer"])
+                                  for qid, entry in metadata.asset_files.items() if entry.get("answer")},
+            private_answer_source_path=next((metadata.manifest_path.parent / name
+                for name, entry in metadata.file_inventory.items() if entry["role"] == "answer_source"), None),
         )
 
     def _prepare_source_dir(self, source_dir: Path) -> None:
@@ -2067,6 +2112,8 @@ def _canonical_source_revision(manifest: dict[str, Any]) -> str:
     # 旧清单没有这个可选键；存在时才参与修订号计算。
     if "answer_safe_filename" in manifest:
         payload["answer_safe_filename"] = manifest["answer_safe_filename"]
+    if "answer_source_file" in manifest:
+        payload["answer_source_file"] = manifest["answer_source_file"]
     try:
         canonical = json.dumps(
             payload,
@@ -2087,6 +2134,7 @@ def _expected_inventory_roles(
     private_blocks: Sequence[dict[str, Any]],
     asset_files: dict[str, dict[str, str | None]],
     whole_page_files: Sequence[str],
+    answer_source_file: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     roles: dict[str, dict[str, Any]] = {}
 
@@ -2104,6 +2152,10 @@ def _expected_inventory_roles(
         roles[filename] = role
 
     register(source_file, {"role": "source"})
+    if answer_source_file is not None:
+        if answer_source_file not in {"answer-source.docx", "answer-source.pdf"}:
+            raise ConfigSourceInvalidError()
+        register(answer_source_file, {"role": "answer_source"})
     for block in private_blocks:
         question_id = str(block.get("question_id") or "").strip()
         if not _QUESTION_ID.fullmatch(question_id):
@@ -2439,6 +2491,9 @@ def _block_image_paths(block: dict[str, Any], kind: str) -> list[str]:
         fields = ("question_html",)
     else:
         fields = ("answer_html", "analysis_html")
+        for paragraph in block.get("answer_blocks") or []:
+            values.extend(str(path) for path in (paragraph.get("image_relationships") or {}).values())
+            values.extend(match.group("path").strip() for match in _IMAGE_PATH_MARKER.finditer(str(paragraph.get("text") or "")))
     for field in fields:
         text = str(block.get(field) or "")
         values.extend(match.group("path").strip() for match in _IMAGE_PATH_MARKER.finditer(text))
@@ -2496,6 +2551,16 @@ def _replace_block_paths(
             text,
         )
         block[field] = text
+    if kind == "answer":
+        for paragraph in block.get("answer_blocks") or []:
+            for key in ("text", "html"):
+                if key in paragraph:
+                    for old, new in replacements.items():
+                        paragraph[key] = paragraph[key].replace(old, new)
+            if "image_relationships" in paragraph:
+                paragraph["image_relationships"] = {
+                    key: replacements.get(path, path)
+                    for key, path in paragraph["image_relationships"].items()}
 
 
 def _public_questions_with_rich_content(

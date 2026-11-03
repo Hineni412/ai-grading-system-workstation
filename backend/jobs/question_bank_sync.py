@@ -15,6 +15,7 @@ from backend.config_workspace.deferred_analysis import (
     DeferredAnalysisArtifactStore,
 )
 from backend.config_workspace.publish import LoadedEditorConfig, load_editor_config
+from backend.config_workspace.sources import ConfigSourceRecord, ConfigSourceService
 from path_manager import resolve_stored_file_path
 from question_bank.current_knowledge import CurrentFineTermResolver, CurrentKnowledgeResolver
 from question_bank.database.schema import connect
@@ -192,6 +193,13 @@ def run_session_question_bank_sync_job(
                 source_path=source_path,
                 source_sha256=source_sha256,
             )
+            source_answers = {}
+            if deferred_artifact is not None and analysis_artifact_root is not None:
+                record = ConfigSourceService(Path(analysis_artifact_root)).load_for_generation(
+                    session_id=session_id, source_id=deferred_artifact.source_id,
+                    source_revision=deferred_artifact.source_revision,
+                )
+                source_answers = record.bank_answer_material()
             upload = write_service.stage_upload(
                 filename=source_filename,
                 content=source_bytes,
@@ -220,6 +228,7 @@ def run_session_question_bank_sync_job(
                 question_bank_db_path=Path(question_bank_db_path),
                 data_root=Path(data_root),
                 write_service=write_service,
+                source_answers=source_answers,
             )
             question_ids = _question_ids(
                 import_result.get("successful_question_ids"),
@@ -1354,6 +1363,7 @@ def run_deferred_question_bank_intake(
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
+    source_record: ConfigSourceRecord | None = None,
     question_import_runner: QuestionImportRunner = run_question_import_job,
 ) -> dict[str, object]:
     """Import and adopt completed analysis before score publication, without grading links.
@@ -1427,6 +1437,7 @@ def run_deferred_question_bank_intake(
         question_bank_db_path=Path(question_bank_db_path),
         data_root=Path(data_root),
         write_service=write_service,
+        source_answers=source_record.bank_answer_material() if source_record is not None else {},
     )
     context.raise_if_cancelled()
     context.report(0.95, "question_bank_analysis_adoption", "题目记录已导入，正在准备保存判定资料。")

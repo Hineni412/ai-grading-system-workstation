@@ -30,6 +30,7 @@ def run_question_import_job(
     write_service: QuestionBankWriteService,
     importer: ImportRunner = import_scanned_papers,
     document_pipeline: object | None = None,
+    source_answers: dict[str, dict] | None = None,
 ) -> dict[str, object]:
     request_id = str(context.payload.get("request_id") or "").strip().casefold()
     context.raise_if_cancelled()
@@ -53,6 +54,7 @@ def run_question_import_job(
             write_service=write_service,
             importer=importer,
             document_pipeline=document_pipeline,
+            source_answers=source_answers,
         )
 
 
@@ -64,6 +66,7 @@ def _run_question_import_job_locked(
     write_service: QuestionBankWriteService,
     importer: ImportRunner,
     document_pipeline: object | None = None,
+    source_answers: dict[str, dict] | None = None,
 ) -> dict[str, object]:
     request_id = str(context.payload.get("request_id") or "").strip().casefold()
     context.raise_if_cancelled()
@@ -105,6 +108,8 @@ def _run_question_import_job_locked(
     importer_kwargs: dict[str, object] = {}
     if document_pipeline is not None:
         importer_kwargs["document_pipeline"] = document_pipeline
+    if source_answers:
+        importer_kwargs["source_answers"] = source_answers
     try:
         result = importer(
             [
@@ -126,31 +131,15 @@ def _run_question_import_job_locked(
         raise RuntimeError("question import failed") from None
     context.raise_if_cancelled()
 
-    successful_sources = [
-        item.source_file
-        for item in result.files
-        if item.status not in {"failed", "duplicate_in_trash"}
-        and str(item.source_file or "").strip()
-    ]
     trash_collisions = [
         item for item in result.files if item.status == "duplicate_in_trash"
     ]
-    question_ids = sorted(
-        set(_active_question_ids(Path(question_bank_db_path), successful_sources))
-        | set(
-            _active_question_ids_by_content_fingerprint(
-                Path(question_bank_db_path),
-                resource.sha256,
-            )
-        )
-    )
-    imported_paper_ids = sorted(
-        {
-            int(item.paper_id)
-            for item in result.files
-            if item.paper_id is not None and int(item.paper_id) > 0
-        }
-    )
+    imported_paper_ids = sorted({
+        int(item.paper_id) for item in result.files
+        if item.paper_id is not None and int(item.paper_id) > 0
+        and item.status not in {"failed", "duplicate_in_trash"}
+    })
+    question_ids = _active_question_ids(Path(question_bank_db_path), imported_paper_ids)
     context.report(0.9, "question_import", "正在登记导入结果。")
     failed_count = int(result.failed_files) + len(trash_collisions)
     if trash_collisions:
@@ -250,55 +239,21 @@ def _duplicate_paper_summaries(db_path: Path, files: list[object]) -> list[dict[
     ]
 
 
-def _active_question_ids(db_path: Path, source_files: list[str]) -> list[int]:
-    clean_sources = sorted({str(item) for item in source_files if str(item).strip()})
-    if not clean_sources or not db_path.exists():
+def _active_question_ids(db_path: Path, paper_ids: list[int]) -> list[int]:
+    if not paper_ids or not db_path.exists():
         return []
-    placeholders = ",".join("?" for _ in clean_sources)
+    placeholders = ",".join("?" for _ in paper_ids)
     with connect(db_path) as conn:
         rows = conn.execute(
             f"""
             SELECT id FROM questions
-            WHERE COALESCE(is_deleted, 0) = 0
-              AND source_file IN ({placeholders})
+            WHERE COALESCE(is_deleted, 0) = 0 AND paper_id IN ({placeholders})
             UNION
-            SELECT occ.question_id AS id
-            FROM paper_question_occurrences occ
-            JOIN papers p ON p.id = occ.paper_id
-            WHERE COALESCE(p.import_status, '') <> 'deleted'
-              AND p.source_file IN ({placeholders})
+            SELECT q.id FROM paper_question_occurrences occ
+            JOIN questions q ON q.id = occ.question_id
+            WHERE COALESCE(q.is_deleted, 0) = 0 AND occ.paper_id IN ({placeholders})
             ORDER BY id
-            """,
-            [*clean_sources, *clean_sources],
-        ).fetchall()
-    return [int(row["id"]) for row in rows]
-
-
-def _active_question_ids_by_content_fingerprint(
-    db_path: Path,
-    content_fingerprint: str,
-) -> list[int]:
-    clean_fingerprint = str(content_fingerprint or "").strip().casefold()
-    if len(clean_fingerprint) != 64 or not db_path.exists():
-        return []
-    with connect(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT questions.id
-            FROM questions
-            JOIN papers ON papers.id = questions.paper_id
-            WHERE COALESCE(questions.is_deleted, 0) = 0
-              AND COALESCE(papers.import_status, '') <> 'deleted'
-              AND papers.content_fingerprint = ?
-            UNION
-            SELECT occ.question_id AS id
-            FROM paper_question_occurrences occ
-            JOIN papers ON papers.id = occ.paper_id
-            WHERE COALESCE(papers.import_status, '') <> 'deleted'
-              AND papers.content_fingerprint = ?
-            ORDER BY id
-            """,
-            (clean_fingerprint, clean_fingerprint),
+            """, [*paper_ids, *paper_ids],
         ).fetchall()
     return [int(row["id"]) for row in rows]
 

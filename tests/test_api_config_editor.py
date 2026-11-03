@@ -493,6 +493,17 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
                              '3. Compute 3+3.', '4. Prove that x=x.'])
     word_answer = word_bytes(['参考答案', '1. A', '2. B', '3. 6', '4. 解：由题意得 x=x。'])
+    detailed_answer = Document(BytesIO(word_answer))
+    detailed_answer.add_paragraph("【解析】TEST-original complete reasoning；（1）先计算；（2）再检验。")
+    from docx.oxml import parse_xml
+    detailed_answer.add_paragraph()._p.append(parse_xml(
+        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        '<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num>'
+        '<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>'))
+    detailed_answer.add_picture(BytesIO(picture.getvalue()))
+    detailed_bytes = BytesIO()
+    detailed_answer.save(detailed_bytes)
+    word_answer = detailed_bytes.getvalue()
     from backend.score_import.source_scores import prepare_import_criteria
     original = prepare_import_criteria({'rubric': {'questions': [
         {'question_id': 'Q1', 'question_type': 'fill_blank', 'max_score': 3, 'parts': []},
@@ -512,6 +523,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         ('paper.docx', word_paper, 'answer.docx', word_answer),
         ('paper.pdf', paper_bytes, 'answer.docx', word_answer),
         ('paper.docx', word_paper, 'answer.pdf', answer_bytes),
+        ('paper.pdf', paper_bytes, 'answer.pdf', answer_bytes),
     ):
         mixed = client.post(f'/api/sessions/{session_id}/config/sources',
             content=paper_data + answer_data, headers={'x-upload-filename': paper_name,
@@ -521,6 +533,60 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         assert snapshot['answer_filename'] == answer_name
         assert len(snapshot['questions']) == 4
         assert all(item['answer_present'] for item in snapshot['questions'])
+        record = service.load_active_record(session_id=session_id)
+        manifest = json.loads(record.manifest_path.read_text(encoding='utf-8'))
+        assert (record.manifest_path.parent / manifest['answer_source_file']).read_bytes() == answer_data
+        # Continue through the real intake/import/storage path. Only the already
+        # completed model-analysis adoption is replaced; no model is called.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from backend.jobs.question_bank_sync import run_deferred_question_bank_intake
+        from question_bank.services.rich_content_service import load_question_rich_content
+        from question_bank.database.schema import connect
+        bank_root = tmp_path / f'TEST-bank-{paper_name}-{answer_name}'
+        bank_db = bank_root / 'databases/question_bank.db'
+        artifact = SimpleNamespace(curriculum_volume_id='bnu24-math-g7-upper', bundle=SimpleNamespace(
+            source_fingerprints=tuple((f'Q{i}', '0' * 64) for i in range(1, 5)),
+            items=tuple(SimpleNamespace(source_question_ref=f'Q{i}', reused_from_question_id=None) for i in range(1, 5))))
+        context = SimpleNamespace(raise_if_cancelled=lambda: None, report=lambda *args: None)
+        with patch('backend.jobs.question_bank_sync._adopt_deferred_analysis_with_links', return_value={
+            'outcome': 'complete', 'successful_question_ids': [], 'failed_count': 0,
+        }):
+            result = run_deferred_question_bank_intake(context=context, session_id=session_id,
+                artifact=artifact, source_filename=paper_name, source_content=paper_data,
+                source_record=record, question_bank_db_path=bank_db, data_root=bank_root,
+                ai_service_factory=lambda: pytest.fail('No real model allowed'), taxonomy_governance=None)
+            retried = run_deferred_question_bank_intake(context=context, session_id=session_id,
+                artifact=artifact, source_filename=paper_name, source_content=paper_data,
+                source_record=record, question_bank_db_path=bank_db, data_root=bank_root,
+                ai_service_factory=lambda: pytest.fail('No real model allowed'), taxonomy_governance=None)
+        assert result['imported_count'] == result['provisional_match_count'] == 4, result
+        assert retried['imported_count'] == retried['provisional_match_count'] == 4, retried
+        with connect(bank_db) as conn:
+            bank_questions = [dict(row) for row in conn.execute('SELECT * FROM questions ORDER BY id')]
+            assert conn.execute('SELECT count(*) FROM papers').fetchone()[0] == 1
+        assert len(bank_questions) == 4
+        saved_rich = [load_question_rich_content(q['id'], root=bank_root / 'question_bank/rich_content')
+                      for q in bank_questions]
+        assert all(rich['answer_blocks'] for rich in saved_rich)
+        assert (bank_root / saved_rich[0]['answer_blocks'][0]['source_file']).read_bytes() == answer_data
+        from question_bank.exporters.paper_pdf_exporter import _blocks
+        from question_bank.document_pipeline.legacy_exports import published_math_metadata
+        # Both export entry points use these original solution blocks.
+        exported = _blocks(bank_questions[-1], published_math_metadata(
+            bank_questions[-1]['id'], data_root=bank_root,
+            question_text=bank_questions[-1]['question_text'],
+            answer_text=bank_questions[-1]['answer_text'] or ''), 'answer_blocks', bank_root)
+        if answer_name.endswith('.docx'):
+            assert 'TEST-original complete reasoning' in bank_questions[-1]['answer_text']
+            assert '<m:f>' in json.dumps(saved_rich[-1]['answer_blocks'])
+            assert 'TEST-original complete reasoning' in json.dumps(exported)
+            images = [path for b in saved_rich[-1]['answer_blocks'] for path in b.get('image_relationships', {}).values()]
+            assert images and all(Path(path).read_bytes() == picture.getvalue() for path in images)
+        else:
+            images = [path for b in exported for path in b.get('image_relationships', {}).values()]
+            assert images and all(Path(path).read_bytes() == Path(record.private_answer_files['Q4']).read_bytes() for path in images)
+        assert str(record.manifest_path.parent).replace('\\', '\\\\') not in json.dumps(saved_rich)
         if paper_name == 'paper.pdf' and answer_name == 'answer.docx':
             import base64
             from question_bank.training_criteria.adapters import question_analysis_input_from_config_source

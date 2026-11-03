@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import logging
 import re
@@ -764,6 +765,7 @@ def import_scanned_papers(
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
+    source_answers: Mapping[str, dict[str, Any]] | None = None,
     document_pipeline: QuestionDocumentPipeline | None = None,
     full_parser: Callable[[Path], str | None] | None = None,
 ) -> BatchImportResult:
@@ -814,6 +816,7 @@ def import_scanned_papers(
                     asset_overrides=asset_overrides,
                     type_overrides=type_overrides,
                     confirmed_duplicates=confirmed_duplicates,
+                    source_answers=source_answers,
                     duplicate_index=duplicate_index,
                     document_pipeline=document_pipeline,
                     full_parser=full_parser,
@@ -882,6 +885,7 @@ def _import_scanned_paper(
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
+    source_answers: Mapping[str, dict[str, Any]] | None = None,
     duplicate_index: _DuplicateIndex | None = None,
     document_pipeline: QuestionDocumentPipeline | None = None,
     full_parser: Callable[[Path], str | None] | None = None,
@@ -889,6 +893,12 @@ def _import_scanned_paper(
     initialize_database(db_path)
     source_value = stored_source_file or str(path)
     fingerprint = _file_fingerprint(path)
+    answers = _materialize_source_answers(source_answers or {}, asset_root)
+    if answers:
+        # The same paper with a different supplied solution is a distinct input.
+        identity = json.dumps(answers, ensure_ascii=False, sort_keys=True)
+        identity = identity.replace(json.dumps(str(asset_root), ensure_ascii=False)[1:-1], "question_bank/extracted_images")
+        fingerprint = hashlib.sha256(f"{fingerprint}\n{identity}".encode("utf-8")).hexdigest()
     with connect(db_path) as conn:
         collision = _find_paper_collision(
             conn,
@@ -970,6 +980,19 @@ def _import_scanned_paper(
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
+    if answers:
+        missing = set(answers) - {item.question_number for item in parsed.questions}
+        if missing:
+            raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
+        questions = []
+        for item in parsed.questions:
+            answer = answers.get(item.question_number)
+            if answer is not None:
+                rich_content["answer"][item.question_number] = answer["answer_blocks"]
+                item = replace(item, answer_text=answer["answer_text"] or None)
+            questions.append(item)
+        parsed = replace(parsed, questions=questions,
+                         answer_match_count=sum(bool(item.answer_text) or item.question_number in answers for item in questions))
     warned_numbers = {
         number for section in rich_content.values() for number, paragraphs in section.items()
         if any(paragraph.get("parse_warnings") for paragraph in paragraphs)
@@ -1430,6 +1453,96 @@ def _extract_with_colored_layers(
     finally:
         if temp_dir is not None:
             temp_dir.cleanup()
+
+
+def _materialize_source_answers(
+    answers: Mapping[str, dict[str, Any]], asset_root: Path | None,
+) -> dict[str, dict[str, Any]]:
+    """Copy source-owned solution media before the upload can be retired."""
+    from question_bank.atomic_files import write_bytes_atomic
+
+    result = deepcopy(dict(answers))
+    replacements = {}
+    originals = {}
+    for answer in result.values():
+        source_file = answer.pop("source_file", "")
+        if source_file and source_file not in originals:
+            if asset_root is None:
+                raise ValueError("配套答案缺少题库存储目录")
+            originals[source_file] = archive_source_paper(
+                Path(source_file), data_root=asset_root.parent.parent).stored_path
+        for block in answer.get("answer_blocks") or []:
+            paths = list((block.get("image_relationships") or {}).values())
+            for key in ("text", "html"):
+                paths.extend(match.group(1) for match in re.finditer(r"\[\[IMAGE:([^\]]+)\]\]", str(block.get(key) or "")))
+            for source in paths:
+                if source in replacements:
+                    continue
+                path = Path(source)
+                content = path.read_bytes()
+                digest = hashlib.sha256(content).hexdigest()
+                if asset_root is None:
+                    raise ValueError("配套答案图片缺少题库存储目录")
+                target = asset_root / f"answer_{digest}{path.suffix.lower()}"
+                if not target.is_file():
+                    write_bytes_atomic(target, content)
+                replacements[source] = str(target)
+            for key in ("text", "html"):
+                if key in block:
+                    for old, new in replacements.items():
+                        block[key] = block[key].replace(old, new)
+            if "image_relationships" in block:
+                block["image_relationships"] = {key: replacements[path]
+                                                for key, path in block["image_relationships"].items()}
+        for old, new in replacements.items():
+            answer["answer_text"] = str(answer.get("answer_text") or "").replace(old, new)
+        answer["answer_blocks"] = _freeze_source_answer_blocks(answer.get("answer_blocks") or [])
+        if source_file and answer["answer_blocks"]:
+            answer["answer_blocks"][0]["source_file"] = originals[source_file]
+    return result
+
+
+def _freeze_source_answer_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Freeze legacy answer HTML/crops using the shared Word formula renderer."""
+    from docx import Document
+    from question_bank.document_pipeline.word_renderer import SharedWordQuestionRenderer
+
+    result = []
+    for block in blocks:
+        if block.get("xml"):
+            result.append(block)
+            continue
+        document = Document()
+        renderer = SharedWordQuestionRenderer()
+        relationships = {}
+        paragraph = document.add_paragraph()
+        superscript = subscript = False
+        tags = r"</?(?:sup|sub|br|p|b|i|em|strong|span)(?:\s[^>]*)?\s*/?>"
+        for token in re.split(rf"(\[\[IMAGE:[^\]]+\]\]|{tags}|\n)", str(block.get("text") or ""), flags=re.I):
+            if token.startswith("[[IMAGE:"):
+                path = token[8:-2]
+                paragraph.add_run().add_picture(path)
+                relationship, _ = document.part.get_or_add_image(path)
+                relationships[relationship] = path
+            elif token in {"\n", "<br>", "<br/>", "<br />", "</p>"}:
+                paragraph = document.add_paragraph()
+            elif token.lower() in {"<sup>", "</sup>"}:
+                superscript = not token.startswith("</")
+            elif token.lower() in {"<sub>", "</sub>"}:
+                subscript = not token.startswith("</")
+            elif token and not re.fullmatch(tags, token, flags=re.I):
+                start = len(paragraph.runs)
+                fallbacks = renderer.add_to_paragraph(paragraph, html.unescape(token), question_id="source-answer")
+                if fallbacks:
+                    raise ValueError("原答案公式未能完整转换，请核对原答案")
+                for run in paragraph.runs[start:]:
+                    if superscript:
+                        run.font.superscript = True
+                    if subscript:
+                        run.font.subscript = True
+        result.extend({"text": paragraph.text, "xml": paragraph._p.xml,
+                       "image_relationships": dict(relationships)} for paragraph in document.paragraphs)
+    return result
 
 
 def _find_paper_collision(
