@@ -406,6 +406,7 @@ def export_question_paper_pdf(
                             auxiliary_directory=work,
                             offline=True,
                             validate_layout=attempt > 0,
+                            measure_only=attempt == 0,
                         )
                     except (
                         RuntimeError,
@@ -518,7 +519,7 @@ def export_question_paper_pdf_batch(db_path, papers: list[dict], output_dir, *, 
 ''' + ''.join(bodies) + rf'\immediate\write\LayoutPositions{{S|{len(papers)}|\the\ExportAbsolutePage}}' + '\n' + lr._FOOTER
                 try:
                     engine.compile(source, work / 'paper.pdf', auxiliary_directory=work,
-                                   offline=True, validate_layout=attempt > 0)
+                                   offline=True, validate_layout=attempt > 0, measure_only=attempt == 0)
                 except (RuntimeError, OSError, subprocess.SubprocessError, UnicodeError):
                     raise LatexRenderError('PDF 批量排版失败，请核对题目或选择 Word 导出') from None
                 if check_cancelled:

@@ -226,6 +226,26 @@ def split_options(paragraph, rels, data_root):
     ]
 
 
+def _table_options(table, relationships, data_root):
+    cells = table.findall('./{' + W + '}tr/{' + W + '}tc')
+    if len(cells) != 4:
+        return []
+    paragraphs = []
+    for cell, letter in zip(cells, 'ABCD'):
+        if any(tag(child) not in {'tcPr', 'p'} for child in cell):
+            return []
+        group = cell.findall('{' + W + '}p')
+        visible = ''.join(n.text or '' for p in group for n in p.iter('{' + W + '}t'))
+        marker = re.match(r'^\s*([A-DＡ-Ｄ])[.、．]', visible)
+        if marker is None or marker[1] not in {letter, chr(ord(letter) + 0xFEE0)}:
+            return []
+        paragraphs.append(group)
+    return [r'\newline{}'.join(filter(None, (
+        run_segments(p, relationships, data_root=data_root, option=True,
+                     table_cell=True, inline_max_height_mm=22) for p in group)))
+        for group in paragraphs]
+
+
 MACROS = r"""
 \usepackage{longtable}
 \newfontfamily\LayoutGlyph{SimSun}
@@ -823,6 +843,10 @@ class PaperLatexLayout:
                         node.text = lr._LEADING_NUMBER.sub("", node.text, count=1)
                         break
             if tag(el) == "tbl":
+                options = _table_options(el, rels, data_root) if self.mode == 'question' else []
+                if options:
+                    entries.extend(('option', option, None) for option in options)
+                    continue
                 body, measure = self.table_latex(el, rels, data_root=data_root)
                 entries.append(("table", body, measure))
                 continue

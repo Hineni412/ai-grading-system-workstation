@@ -958,7 +958,7 @@ class TectonicCompiler:
     def compile(
         self, tex_source: str, output_pdf: Path, *,
         auxiliary_directory: Path | None = None, offline: bool = False,
-        validate_layout: bool = False,
+        validate_layout: bool = False, measure_only: bool = False,
     ) -> None:
         if self.executable is None:
             raise LatexRenderError("no tectonic engine is available")
@@ -980,7 +980,10 @@ class TectonicCompiler:
                     tex_path.write_text(tex_source, encoding="utf-8")
                 options = ["--only-cached", "--untrusted"] if offline else []
                 if auxiliary_directory is not None:
-                    options.append("--keep-intermediates")
+                    # The measured export caller controls its own layout passes.
+                    options.extend(["--keep-intermediates", "--reruns", "0"])
+                if measure_only:
+                    options.extend(["--outfmt", "xdv"])
                 environment = os.environ.copy()
                 if offline and os.name == "nt":
                     from xml.sax.saxutils import escape
@@ -1010,7 +1013,7 @@ class TectonicCompiler:
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env=environment,
                 )
-                produced = work / "paper.pdf"
+                produced = work / ("paper.xdv" if measure_only else "paper.pdf")
                 if completed.returncode != 0 or not produced.is_file():
                     log_tail = (completed.stdout or "")[-600:]
                     raise LatexRenderError(
@@ -1022,8 +1025,9 @@ class TectonicCompiler:
                 )):
                     raise LatexRenderError("LaTeX layout contains missing glyphs or overflowing content")
                 from backend.files.storage_ledger import track_storage_files
-                with track_storage_files(destination):
-                    shutil.copyfile(produced, destination)
+                if not measure_only:
+                    with track_storage_files(destination):
+                        shutil.copyfile(produced, destination)
                 if auxiliary_directory is not None:
                     auxiliary_directory.mkdir(parents=True, exist_ok=True)
                     for suffix in (".positions", ".measures"):
