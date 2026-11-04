@@ -975,9 +975,6 @@ class TectonicCompiler:
                 _storage_lifecycle_927.enter_context(track_storage_files(_StoragePath(temporary)))
                 work = Path(temporary)
                 tex_path = work / "paper.tex"
-                from backend.files.storage_ledger import track_storage_files
-                with track_storage_files(tex_path):
-                    tex_path.write_text(tex_source, encoding="utf-8")
                 options = ["--only-cached", "--untrusted"] if offline else []
                 if auxiliary_directory is not None:
                     # The measured export caller controls its own layout passes.
@@ -988,15 +985,21 @@ class TectonicCompiler:
                 if offline and os.name == "nt":
                     from xml.sax.saxutils import escape
                     fonts = Path(environment.get("WINDIR", "C:/Windows")) / "Fonts"
+                    tex_source, font_dir = _prepare_simsun_font(tex_source, work, fonts)
                     fontconfig = work / "fonts.conf"
                     from backend.files.storage_ledger import track_storage_files
                     with track_storage_files(fontconfig):
                         fontconfig.write_text(
                             '<fontconfig><dir>' + escape(fonts.as_posix()) + '</dir><cachedir>'
-                            + escape((work / "font-cache").as_posix()) + '</cachedir></fontconfig>',
+                            + escape((work / "font-cache").as_posix()) + '</cachedir>'
+                            + ('<dir>' + escape(font_dir.as_posix()) + '</dir>' if font_dir else '')
+                            + '</fontconfig>',
                             encoding="utf-8",
                         )
                     environment["FONTCONFIG_FILE"] = str(fontconfig)
+                from backend.files.storage_ledger import track_storage_files
+                with track_storage_files(tex_path):
+                    tex_path.write_text(tex_source, encoding="utf-8")
                 completed = subprocess.run(
                     [
                         str(self.executable),
@@ -1036,6 +1039,50 @@ class TectonicCompiler:
                             from backend.files.storage_ledger import track_storage_files
                             with track_storage_files(auxiliary_directory / source.name):
                                 shutil.copyfile(source, auxiliary_directory / source.name)
+
+
+_SIMSUN_COMMAND = re.compile(
+    r"(\\(?:setmainfont|setCJKmainfont|fontspec)\s*(?:\[[^\]]*\]\s*)?|"
+    r"\\newfontfamily\s*(?:\{\\[A-Za-z]+\}|\\[A-Za-z]+)\s*(?:\[[^\]]*\]\s*)?)\{SimSun\}"
+)
+
+
+def _prepare_simsun_font(tex_source: str, work: Path, fonts: Path) -> tuple[str, Path | None]:
+    """Keep font geometry, but avoid loading the full TTC for every font size."""
+    original = fonts / "simsun.ttc"
+    # Fontconfig on this Windows engine cannot scan a non-ASCII font directory.
+    if not _SIMSUN_COMMAND.search(tex_source) or not original.is_file() or not work.as_posix().isascii():
+        return tex_source, None
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
+    from backend.files.storage_ledger import track_storage_files
+
+    with TTFont(original, fontNumber=0, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
+        if font["OS/2"].fsType & 0x0302:
+            return tex_source, None
+        options = subset.Options(
+            retain_gids=True, layout_features=["*"], name_IDs=["*"], name_languages=["*"], name_legacy=True,
+            hinting=True, notdef_outline=True, passthrough_tables=True,
+            recalc_bounds=False, recalc_timestamp=False, recalc_average_width=False, recalc_max_context=False,
+        )
+        worker = subset.Subsetter(options=options)
+        # Include punctuation and reference characters used internally by xeCJK.
+        unicodes = (set(range(32, 256)) | set(range(0x2000, 0x2070))
+                    | set(range(0x3000, 0x3040)) | set(range(0xFF00, 0xFFF0))
+                    | set(map(ord, tex_source + "汉一中字国")))
+        worker.populate(unicodes=unicodes)
+        worker.subset(font)
+        names = {1: "Export SimSun", 3: "ExportSimSun-Temporary", 4: "Export SimSun",
+                 6: "ExportSimSun", 16: "Export SimSun"}
+        for record in list(font["name"].names):
+            if record.nameID in names:
+                font["name"].setName(names[record.nameID], record.nameID,
+                                     record.platformID, record.platEncID, record.langID)
+        font_dir = work / "subset-fonts"
+        font_dir.mkdir()
+        with track_storage_files(font_dir / "export-simsun.ttf"):
+            font.save(font_dir / "export-simsun.ttf")
+    return _SIMSUN_COMMAND.sub(lambda match: match[1] + "{Export SimSun}", tex_source), font_dir
 
 
 def _default_tectonic() -> Path | None:
