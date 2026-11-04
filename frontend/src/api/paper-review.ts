@@ -33,7 +33,7 @@ export type PaperDimension =
   | DimensionBase & { key: 'independence'; detail: { method: string; pairs: IndependenceDuplicate[]; overlap_points: number; share: number; content_items: number; total_items: number; statistics_students: number; missing_items: string[]; chains: PaperChain[] } }
 export interface PaperPoint {
   id: string; max: number; rate: number; class_rates: Record<string, number | null>; r_rest: number | null
-  predicted_difficulty: number | null; quadrant: Quadrant; pred_flag: Prediction
+  predicted_difficulty: number | null; quadrant: Quadrant; pred_flag: Prediction; type_names: string[]
 }
 export interface PaperItem extends PaperPoint {
   parent_id: string; type: string; stem: string; answer: string; predicted_source: string
@@ -75,7 +75,7 @@ function point(v: unknown): PaperPoint {
   if (quadrant !== 'good' && quadrant !== 'free' && quadrant !== 'high' && quadrant !== 'suspect') throw new Error('类别不正确')
   if (pred_flag !== 'harder' && pred_flag !== 'easier' && pred_flag !== 'none' && pred_flag !== 'fit') throw new Error('预估类别不正确')
   return { id: str(d.id), max: num(d.max), rate: num(d.rate), class_rates: dictionary(d.class_rates, nullable), r_rest: nullable(d.r_rest),
-    predicted_difficulty: nullable(d.predicted_difficulty), quadrant, pred_flag }
+    predicted_difficulty: nullable(d.predicted_difficulty), quadrant, pred_flag, type_names: list(d.type_names, str) }
 }
 function dimension(v: unknown): PaperDimension {
   const d = object(v), dt = object(d.detail)

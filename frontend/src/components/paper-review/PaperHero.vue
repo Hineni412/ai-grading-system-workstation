@@ -12,6 +12,23 @@ const issueRows = computed(() => props.review.dimensions.flatMap(d => d.issues.m
 const naCount = computed(() => props.review.dimensions.filter(d => d.status === 'na').length)
 const statusNames: Record<PaperDimension['status'], string> = { attention: '需关注', ok: '正常', na: '数据不足' }
 const statusClasses: Record<PaperDimension['status'], string> = { attention: 'amber', ok: 'good', na: 'na' }
+function angle(i: number) { return -Math.PI / 2 + i * 2 * Math.PI / props.review.dimensions.length }
+function pt(i: number, radius: number) {
+  const a = angle(i)
+  return { x: 170 + 76 * radius * Math.cos(a), y: 126 + 76 * radius * Math.sin(a) }
+}
+function ring(radius: number) { return props.review.dimensions.map((_, i) => `${pt(i, radius).x},${pt(i, radius).y}`).join(' ') }
+const axes = computed(() => props.review.dimensions.map((d, i) => ({
+  dimension: d, end: pt(i, 1), label: pt(i, 1.32),
+  anchor: Math.abs(Math.cos(angle(i))) < .2 ? 'middle' : Math.cos(angle(i)) > 0 ? 'start' : 'end',
+  labelDy: Math.sin(angle(i)) > .2 ? 4 : -4,
+  point: d.status === 'na' ? null : pt(i, d.status === 'ok' ? 1 : .55),
+})))
+const radarEdges = computed(() => axes.value.flatMap((axis, i) => {
+  const next = axes.value[(i + 1) % axes.value.length]
+  return axis.point && next?.point ? [{ key: axis.dimension.key, from: axis.point, to: next.point }] : []
+}))
+const radarPolygon = computed(() => axes.value.flatMap(axis => axis.point ? [`${axis.point.x},${axis.point.y}`] : []).join(' '))
 function cardLine(d: PaperDimension) {
   if (d.status !== 'attention' || !d.issues.length) return dimLine(d)
   return d.issues[0]!.text + (d.issues.length > 1 ? ` 等 ${d.issues.length} 项` : '')
@@ -27,19 +44,38 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
 </script>
 <template>
   <section class="pr-card pr-hero">
-    <div class="pr-issues">
-      <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : '未发现需关注的问题' }}</h2>
-      <p class="pr-hero-meta">
-        <span class="pr-hint">{{ review.students }} 名学生 · {{ review.items.length }} 个评分项</span>
-        <span class="pr-hint" title="整题总分的内部一致性（Cronbach α，按整题计算），不计入需关注">{{ alphaLine }}</span>
-        <span v-if="cls" class="pr-hint">需关注判定按全场计算</span>
-        <span v-if="naCount" class="pr-hint">{{ naCount }} 项数据不足，未判定</span>
-      </p>
-      <p v-if="!issueRows.length" class="pr-hint">只表示六项检查都没有触发，不等于试卷没有可改进之处。</p>
-      <div v-for="(row, i) in issueRows" :key="i" class="pr-issue-row">
-        <button class="pr-chip" @click="openDim(row.key)">{{ row.name }}</button>
-        <span class="pr-issue-text">{{ row.issue.text }}</span>
-        <button v-for="id in row.issue.items" :key="id" class="pr-chip" @click="$emit('go', id)">{{ id }}</button>
+    <div class="pr-overview">
+      <figure class="pr-radar">
+        <svg viewBox="0 0 340 252" role="group" aria-label="试卷评价六项检查雷达图，外圈正常，内圈需关注，数据不足的维度留空">
+          <g aria-hidden="true">
+            <polygon v-for="radius in [.55, 1]" :key="radius" :points="ring(radius)" fill="none" stroke="var(--color-border-default)" />
+            <line v-for="axis in axes" :key="axis.dimension.key" x1="170" y1="126" :x2="axis.end.x" :y2="axis.end.y" stroke="var(--color-border-default)" :stroke-dasharray="axis.point ? undefined : '3 3'" />
+            <polygon v-if="!naCount && axes.length" :points="radarPolygon" fill="color-mix(in srgb, var(--color-accent) 12%, transparent)" />
+            <line v-for="edge in radarEdges" :key="edge.key" :x1="edge.from.x" :y1="edge.from.y" :x2="edge.to.x" :y2="edge.to.y" stroke="var(--color-accent)" stroke-width="1.6" />
+          </g>
+          <g v-for="axis in axes" :key="axis.dimension.key" class="pr-axis" :class="{ on: openKey === axis.dimension.key }" tabindex="0" role="button" :aria-label="`${axis.dimension.name}：${statusNames[axis.dimension.status]}，查看详情`" :aria-expanded="openKey === axis.dimension.key" @click="toggle(axis.dimension.key)" @keydown.enter.prevent="toggle(axis.dimension.key)" @keydown.space.prevent="toggle(axis.dimension.key)">
+            <circle v-if="axis.point" :cx="axis.point.x" :cy="axis.point.y" r="4" :fill="axis.dimension.status === 'ok' ? 'var(--color-success)' : 'var(--color-warning)'" stroke="var(--color-bg-surface)" stroke-width="1.5" />
+            <text :x="axis.label.x" :y="axis.label.y + axis.labelDy" :text-anchor="axis.anchor" class="pr-axis-name">{{ axis.dimension.name }}</text>
+            <text :x="axis.label.x" :y="axis.label.y + axis.labelDy + 17" :text-anchor="axis.anchor" class="pr-axis-status" :class="statusClasses[axis.dimension.status]">{{ statusNames[axis.dimension.status] }}</text>
+          </g>
+        </svg>
+        <figcaption class="pr-hint">外圈正常 · 内圈需关注<span v-if="naCount"> · 数据不足留空</span></figcaption>
+      </figure>
+      <div class="pr-issues">
+        <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : '未发现需关注的问题' }}</h2>
+        <p class="pr-hero-meta">
+          <span class="pr-hint">{{ review.students }} 名学生 · {{ review.items.length }} 个评分项</span>
+          <span class="pr-hint" title="整题总分的内部一致性（Cronbach α，按整题计算），不计入需关注">{{ alphaLine }}</span>
+          <span v-if="cls" class="pr-hint">需关注判定按全场计算</span>
+          <span v-if="naCount" class="pr-hint">{{ naCount }} 项数据不足，未判定</span>
+        </p>
+        <p v-if="!issueRows.length" class="pr-hint">只表示六项检查都没有触发，不等于试卷没有可改进之处。</p>
+        <div class="pr-issue-list">
+          <div v-for="(row, i) in issueRows" :key="i" class="pr-issue-row">
+            <button class="pr-chip" @click="openDim(row.key)">{{ row.name }}</button>
+            <div class="pr-issue-text"><span>{{ row.issue.text }}</span><button v-for="id in row.issue.items" :key="id" class="pr-chip" @click="$emit('go', id)">{{ id }}</button></div>
+          </div>
+        </div>
       </div>
     </div>
     <div class="pr-dim-grid">

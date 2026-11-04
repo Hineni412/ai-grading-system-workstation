@@ -332,7 +332,7 @@ def _chains(siblings, scores, complete):
 
 
 def _type_name_lookup(bank_path, cov_names):
-    """共同键的显示名查询：第一次需要时才打开题库只读连接建现行知识解析器，
+    """标签键的显示名查询：第一次需要时才打开题库只读连接建现行知识解析器，
     题库缺失或解析不可用时退回覆盖小节里的题型名。一次构建只连接一次。"""
     state = {"checked": False, "resolver": None}
 
@@ -758,7 +758,7 @@ def _paper_review_signature(db, session_id, reports_dir):
         paths.append(resolve_stored_file_path(session_row["rubric_path"], data_root=data_root))
     if data_root is not None:
         paths.append(snapshot_path(data_root / "config" / "uploaded", session_id))
-    return ("local_content_v1", int(session_id), origins, tuple((str(path), _stamp(path)) if path is not None else None
+    return ("local_content_v1_type_names_v1", int(session_id), origins, tuple((str(path), _stamp(path)) if path is not None else None
                  for path in paths), _code_stamps())
 
 
@@ -896,9 +896,14 @@ def _build_paper_review(db, session_id, reports_dir):
     blank_ids = {q.question_id: {sid for sid, row in records.items() if q.question_id in row and student_cell_status(row[q.question_id]) == "blank"} for q in questions}
     complete = [sid for sid, row in scores.items() if all(q.question_id in row for q in questions)]
     cov_names = {t["key"]: t["name"] for sec in cov for t in sec["types"]}
+    type_name = _type_name_lookup(bank_path, cov_names)
+    type_names = {bank_id: [name for key in material["primary"] if (name := type_name(key))]
+                  for bank_id, material in materials.items()}
+    for item in items:
+        item["type_names"] = type_names.get(item["bank_question_id"], [])
     ind_status, ind_issues, ind_detail = independence(
         questions, siblings, scores, complete, bank_map, materials,
-        _type_name_lookup(bank_path, cov_names), rubric=data.rubric, snapshot=snapshot)
+        type_name, rubric=data.rubric, snapshot=snapshot)
     evaluation = evaluate(items, cov, priors, [q.question_id for q in questions],
                           {q.question_id: q.max_score for q in questions}, scores, blank_ids,
                           (ind_status, ind_issues, ind_detail))
@@ -921,7 +926,8 @@ def _build_paper_review(db, session_id, reports_dir):
                              if all(by_id[p]["class_rates"][name] is not None for p in parts) else None) for name in classes}
         errors = [{"part_id": part, "reason": by_id[part]["typical_error"]["reason"], "count": by_id[part]["typical_error"]["count"]}
                   for part in parts if by_id[part]["typical_error"]]
-        groups.append({"id": parent, "parts": parts, "max": full, "rate": rate, "class_rates": class_rates,
+        groups.append({"id": parent, "parts": parts, "type_names": by_id[parts[0]]["type_names"],
+            "max": full, "rate": rate, "class_rates": class_rates,
             "r_rest": r, "predicted_difficulty": pred, "quadrant": quadrant(rate, r),
             "pred_flag": predicted_flag(pred, rate), "top_error": max(errors, key=lambda e: e["count"]) if errors else None,
             "flagged": any(part in flagged for part in parts)})

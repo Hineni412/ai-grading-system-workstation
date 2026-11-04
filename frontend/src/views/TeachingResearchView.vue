@@ -69,8 +69,12 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
         <FeedbackBanner v-if="review.small_sample" tone="warning" title="人数较少，区分度等指标仅供参考" />
         <PaperHero :key="review.session_id" :review="review" :cls="cls" @go="go" />
         <div class="pr-watch">
-          <section v-for="kind in (['fix','keep'] satisfies PaperMark[])" :key="kind" class="pr-card"><header><h2>{{ kind==='fix' ? '可能要改的题' : '值得保留的题' }}</h2><span class="pr-hint">从出题角度回看</span></header><div class="pr-watch-list">
-            <template v-for="entry in watchEntries(kind)" :key="entry.id"><article class="pr-watch-row" tabindex="0" role="button" :aria-label="`${entry.id} ${entry.reason}`" @click="go(entry.id)" @keydown.enter="go(entry.id)"><b>{{ entry.id }}</b><span class="pr-watch-rate"><span class="pr-bar"><i :style="{width:`${(displayRate(entry.item,cls)??0)*100}%`}"></i></span><small>{{ pct(displayRate(entry.item,cls)) }}</small></span><span class="pr-dots"><i v-for="n in 4" :key="n" :class="{filled:n<=dots(entry.item.r_rest)}"></i></span><span class="pr-watch-reason" :title="entry.reason">{{ entry.reason }}</span></article></template>
+          <section v-for="kind in (['fix','keep'] satisfies PaperMark[])" :key="kind" class="pr-card"><header><h2>{{ kind==='fix' ? '可能要改的题' : '值得保留的题' }}</h2><span class="pr-hint">{{ review.review_lists[kind].length }} 题 · 从出题角度回看</span></header><div class="pr-watch-list" :class="{'is-empty':!review.review_lists[kind].length}">
+            <template v-for="entry in watchEntries(kind)" :key="entry.id"><article class="pr-watch-row" tabindex="0" role="button" :aria-label="`${entry.id} ${entry.item.type_names.join('、') || '暂无题型'} ${entry.reason}`" @click="go(entry.id)" @keydown.enter="go(entry.id)" @keydown.space.prevent="go(entry.id)">
+              <div class="pr-watch-question"><b>{{ entry.id }}</b><span class="pr-watch-type">{{ entry.item.type_names.join('、') || '暂无题型' }}</span></div>
+              <span class="pr-watch-reason" :title="entry.reason">{{ entry.reason }}</span>
+              <span class="pr-watch-rate"><span class="pr-bar"><i :style="{width:`${(displayRate(entry.item,cls)??0)*100}%`}"></i></span><small>{{ pct(displayRate(entry.item,cls)) }}</small></span><span class="pr-dots" :title="`区分度 ${entry.item.r_rest?.toFixed(2) ?? '数据不足'}`"><i v-for="n in 4" :key="n" :class="{filled:n<=dots(entry.item.r_rest)}"></i></span>
+            </article></template>
             <p v-if="!review.review_lists[kind].length" class="pr-empty">{{ kind==='fix' ? '暂无需要优先核对的题。' : '暂无符合保留条件的题。' }}</p>
           </div></section>
         </div>
