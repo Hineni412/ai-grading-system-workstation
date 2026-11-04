@@ -1551,100 +1551,6 @@ def _link_points_to_skill_locked(
     return inserted
 
 
-def skill_layer_report(
-    connection: sqlite3.Connection,
-    graph_release_id: str,
-) -> dict[str, Any]:
-    """Read-only routine report: underused skills and co-occurring pairs."""
-    latest = """
-        SELECT v.evidence_version_id, v.question_id
-        FROM question_solution_evidence_versions v
-        JOIN (
-            SELECT question_id, MAX(created_at) AS max_created
-            FROM question_solution_evidence_versions
-            WHERE status IN ('proposed', 'approved')
-            GROUP BY question_id
-        ) m
-          ON m.question_id = v.question_id AND m.max_created = v.created_at
-        WHERE v.status IN ('proposed', 'approved')
-    """
-    usage_rows = connection.execute(
-        f"""
-        SELECT l.stable_key, l.question_id
-        FROM effective_evidence_point_knowledge_links l
-        JOIN ({latest}) m ON m.evidence_version_id = l.evidence_version_id
-        WHERE l.graph_release_id = ? AND l.role = 'direct'
-          AND l.resolution_status = 'resolved'
-        """,
-        (str(graph_release_id),),
-    ).fetchall()
-    questions_by_skill: dict[str, set[int]] = {}
-    for row in usage_rows:
-        questions_by_skill.setdefault(str(row["stable_key"]), set()).add(
-            int(row["question_id"])
-        )
-    skill_names = {
-        str(row["stable_key"]): str(row["display_name"] or "")
-        for row in connection.execute(
-            """
-            SELECT stable_key, display_name FROM knowledge_tag_identities
-            WHERE status = 'active' AND stable_key LIKE 'sk\\_%' ESCAPE '\\'
-            """
-        )
-    }
-    skills = [
-        {
-            "stable_key": key,
-            "display_name": name,
-            "question_count": len(questions_by_skill.get(key, set())),
-            "underused": len(questions_by_skill.get(key, set())) < 5,
-        }
-        for key, name in sorted(skill_names.items())
-    ]
-    # Co-occurrence: skill pairs linked from the same question.
-    skills_by_question: dict[int, set[str]] = {}
-    for row in usage_rows:
-        key = str(row["stable_key"])
-        if key in skill_names:
-            skills_by_question.setdefault(int(row["question_id"]), set()).add(key)
-    pair_counts: dict[tuple[str, str], int] = {}
-    for keys in skills_by_question.values():
-        ordered = sorted(keys)
-        for index, left in enumerate(ordered):
-            for right in ordered[index + 1:]:
-                pair_counts[(left, right)] = pair_counts.get((left, right), 0) + 1
-    pairs = [
-        {
-            "left": left,
-            "right": right,
-            "shared_questions": shared,
-            "cooccurrence": round(
-                shared
-                / min(
-                    len(questions_by_skill.get(left, {0})) or 1,
-                    len(questions_by_skill.get(right, {0})) or 1,
-                ),
-                4,
-            ),
-        }
-        for (left, right), shared in sorted(pair_counts.items())
-        if shared >= 3
-        and shared
-        / min(
-            len(questions_by_skill.get(left, {0})) or 1,
-            len(questions_by_skill.get(right, {0})) or 1,
-        )
-        > 0.9
-    ]
-    return {
-        "graph_release_id": str(graph_release_id),
-        "linked_questions": len(skills_by_question),
-        "skills": skills,
-        "underused_skills": [item for item in skills if item["underused"]],
-        "cooccurring_pairs": pairs,
-    }
-
-
 __all__ = [
     "KnowledgeLink",
     "LINK_JOB_KIND",
@@ -1659,5 +1565,4 @@ __all__ = [
     "links_from_embedded",
     "project_embedded_links",
     "replace_point_links",
-    "skill_layer_report",
 ]

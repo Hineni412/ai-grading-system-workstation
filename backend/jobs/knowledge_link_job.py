@@ -26,7 +26,6 @@ from question_bank.solution_evidence.knowledge_links import (
     drop_later_chapter_supporting_links,
     replace_point_links,
     load_point_links,
-    skill_layer_report,
     constrain_skill_links as _constrain_skill_links,
     reviewed_skill_points,
 )
@@ -610,7 +609,6 @@ def _run_knowledge_link_job(
                   for qid, code in load_failures.items()],
     }
     if not work_items:
-        summary["report"] = _report(db_path, release_id)
         context.report(1.0, "knowledge_link",
             f"读取失败 {len(load_failures)} 题" if load_failures else "nothing pending")
         return summary
@@ -1466,15 +1464,9 @@ def _run_knowledge_link_job(
                 if (isinstance(marker, dict) and marker.get('part') == 'skills' and marker.get('graph_release_id') == release_id
                         and marker.get('evidence_version_id') in {v['evidence_version_id'] for v in versions}):
                     summary['skill_reason_points'] += len(marker.get('point_reasons') or {})
-    summary["report"] = _report(db_path, release_id)
     context.report(1.0, "knowledge_link",
         f"关联 {summary['questions_linked']} 题，失败 {summary['questions_failed']} 题")
     return summary
-
-
-def _report(db_path: Path, release_id: str) -> dict[str, Any]:
-    with connect(db_path) as connection:
-        return skill_layer_report(connection, release_id)
 
 
 def _complete_intake_classification(*, context, question_bank_db_path, data_root,
