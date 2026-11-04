@@ -1045,6 +1045,32 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     assert classified["intake_link_plan"] == intake_link_plan(1)
     assert classified["exam_intake_failed_source_refs"] == ["Q2"]
 
+    # Regression: the production handler chain threads link_runner and
+    # link_gateway_factory through run_config_generation_job into the impl.
+    # The impl must reach an ordinary business error, not die on an
+    # unexpected keyword argument.
+    from backend.jobs.config_generation import run_config_generation_job
+    from backend.jobs.default_handlers import _build_config_generation_handler
+    handler = _build_config_generation_handler(
+        db_path=db.db_path,
+        question_bank_db_path=tmp_path / "question_bank.db",
+        data_root=tmp_path,
+        mapping_output_dir=tmp_path,
+        upload_config_dir=tmp_path,
+        config_generation_runner=run_config_generation_job,
+        tagging_ai_service_factory=lambda: object(),
+        taxonomy_governance=object(),
+        link_runner=lambda **_kwargs: {},
+        link_gateway_factory=lambda: object(),
+    )
+    probe = manager.store.create_job("config_generation",
+        {"session_id": session_id, "mode": "bogus",
+         "generation_mode": "batched"})
+    probe_context = JobContext(job_id=probe.id, job_type="config_generation",
+        payload=dict(probe.payload), store=manager.store)
+    with pytest.raises(ValueError, match="unsupported config generation mode"):
+        handler(probe_context)
+
 
 def config_generation_contract__open_generated_config(*, second_fixed_blank: bool = False) -> dict:
     from question_bank.solution_evidence import CoreResolution, QuestionSolutionEvidence
