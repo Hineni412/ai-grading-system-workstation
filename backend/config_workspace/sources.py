@@ -457,7 +457,8 @@ class ConfigSourceService:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(source_dir):
             self._prepare_source_dir(source_dir)
-            temporary_path = source_dir / f".source.{uuid.uuid4().hex}.tmp"
+            # source_dir is already unique; atomic rewrites add their own UUID.
+            temporary_path = source_dir / ".source.tmp"
             source_path = source_dir / f"source{suffix}"
             registry = _OwnedFileRegistry(self._files)
             digest = hashlib.sha256()
