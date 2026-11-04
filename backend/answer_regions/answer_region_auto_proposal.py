@@ -20,6 +20,10 @@ _PAGE_HEADING = re.compile(
     r"^(?:[一二三四五六七八九十\d]+[、.．])?"
     r"(?:选择题|填空题|解答题|计算题|判断题|证明题|综合题)|^第\d+页"
 )
+_PAGE_TITLE = re.compile(
+    r"(?:试卷|答卷|答题卡).*(?:正面|反面)[）)]?$|(?:试卷|答卷|答题卡)$"
+    r"|第\d+页(?:共\d+页)?$"
+)
 
 
 def propose_answer_regions(
@@ -49,6 +53,18 @@ def propose_answer_regions(
         lines = read_ocr_lines(image, page=page, ocr_engine=ocr_engine)
         candidates = printed_question_candidates(lines, parents)
         columns = _columns(candidates, width)
+        if len(columns) < 3 and width > height:
+            # A column of continuation text has no new printed question number.
+            body = [line for line in lines if line["y"] >= 12 and line["confidence"] >= 0.55
+                    and not _PAGE_HEADING.search(re.sub(r"\s+", "", line["text"]))
+                    and not _PAGE_TITLE.search(re.sub(r"\s+", "", line["text"]))
+                    and not any(value in line["text"] for value in ("姓名", *_NAME_FOLLOWING_LABELS))]
+            inferred = _columns(body, width)
+            if len(inferred) > len(columns) and all(
+                sum(left <= line["x"] <= left + (right - left) * 0.25 for line in body) >= 2
+                for left, right in inferred
+            ):
+                columns = inferred
         for column, (left, right) in enumerate(columns):
             strip_right = min(width, left + round((right - left) * 0.35))
             strip_lines = read_ocr_lines(
@@ -90,7 +106,8 @@ def propose_answer_regions(
                 regions.append(_region(anchor, bindings[anchor["question_id"]],
                                        (left, top, right, bottom), data["size"]))
 
-    _append_cross_page_region(regions, anchors, pages, bindings)
+    _append_continuation_regions(regions, anchors, pages, bindings)
+    regions.sort(key=lambda item: (item["page"] == "back", item["x"], item["y"]))
     name = _name_region(pages.get("front"), anchors)
     if name is not None and anchors:
         regions.insert(0, name)
@@ -197,26 +214,24 @@ def _name_region(data: dict[str, Any] | None, anchors: list[dict[str, Any]]) -> 
                    data["size"])
 
 
-def _append_cross_page_region(regions: list[dict[str, Any]], anchors: list[dict[str, Any]],
-                              pages: dict[str, Any], bindings: dict[str, str]) -> None:
-    front = [item for item in anchors if item["page"] == "front"]
-    back = pages.get("back")
-    if not front or back is None:
-        return
-    first = next((item for item in anchors if item["page"] == "back"), None)
-    # A continuation may occupy the whole back page when it has no new number.
-    column = first["column"] if first else 0
-    left, right = back["columns"][column]
-    height = back["size"][1]
-    margin = max(12, round(height * 0.02))
-    stop = first["y"] if first else height
-    lines = [line for line in back["lines"] if left <= line["x"] < right
-             and line["y"] + line["h"] <= stop and line["y"] >= 12
-             and not any(value in line["text"] for value in ("姓名", *_NAME_FOLLOWING_LABELS))
-             and not _PAGE_HEADING.search(re.sub(r"\s+", "", line["text"]))]
-    if not lines:
-        return
-    last = front[-1]
-    regions.append(_region(dict(last, page="back"), bindings[last["question_id"]],
-                           (left, min(line["y"] for line in lines) - margin, right, stop + margin),
-                           back["size"]))
+def _append_continuation_regions(regions: list[dict[str, Any]], anchors: list[dict[str, Any]],
+                                 pages: dict[str, Any], bindings: dict[str, str]) -> None:
+    last = None
+    for page, data in pages.items():
+        height = data["size"][1]
+        margin = max(12, round(height * 0.02))
+        for column, (left, right) in enumerate(data["columns"]):
+            group = [item for item in anchors if item["page"] == page and item["column"] == column]
+            stop = group[0]["y"] if group else height
+            lines = [line for line in data["lines"] if left <= line["x"] < right
+                     and line["y"] + line["h"] <= stop and line["y"] >= 12
+                     and line["confidence"] >= 0.55
+                     and not any(value in line["text"] for value in ("姓名", *_NAME_FOLLOWING_LABELS))
+                     and not _PAGE_HEADING.search(re.sub(r"\s+", "", line["text"]))
+                     and not _PAGE_TITLE.search(re.sub(r"\s+", "", line["text"]))]
+            if last is not None and lines:
+                regions.append(_region(dict(last, page=page), bindings[last["question_id"]],
+                                       (left, min(line["y"] for line in lines) - margin,
+                                        right, stop + margin), data["size"]))
+            if group:
+                last = group[-1]

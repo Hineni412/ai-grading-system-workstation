@@ -45,10 +45,13 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     assert client.put(f'/api/sessions/{sid}/config', json=payload).status_code == 200
     paths = {'front': api_e2e.paths.template_front, 'back': api_e2e.paths.template_back}
     for marker, (page, path) in enumerate(paths.items(), 1):
-        image = Image.new('RGB', (1000, 1400), 'white')
+        image = Image.new('RGB', (2000, 1400), 'white')
         draw = ImageDraw.Draw(image)
-        for number, y in zip(range(1 if marker == 1 else 4, 4 if marker == 1 else 7), (200, 500, 800)):
+        for number, y in zip((1, 2) if marker == 1 else (3, 4), (450, 800)):
             draw.text((50, y), f'{number}. synthetic printed question', fill='black')
+        draw.text((1050, 200), 'continued answer from left column', fill='black')
+        if marker == 2:
+            draw.text((1050, 500), '5. synthetic printed question', fill='black')
         image.putpixel((0, 0), (marker, marker, marker))
         image.save(path)
     bound = client.put(f'/api/sessions/{sid}/template', json={
@@ -58,13 +61,21 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
 
     def ocr(image):
         marker = int(image[0, 0, 0])
-        if image.shape[1] != 1000:
+        if image.shape[1] != 2000:
             return [], 0.0
-        ids = (1, 2, 3) if marker == 1 else (4, 5)  # Teacher must supplement Q6.
+        ids = (1, 2) if marker == 1 else (3, 4)  # Teacher must supplement Q6.
         rows = [_ocr_row(f'{number}. printed', 50, y, w=820)
-                for number, y in zip(ids, (200, 500, 800))]
+                for number, y in zip(ids, (450, 800))]
+        rows.append(_ocr_row('continued answer from left column', 1050, 200, w=820))
         if marker == 1:
             rows.insert(0, _ocr_row('姓名：', 220, 70, w=50))
+            # No new question number anywhere in the front right column.
+            rows.append(_ocr_row('final line of Q2', 1050, 350, w=820))
+        else:
+            rows.extend([_ocr_row('数学答卷（反面）', 50, 40),
+                         _ocr_row('第2页 共2页', 50, 90),
+                         _ocr_row('continued Q2 from front', 50, 150, w=820),
+                         _ocr_row('5. printed', 1050, 500, w=820)])
         return rows, 0.0
 
     monkeypatch.setattr('backend.document_parsing.local_ocr.get_local_ocr', lambda: ocr)
@@ -74,6 +85,13 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     proposal = proposed.json()
     assert proposal['missing_question_ids'] == ['Q6']
     regions = proposal['regions']
+    assert [(r['page'], r['mapped_question_id'], r['x']) for r in regions] == [
+        ('front', '__student_name__', 140), ('front', 'Q1', 0), ('front', 'Q2', 0),
+        ('front', 'Q2', 1000), ('back', 'Q2', 0), ('back', 'Q3', 0),
+        ('back', 'Q4', 0), ('back', 'Q4', 1000), ('back', 'Q5', 1000),
+    ]
+    assert all(r['w'] == 1000 for r in regions if r['mapped_question_id'] != '__student_name__')
+    assert next(r for r in regions if r['page'] == 'back' and r['mapped_question_id'] == 'Q2')['y'] == 122
     request = {'revision': 1, 'expected_revision': 0, 'regions': regions,
                'expected_template_fingerprint': proposal['template_fingerprint']}
     assert client.put(f'/api/sessions/{sid}/regions/draft', json=request).status_code == 200
@@ -81,16 +99,28 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     q5['h'] = 300
     regions.append({**q5, 'region_uuid': 'test-manual-Q6', 'mapped_question_id': 'Q6',
                     'detected_question_id': None, 'confidence': 0.0, 'mapping_status': 'manual',
-                    'region_order': 7, 'y': 800, 'h': 580})
+                    'region_order': 10, 'y': 900, 'h': 480})
     request.update(revision=2, expected_revision=1, regions=regions)
     assert client.put(f'/api/sessions/{sid}/regions/draft', json=request).status_code == 200
-    committed = client.post(f'/api/sessions/{sid}/regions/commit', json={
-        'regions': regions, 'image_sizes': {'front': [1000, 1400], 'back': [1000, 1400]},
+    reopened = client.get(f'/api/sessions/{sid}/regions/draft').json()
+    assert reopened['draft']['regions'] == regions
+    commit_request = {
+        'regions': regions, 'image_sizes': {'front': [2000, 1400], 'back': [2000, 1400]},
         'expected_template_fingerprint': proposal['template_fingerprint'],
-    })
+    }
+    unconfirmed = client.post(f'/api/sessions/{sid}/regions/commit', json=commit_request)
+    assert unconfirmed.status_code == 200 and not unconfirmed.json()['committed']
+    assert {issue['code'] for issue in unconfirmed.json()['issues']} == {'unconfirmed_multi_region'}
+    for region in regions:
+        if region['mapped_question_id'] in {'Q2', 'Q4'}:
+            region['multi_region_confirmed'] = True
+    committed = client.post(f'/api/sessions/{sid}/regions/commit', json=commit_request)
     assert committed.status_code == 200 and committed.json()['committed']
     assert not committed.json()['snapshot_pending']
     formal = api_e2e.db.templates.list_answer_regions(sid)
+    assert [(r['page'], r['mapped_question_id'], r['x'], r['y'], r['w'], r['h']) for r in formal] == [
+        (r['page'], r['mapped_question_id'], r['x'], r['y'], r['w'], r['h']) for r in regions
+    ]
     assert _target_question_ids_from_regions(formal, rubric=payload['rubric']) == [f'Q{i}' for i in range(1, 7)]
     assert detect_printed_question_anchors(paths, [f'Q{i}' for i in range(1, 7)]) == anchors_before
 
