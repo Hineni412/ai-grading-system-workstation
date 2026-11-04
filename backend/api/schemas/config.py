@@ -267,6 +267,7 @@ class ConfigSourceGenerationRequest(BaseModel):
     )
     sync_to_question_bank: bool = False
     chapter_type_authorization: dict[str, Any] | None = None
+    link_authorization: dict[str, Any] | None = None
     curriculum_volume_id: str | None = Field(default=None, max_length=80)
     regenerate_question_ids: list[str] | None = Field(
         default=None,
@@ -343,6 +344,7 @@ class ConfigGenerationRetryRequest(BaseModel):
     retry_question_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
     confirm_uncertain_retry: bool = False
     local_only: bool = False
+    link_authorization: dict[str, Any] | None = None
     client_request_token: str | None = Field(
         default=None,
         pattern=r"^[0-9a-f]{32}$",

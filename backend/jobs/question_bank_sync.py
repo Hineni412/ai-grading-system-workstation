@@ -1180,47 +1180,15 @@ def _adopt_deferred_analysis_with_links(
         on_progress(len(linked_items), len(linked_items))
     # A successful write is not proof that all required analysis fields exist.
     # Reuse the bank's write-side completion rules after its projections commit.
-    from backend.jobs.question_bank_repair import repair_preview
-    from question_bank.services.question_read_service import QuestionBankReadService
-    saved_ids = sorted({int(item['question_id']) for item in adoption_results
-        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
-        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
-        and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
-    completion = repair_preview(
-        QuestionBankReadService(question_bank_db_path, data_root=data_root), 'all', saved_ids,
-    ) if saved_ids else {'items': [], 'completion_by_question': {}}
-    gaps = {int(item['id']): item for item in completion['items']}
-    for item in adoption_results:
-        qid = int(item['question_id'])
-        state = completion['completion_by_question'].get(qid, {})
-        item['intake_complete'] = state.get('workflow') in {'complete', 'awaiting_classification'}
-        if qid in saved_ids and not item['intake_complete']:
-            gap = gaps.get(qid, {})
-            item['missing_required_fields'] = [field for field in gap.get('missing', [])
-                if not (gap.get('no_match') or {}).get(field)]
-            item['completeness_error'] = gap.get('attention_reason') or gap.get('blocked_reason') or '必出资料未完整保存'
-    successful_ids = [
-        int(item["question_id"])
-        for item in adoption_results
-        if item.get("tag_status")
-        in {"succeeded", "needs_taxonomy_review", "reused"}
-        and item.get("evidence_status")
-        in {"succeeded", "needs_taxonomy_review", "reused"}
-        and item.get("criteria_status")
-        in {"succeeded", "not_requested", "reused"}
-        and item.get('intake_complete') is True
-    ]
-    failed_ids = [
-        int(item["question_id"])
-        for item in adoption_results
-        if item.get("tag_status")
-        not in {"succeeded", "needs_taxonomy_review", "reused"}
-        or item.get("evidence_status")
-        not in {"succeeded", "needs_taxonomy_review", "reused"}
-        or item.get("criteria_status")
-        not in {"succeeded", "not_requested", "reused"}
-        or item.get('intake_complete') is not True
-    ]
+    evaluated = evaluate_intake_completion(
+        question_bank_db_path=question_bank_db_path,
+        data_root=data_root,
+        adoption_results=adoption_results,
+        requested_count=len(artifact.bundle.items),
+        unresolved_link_count=missing_links,
+    )
+    successful_ids = evaluated['successful_question_ids']
+    failed_ids = evaluated['failed_question_ids']
     tagged_count = sum(
         item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
     )
@@ -1308,13 +1276,8 @@ def _adopt_deferred_analysis_with_links(
         for item in adoption_results
         if item.get("tag_status") == "reused"
     ]
-    failed_count = len(failed_ids) + missing_links
-    if failed_count == 0 and len(successful_ids) == len(artifact.bundle.items):
-        outcome = "complete"
-    elif successful_ids or tagged_count or evidence_count:
-        outcome = "partial"
-    else:
-        outcome = "failed"
+    failed_count = evaluated['failed_count']
+    outcome = evaluated['outcome']
     return {
         "outcome": outcome,
         "requested_count": len(artifact.bundle.items),
@@ -1341,10 +1304,95 @@ def _adopt_deferred_analysis_with_links(
         "failures": [
             _failure(int(item['question_id']), 'validation', reason_code=str(item['input_error_code']))
             for item in adoption_results if item.get('input_error_code')
-        ] + [dict(question_id=int(item['question_id']),
-            source_question_ref=item['source_question_ref'], category='validation',
-            reason_code='required_analysis_incomplete', message=item['completeness_error'],
-            missing_required_fields=item['missing_required_fields'])
+        ] + evaluated['completeness_failures'],
+    }
+
+
+def evaluate_intake_completion(
+    *,
+    question_bank_db_path: Path,
+    data_root: Path,
+    adoption_results: list[dict[str, Any]],
+    requested_count: int,
+    unresolved_link_count: int = 0,
+    taxonomy_retry_ids: Sequence[int] = (),
+) -> dict[str, Any]:
+    """Mark per-item intake completion and derive the intake outcome.
+
+    Mutates each adoption item with ``intake_complete`` plus, for saved
+    questions that still miss required fields, ``missing_required_fields``
+    and ``completeness_error``. Can be re-run on the same result after a
+    link step wrote additional fields.
+    """
+    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.question_read_service import QuestionBankReadService
+    saved_ids = sorted({int(item['question_id']) for item in adoption_results
+        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
+    completion = repair_preview(
+        QuestionBankReadService(question_bank_db_path, data_root=data_root), 'all', saved_ids,
+    ) if saved_ids else {'items': [], 'completion_by_question': {}}
+    gaps = {int(item['id']): item for item in completion['items']}
+    for item in adoption_results:
+        qid = int(item['question_id'])
+        state = completion['completion_by_question'].get(qid, {})
+        item['intake_complete'] = state.get('workflow') in {'complete', 'awaiting_classification'}
+        if qid in saved_ids and not item['intake_complete']:
+            gap = gaps.get(qid, {})
+            item['missing_required_fields'] = [field for field in gap.get('missing', [])
+                if not (gap.get('no_match') or {}).get(field)]
+            item['completeness_error'] = gap.get('attention_reason') or gap.get('blocked_reason') or '必出资料未完整保存'
+        else:
+            item.pop('missing_required_fields', None)
+            item.pop('completeness_error', None)
+    successful_ids = [
+        int(item["question_id"])
+        for item in adoption_results
+        if item.get("tag_status")
+        in {"succeeded", "needs_taxonomy_review", "reused"}
+        and item.get("evidence_status")
+        in {"succeeded", "needs_taxonomy_review", "reused"}
+        and item.get("criteria_status")
+        in {"succeeded", "not_requested", "reused"}
+        and item.get('intake_complete') is True
+    ]
+    failed_ids = [
+        int(item["question_id"])
+        for item in adoption_results
+        if item.get("tag_status")
+        not in {"succeeded", "needs_taxonomy_review", "reused"}
+        or item.get("evidence_status")
+        not in {"succeeded", "needs_taxonomy_review", "reused"}
+        or item.get("criteria_status")
+        not in {"succeeded", "not_requested", "reused"}
+        or item.get('intake_complete') is not True
+    ]
+    tagged_count = sum(
+        item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
+    )
+    evidence_count = sum(
+        item.get("evidence_status") in {"succeeded", "reused"} for item in adoption_results
+    )
+    failed_count = len(failed_ids) + unresolved_link_count
+    if failed_count == 0 and len(successful_ids) == requested_count:
+        outcome = "complete"
+    elif successful_ids or tagged_count or evidence_count:
+        outcome = "partial"
+    else:
+        outcome = "failed"
+    return {
+        "completion": completion,
+        "successful_question_ids": successful_ids,
+        "failed_question_ids": failed_ids,
+        "failed_count": failed_count,
+        "outcome": outcome,
+        "retryable": failed_count > 0 or bool(taxonomy_retry_ids),
+        "completeness_failures": [
+            dict(question_id=int(item['question_id']),
+                source_question_ref=item['source_question_ref'], category='validation',
+                reason_code='required_analysis_incomplete', message=item['completeness_error'],
+                missing_required_fields=item['missing_required_fields'])
             for item in adoption_results if item.get('completeness_error')],
     }
 

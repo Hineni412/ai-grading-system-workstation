@@ -102,7 +102,10 @@ from question_bank.training_criteria import (
 )
 
 from .manager import JobCancellationRequested, JobContext
-from .question_bank_sync import run_deferred_question_bank_intake
+from .question_bank_sync import (
+    evaluate_intake_completion,
+    run_deferred_question_bank_intake,
+)
 
 if TYPE_CHECKING:
     from .store import JobStore
@@ -259,6 +262,8 @@ def run_config_generation_job(
     tagging_ai_service_factory: Callable[[], Any] | None = None,
     taxonomy_governance: Any | None = None,
     question_bank_intake_runner: Callable[..., dict[str, object]] | None = None,
+    link_runner: Callable[..., dict[str, object]] | None = None,
+    link_gateway_factory: Callable[[], Any] | None = None,
 ) -> dict[str, object]:
     input_id = str(context.payload.get("input_id") or "")
     mode = str(context.payload.get("mode") or "").strip()
@@ -273,6 +278,8 @@ def run_config_generation_job(
             tagging_ai_service_factory=tagging_ai_service_factory,
             taxonomy_governance=taxonomy_governance,
             question_bank_intake_runner=question_bank_intake_runner,
+            link_runner=link_runner,
+            link_gateway_factory=link_gateway_factory,
         )
     except JobCancellationRequested:
         draft = _draft_path(upload_config_dir, context.job_id)
@@ -1149,6 +1156,8 @@ def _run_config_generation_job_impl(
                 tagging_ai_service_factory=tagging_ai_service_factory,
                 taxonomy_governance=taxonomy_governance,
                 question_bank_intake_runner=question_bank_intake_runner,
+                link_runner=link_runner,
+                link_gateway_factory=link_gateway_factory,
                 source_service=source_service,
                 asset_decisions=asset_decisions,
                 type_overrides=_intake_type_overrides(confirmed_blocks),
@@ -1678,6 +1687,8 @@ def _run_exam_paper_intake(
     asset_decisions: Sequence[AmbiguousAssetDecision] = (),
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
+    link_runner: Callable[..., dict[str, object]] | None = None,
+    link_gateway_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     if (
         analysis_artifact is None
@@ -1752,7 +1763,130 @@ def _run_exam_paper_intake(
         )
         persist_intake_result(db, session_id, classified)
         return classified
+    from backend.jobs.question_bank_repair import (
+        intake_link_plan,
+        missing_link_question_ids,
+        repair_preview,
+        run_missing_link_requests,
+    )
+    from question_bank.services.question_read_service import QuestionBankReadService
+    adoption_results = list(intake_result.get("adoption_results") or [])
+    saved_ids = sorted({int(item['question_id']) for item in adoption_results
+        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
+    link_items = repair_preview(
+        QuestionBankReadService(Path(question_bank_db_path), data_root=resolved_data_root),
+        'all', saved_ids,
+    )['items'] if saved_ids else []
+    link_ids = missing_link_question_ids(link_items)
+    link_outcome: dict[str, Any] | None = None
+    link_attempted = False
+    authorization = context.payload.get("link_authorization")
+    if (
+        link_ids
+        and link_runner is not None
+        and link_gateway_factory is not None
+        and isinstance(authorization, dict)
+        and authorization.get("confirmed") is True
+    ):
+        context.report(0.82, "question_bank_links", "正在补关联与缺项分类")
+        link_attempted = True
+        try:
+            link_outcome = run_missing_link_requests(
+                context=context,
+                question_bank_db_path=Path(question_bank_db_path),
+                data_root=resolved_data_root,
+                link_runner=link_runner,
+                link_gateway_factory=link_gateway_factory,
+                taxonomy_governance=taxonomy_governance,
+                items=link_items,
+                link_ids=link_ids,
+                authorization={
+                    "request_limit": int(authorization.get("request_limit") or 0),
+                    "confirmed": True,
+                    "completion_version": 1,
+                    "classification_request_limit": int(
+                        authorization.get("classification_request_limit") or 0
+                    ),
+                },
+            )
+        except JobCancellationRequested:
+            raise
+        except Exception:
+            LOGGER.exception(
+                "knowledge-link step failed for session_id=%s", session_id
+            )
+        else:
+            evaluated = evaluate_intake_completion(
+                question_bank_db_path=Path(question_bank_db_path),
+                data_root=resolved_data_root,
+                adoption_results=adoption_results,
+                requested_count=int(intake_result.get("requested_count") or 0),
+                unresolved_link_count=len(
+                    intake_result.get("unresolved_question_ids") or []
+                ),
+                taxonomy_retry_ids=list(
+                    intake_result.get("taxonomy_retry_question_ids") or []
+                ),
+            )
+            intake_result.update(
+                successful_question_ids=evaluated["successful_question_ids"],
+                failed_question_ids=evaluated["failed_question_ids"],
+                failed_count=evaluated["failed_count"],
+                outcome=evaluated["outcome"],
+                retryable=evaluated["retryable"],
+                failures=[
+                    failure
+                    for failure in intake_result.get("failures") or []
+                    if failure.get("reason_code") != "required_analysis_incomplete"
+                ]
+                + evaluated["completeness_failures"],
+            )
+            link_ids = missing_link_question_ids(
+                evaluated["completion"]["items"]
+            )
     classified = classify_intake_result(intake_result)
+    failed_bank_ids = {
+        int(qid) for qid in intake_result.get("failed_question_ids") or []
+    }
+    classified["exam_intake_failed_source_refs"] = list(
+        dict.fromkeys(
+            [
+                str(item.get("source_question_ref") or "").strip()
+                for item in adoption_results
+                if int(item.get("question_id") or 0) in failed_bank_ids
+                and str(item.get("source_question_ref") or "").strip()
+            ]
+            + [
+                str(ref).strip()
+                for ref in intake_result.get("unresolved_question_ids") or []
+                if str(ref).strip()
+            ]
+        )
+    )
+    if link_ids and str(context.payload.get("mode") or "") != "regenerate_questions":
+        classified["intake_link_question_ids"] = [
+            int(qid) for qid in link_ids
+        ]
+        classified["intake_link_plan"] = intake_link_plan(len(link_ids))
+    if (
+        link_attempted
+        and not classified.get("complete")
+        and (
+            link_outcome is None
+            or link_outcome.get("stop_category")
+            or link_outcome.get("not_sent")
+        )
+    ):
+        stop_category = (
+            "" if link_outcome is None
+            else str(link_outcome.get("stop_category") or "")
+        )
+        classified["message"] = (
+            str(classified.get("message") or "")
+            + f"补关联未全部完成（{stop_category or '处理失败'}），已保存资料保留。"
+        )
     persist_intake_result(db, session_id, classified)
     return classified
 
@@ -1773,6 +1907,14 @@ def _apply_intake_summary(
     summary["exam_intake_failed_question_ids"] = list(
         classified.get("failed_question_ids") or []
     )
+    summary["exam_intake_failed_source_refs"] = list(
+        classified.get("exam_intake_failed_source_refs") or []
+    )
+    if isinstance(classified.get("intake_link_plan"), dict):
+        summary["intake_link_question_ids"] = list(
+            classified.get("intake_link_question_ids") or []
+        )
+        summary["intake_link_plan"] = dict(classified["intake_link_plan"])
     summary["exam_intake_retryable"] = bool(classified.get("retryable"))
     summary["question_bank_imported_count"] = int(
         classified.get("imported_count") or 0

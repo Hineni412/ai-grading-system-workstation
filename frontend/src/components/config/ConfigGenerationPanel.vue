@@ -23,6 +23,7 @@ import {
   chapterTypeCostNote,
   type CurriculumCatalog,
   type CurriculumVolume,
+  type KnowledgeLinkAuthorization,
 } from '../../api/question-bank'
 import { inferCurriculumVolumeId } from '../../domain/curriculum-volume-selection'
 import {
@@ -49,6 +50,7 @@ const props = withDefaults(defineProps<{
     requestToken: string,
     confirmUncertainRetry?: boolean,
     localOnly?: boolean,
+    linkAuthorization?: KnowledgeLinkAuthorization,
   ) => Promise<JobResponse>
   editorLoader?: (sessionId: number) => Promise<ConfigEditorResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
@@ -308,6 +310,18 @@ const intakeQuestionIds = computed(() => {
 const canResumeIntake = computed(() => terminal.value && intakeBlocked.value
   && failedBatches.value.length === 0 && generatedCount.value > 0
   && generatedCount.value === totalQuestionCount.value && retryable.value)
+const intakeLinkPlan = computed(() => {
+  const value = job.value?.result.intake_link_plan
+  return (value && typeof value === 'object') ? value as Record<string, number> : null
+})
+const intakeFailedSourceRefs = computed(() => {
+  const value = job.value?.result.exam_intake_failed_source_refs
+  if (Array.isArray(value)) {
+    return value.filter((id): id is string => typeof id === 'string' && /^Q?\d+$/.test(id))
+  }
+  return intakeQuestionIds.value
+})
+const intakePendingCount = computed(() => intakeFailedSourceRefs.value.length)
 const questionBankSyncCopy = computed(() => {
   if (!questionBankSyncRequested.value) return ''
   const failedIds = Array.isArray(job.value?.result.exam_intake_failed_question_ids)
@@ -401,6 +415,9 @@ const safeDetail = computed(() => {
   if (current.stage === 'question_bank_intake' && current.detail.trim() === 'complete') {
     return '题目记录已导入，正在保存标签与判定资料。'
   }
+  if (current.stage === 'question_bank_links' || current.stage === 'knowledge_link') {
+    return '正在补关联与缺项分类'
+  }
   return taskDetail(current)
 })
 const failureDetail = computed(() => {
@@ -413,8 +430,21 @@ const questionStatusCopy = computed(() => {
   if (redStateCount.value > 0) parts.push(`${redStateCount.value} 题需处理`)
   const pending = Math.max(0, total - passedStateCount.value - redStateCount.value)
   if (active.value && pending > 0) parts.push(`${pending} 题待完成`)
+  if (intakeBlocked.value && intakePendingCount.value > 0) parts.push(`${intakePendingCount.value} 题入库资料待补齐`)
   return parts.join(' · ')
 })
+
+async function completeIntakeMaterials(): Promise<void> {
+  const plan = intakeLinkPlan.value
+  if (plan === null || !canResumeIntake.value || submitting.value || workspacePending.value) return
+  const names = intakeFailedSourceRefs.value.map((id) => `第 ${id.replace(/^Q/, '')} 题`).join('、')
+  if (!await confirm({
+    title: '补齐入库资料？',
+    message: `${names || '部分题目'}将补关联不超过 ${plan.request_limit} 次、六册缺项补打不超过 ${plan.classification_request_limit} 次，按服务商计费；已有分析不重做，结果未知时不会自动重发。`,
+    confirmLabel: '补齐入库资料',
+  })) return
+  await retrySelected(true, false, { ...plan, confirmed: true } as KnowledgeLinkAuthorization)
+}
 const importDetailsVisible = computed(() => {
   if (job.value === null) {
     return publishedConfigPresent.value
@@ -477,6 +507,7 @@ function statusCopy(value: JobResponse): string {
   }
   if (value.status === 'queued') return '等待开始'
   if (value.status === 'running') {
+    if (value.stage === 'question_bank_links' || value.stage === 'knowledge_link') return '正在补齐入库资料'
     if (['question_bank_intake', 'question_bank_analysis_adoption'].includes(value.stage)) return '正在保存入库资料'
     if (value.stage === 'question_analysis') return '正在分析题目'
     if (value.progress >= 0.97) return props.importLayout ? '正在整理入库结果' : '正在整理本场评分依据'
@@ -576,8 +607,9 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   try {
     const preview = await fetchConfigGenerationPreview(sessionId, request)
     if (!await confirm({ title: '确认分析并入库？',
-      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
+      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}入库发现缺细项知识点、关键步骤或分类时，补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次、六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
     if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
+    if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   } catch { requestError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
   finally { submitting.value = false }
   if (configStore.captureGenerationContext() !== context || configStore.sessionId !== sessionId) return
@@ -642,6 +674,7 @@ async function reconcileUnknownSubmission(): Promise<void> {
 async function retrySelected(
   resumeComplete = false,
   confirmUncertainRetry = false,
+  linkAuthorization?: KnowledgeLinkAuthorization,
 ): Promise<void> {
   const current = job.value
   if (current === null || submitting.value || workspacePending.value
@@ -673,7 +706,7 @@ async function retrySelected(
   try {
     const next = await props.retryer(
       configStore.sessionId, current.id, ids, requestToken,
-      confirmUncertainRetry, resumeIntakeLocally,
+      confirmUncertainRetry, resumeIntakeLocally, linkAuthorization,
     )
     jobStore.track(next)
     configStore.attachJob(next.id, context, retainedSummary)
@@ -774,7 +807,7 @@ watch(
           {{ curriculumError }}
           <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
         </span>
-        <span v-if="!importLayout" class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理</span>
+        <span v-if="!importLayout" class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"
@@ -837,6 +870,12 @@ watch(
         </div>
         <span v-if="active" class="config-generation__percentage">{{ Math.round(progress * 100) }}%</span>
         <AppButton
+          v-if="canResumeIntake && intakeLinkPlan" name="补齐入库资料" variant="primary" size="small"
+          :disabled="submitting || workspacePending" @click="completeIntakeMaterials">补齐入库资料</AppButton>
+        <AppButton
+          v-else-if="canResumeIntake" name="继续入库并赋分" variant="primary" size="small"
+          :disabled="submitting || workspacePending" @click="retrySelected(true)">继续保存入库资料</AppButton>
+        <AppButton
           v-if="active && !job.cancel_requested"
           name="取消生成"
           variant="ghost"
@@ -865,14 +904,14 @@ watch(
           <div><dt>判定资料已保存</dt><dd :class="{ 'is-incomplete': safeCount(job.result.question_bank_evidence_count) < totalQuestionCount }">{{ job.result.question_bank_evidence_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
         </dl>
         <p class="config-generation__intake-reason">
-          <template v-if="intakeQuestionIds.length > 0"><AppButton v-for="id in intakeQuestionIds" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">第 {{ id.replace(/^Q/, '') }} 题</AppButton>的入库资料尚未完成。</template>
+          <template v-if="intakeFailedSourceRefs.length > 0"><AppButton v-for="id in intakeFailedSourceRefs" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">第 {{ id.replace(/^Q/, '') }} 题</AppButton>的入库资料尚未完成。</template>
           <template v-else>仍有题目的入库资料未保存完整。</template>补齐后才能继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
         </p>
         <details v-if="questionBankSyncCopy" class="config-generation__intake-details"><summary>查看具体原因</summary><p>{{ questionBankSyncCopy }}</p></details>
         <template v-if="canResumeIntake">
           <div class="config-generation__resume">
-            <AppButton v-if="!importLayout" name="继续入库并赋分" variant="primary" :disabled="submitting || workspacePending" @click="retrySelected(true)">继续保存入库资料</AppButton>
-            <span>复用已保存的分析，无需再次调用模型。</span>
+            <span v-if="intakeLinkPlan">复用已保存的分析；缺细项知识点、关键步骤或分类的题按确认上限补齐，会产生费用。</span>
+            <span v-else>复用已保存的分析，无需再次调用模型。</span>
           </div>
         </template>
       </div>
@@ -1084,6 +1123,13 @@ watch(
           :loading="submitting"
           @click="startGeneration()"
         >开始分析并入库</AppButton>
+        <AppButton
+          v-else-if="canResumeIntake && intakeLinkPlan"
+          name="补齐入库资料"
+          variant="primary"
+          :disabled="submitting || workspacePending"
+          @click="completeIntakeMaterials"
+        >补齐入库资料</AppButton>
         <AppButton
           v-else-if="canResumeIntake"
           name="继续入库并赋分"

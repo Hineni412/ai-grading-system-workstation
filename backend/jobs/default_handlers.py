@@ -305,6 +305,8 @@ def register_default_job_handlers(
             config_generation_runner=config_generation_runner,
             tagging_ai_service_factory=resolved_tagging_factory,
             taxonomy_governance=resolved_taxonomy_governance,
+            link_runner=knowledge_link_runner,
+            link_gateway_factory=resolved_link_gateway_factory,
         ),
     )
     manager.register(
@@ -698,6 +700,8 @@ def _build_config_generation_handler(
     config_generation_runner: Callable[..., dict[str, object]],
     tagging_ai_service_factory: Callable[[], Any],
     taxonomy_governance: Any,
+    link_runner: Callable[..., dict[str, object]] | None = None,
+    link_gateway_factory: Callable[[], Any] | None = None,
 ):
     def handler(context: JobContext) -> dict[str, object]:
         return config_generation_runner(
@@ -709,6 +713,8 @@ def _build_config_generation_handler(
             question_bank_db_path=question_bank_db_path,
             tagging_ai_service_factory=tagging_ai_service_factory,
             taxonomy_governance=taxonomy_governance,
+            link_runner=link_runner,
+            link_gateway_factory=link_gateway_factory,
         )
 
     return handler

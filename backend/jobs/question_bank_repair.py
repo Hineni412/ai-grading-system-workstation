@@ -1035,6 +1035,30 @@ def intake_link_plan(count: int, *, completion: bool = True) -> dict[str, int]:
     return plan
 
 
+def missing_link_question_ids(items, *, failed_ids: set[int] | None = None) -> list[int]:
+    """Select questions eligible for the B missing-links step."""
+    failed = failed_ids or set()
+    return [item['id'] for item in items if not item['blocked_reason']
+            and any(part in item['missing'] and part not in item.get('no_match', {})
+                    for part in ('skills', 'knowledge_points', 'types', 'attributes'))
+            and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
+            and item['id'] not in failed]
+
+
+def run_missing_link_requests(*, context: JobContext, question_bank_db_path: Path,
+        data_root: Path, link_runner: Callable, link_gateway_factory: Callable,
+        taxonomy_governance: Any, items, link_ids: list[int],
+        authorization: dict[str, Any]) -> dict[str, Any]:
+    """Send the B missing-links batches for the selected question ids."""
+    link_bound = link_request_bound(item for item in items if item['id'] in link_ids)
+    child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
+        'authorization': {**authorization,
+            'request_limit': min(link_bound, int(authorization.get('request_limit', link_bound)))}})
+    return link_runner(context=child, question_bank_db_path=question_bank_db_path,
+            data_root=data_root, link_gateway=link_gateway_factory(),
+            taxonomy_governance=taxonomy_governance)
+
+
 def _repair_request_ids(items):
     eligible = [item for item in items if not item.get('blocked_reason')]
     analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}}
@@ -1155,11 +1179,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     after = repair_preview(service, 'all',
                            [item['id'] for item in candidates]) if candidates else {'items': []}
     # B uses only usable A results and keeps all saved point content.
-    link_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
-                and any(part in item['missing'] and part not in item.get('no_match', {})
-                        for part in ('skills', 'knowledge_points', 'types', 'attributes'))
-                and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
-                and item['id'] not in analysis_failures]
+    link_ids = missing_link_question_ids(after['items'],
+        failed_ids={int(qid) for qid in analysis_failures})
     result['skill_count'] = len(link_ids)
     link_failures: dict[int, str] = {}
     if link_ids:
@@ -1167,17 +1188,17 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             link_result = {'stop_category': 'local_storage', 'not_sent': link_ids,
                 'not_sent_reasons': [{'question_id': qid, 'reason': 'A 本地保存失败，后续关联未发送'} for qid in link_ids]}
         else:
-            link_bound = link_request_bound(
-                item for item in after['items'] if item['id'] in link_ids)
-            child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
-                'authorization': {'request_limit': min(link_bound,
-                    int((payload.get('request_plan') or {}).get('link_requests', link_bound))),
+            link_result = run_missing_link_requests(context=context,
+                question_bank_db_path=question_bank_db_path, data_root=data_root,
+                link_runner=link_runner, link_gateway_factory=link_gateway_factory,
+                taxonomy_governance=taxonomy_governance,
+                items=after['items'], link_ids=link_ids,
+                authorization={'request_limit': int((payload.get('request_plan') or {}).get(
+                        'link_requests', link_request_bound(
+                            item for item in after['items'] if item['id'] in link_ids))),
                     **({'confirmed': True, 'completion_version': 1,
                         'classification_request_limit': int(payload['request_plan']['classification_requests'])}
-                       if 'classification_requests' in (payload.get('request_plan') or {}) else {})}})
-            link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
-                        data_root=data_root, link_gateway=link_gateway_factory(),
-                        taxonomy_governance=taxonomy_governance)
+                       if 'classification_requests' in (payload.get('request_plan') or {}) else {})})
         for failure in (link_result or {}).get('receive_failures', []):
             if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
                 link_failures[int(failure['question_id'])] = str(failure['reason']).strip()

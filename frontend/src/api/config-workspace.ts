@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 import { decodeJobResponse, type JobResponse } from './jobs'
-import { decodeChapterTypePlan, type ChapterTypePlan, type ChapterTypeAuthorization, type QuestionBankRichContent } from './question-bank'
+import { decodeChapterTypePlan, type ChapterTypePlan, type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
 import {
   hasExactKeys,
   isFiniteNumber,
@@ -136,6 +136,7 @@ export interface ConfigSourceDuplicates {
 
 export interface ConfigGenerationRequest {
   chapter_type_authorization?: ChapterTypeAuthorization & { analysis_request_estimate: number; source_id: string; source_revision: string }
+  link_authorization?: KnowledgeLinkAuthorization
   source_id: string
   source_revision: string
   generation_mode: GenerationMode
@@ -154,6 +155,7 @@ export interface ConfigGenerationRetryRequest {
   confirm_uncertain_retry?: boolean
   client_request_token?: string
   local_only?: boolean
+  link_authorization?: KnowledgeLinkAuthorization
 }
 
 export interface ConfigEditorRow {
@@ -631,7 +633,7 @@ export async function abandonConfigGenerationRequest(
   )
 }
 
-export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest): Promise<ChapterTypePlan & { analysis_request_estimate: number; source_id: string; source_revision: string }> {
+export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest): Promise<ChapterTypePlan & { analysis_request_estimate: number; source_id: string; source_revision: string; link_plan?: Omit<KnowledgeLinkAuthorization, 'confirmed'> }> {
   return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview`, {
     method: 'POST', readOnly: true, body: request, decode: (value) => {
       const plan = decodeChapterTypePlan(value)
@@ -658,6 +660,7 @@ export async function retryConfigGeneration(
   requestToken?: string,
   confirmUncertainRetry = false,
   localOnly = false,
+  linkAuthorization?: KnowledgeLinkAuthorization,
 ): Promise<JobResponse> {
   const id = requireSessionId(sessionId)
   if (!isPositiveInteger(sourceJobId)) throw new Error('Invalid source Job id')
@@ -672,6 +675,7 @@ export async function retryConfigGeneration(
   if (questionIds.length > 0) request.retry_question_ids = questionIds
   if (localOnly) request.local_only = true
   if (confirmUncertainRetry) request.confirm_uncertain_retry = true
+  if (linkAuthorization) request.link_authorization = linkAuthorization
   if (requestToken) request.client_request_token = requireRequestToken(requestToken)
   return apiClient.request(`/api/sessions/${id}/config/generate/retry`, {
     method: 'POST', body: request, decode: decodeStrictJob,

@@ -915,7 +915,9 @@ def _config_type_plan(*, request, session_id, source_service, db_path, data_root
     count = len(prepared.confirmed_blocks)
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
-    return {**plan, 'analysis_request_estimate': count,
+    from backend.jobs.question_bank_repair import intake_link_plan
+    return {**plan, 'link_plan': intake_link_plan(count),
+            'analysis_request_estimate': count,
             'source_id': request.source_id, 'source_revision': request.source_revision}
 
 
@@ -998,6 +1000,11 @@ def generate_session_config_from_source(
         expected = {**plan, 'confirmed': True, 'request_limit': int(plan['planned_requests'])}
         if request.chapter_type_authorization != expected:
             raise ApiError(409, 'chapter_type_preview_changed', '整理题型的预计范围已变化，请重新确认费用')
+    if request.link_authorization is not None:
+        from backend.jobs.question_bank_repair import intake_link_plan
+        expected = {**intake_link_plan(len(prepared.confirmed_blocks)), 'confirmed': True}
+        if request.link_authorization != expected:
+            raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
 
     loaded_regeneration = None
     if request.regenerate_question_ids is not None:
@@ -1074,6 +1081,7 @@ def generate_session_config_from_source(
                 "generation_mode": request.generation_mode,
                 "input_id": input_id,
                 "chapter_type_authorization": request.chapter_type_authorization,
+                "link_authorization": request.link_authorization,
                 "source_id": record.source_id,
                 "source_revision": record.source_revision,
                 "sync_to_question_bank": bool(
@@ -1250,6 +1258,23 @@ def retry_session_config_generation(
         payload["retry_question_ids"] = request.retry_question_ids
     if request.confirm_uncertain_retry:
         payload["confirm_uncertain_retry"] = True
+    if resume_saved_intake:
+        if request.link_authorization is not None:
+            from backend.jobs.question_bank_repair import intake_link_plan
+            link_ids = source.result.get("intake_link_question_ids")
+            if (
+                not isinstance(source.result.get("intake_link_plan"), dict)
+                or not isinstance(link_ids, list)
+                or not link_ids
+                or request.link_authorization
+                != {**intake_link_plan(len(link_ids)), "confirmed": True}
+            ):
+                raise ApiError(
+                    409, "link_preview_changed", "补关联预估已变化，请重新确认费用"
+                )
+            payload["link_authorization"] = dict(request.link_authorization)
+    elif source.payload.get("link_authorization") is not None:
+        payload["link_authorization"] = dict(source.payload["link_authorization"])
     try:
         if request.client_request_token:
             job, _created = manager.submit_idempotent_config_retry(payload)

@@ -870,9 +870,12 @@ def test_config_generation_retry_rejects_unknown_external_request_outcome_withou
 
 def test_config_generation_retry_separates_paid_confirmation_and_local_intake_recovery(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     client, db, manager = api_config_generation_jobs__client(tmp_path)
     session_id = api_config_generation_jobs__session(db, tmp_path)
+    from backend.jobs.question_bank_repair import intake_link_plan
+    confirmed_plan = {**intake_link_plan(2), "confirmed": True}
     source = manager.store.create_job(
         "config_generation",
         {
@@ -881,6 +884,7 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
             "generation_mode": "batched",
             "input_id": "a" * 32,
             "sync_to_question_bank": True,
+            "link_authorization": dict(confirmed_plan),
         },
     )
     manager.store.finish(
@@ -914,6 +918,7 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     assert stored.payload["retry_question_ids"] == ["Q10"]
     assert stored.payload["confirm_uncertain_retry"] is True
     assert stored.payload["sync_to_question_bank"] is True
+    assert stored.payload["link_authorization"] == confirmed_plan
     manager.wait(stored.id, timeout=5)
 
     # All analysis is saved, but publication is still blocked by intake.
@@ -935,6 +940,110 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     assert local_job.payload["local_only"] is True
     assert "confirm_uncertain_retry" not in local_job.payload
     assert "retry_question_ids" not in local_job.payload
+    # The free local resume never carries the paid authorization forward.
+    assert "link_authorization" not in local_job.payload
+
+    # A result that still lists fillable bank ids accepts a matching paid
+    # authorization for the local resume; a stale plan is rejected.
+    gapped = manager.store.create_job("config_generation", dict(source.payload))
+    manager.store.finish(gapped.id, "succeeded", result={
+        "session_id": session_id, "outcome": "partial", "failed_batches": [],
+        "total_questions": 2, "generated_questions": 2, "failed_count": 0,
+        "exam_intake_complete": False,
+        "intake_link_question_ids": [101, 102],
+        "intake_link_plan": intake_link_plan(2),
+    })
+    assert client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": gapped.id, "local_only": True,
+              "link_authorization": {**intake_link_plan(1), "confirmed": True}}).status_code == 409
+    paid = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": gapped.id, "local_only": True,
+              "link_authorization": dict(confirmed_plan),
+              "client_request_token": "d" * 32})
+    assert paid.status_code == 202
+    paid_job = manager.get(paid.json()["id"])
+    assert paid_job.payload["link_authorization"] == confirmed_plan
+
+    # Job level: a confirmed B authorization runs the existing missing-links
+    # step inside the intake and rechecks completeness; without it the link
+    # runner is never called and the result exposes the preview plan instead.
+    from types import SimpleNamespace
+    import backend.jobs.question_bank_repair as repair_module
+    from backend.jobs.config_generation import _run_exam_paper_intake
+    from backend.jobs.manager import JobContext
+
+    saved_item = {"question_id": 55, "source_question_ref": "Q2",
+        "tag_status": "succeeded", "evidence_status": "succeeded",
+        "criteria_status": "succeeded",
+        "intake_complete": False,
+        "missing_required_fields": ["knowledge_points"],
+        "completeness_error": "缺细项知识点：AI 未给出"}
+    gap_item = {"id": 55, "question_number": "2",
+        "missing": ["knowledge_points"], "no_match": {}, "blocked_reason": "",
+        "curriculum_volume_id": "v1", "revision": 1}
+    link_calls: list = []
+    monkeypatch.setattr(repair_module, "repair_preview",
+        lambda *args, **kwargs: (
+            {"items": [], "completion_by_question": {55: {"workflow": "complete"}}}
+            if link_calls else
+            {"items": [dict(gap_item)],
+             "completion_by_question": {55: {"workflow": "needs_attention"}}}))
+    runner_job = manager.store.create_job("config_generation",
+        {"session_id": session_id, "mode": "generate",
+         "generation_mode": "batched"})
+
+    def intake_result() -> dict:
+        return {"outcome": "partial", "requested_count": 1,
+            "imported_count": 1, "tagged_count": 1, "criteria_count": 1,
+            "adoption_results": [dict(saved_item)],
+            "unresolved_question_ids": [], "taxonomy_retry_question_ids": [],
+            "failures": [dict(question_id=55, source_question_ref="Q2",
+                category="validation", reason_code="required_analysis_incomplete",
+                message="缺细项知识点：AI 未给出",
+                missing_required_fields=["knowledge_points"])],
+            "successful_question_ids": [],
+            "failed_question_ids": [55], "failed_count": 1, "retryable": True}
+
+    def intake_context(*, authorized: bool) -> JobContext:
+        payload = {"session_id": session_id, "mode": "generate"}
+        if authorized:
+            payload["link_authorization"] = dict(confirmed_plan)
+        return JobContext(job_id=runner_job.id,
+            job_type="config_generation", payload=payload, store=manager.store)
+
+    def call_intake(*, authorized: bool, link_calls: list) -> dict:
+        return _run_exam_paper_intake(
+            context=intake_context(authorized=authorized), db=db,
+            session_id=session_id, analysis_artifact=object(),
+            source_record=SimpleNamespace(safe_filename="t.docx",
+                private_source_bytes=b"x"),
+            question_bank_db_path=tmp_path / "question_bank.db",
+            data_root=tmp_path, tagging_ai_service_factory=lambda: object(),
+            taxonomy_governance=object(),
+            question_bank_intake_runner=lambda **kwargs: intake_result(),
+            link_runner=lambda **kwargs: link_calls.append(kwargs) or {"outcome": "complete"},
+            link_gateway_factory=lambda: object())
+
+    classified = call_intake(authorized=True, link_calls=link_calls)
+    assert classified["complete"] is True
+    assert "intake_link_plan" not in classified
+    assert len(link_calls) == 1
+    child_payload = link_calls[0]["context"].payload
+    assert child_payload["question_ids"] == [55]
+    child_authorization = child_payload["authorization"]
+    assert child_authorization["confirmed"] is True
+    assert child_authorization["completion_version"] == 1
+    assert child_authorization["request_limit"] <= confirmed_plan["request_limit"]
+    assert (child_authorization["classification_request_limit"]
+            <= confirmed_plan["classification_request_limit"])
+
+    link_calls = []
+    classified = call_intake(authorized=False, link_calls=link_calls)
+    assert link_calls == []
+    assert classified["complete"] is False
+    assert classified["intake_link_question_ids"] == [55]
+    assert classified["intake_link_plan"] == intake_link_plan(1)
+    assert classified["exam_intake_failed_source_refs"] == ["Q2"]
 
 
 def config_generation_contract__open_generated_config(*, second_fixed_blank: bool = False) -> dict:
