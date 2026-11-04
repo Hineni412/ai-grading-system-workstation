@@ -429,6 +429,8 @@ def _run_config_generation_job_impl(
     tagging_ai_service_factory: Callable[[], Any] | None = None,
     taxonomy_governance: Any | None = None,
     question_bank_intake_runner: Callable[..., dict[str, object]] | None = None,
+    link_runner: Callable[..., dict[str, object]] | None = None,
+    link_gateway_factory: Callable[[], Any] | None = None,
 ) -> dict[str, object]:
     session_id = _required_int(context.payload, "session_id")
     from backend.score_import.context import is_import_session_data_root
