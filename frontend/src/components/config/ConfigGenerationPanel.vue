@@ -607,7 +607,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   try {
     const preview = await fetchConfigGenerationPreview(sessionId, request)
     if (!await confirm({ title: '确认分析并入库？',
-      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}入库发现缺细项知识点、关键步骤或分类时，补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次、六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
+      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}分析后补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次；仍缺分类时六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
     if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
     if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   } catch { requestError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }

@@ -828,6 +828,7 @@ def _run_config_generation_job_impl(
         gateway = OpenAICombinedAnalysisGateway(
             protocol_adapter=tagging_service._protocol_adapter(),
             model_name=str(tagging_service.model),
+            deferred_links=True,
         )
         analysis_module = DeferredCombinedQuestionAnalysisModule(
             gateway=gateway,

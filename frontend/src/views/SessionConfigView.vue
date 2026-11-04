@@ -548,14 +548,14 @@ async function regenerateEditorQuestions(
   try {
     const preview = await fetchConfigGenerationPreview(sessionId, request)
     if (!await confirm({ title: '确认重新分析？',
-      message: `预计 ${preview.analysis_request_estimate} 次分析请求。${chapterTypeCostNote(preview)}入库发现缺细项知识点、关键步骤或分类时，补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次、六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '重新分析' })) return
+      message: `预计 ${preview.analysis_request_estimate} 次分析请求。${chapterTypeCostNote(preview)}分析后补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次；仍缺分类时六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '重新分析' })) return
     if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
+    if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   } catch { regenerationError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
   finally { regenerationSubmitting.value = false }
   if (configStore.captureGenerationContext() !== generationContext || configStore.sessionId !== sessionId) return
   if (!configStore.markJobSubmissionPending(requestToken, 'generate', 'batched')) return
   const previousScoreReviewRequirements = new Set(scoreReviewRequiredQuestions.value)
-    if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   if (requireManualScoreReview) {
     replaceScoreReviewRequirements(new Set([
       ...scoreReviewRequiredQuestions.value,

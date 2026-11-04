@@ -907,6 +907,74 @@ def test_sync_adopts_deferred_tags_and_evidence_without_tagging_model(
     assert any('part-1' in note and '未知小问标识' in note for note in wrong_part.quality_notes)
     assert gateway.calls == [(1,)]
 
+    # 延期 A 只回主题型：验收前程序把主题型作为逐点 direct 关联补齐，
+    # 有效无匹配则保留空关联。
+    deferred_contract = {**_deferred_sync_contract(), 'question_type_mode': True}
+    deferred_contract['candidates'] = {
+        **deferred_contract['candidates'],
+        'knowledge': [*deferred_contract['candidates']['knowledge'],
+            {'id': 'kp_alg_linear_equation_t01', 'name': '一元一次方程',
+             'aliases': []}],
+    }
+    deferred_source = ConfigQuestionAnalysisSource('Q9',
+        question_analysis_input_from_config_source({
+            'question_id': 'Q9', 'question_text': '2x = 4',
+            'answer_text': 'x = 2', 'question_type': 'fill_blank'},
+            question_id=9, curriculum_volume_id='bnu24-math-g7-upper',
+            taxonomy_contract=deferred_contract))
+
+    class _DeferredLinksGateway(_DeferredSyncGateway):
+        deferred_links = True
+
+        def __init__(self, payload):
+            super().__init__()
+            self._payload = payload
+
+        def analyze(self, batch, **_kwargs):
+            self.calls.append(batch.question_ids)
+            return GatewayBatchResponse(payload=self._payload,
+                model_name='synthetic-combined-v3')
+
+    matched_result = _deferred_sync_result(9)
+    matched_result['results'][0]['question_type_labels'] = {
+        'primary_type_id': 'kp_alg_linear_equation_t01',
+        'secondary_type_ids': [], 'proposed_type_name': '',
+        'reason': 'TEST-已匹配主题型'}
+    matched_result['results'][0]['solution_evidence']['parts'][0][
+        'evidence_points'][0]['fine_term_links'] = []
+    matched_bundle = DeferredCombinedQuestionAnalysisModule(
+        gateway=_DeferredLinksGateway(matched_result),
+        taxonomy_governance=None).analyze(
+        operation_id='config:TEST-deferred-links-matched',
+        curriculum_volume_id='bnu24-math-g7-upper',
+        sources=(deferred_source,))
+    assert matched_bundle.failures == ()
+    typed_links = [link
+        for part in matched_bundle.items[0].solution_evidence.parts
+        for point in part.evidence_points
+        for link in point.fine_term_links]
+    assert [(link.fine_term_id, link.fine_term_name, link.role)
+        for link in typed_links] == [
+        ('kp_alg_linear_equation_t01', '一元一次方程', 'direct')]
+
+    unmatched_result = _deferred_sync_result(9)
+    unmatched_result['results'][0]['question_type_labels'] = {
+        'primary_type_id': '', 'secondary_type_ids': [],
+        'proposed_type_name': '', 'reason': 'TEST-全范围无匹配'}
+    unmatched_result['results'][0]['solution_evidence']['parts'][0][
+        'evidence_points'][0]['fine_term_links'] = []
+    unmatched_bundle = DeferredCombinedQuestionAnalysisModule(
+        gateway=_DeferredLinksGateway(unmatched_result),
+        taxonomy_governance=None).analyze(
+        operation_id='config:TEST-deferred-links-unmatched',
+        curriculum_volume_id='bnu24-math-g7-upper',
+        sources=(deferred_source,))
+    assert unmatched_bundle.failures == ()
+    assert [link
+        for part in unmatched_bundle.items[0].solution_evidence.parts
+        for point in part.evidence_points
+        for link in point.fine_term_links] == []
+
 
 def test_deferred_adoption_isolates_unreadable_questions_without_new_model_calls(tmp_path):
     database = tmp_path / 'TEST-deferred-isolation.db'
