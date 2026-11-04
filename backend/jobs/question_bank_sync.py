@@ -1541,6 +1541,9 @@ def run_deferred_question_bank_intake(
     result["linked_count"] = 0
     result["provisional_match_count"] = int(match_result.get("confirmed") or 0)
     result["config_link_pending"] = True
+    # The exam intake selects B targets and rechecks completeness from these.
+    result["adoption_results"] = list(tagging_result.get("adoption_results") or [])
+    result["requested_count"] = int(tagging_result.get("requested_count") or 0)
     analysis_incomplete_count = max(
         0,
         len(artifact.bundle.source_fingerprints) - len(artifact.bundle.items),

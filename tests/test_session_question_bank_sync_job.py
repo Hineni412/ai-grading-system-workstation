@@ -591,6 +591,9 @@ def _run_deferred_adoption(
     # products, but do not treat reuse as permission to bypass the quality gate.
     assert reused['outcome'] == 'partial'
     assert reused['failed_question_ids'] == imported_ids
+    # The exam intake selects B targets and rechecks completeness from these.
+    assert [(row['question_id'], row['source_question_ref']) for row in reused['adoption_results']] == [(imported_ids[0], 'Q1')]
+    assert reused['requested_count'] == 1
     with connect(question_bank_db) as connection:
         assert connection.execute('SELECT count(*) FROM questions').fetchone()[0] == 1
         assert connection.execute('SELECT count(*) FROM question_solution_evidence_versions').fetchone()[0] == 1
