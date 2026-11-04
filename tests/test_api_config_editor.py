@@ -984,112 +984,6 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     paid_job = manager.get(paid.json()["id"])
     assert paid_job.payload["link_authorization"] == confirmed_plan
 
-    # Job level: a confirmed B authorization runs the existing missing-links
-    # step inside the intake and rechecks completeness; without it the link
-    # runner is never called and the result exposes the preview plan instead.
-    from types import SimpleNamespace
-    import backend.jobs.question_bank_repair as repair_module
-    from backend.jobs.config_generation import _run_exam_paper_intake
-    from backend.jobs.manager import JobContext
-
-    saved_item = {"question_id": 55, "source_question_ref": "Q2",
-        "tag_status": "succeeded", "evidence_status": "succeeded",
-        "criteria_status": "succeeded",
-        "intake_complete": False,
-        "missing_required_fields": ["knowledge_points"],
-        "completeness_error": "缺细项知识点：AI 未给出"}
-    gap_item = {"id": 55, "question_number": "2",
-        "missing": ["knowledge_points"], "no_match": {}, "blocked_reason": "",
-        "curriculum_volume_id": "v1", "revision": 1}
-    link_calls: list = []
-    monkeypatch.setattr(repair_module, "repair_preview",
-        lambda *args, **kwargs: (
-            {"items": [], "completion_by_question": {55: {"workflow": "complete"}}}
-            if link_calls else
-            {"items": [dict(gap_item)],
-             "completion_by_question": {55: {"workflow": "needs_attention"}}}))
-    runner_job = manager.store.create_job("config_generation",
-        {"session_id": session_id, "mode": "generate",
-         "generation_mode": "batched"})
-
-    def intake_result() -> dict:
-        return {"outcome": "partial", "requested_count": 1,
-            "imported_count": 1, "tagged_count": 1, "criteria_count": 1,
-            "adoption_results": [dict(saved_item)],
-            "unresolved_question_ids": [], "taxonomy_retry_question_ids": [],
-            "failures": [dict(question_id=55, source_question_ref="Q2",
-                category="validation", reason_code="required_analysis_incomplete",
-                message="缺细项知识点：AI 未给出",
-                missing_required_fields=["knowledge_points"])],
-            "successful_question_ids": [],
-            "failed_question_ids": [55], "failed_count": 1, "retryable": True}
-
-    def intake_context(*, authorized: bool) -> JobContext:
-        payload = {"session_id": session_id, "mode": "generate"}
-        if authorized:
-            payload["link_authorization"] = dict(confirmed_plan)
-        return JobContext(job_id=runner_job.id,
-            job_type="config_generation", payload=payload, store=manager.store)
-
-    def call_intake(*, authorized: bool, link_calls: list) -> dict:
-        return _run_exam_paper_intake(
-            context=intake_context(authorized=authorized), db=db,
-            session_id=session_id, analysis_artifact=object(),
-            source_record=SimpleNamespace(safe_filename="t.docx",
-                private_source_bytes=b"x"),
-            question_bank_db_path=tmp_path / "question_bank.db",
-            data_root=tmp_path, tagging_ai_service_factory=lambda: object(),
-            taxonomy_governance=object(),
-            question_bank_intake_runner=lambda **kwargs: intake_result(),
-            link_runner=lambda **kwargs: link_calls.append(kwargs) or {"outcome": "complete"},
-            link_gateway_factory=lambda: object())
-
-    classified = call_intake(authorized=True, link_calls=link_calls)
-    assert classified["complete"] is True
-    assert "intake_link_plan" not in classified
-    assert len(link_calls) == 1
-    child_payload = link_calls[0]["context"].payload
-    assert child_payload["question_ids"] == [55]
-    child_authorization = child_payload["authorization"]
-    assert child_authorization["confirmed"] is True
-    assert child_authorization["completion_version"] == 1
-    assert child_authorization["request_limit"] <= confirmed_plan["request_limit"]
-    assert (child_authorization["classification_request_limit"]
-            <= confirmed_plan["classification_request_limit"])
-
-    link_calls = []
-    classified = call_intake(authorized=False, link_calls=link_calls)
-    assert link_calls == []
-    assert classified["complete"] is False
-    assert classified["intake_link_question_ids"] == [55]
-    assert classified["intake_link_plan"] == intake_link_plan(1)
-    assert classified["exam_intake_failed_source_refs"] == ["Q2"]
-
-    # Regression: the production handler chain threads link_runner and
-    # link_gateway_factory through run_config_generation_job into the impl.
-    # The impl must reach an ordinary business error, not die on an
-    # unexpected keyword argument.
-    from backend.jobs.config_generation import run_config_generation_job
-    from backend.jobs.default_handlers import _build_config_generation_handler
-    handler = _build_config_generation_handler(
-        db_path=db.db_path,
-        question_bank_db_path=tmp_path / "question_bank.db",
-        data_root=tmp_path,
-        mapping_output_dir=tmp_path,
-        upload_config_dir=tmp_path,
-        config_generation_runner=run_config_generation_job,
-        tagging_ai_service_factory=lambda: object(),
-        taxonomy_governance=object(),
-        link_runner=lambda **_kwargs: {},
-        link_gateway_factory=lambda: object(),
-    )
-    probe = manager.store.create_job("config_generation",
-        {"session_id": session_id, "mode": "bogus",
-         "generation_mode": "batched"})
-    probe_context = JobContext(job_id=probe.id, job_type="config_generation",
-        payload=dict(probe.payload), store=manager.store)
-    with pytest.raises(ValueError, match="unsupported config generation mode"):
-        handler(probe_context)
 
 
 def config_generation_contract__open_generated_config(*, second_fixed_blank: bool = False) -> dict:
@@ -1134,3 +1028,487 @@ def config_generation_contract__open_generated_config(*, second_fixed_blank: boo
     for step in question["parts"][0]["steps"]:
         step["step_score"] = 1
     return result
+
+
+def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
+    """Real API + real job chain; only the model seam is faked."""
+    import asyncio
+    from io import BytesIO
+    from types import SimpleNamespace
+    from docx import Document
+    from backend.api.dependencies import (
+        get_config_mapping_output_dir, get_data_root, get_question_bank_db_path)
+    from backend.jobs.config_generation import run_config_generation_job
+    from backend.jobs.default_handlers import _build_config_generation_handler
+    from backend.jobs.knowledge_link_job import (
+        build_knowledge_link_gateway, run_knowledge_link_job)
+    from question_bank.database.schema import initialize_database
+    from question_bank.knowledge_graph_release import (
+        bootstrap_release, load_active_release)
+    from question_bank.services.ai_tagging_service import AITaggingService
+    from question_bank.taxonomy.governance import TaxonomyGovernance
+    from tests.current_knowledge_support import install_current_knowledge
+
+    data_root = tmp_path / "data"
+    qb_db = data_root / "databases" / "question_bank.db"
+    initialize_database(qb_db)
+    release = load_active_release(
+        Path(__file__).resolve().parents[1]
+        / "user_data" / "databases" / "question_bank.db")
+    bootstrap_release(
+        qb_db, release, actor_ref="test-suite",
+        source_reference="active-release-copy",
+        reason="install active knowledge release for flow test")
+    uploaded = tmp_path / "uploaded"
+    db = open_grading_repositories(tmp_path / "databases" / "grading.db")
+    db.initialize()
+    # The bind step queries grading_sessions through the store's own
+    # connection, so the store must sit on the grading DB, not a jobs.db.
+    manager = JobManager(JobStore(db.db_path), max_workers=1)
+
+    calls = []
+
+    def responses(**kwargs):
+        payload = kwargs.get('kwargs') or kwargs
+        source = payload.get('input')
+        fmt = (payload.get('text') or {}).get('format') or {}
+        fmt_name = str(fmt.get('name') or '')
+        if 'combined_analysis' in fmt_name or 'combined' in fmt_name:
+            kind = 'A'
+            text = source if isinstance(source, str) else source[-1]['content'][0]['text']
+            prompt = json.loads(text if text.lstrip().startswith('{') else text[text.index('{'):])
+        else:
+            text = str(source or '')
+            kind = ('六册'
+                    if 'intake_completion' in text or 'intake-completion' in text
+                    else 'B' if 'knowledge_links' in fmt_name else '六册')
+            prompt = text
+        calls.append({'kind': kind, 'format': fmt_name, 'prompt': prompt})
+        return SimpleNamespace(output_text=a_reply(kind, kwargs, prompt))
+
+    governance = TaxonomyGovernance(knowledge_graph_db_path=qb_db)
+    service = AITaggingService(
+        env={'QUESTION_BANK_TAGGING_API_KEY': 'TEST-key',
+             'QUESTION_BANK_TAGGING_MODEL': 'TEST-model'},
+        protocol_adapter=SimpleNamespace(responses=responses),
+        taxonomy_governance=governance)
+    handler = _build_config_generation_handler(
+        db_path=db.db_path, question_bank_db_path=qb_db, data_root=data_root,
+        mapping_output_dir=data_root / "templates", upload_config_dir=uploaded,
+        config_generation_runner=run_config_generation_job,
+        tagging_ai_service_factory=lambda: service,
+        taxonomy_governance=governance,
+        link_runner=run_knowledge_link_job,
+        link_gateway_factory=lambda: build_knowledge_link_gateway(
+            service, data_root=data_root))
+    manager.register("config_generation", handler)
+    app = create_app()
+    app.dependency_overrides[get_grading_db] = lambda: db
+    app.dependency_overrides[get_job_manager] = lambda: manager
+    app.dependency_overrides[get_upload_config_dir] = lambda: uploaded
+    app.dependency_overrides[get_config_source_service] = (
+        lambda: ConfigSourceService(uploaded))
+    app.dependency_overrides[get_question_bank_db_path] = lambda: qb_db
+    app.dependency_overrides[get_data_root] = lambda: data_root
+    app.dependency_overrides[get_config_mapping_output_dir] = (
+        lambda: data_root / "templates")
+    return TestClient(app), db, manager, calls
+
+
+_EXAM_FLOW__TEXTS = (
+    '下列各组数是勾股数的一组是 A.1,2,3 B.3,4,5 C.4,5,6 D.5,6,7',
+    '直角三角形两直角边分别为3和4，则斜边长为（ ） A.5 B.6 C.7 D.8',
+    '下列各数中是无理数的是 A.0.5 B.√2 C.1/3 D.9',
+    '16的算术平方根是（ ） A.2 B.4 C.8 D.16',
+    '点P(3,-2)在平面直角坐标系的第几象限？ A.一 B.二 C.三 D.四',
+    '化简√8的结果是（ ） A.2√2 B.4 C.√4 D.8',
+    '下列实数中是无理数的是 A.√4 B.√3 C.0.25 D.-5',
+    '一个直角三角形斜边为10，一直角边为6，另一直角边为（ ） A.4 B.6 C.8 D.9',
+    '9的平方根是（ ） A.3 B.±3 C.√3 D.81',
+    '点A(-1,5)关于x轴对称的点的坐标是（ ） A.(1,5) B.(-1,-5) C.(1,-5) D.(-1,5)',
+)
+
+
+def _exam_intake_flow__source(tmp_path: Path, session_id: int, *, questions: int = 6):
+    """Stage a real DOCX paper + answer through ConfigSourceService."""
+    import asyncio
+    from io import BytesIO
+    from docx import Document
+    paper = Document()
+    answer = Document()
+    paper.add_paragraph('八年级数学上学期试卷')
+    answer.add_paragraph('参考答案')
+    for index, text in enumerate(_EXAM_FLOW__TEXTS[:questions], start=1):
+        paper.add_paragraph(f'{index}. {text}')
+        answer.add_paragraph(f'{index}. 【答案】B')
+        answer.add_paragraph(f'【解析】TEST reasoning {index}.')
+    pbuf, abuf = BytesIO(), BytesIO()
+    paper.save(pbuf)
+    answer.save(abuf)
+    async def chunks():
+        yield pbuf.getvalue() + abuf.getvalue()
+    service = ConfigSourceService(tmp_path / "uploaded")
+    return asyncio.run(service.stage_and_parse(
+        session_id=session_id, filename='paper.docx', chunks=chunks(),
+        answer_filename='answer.docx', answer_size=len(abuf.getvalue())))
+
+
+def _exam_flow__a_item(qid):
+    return {
+        "question_id": qid,
+        "tag_analysis": {
+            "method_tags": [], "thought_tags": ["方程思想"],
+            "ability_tags": ["运算能力"], "math_model_tags": [],
+            "special_type_tags": [], "curriculum_sections": [],
+            "predicted_error_patterns": [],
+            "part_features": [{
+                "part_id": "part-1", "part_label": "第1题", "solo": 1,
+                "reasoning": 0, "computation": 1, "context": 0, "hidden": 0,
+                "cases": 0, "param_dynamic": 0, "trap": 0, "knowledge": 0,
+                "context_kind": "无情境", "evidence": "TEST",
+            }],
+            "proposed_tags": [],
+        },
+        "solution_evidence": {
+            "parts": [{
+                "part_id": "part-1", "label": "第1题",
+                "response_mode": "exact_objective", "canonical_answer": "B",
+                "accepted_forms": ["B"], "full_answer": "B",
+                "proof_obligations": [], "visual_requirements": [],
+                "deduction_policy": ["答案不等价则未达成"],
+                "allow_alternative_methods": False,
+                "evidence_points": [{
+                    "evidence_point_id": "answer-1", "target": "选出正确答案",
+                    "observable_evidence": "作答为 B", "fine_term_links": [],
+                    "equivalent_rules": [], "counterexamples": ["作答为 A"],
+                }],
+            }],
+            "auxiliary_rules": [], "rationale": "TEST", "confidence": 0.95,
+        },
+    }
+
+
+def _exam_flow__terms(doc, prefix, *, level3=False):
+    """Collect candidate ids from the request's own candidate catalogs."""
+    found = []
+    def walk(value):
+        if isinstance(value, dict):
+            cid = value.get('id')
+            if isinstance(cid, str) and cid.startswith(prefix):
+                found.append(cid)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            if value and isinstance(value[0], str) and value[0].startswith(prefix):
+                found.append(value[0])
+            for item in value:
+                walk(item)
+    walk(doc.get('candidate_catalogs') or {})
+    if not level3:
+        return sorted(set(found))
+    def depth(cid):
+        return len([part for part in cid.split('_')
+                    if part.isdigit()])
+    level3_ids = [cid for cid in set(found) if depth(cid) >= 3]
+    return sorted(level3_ids)
+
+
+def _exam_flow__b_reply(kind, kwargs, prompt):
+    """B/六册 fake answering from the real request payload."""
+    text = str(prompt)
+    doc = json.loads(text[text.index('{'):])
+    mode = doc.get('mode')
+    if mode == 'intake_completion':
+        catalogs = doc.get('candidate_catalogs') or {}
+        questions = []
+        for q in doc.get('questions') or []:
+            units = []
+            for unit in q.get('units') or []:
+                field = str(unit.get('field') or '')
+                if field == 'knowledge':
+                    terms = _exam_flow__terms(
+                        {'candidate_catalogs': {field: catalogs.get(field)}},
+                        'kp_', level3=True)
+                elif field == 'types':
+                    terms = _exam_flow__terms(
+                        {'candidate_catalogs': {field: catalogs.get(field)}},
+                        'kp_')
+                    terms = [t for t in terms
+                             if t.rsplit('_t', 1)[-1].isdigit()]
+                else:
+                    terms = _exam_flow__terms(
+                        {'candidate_catalogs': {field: catalogs.get(field)}},
+                        'sk_')
+                units.append({'field': field,
+                              'point_id': str(unit.get('point_id') or ''),
+                              'term_ids': terms[:1], 'role': 'direct',
+                              'reason': (''
+                                         if terms else
+                                         'TEST-已核对全部候选题型无合适项')})
+            questions.append({'question_id': int(q['question_id']),
+                              'matches': units})
+        return json.dumps({'questions': questions}, ensure_ascii=False)
+    kp = (_exam_flow__terms(doc, 'kp_', level3=True) or [None])[0]
+    sk = (_exam_flow__terms(doc, 'sk_') or [None])[0]
+    links = [{'fine_term_id': kp, 'role': 'direct'}] if kp else []
+    if sk:
+        links.append({'fine_term_id': sk, 'role': 'direct'})
+    questions = []
+    for q in doc.get('questions') or []:
+        point_ids = []
+        def collect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key == 'evidence_point_id' and isinstance(item, str):
+                        point_ids.append(item)
+                    else:
+                        collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+        collect(q)
+        questions.append({'question_id': int(q['question_id']),
+            'points': [{'evidence_point_id': pid, 'links': links,
+                        'no_match_reason': ''} for pid in point_ids]})
+    return json.dumps({'questions': questions}, ensure_ascii=False)
+
+
+def _exam_flow__contract(question: dict, prompt) -> dict:
+    """Resolve a question's candidate contract (inline or catalog ref)."""
+    contract = question.get('candidate_contract')
+    if isinstance(contract, dict):
+        return contract
+    catalogs = (prompt or {}).get('candidate_contracts') or {}
+    ref = question.get('candidate_contract_ref')
+    resolved = catalogs.get(ref)
+    return resolved if isinstance(resolved, dict) else {}
+
+
+def _exam_flow__first_type_id(candidate_contract: dict) -> str:
+    """Pick a type candidate (_tNN) from the request's own contract."""
+    found = []
+    def is_type(cid):
+        return (isinstance(cid, str) and cid.startswith('kp_')
+                and '_t' in cid and cid.rsplit('_t', 1)[-1].isdigit())
+    def walk(value):
+        if isinstance(value, dict):
+            cid = value.get('id')
+            if is_type(cid):
+                found.append(cid)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            if value and is_type(value[0]):
+                found.append(value[0])
+            for item in value:
+                walk(item)
+    walk(candidate_contract or {})
+    return found[0] if found else ''
+
+
+def test_config_generation_intake_flow_completes_with_deferred_a_and_b(tmp_path: Path):
+    """One A batch (with a swallowed-key defect recovered locally) then real B."""
+    def a_reply(kind, kwargs, prompt):
+        if kind == 'A':
+            items = [_exam_flow__a_item(q['question_id'])
+                     for q in prompt['questions']]
+            for item, q in zip(items, prompt['questions']):
+                item['question_type_labels'] = {
+                    'primary_type_id': _exam_flow__first_type_id(
+                        _exam_flow__contract(q, prompt)),  # '' in deferred A
+                    'secondary_type_ids': [],
+                    'proposed_type_name': '',
+                    'reason': 'TEST-已核对全部候选题型无合适项'}
+            body = json.dumps({'results': items}, ensure_ascii=False)
+            return body.replace('"deduction_policy": [', '"deduction_policy [', 1)
+        return _exam_flow__b_reply(kind, kwargs, prompt)
+
+    client, db, manager, calls = _exam_intake_flow__env(tmp_path, a_reply=a_reply)
+    session_id = db.sessions.create_grading_session(
+        "流程考试", str(tmp_path / "rubric.json"), str(tmp_path / "answer.json"))
+    uploaded = _exam_intake_flow__source(tmp_path, session_id, questions=10)
+    request = {"source_id": uploaded.source_id,
+        "source_revision": uploaded.source_revision,
+        "generation_mode": "batched", "decisions": [], "asset_decisions": [],
+        "sync_to_question_bank": True,
+        "curriculum_volume_id": "bnu24-math-g8-upper"}
+    preview = client.post(
+        f"/api/sessions/{session_id}/config/generation-preview", json=request)
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()["link_plan"]
+    request["link_authorization"] = {**plan, "confirmed": True}
+    submitted = client.post(
+        f"/api/sessions/{session_id}/config/generate-from-source", json=request)
+    assert submitted.status_code == 202, submitted.text
+    job = manager.get(submitted.json()["id"])
+    manager.wait(job.id, timeout=120)
+    result = manager.get(job.id).result
+    a_calls = [c for c in calls if c['kind'] == 'A']
+    for call in a_calls:
+        for question in call['prompt'].get('questions') or []:
+            contract = _exam_flow__contract(question, call['prompt'])
+            assert contract, "A request lacks a candidate contract"
+            # Deferred A drops knowledge/skill candidates by design.
+            knowledge = (contract.get('candidates') or {}).get('knowledge') or {}
+            rows = [row for table in (knowledge.get('tables') or [])
+                    for row in (table.get('rows') or [])]
+            assert not [r for r in rows
+                        if isinstance(r, list) and r and str(r[0]).startswith('kp_')
+                        and not str(r[0]).rsplit('_t', 1)[-1].isdigit()], (
+                "deferred A still carries non-type knowledge candidates")
+    b_calls = [c for c in calls if c['kind'] == 'B']
+    completion_calls = [c for c in calls if c['kind'] == '六册']
+    assert len(a_calls) >= 1
+    assert 1 <= len(b_calls) <= int(plan['request_limit'])
+    assert len(completion_calls) <= int(
+        plan.get('classification_request_limit') or 0)
+    assert result.get('exam_intake_complete') is True
+    assert result.get('outcome') == 'complete'
+    from backend.config_workspace.publish import load_editor_config
+    loaded = load_editor_config(db, session_id)
+    assert loaded.configured
+    assert float((loaded.payload.get('rubric') or {}).get('total_score')
+                 or 0) == 100.0
+    import sqlite3
+    qb_conn = sqlite3.connect(str(
+        tmp_path / 'data' / 'databases' / 'question_bank.db'))
+    link_rows = qb_conn.execute(
+        "SELECT status FROM grading_question_links "
+        "WHERE grading_session_id=?", (str(session_id),)).fetchall()
+    assert len(link_rows) == 10
+    assert all(row[0] == 'confirmed' for row in link_rows)
+    # The frozen evidence snapshot carries the adopted evidence versions,
+    # whose B-provided kp/sk links persist on the bank evidence points.
+    b_terms = set()
+    for call in b_calls:
+        doc = json.loads(str(call['prompt'])[str(call['prompt']).index('{'):])
+        b_terms.update(_exam_flow__terms(doc, 'kp_', level3=True))
+        b_terms.update(_exam_flow__terms(doc, 'sk_'))
+    assert b_terms
+    linked_ids = {
+        row[0] for row in qb_conn.execute(
+            "SELECT stable_key "
+            "FROM effective_evidence_point_knowledge_links")
+    }
+    assert b_terms & linked_ids
+    snapshot_text = json.dumps(loaded.payload, ensure_ascii=False)
+    assert 'evidence_version_id' in snapshot_text \
+        or 'fine_term_links' in snapshot_text
+    duplicates = client.get(
+        f"/api/sessions/{session_id}/config/sources/active/duplicates")
+    assert duplicates.status_code == 200, duplicates.text
+    assert not [item for item in duplicates.json().get('items', [])
+                if item.get('kind') != 'same_session']
+
+
+def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
+        tmp_path: Path):
+    """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
+    state = {'a': 0, 'omit': True}
+
+    def a_reply(kind, kwargs, prompt):
+        if kind == 'A':
+            state['a'] += 1
+            if state['a'] == 1:
+                return '{"results": [{"question_id": "Q1", '  # unrepairable
+            items = [_exam_flow__a_item(q['question_id'])
+                     for q in prompt['questions']]
+            for item in items:
+                item['question_type_labels'] = {
+                    'primary_type_id': '',
+                    'secondary_type_ids': [], 'proposed_type_name': '',
+                    'reason': 'TEST-已核对全部候选题型无合适项'}
+            return json.dumps({'results': items}, ensure_ascii=False)
+        body = _exam_flow__b_reply(kind, kwargs, prompt)
+        # While omit is set, one question's B reply is always dropped so the
+        # gap persists across retry requests and the intake stays blocked.
+        if state['omit'] and kind == 'B':
+            parsed = json.loads(body)
+            parsed['questions'] = parsed['questions'][1:]
+            body = json.dumps(parsed, ensure_ascii=False)
+        return body
+
+    client, db, manager, calls = _exam_intake_flow__env(
+        tmp_path, a_reply=a_reply)
+    session_id = db.sessions.create_grading_session(
+        "流程考试", str(tmp_path / "rubric.json"), str(tmp_path / "answer.json"))
+    uploaded = _exam_intake_flow__source(tmp_path, session_id, questions=10)
+    request = {"source_id": uploaded.source_id,
+        "source_revision": uploaded.source_revision,
+        "generation_mode": "batched", "decisions": [], "asset_decisions": [],
+        "sync_to_question_bank": True,
+        "curriculum_volume_id": "bnu24-math-g8-upper"}
+    preview = client.post(
+        f"/api/sessions/{session_id}/config/generation-preview", json=request)
+    assert preview.status_code == 200, preview.text
+    request["link_authorization"] = {
+        **preview.json()["link_plan"], "confirmed": True}
+    submitted = client.post(
+        f"/api/sessions/{session_id}/config/generate-from-source", json=request)
+    assert submitted.status_code == 202, submitted.text
+    job = manager.get(submitted.json()["id"])
+    manager.wait(job.id, timeout=120)
+    first = manager.get(job.id).result
+    assert first.get('outcome') == 'partial'
+    failed_ids = list(first.get('failed_question_ids') or [])
+    assert failed_ids
+    assert not [c for c in calls if c['kind'] == 'B']
+
+    # The bank holds the analysed questions; duplicates are same-session.
+    duplicates = client.get(
+        f"/api/sessions/{session_id}/config/sources/active/duplicates")
+    assert duplicates.status_code == 200, duplicates.text
+    assert not [item for item in duplicates.json().get('items', [])
+                if item.get('kind') != 'same_session']
+
+    # Paid retry of the failed batch inherits the source authorization.
+    retried = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": job.id, "retry_question_ids": failed_ids})
+    assert retried.status_code == 202, retried.text
+    retry_job = manager.get(retried.json()["id"])
+    assert retry_job.payload.get('link_authorization')
+    manager.wait(retry_job.id, timeout=120)
+    blocked = manager.get(retry_job.id).result
+    assert blocked.get('exam_intake_complete') is False
+    plan = blocked.get('intake_link_plan')
+    assert plan and int(plan.get('request_limit') or 0) >= 1
+    assert blocked.get('exam_intake_failed_source_refs')
+
+    # Free local resume: zero model calls, still blocked, plan unchanged.
+    calls_before = len(calls)
+    free = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": retry_job.id, "local_only": True})
+    assert free.status_code == 202, free.text
+    free_job = manager.get(free.json()["id"])
+    manager.wait(free_job.id, timeout=120)
+    free_result = manager.get(free_job.id).result
+    assert len(calls) == calls_before
+    assert free_result.get('exam_intake_complete') is False
+    assert free_result.get('intake_link_plan')
+
+    # A mismatched authorization is rejected with 409.
+    assert client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": retry_job.id, "local_only": True,
+              "link_authorization": {"request_limit": 99,
+                                     "confirmed": True}}).status_code == 409
+
+    # Paid resume with the exact plan runs B only for the gap and completes.
+    # It chains off the free resume (one retry per source job).
+    state['omit'] = False
+    paid = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": free_job.id, "local_only": True,
+              "link_authorization": {**plan, "confirmed": True}})
+    assert paid.status_code == 202, paid.text
+    paid_job = manager.get(paid.json()["id"])
+    manager.wait(paid_job.id, timeout=120)
+    paid_result = manager.get(paid_job.id).result
+    assert paid_result.get('exam_intake_complete') is True
+    from backend.config_workspace.publish import load_editor_config
+    loaded = load_editor_config(db, session_id)
+    assert loaded.configured
+    assert float((loaded.payload.get('rubric') or {}).get('total_score')
+                 or 0) == 100.0

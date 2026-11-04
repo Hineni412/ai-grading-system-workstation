@@ -1544,6 +1544,10 @@ def run_deferred_question_bank_intake(
     # The exam intake selects B targets and rechecks completeness from these.
     result["adoption_results"] = list(tagging_result.get("adoption_results") or [])
     result["requested_count"] = int(tagging_result.get("requested_count") or 0)
+    result["imported_question_ids"] = _question_ids(
+        import_result.get("successful_question_ids"),
+        allow_empty=True,
+    )
     analysis_incomplete_count = max(
         0,
         len(artifact.bundle.source_fingerprints) - len(artifact.bundle.items),

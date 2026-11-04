@@ -594,6 +594,7 @@ def _run_deferred_adoption(
     # The exam intake selects B targets and rechecks completeness from these.
     assert [(row['question_id'], row['source_question_ref']) for row in reused['adoption_results']] == [(imported_ids[0], 'Q1')]
     assert reused['requested_count'] == 1
+    assert reused['imported_question_ids'] == [imported_ids[0]]
     with connect(question_bank_db) as connection:
         assert connection.execute('SELECT count(*) FROM questions').fetchone()[0] == 1
         assert connection.execute('SELECT count(*) FROM question_solution_evidence_versions').fetchone()[0] == 1

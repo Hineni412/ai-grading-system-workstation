@@ -1377,6 +1377,15 @@ def _run_config_generation_job_impl(
                         "评分依据草稿已保留，重试时会按原来源继续收敛。"
                     )
                 else:
+                    # The intake has already adopted questions; persist the
+                    # classified intake (with intake_question_ids) so the
+                    # session state reflects the partial import and
+                    # duplicate previews can mark this exam's own questions
+                    # as same-session before publish.
+                    classified = classify_intake_result(intake_result)
+                    classified["intake_question_ids"] = (
+                        _intake_question_ids_from_result(intake_result))
+                    persist_intake_result(db, session_id, classified)
                     imported_count = max(
                         0,
                         int(intake_result.get("imported_count") or 0),
@@ -1674,6 +1683,28 @@ def _intake_type_overrides(
     return overrides
 
 
+def _intake_question_ids_from_result(
+    intake_result: Mapping[str, Any],
+) -> list[int]:
+    ids = {
+        int(item["question_id"])
+        for item in (intake_result.get("adoption_results") or [])
+        if isinstance(item, dict) and int(item.get("question_id") or 0) > 0
+    }
+    for item in (intake_result.get("failures") or []):
+        if isinstance(item, dict) and int(item.get("question_id") or 0) > 0:
+            ids.add(int(item["question_id"]))
+    for item in (intake_result.get("failed_question_ids") or []):
+        if int(item or 0) > 0:
+            ids.add(int(item))
+    # imported_question_ids covers every question this intake wrote,
+    # including needs-analysis placeholders for un-analysed items.
+    for item in (intake_result.get("imported_question_ids") or []):
+        if int(item or 0) > 0:
+            ids.add(int(item))
+    return sorted(ids)
+
+
 def _run_exam_paper_intake(
     *,
     context: JobContext,
@@ -1850,11 +1881,8 @@ def _run_exam_paper_intake(
                 evaluated["completion"]["items"]
             )
     classified = classify_intake_result(intake_result)
-    classified["intake_question_ids"] = [
-        int(item["question_id"])
-        for item in adoption_results
-        if int(item.get("question_id") or 0) > 0
-    ]
+    classified["intake_question_ids"] = _intake_question_ids_from_result(
+        intake_result)
     failed_bank_ids = {
         int(qid) for qid in intake_result.get("failed_question_ids") or []
     }
