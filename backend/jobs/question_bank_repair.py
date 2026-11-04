@@ -210,9 +210,9 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 
 
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
-# 只重算该题；知识标准发布新版本或本规则变化时全部重算；词表状态或修订号变化
-# 不触发重算。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 10
+# 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
+# 词表观察变化不等于候选变化。付费前仍由任务现场核对。
+REPAIR_ROW_RULES = 11
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -292,7 +292,16 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                 previous = {'basis': state[0]} if state else {}
             if not layout_ready:
                 previous = {}
-            if (previous.get('source') == source
+            field_catalog_fingerprints = previous.get('field_catalog_fingerprints')
+            if (not field_catalog_fingerprints
+                    or previous.get('taxonomy_generation') != taxonomy_generation):
+                from question_bank.services.intake_classification import complete_candidates, scope_proof
+                field_catalog_fingerprints = {field: scope_proof(field, rows, release_id='',
+                    taxonomy_revision=None)['candidate_fingerprint'] for field, rows in
+                    complete_candidates(_governance_for(db)).items()}
+                if previous.get('field_catalog_fingerprints') != field_catalog_fingerprints:
+                    previous = {}
+            if (previous.get('rules') == REPAIR_ROW_RULES and previous.get('source') == source
                     and previous.get('taxonomy_generation') == taxonomy_generation):
                 return path
             selected = (question_ids if previous.get('basis') == basis
@@ -349,7 +358,8 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                 link_groups=link_groups)
             with store:
                 store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, ?)",
-                              (json.dumps({'basis': basis, 'source': source, 'previews': metadata,
+                              (json.dumps({'rules': REPAIR_ROW_RULES, 'basis': basis, 'source': source, 'previews': metadata,
+                                           'field_catalog_fingerprints': field_catalog_fingerprints,
                                            'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups},
                                           ensure_ascii=False),))
     return path
@@ -366,7 +376,8 @@ def _repair_store(service: QuestionBankReadService):
         rule = store.execute('SELECT rules FROM projection_state WHERE id=1').fetchone()
         if not rule or int(rule[0]) != PROJECTION_RULES:
             raise ValueError('repair display rules not prepared')
-        if 'previews' not in metadata or not metadata.get('display_source'):
+        if (metadata.get('rules') != REPAIR_ROW_RULES or not metadata.get('field_catalog_fingerprints')
+                or 'previews' not in metadata or not metadata.get('display_source')):
             raise ValueError('repair results not published')
         with _read_connection(service.db_path) as bank:
             versions = [int(bank.execute('SELECT version FROM data_versions WHERE domain=?',
@@ -440,7 +451,7 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
             taxonomy, lookup = _governance_for(service.db_path).snapshot_and_identity_lookup(taxonomy_revision=taxonomy_revision)
     review_by_id = {row['id']: row for row in review}
     lanes = dict(previous['all']['todo_counts']) if previous is not None else dict.fromkeys(('ai', 'criteria', 'source', 'no_link', 'pool'), 0)
-    steps = dict(previous['all']['repair_step_counts']) if previous is not None else dict.fromkeys(('analysis', 'types', 'types_junior', 'knowledge_points', 'skills'), 0)
+    steps = dict(previous['all']['repair_step_counts']) if previous is not None else dict.fromkeys(('analysis', 'types', 'types_junior', 'knowledge_points', 'skills', 'attributes'), 0)
     for value in (old_rows or {}).values():
         if value.get('lane') in lanes:
             lanes[value['lane']] -= 1
@@ -463,6 +474,8 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
             if 'types' in missing and not no_match.get('types') and not item.get('type_pending_reason'):
                 item_steps.append('types_junior' if item.get('type_scope') == 'junior' else 'types')
             item_steps.extend(part for part in ('knowledge_points', 'skills') if part in missing and not no_match.get(part))
+            if 'attributes' in missing and not no_match.get('attributes'):
+                item_steps.append('attributes')
             for part in item_steps:
                 steps[part] += 1
         review_item = review_by_id.get(qid)
@@ -501,7 +514,8 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
         if link_groups is not None:
             link_groups[kind] = groups
         preview['request_plan']['link_requests'] = 2 * sum((count + 7) // 8 for count in groups.values())
-        preview['request_plan']['request_limit'] = 2 * preview['request_plan']['analysis_requests'] + preview['request_plan']['link_requests']
+        preview['request_plan']['request_limit'] = (2 * preview['request_plan']['analysis_requests']
+            + preview['request_plan']['link_requests'] + preview['request_plan']['classification_requests'])
         # Preserve the paid-preview fingerprint exactly, without parsing every
         # saved question body again just to serialize the same canonical bytes.
         digest = sha256((json.dumps([kind], ensure_ascii=False)[:-1] + ', [').encode())
@@ -559,6 +573,8 @@ def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all'
             "json_extract(item,'$.item.no_match.types') IS NOT NULL OR "
             "json_extract(item,'$.item.no_match.skills') IS NOT NULL OR "
             "json_extract(item,'$.item.no_match.knowledge_points') IS NOT NULL OR "
+            "json_extract(item,'$.item.no_match.attributes') IS NOT NULL OR "
+            "json_extract(item,'$.item.knowledge_point_reasons') NOT IN ('{}','null') OR "
             "json_extract(item,'$.item.skill_point_reasons') NOT IN ('{}','null'))")
     where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
     with closing(store):
@@ -682,6 +698,17 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             type_reviews.setdefault(int(review[0]), []).append(str(review[1]))
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
+        from question_bank.services.intake_classification import markers, ATTRIBUTES
+        intake_marks = markers(conn, ids)
+        attribute_present = {(int(row[0]), str(row[1])) for row in conn.execute(
+            f"SELECT question_id,tag_type FROM question_tags WHERE question_id IN ({marks}) "
+            "AND tag_type IN ('ability','method','thought','model','special_type')", ids)}
+        from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
+        fine_points = {(int(qid), version, pid) for qid, version, pid, key in conn.execute(
+            f"SELECT question_id,evidence_version_id,evidence_point_id,stable_key FROM effective_evidence_point_knowledge_links "
+            f"WHERE question_id IN ({marks}) AND resolution_status='resolved' AND weight>0 "
+            "AND graph_release_id=?", [*ids, snapshot.get('release')])
+            if (curriculum_knowledge_node(key) or {}).get('level') == 3}
     items = []
     completion = {}
     pending: dict[int, list[str]] = {}
@@ -714,6 +741,13 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             missing.append('types')
         if not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
             missing.append('knowledge_points')
+        attribute_gaps = [field for field, pid in intake_marks.get(qid, {})
+                          if field in ATTRIBUTES and not pid and (qid, field) not in attribute_present]
+        if attribute_gaps:
+            missing.append('attributes')
+        has_point_reserve = any(m.get('state') == 'no_match' and m.get('full_scope')
+            and m.get('scope', {}).get('graph_release_id') == snapshot.get('release')
+            for m in intake_marks.get(qid, {}).values())
         basic_ready = not set(missing) & {'tags', 'evidence', 'criteria'} and qid not in missing_answers
         completion[qid] = {
             'workflow': ('needs_attention' if not basic_ready or state.get('criteria_needs_review')
@@ -724,9 +758,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                             if qid in skill_capable and qid in snapshot['gap_points'] else 'linked' if snapshot['by_question'].get(qid)
                             else 'out_of_scope' if qid in snapshot['unlinked'] and qid not in skill_capable
                             else 'not_required'),
-            'classification': 'pending' if set(missing) & {'types', 'knowledge_points', 'skills'} else 'matched',
+            'classification': 'pending' if set(missing) & {'types', 'knowledge_points', 'skills', 'attributes'} else 'matched',
         }
-        if ((not missing and qid not in missing_answers) or (kind == 'skills' and 'skills' not in missing)
+        if ((not missing and qid not in missing_answers and not has_point_reserve) or (kind == 'skills' and 'skills' not in missing)
                 or (kind == 'analysis' and not set(missing) & {'tags', 'evidence', 'criteria'} and qid not in missing_answers)):
             continue
         pending[qid] = missing
@@ -738,6 +772,10 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
             governance = _governance_for(db)
+            from question_bank.services.intake_classification import complete_candidates, scope_proof
+            intake_catalogues = complete_candidates(governance) if any(intake_marks.values()) else {}
+            intake_fingerprints = {field: scope_proof(field, candidates, release_id=snapshot.get('release'),
+                taxonomy_revision=None)['candidate_fingerprint'] for field, candidates in intake_catalogues.items()}
 
             def _with_type_candidates(questions, junior: bool = False):
                 # 清单只需题型候选；完整候选目录只在付费任务里构建。
@@ -749,21 +787,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                     'question_type_mode': bool(rows[question.question_id]),
                     'candidates': {'knowledge': rows[question.question_id]},
                     **({'type_candidate_scope': 'junior'} if junior else {})}) for question in questions]
-
-            def _link_no_match_text(values, part: str, evidence_version_id: str,
-                                    release_id: str) -> str:
-                record = next((marker for value in values
-                               if (marker := _status_marker(value, 'link_unmatched')) is not None
-                               and marker.get('part') == part
-                               and str(marker.get('evidence_version_id') or '') == evidence_version_id
-                                and str(marker.get('graph_release_id') or '') == release_id
-                               ), None)
-                if record is None:
-                    return ''
-                if record.get('review_source') == 'no_candidates':
-                    return ('此前知识点候选不足，等待批量归并' if part == 'knowledge_points'
-                            else '此前关键步骤候选不足，等待批量归并')
-                return ''
 
             load_failures: dict[int, str] = {}
             inputs = {q.question_id: q for q in load_inputs_by_volume(
@@ -832,7 +855,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 if pending_states[qid]['workspace'].get('state') == 'rejected':
                     blocked = '训练判定已拒绝，请先核对题面或人工修正'
                     blocked_kind = 'review'
-                type_pending = '本章尚无候选题型，需在基础分析完成后按章整理题型' if 'types' in missing and qid in inputs and inputs[qid].taxonomy_contract.get('question_type_mode') is not True else ''
+                type_pending = ''
                 type_review = None
                 if 'types' in missing and qid in inputs:
                     for value in type_reviews.get(qid, ()):
@@ -847,50 +870,68 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 type_scope = 'junior' if (
                     type_review is not None and qid not in junior_reviews
                     and not entrance_item) else 'volume'
-                if type_review is not None and type_scope == 'volume' and not entrance_item:
-                    type_pending = '已核对当前候选，暂无合适题型；保留待归类，整理题型或调整候选范围后再匹配'
                 no_match: dict[str, str] = {}
                 gap_points = skill_gaps.get(qid, [])
                 skill_point_reasons: dict[str, str] = {}
-                for value in type_reviews.get(qid, ()):
-                    marker = _status_marker(value, 'link_unmatched')
-                    if (marker is None or marker.get('part') != 'skills'
-                            or str(marker.get('evidence_version_id') or '') != str(profile.get('evidence_version_id') or '')
-                            or str(marker.get('graph_release_id') or '') != str(snapshot.get('release') or '')):
-                        continue
-                    if marker.get('review_source') == 'no_candidates':
-                        skill_point_reasons.update({point['point_id']: '本小节没有候选关键步骤' for point in gap_points})
-                    elif marker.get('review_source') == 'model_result' and isinstance(marker.get('point_reasons'), dict):
-                        skill_point_reasons.update({str(pid): reason.strip() for pid, reason in marker['point_reasons'].items()
-                            if isinstance(reason, str) and reason.strip() and any(p['point_id'] == str(pid) for p in gap_points)})
+                from question_bank.services.intake_classification import valid_marker
+                current_marks = {key: marker for key, marker in intake_marks.get(qid, {}).items()
+                    if valid_marker(marker, source_hash=inputs[qid].source_content_hash if qid in inputs else '',
+                        evidence_version_id=str(profile.get('evidence_version_id') or '') if key[1] else None,
+                        release_id=snapshot.get('release'),
+                        candidate_fingerprint=intake_fingerprints.get(key[0]))
+                    or (marker.get('state') in {'sending', 'unknown', 'save_failed'}
+                        and qid in inputs and marker.get('source_hash') == inputs[qid].source_content_hash
+                        and (not key[1] or marker.get('evidence_version_id') == profile.get('evidence_version_id')))}
+                full_unmatched = {key: marker['reason'] for key, marker in current_marks.items()
+                    if marker.get('state') == 'no_match' and marker.get('full_scope') and marker.get('reason')}
+                full_unmatched = {(field, pid): reason for (field, pid), reason in full_unmatched.items()
+                    if (field == 'types' and 'types' in missing)
+                    or (field in ATTRIBUTES and (qid, field) not in attribute_present)
+                    or (field == 'skills' and any(p['point_id'] == pid for p in gap_points))
+                    or (field == 'knowledge' and (qid, profile.get('evidence_version_id'), pid) not in fine_points)}
+                if not missing and not full_unmatched:
+                    continue
+                skill_point_reasons = {pid: reason for (field, pid), reason in full_unmatched.items()
+                    if field == 'skills' and any(p['point_id'] == pid for p in gap_points)}
                 unexplained = [point for point in gap_points if point['point_id'] not in skill_point_reasons]
-                if qid in junior_reviews:
-                    no_match['types'] = f"AI 已核对全初中候选题型：{junior_reviews[qid]['reason'].strip()}"
-                elif type_review is not None:
-                    no_match['types'] = f"AI 已核对当前候选题型：{type_review['reason'].strip()}"
-                elif type_pending:
-                    no_match['types'] = type_pending
-                for part in ('knowledge_points', 'skills'):
-                    if part not in missing:
-                        continue
-                    text = (f'{len(gap_points)} 个步骤本小节无合适技能' if part == 'skills' and gap_points and not unexplained
-                            else '' if part == 'skills' else _link_no_match_text(
-                        type_reviews.get(qid, ()), part,
-                        str(profile.get('evidence_version_id') or ''),
-                        str(snapshot.get('release') or '')))
-                    if text:
-                        no_match[part] = text
+                if 'types' in missing and ('types', '') in full_unmatched:
+                    no_match['types'] = 'AI 已核对全初中候选题型：' + full_unmatched[('types', '')]
+                elif ('types' in missing and qid in junior_reviews
+                        and junior_reviews[qid].get('release_id') == snapshot.get('release')
+                        and not any(field == 'types' and marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}
+                                    for (field, _), marker in current_marks.items())):
+                    # Compatibility: an exact full-catalog type fingerprint is
+                    # already a verifiable scope, unlike a bare legacy label.
+                    no_match['types'] = 'AI 已核对全初中候选题型：' + junior_reviews[qid]['reason'].strip()
+                if 'skills' in missing and gap_points and not unexplained:
+                    no_match['skills'] = f'{len(gap_points)} 个判定点已核对六册，无合适关键步骤'
+                knowledge_reasons = {pid: reason for (field, pid), reason in full_unmatched.items() if field == 'knowledge'}
+                required_points = {point['evidence_point_id'] for part in verified.get(qid, profile).get('evidence', {}).get('parts', [])
+                                   for point in part.get('evidence_points', [])}
+                if 'knowledge_points' in missing and required_points and required_points <= set(knowledge_reasons):
+                    no_match['knowledge_points'] = '已核对六册，无合适细项知识点'
+                attribute_reasons = {field: reason for (field, pid), reason in full_unmatched.items()
+                                     if field in ATTRIBUTES and (qid, field) not in attribute_present}
+                attribute_gaps = {field for field, pid in intake_marks.get(qid, {})
+                    if field in ATTRIBUTES and not pid and (qid, field) not in attribute_present}
+                if 'attributes' in missing and attribute_gaps and attribute_gaps <= set(attribute_reasons):
+                    no_match['attributes'] = '；'.join(attribute_reasons.values())
                 legacy_unclassified = bool(
                     'types' in missing and 'types' not in no_match
                     and any(_status_marker(value, 'type_unclassified') is not None
                             for value in type_reviews.get(qid, ())))
                 if not blocked:
+                    unavailable = [marker for marker in current_marks.values()
+                        if marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}]
+                    if unavailable:
+                        blocked = '六册补打尚未可靠完成：' + '；'.join(str(m.get('reason') or m['state']) for m in unavailable)
+                        blocked_kind = 'review'
                     if type_pending and missing == ['types']:
                         blocked = type_pending
                         blocked_kind = 'type_pending'
-                    elif all(part in no_match for part in missing):
+                    elif not blocked and missing and all(part in no_match for part in missing):
                         blocked = '；'.join(no_match[part] for part in missing)
-                        blocked_kind = 'type_pool' if qid in junior_reviews else 'no_match'
+                        blocked_kind = 'type_pool' if no_match.get('types') else 'no_match'
                 item = {'id': qid, 'question_number': str(row['question_number']), 'paper_title': row['paper_title'],
                         'missing': missing, 'blocked_reason': blocked, 'blocked_kind': blocked_kind,
                         'type_pending_reason': type_pending, 'no_match': no_match,
@@ -898,22 +939,25 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         'curriculum_volume_id': volumes.get(qid),
                         'skill_gap_points': skill_gaps.get(qid, []),
                         'skill_point_reasons': skill_point_reasons,
+                        'knowledge_point_reasons': knowledge_reasons,
+                        'attribute_no_match': attribute_reasons,
+                        'classification_states': [{'field': field, 'point_id': pid, 'state': marker.get('state'),
+                            'reason': marker.get('reason', '')} for (field, pid), marker in current_marks.items()],
                         'legacy_unclassified': legacy_unclassified and type_scope == 'volume',
                         'stem_preview': (_stem_preview(inputs[qid].tagging_context.question_text)
                                          if qid in inputs else '')}
                 conclusion_parts = set(no_match)
-                if type_review is not None or qid in junior_reviews:
-                    conclusion_parts.add('types')
                 if blocked_kind == 'source':
                     completion[qid]['basic'] = 'source_review'
                     completion[qid]['training'] = 'blocked'
                 if 'skills' in missing and 'skills' in conclusion_parts:
                     completion[qid]['diagnostics'] = 'unmatched'
-                classification_missing = set(missing) & {'types', 'knowledge_points', 'skills'}
+                classification_missing = set(missing) & {'types', 'knowledge_points', 'skills', 'attributes'}
                 if classification_missing and classification_missing <= conclusion_parts:
                     completion[qid]['classification'] = 'unmatched'
                 if (completion[qid]['basic'] == 'complete' and not states[qid].get('criteria_needs_review')
                         and blocked_kind not in {'source', 'review', 'standard'}
+                        and (missing or full_unmatched)
                         and set(missing) <= {part for part, reason in no_match.items() if reason.strip()}):
                     completion[qid]['workflow'] = 'awaiting_classification'
                 item['completion'] = completion[qid]
@@ -968,7 +1012,7 @@ def _preview(kind: str, items: list[dict[str, Any]], scanned_count: int, *,
             'key_step_volume_ids': list(key_step_volume_ids),
             'repairable_count': sum(not item['blocked_reason'] for item in items),
             'counts': {part: sum(part in item['missing'] for item in items)
-                       for part in ('tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points')},
+                       for part in ('tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points', 'attributes')},
             'items': items, 'model_calls': 0,
             'request_plan': repair_request_plan(items),
             'completion_summary': summary, 'completion_by_question': completion,
@@ -984,12 +1028,18 @@ def link_request_bound(items) -> int:
     return 2 * sum((count + 7) // 8 for count in groups.values())
 
 
+def intake_link_plan(count: int, *, completion: bool = True) -> dict[str, int]:
+    plan = {'question_count': count, 'request_limit': 2 * ((count + 7) // 8)}
+    if completion:
+        plan.update(completion_version=1, classification_request_limit=count)
+    return plan
+
+
 def _repair_request_ids(items):
     eligible = [item for item in items if not item.get('blocked_reason')]
-    analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}
-                or ('types' in item['missing'] and not item.get('type_pending_reason') and 'types' not in item.get('no_match', {}))}
+    analysis = {item['id'] for item in eligible if set(item['missing']) & {'tags', 'evidence', 'criteria'}}
     links = analysis | {item['id'] for item in eligible if any(
-        part in item['missing'] and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points'))}
+        part in item['missing'] and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points', 'types', 'attributes'))}
     return eligible, analysis, links
 
 
@@ -1003,12 +1053,21 @@ def _repair_link_groups(items) -> dict[str, int]:
     return groups
 
 
-def repair_request_plan(items) -> dict[str, int]:
+def repair_request_plan(items, *, completion: bool = True) -> dict[str, int]:
+    items = list(items)
     eligible, analysis, links = _repair_request_ids(items)
+    if not completion:
+        analysis |= {item['id'] for item in eligible if 'types' in item['missing']
+            and not item.get('type_pending_reason') and 'types' not in item.get('no_match', {})}
+        links = analysis | {item['id'] for item in eligible if any(part in item['missing']
+            and part not in item.get('no_match', {}) for part in ('skills', 'knowledge_points'))}
     a, b = len(analysis), len(links)
     link_requests = link_request_bound(item for item in eligible if item['id'] in links)
-    return {'analysis_questions': a, 'link_questions': b, 'analysis_requests': a, 'repair_requests': a,
+    plan = {'analysis_questions': a, 'link_questions': b, 'analysis_requests': a, 'repair_requests': a,
             'link_requests': link_requests, 'request_limit': 2 * a + link_requests}
+    if completion:
+        plan.update(classification_requests=b, request_limit=plan['request_limit'] + b)
+    return plan
 
 
 def run_question_bank_repair_job(*, context: JobContext, question_bank_db_path: Path,
@@ -1042,7 +1101,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     analysis_ids = [item['id'] for item in candidates if set(item['missing']) & {'tags', 'evidence', 'criteria'}]
     type_ids = []
     junior_ids = {item['id'] for item in candidates if item.get('type_scope') == 'junior'}
-    type_candidates = [item['id'] for item in candidates if 'types' in item['missing']
+    type_candidates = [item['id'] for item in candidates if 'classification_requests' not in (payload.get('request_plan') or {})
+                       and 'types' in item['missing']
                        and not item.get('type_pending_reason')
                        and 'types' not in item.get('no_match', {})]
     if type_candidates:
@@ -1070,6 +1130,7 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             members = set(group)
             child = replace(context, payload={'question_ids': group,
                 'curriculum_volume_id': volume_id, 'repair_missing_only': True,
+                'intake_completion': 'classification_requests' in (payload.get('request_plan') or {}),
                 'repair_type_question_ids': [qid for qid in type_ids if qid in members],
                 'junior_type_question_ids': sorted(junior_ids & members)})
             part = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
@@ -1096,7 +1157,7 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     # B uses only usable A results and keeps all saved point content.
     link_ids = [item['id'] for item in after['items'] if not item['blocked_reason']
                 and any(part in item['missing'] and part not in item.get('no_match', {})
-                        for part in ('skills', 'knowledge_points'))
+                        for part in ('skills', 'knowledge_points', 'types', 'attributes'))
                 and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
                 and item['id'] not in analysis_failures]
     result['skill_count'] = len(link_ids)
@@ -1110,7 +1171,10 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                 item for item in after['items'] if item['id'] in link_ids)
             child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
                 'authorization': {'request_limit': min(link_bound,
-                    int((payload.get('request_plan') or {}).get('link_requests', link_bound)))}})
+                    int((payload.get('request_plan') or {}).get('link_requests', link_bound))),
+                    **({'confirmed': True, 'completion_version': 1,
+                        'classification_request_limit': int(payload['request_plan']['classification_requests'])}
+                       if 'classification_requests' in (payload.get('request_plan') or {}) else {})}})
             link_result = link_runner(context=child, question_bank_db_path=question_bank_db_path,
                         data_root=data_root, link_gateway=link_gateway_factory(),
                         taxonomy_governance=taxonomy_governance)

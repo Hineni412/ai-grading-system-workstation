@@ -1979,6 +1979,18 @@ class TaxonomyGovernance:
     def prompt_contract(self, context: object = None) -> dict[str, Any]:
         return self.prompt_contracts({"single": context})["single"]
 
+    def complete_attribute_candidates(self) -> dict[str, list[dict[str, Any]]]:
+        """Unranked published attributes, with the same boundaries as round A."""
+        catalog = self._prompt_catalog()
+        state = self._read_state(catalog=catalog, read_only=True)
+        terms, _, _ = self._combined_terms(state, catalog=catalog, index_names=False,
+                                         borrow_details=True)
+        return {dimension: [{"id": term['id'], "name": term['name'],
+            **definition_for_attribute(term['name']), **{key: copy.deepcopy(term[key])
+                for key in ('definition', 'include_scope', 'exclude_scope', 'anchors') if key in term}}
+            for term in terms if term['dimension'] == dimension and term['status'] == _ACTIVE_TERM_STATUS]
+            for dimension in ('ability', 'method', 'thought', 'model', 'special_type')}
+
     def type_candidates(
         self,
         contexts: Mapping[object, object],

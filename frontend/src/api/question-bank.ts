@@ -25,9 +25,9 @@ export const QUESTION_BANK_TAG_TYPES = [
 export type QuestionBankTagType = (typeof QUESTION_BANK_TAG_TYPES)[number]
 
 export type QuestionRepairKind = 'skills' | 'analysis' | 'all'
-export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points'
+export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points' | 'attributes'
 export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match' | 'type_pool'
-export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills'
+export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills' | 'attributes'
 export interface QuestionCompletion {
   workflow?: 'complete' | 'awaiting_classification' | 'needs_attention'
   basic: 'complete' | 'incomplete' | 'source_review'
@@ -67,7 +67,7 @@ export interface QuestionRepairPreview {
   classification_review_count?: number
   pool_fingerprint?: string
   todo_counts?: Record<'ai' | 'criteria' | 'source' | 'no_link' | 'pool', number>
-  repair_step_counts?: Record<'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills', number>
+  repair_step_counts?: Record<'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills' | 'attributes', number>
   page?: number
   page_size?: number
   page_total?: number
@@ -79,18 +79,20 @@ export interface AnalysisRequestPlan {
   analysis_requests: number
   repair_requests: number
   link_requests: number
+  classification_requests?: number
   request_limit: number
 }
-export function analysisRequestPlan(analysisCount: number, linkCount: number, linkRequests = 2 * Math.ceil(linkCount / 8)): AnalysisRequestPlan {
+export function analysisRequestPlan(analysisCount: number, linkCount: number, linkRequests = 2 * Math.ceil(linkCount / 8), classificationRequests = linkCount): AnalysisRequestPlan {
   return { analysis_questions: analysisCount, link_questions: linkCount, analysis_requests: analysisCount,
-    repair_requests: analysisCount, link_requests: linkRequests, request_limit: 2 * analysisCount + linkRequests }
+    repair_requests: analysisCount, link_requests: linkRequests, classification_requests: classificationRequests,
+    request_limit: 2 * analysisCount + linkRequests + classificationRequests }
 }
 export function repairRequestPlan(items: QuestionRepairPreview['items']): AnalysisRequestPlan {
   const eligible = items.filter(item => !item.blocked_reason)
-  const analysis = new Set(eligible.filter(item => item.missing.some(part => ['tags', 'evidence', 'criteria'].includes(part))
-    || (item.missing.includes('types') && !item.type_pending_reason && !item.no_match?.types)).map(item => item.id))
+  const analysis = new Set(eligible.filter(item => item.missing.some(part => ['tags', 'evidence', 'criteria'].includes(part))).map(item => item.id))
   const links = new Set([...analysis, ...eligible.filter(item => (['skills', 'knowledge_points'] as const)
-    .some(part => item.missing.includes(part) && !item.no_match?.[part])).map(item => item.id)])
+    .some(part => item.missing.includes(part) && !item.no_match?.[part])
+    || item.missing.includes('types') && !item.no_match?.types || item.missing.includes('attributes')).map(item => item.id)])
   const linkGroups = new Map<string, number>()
   for (const item of eligible) {
     if (!links.has(item.id)) continue
@@ -101,7 +103,7 @@ export function repairRequestPlan(items: QuestionRepairPreview['items']): Analys
   return analysisRequestPlan(analysis.size, links.size, linkRequests)
 }
 export function analysisIntakeCostNote(plan: AnalysisRequestPlan): string {
-  return `本次最多发送 ${plan.request_limit} 次请求：题目分析不超过 ${plan.analysis_requests} 次，定向修复不超过 ${plan.repair_requests} 次，补关联不超过 ${plan.link_requests} 次。按服务商计费，结果未知时不会自动重发。`
+  return `本次最多发送 ${plan.request_limit} 次请求：题目分析不超过 ${plan.analysis_requests} 次，定向修复不超过 ${plan.repair_requests} 次，补关联不超过 ${plan.link_requests} 次，六册缺项补打不超过 ${plan.classification_requests ?? 0} 次。六册仅补缺失字段，明确无匹配才进入分类储备。按服务商计费，结果未知时不会自动重发。`
 }
 
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
@@ -120,9 +122,9 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
         && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending', 'no_match', 'type_pool'].includes(String(item.blocked_kind)))
         && (item.type_scope === undefined || ['volume', 'junior'].includes(String(item.type_scope)))
         && (item.no_match === undefined || (isRecord(item.no_match)
-          && Object.entries(item.no_match).every(([key, text]) => ['types', 'knowledge_points', 'skills'].includes(key) && typeof text === 'string')))
+          && Object.entries(item.no_match).every(([key, text]) => ['types', 'knowledge_points', 'skills', 'attributes'].includes(key) && typeof text === 'string')))
         && (item.legacy_unclassified === undefined || typeof item.legacy_unclassified === 'boolean')
-        && Array.isArray(item.missing) && item.missing.every(part => ['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].includes(String(part))))
+        && Array.isArray(item.missing) && item.missing.every(part => ['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points', 'attributes'].includes(String(part))))
       || (value.model_name !== undefined && value.model_name !== null && typeof value.model_name !== 'string')
       || (value.pool_review_job_id !== undefined && value.pool_review_job_id !== null
         && !(Number.isSafeInteger(value.pool_review_job_id) && Number(value.pool_review_job_id) > 0))
@@ -2573,9 +2575,9 @@ export interface ChapterTypePlan {
   planned_requests: number
   model_calls: 0
   pending_question_ids?: number[]
-  link_plan?: { question_count: number; request_limit: number }
+  link_plan?: Omit<KnowledgeLinkAuthorization, 'confirmed'>
 }
-export type KnowledgeLinkAuthorization = { question_count: number; request_limit: number; confirmed: true }
+export type KnowledgeLinkAuthorization = { question_count: number; request_limit: number; completion_version?: 1; classification_request_limit?: number; confirmed: true }
 export type ChapterTypeAuthorization = ChapterTypePlan & { confirmed: true; request_limit: number }
 export function decodeChapterTypePlan(value: unknown): ChapterTypePlan {
   if (!isRecord(value) || typeof value.base_release_id !== 'string' || typeof value.input_fingerprint !== 'string'

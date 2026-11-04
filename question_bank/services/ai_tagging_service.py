@@ -2541,6 +2541,7 @@ def _with_quality(
     governance: Any | None = None,
     taxonomy_contract: Mapping[str, Any] | None = None,
     question_ref: str | None = None,
+    allow_missing_ability: bool = False,
 ) -> AITaggingResult:
     contract = _resolve_prompt_contract(taxonomy_contract, context)
     revision = _taxonomy_revision(contract)
@@ -2606,6 +2607,7 @@ def _with_quality(
         proposals=proposals,
         governance_status=governance_status,
         governance_notes=governance_notes,
+        allow_missing_ability=allow_missing_ability,
     )
     payload = normalized_analysis.to_dict()
     payload["confidence"] = confidence
@@ -2670,6 +2672,7 @@ def _evaluate_analysis_quality(
     proposals: list[dict[str, Any]] | None = None,
     governance_status: str = "complete",
     governance_notes: list[str] | None = None,
+    allow_missing_ability: bool = False,
 ) -> tuple[str, list[str], float]:
     notes: list[str] = list(governance_notes or [])
     pending_proposals = list(proposals or [])
@@ -2679,7 +2682,7 @@ def _evaluate_analysis_quality(
         if isinstance(item, Mapping)
     }
     missing = []
-    if not analysis.ability_tags and "ability" not in proposal_dimensions:
+    if not analysis.ability_tags and "ability" not in proposal_dimensions and not allow_missing_ability:
         missing.append("缺少能力标签")
     if not analysis.part_features:
         missing.extend(analysis.part_feature_issues or ["缺少逐小问难度特征"])

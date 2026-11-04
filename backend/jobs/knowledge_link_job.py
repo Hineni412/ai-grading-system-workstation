@@ -92,7 +92,7 @@ def _link_batches(items, key_of, batch_size, point_limit=_MAX_LINK_POINTS):
     return batches
 
 
-def link_request_schema(mode: str = '') -> dict[str, Any]:
+def link_request_schema(mode: str = '', *, field_no_match: bool = False) -> dict[str, Any]:
     """JSON schema the link gateway sends with every request."""
     link = {'type': 'object', 'additionalProperties': False,
             'properties': {'fine_term_id': {'type': 'string'},
@@ -105,6 +105,9 @@ def link_request_schema(mode: str = '') -> dict[str, Any]:
     if mode == 'missing_links':
         point['properties']['no_match_reason'] = {'type': 'string'}
         point['required'].append('no_match_reason')
+        if field_no_match:
+            point['properties']['knowledge_no_match_reason'] = {'type': 'string'}
+            point['required'].append('knowledge_no_match_reason')
     question = {'type': 'object', 'additionalProperties': False,
                 'properties': {'question_id': {'type': 'integer'},
                                'points': {'type': 'array', 'items': point}},
@@ -244,18 +247,32 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         gateway.response_received = False
         if service.mock_mode:
             raise RuntimeError('knowledge link needs a configured tagging model')
-        schema = link_request_schema(str(request.get('mode') or ''))
+        completion = request.get('mode') == 'intake_completion'
+        field_no_match = request.get('field_no_match_version') == 1
+        schema = link_request_schema(str(request.get('mode') or ''), field_no_match=field_no_match)
         rules = _LINK_RULES
+        if completion:
+            from question_bank.services.intake_classification import completion_schema, COMPLETION_RULES
+            schema, rules = completion_schema(), COMPLETION_RULES
         if request.get('mode') == 'missing_links':
             rules = rules.replace('连小节也不能确定时返回空 links。', '') + (
                 '每道缺知识的题至少给一个判定点关联1个 level=3 的细项知识点。'
                 'needs_skill=true 的点必须在 links 给出 sk_ 技能，或在 no_match_reason 写'
                 '“本小节无合适技能：<具体理由>”；其他点的 no_match_reason 写空串。'
                 '以前学期的技能只能标 supporting_prerequisite。不得用无匹配理由代替细项知识点。')
+            if field_no_match:
+                rules = rules.replace('每道缺知识的题至少给一个判定点关联1个 level=3 的细项知识点。',
+                    'needs_knowledge=true 的判定点选择适用的 level=3 细项知识点，或在 knowledge_no_match_reason '
+                    '明确说明本轮候选无合适细项的数学理由；其他点该理由留空。').replace(
+                    '不得用无匹配理由代替细项知识点。',
+                    '明确无匹配后本轮不重复匹配同一字段，后续仅该缺项检查六册完整词表。')
         # Keep the paid identity independent of this serialization change. Old
         # saved/unknown requests must not become fresh chargeable requests.
         identity_prompt = rules + '\n' + json.dumps(request, ensure_ascii=False)
         prompt = identity_prompt
+        if completion:
+            prompt = rules + '\n' + json.dumps({key: value for key, value in request.items()
+                if key != 'completion_items'}, ensure_ascii=False, separators=(',', ':'))
         if request.get('mode') == 'missing_links':
             prompt = rules + (
                 '各题 candidate_catalog_ref 指向顶层 candidate_catalogs 的对应目录；'
@@ -267,7 +284,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             ) + json.dumps(_shared_link_candidates(request), ensure_ascii=False, separators=(',', ':'))
         kwargs = {'text': {'format': {'type': 'json_schema', 'name': 'criterion_knowledge_links',
                                      'strict': True, 'schema': schema}}, 'input': prompt}
-        if request.get('mode') == 'missing_links':
+        if request.get('mode') in {'missing_links', 'intake_completion'}:
             kwargs['max_output_tokens'] = _LINK_REPLY_TOKENS
         # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
         operation_id = 'knowledge_link:' + hashlib.sha256(
@@ -276,15 +293,19 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                 + json.dumps(schema, sort_keys=True)
             ).encode("utf-8")
         ).hexdigest()[:32]
+        if completion:
+            operation_id = str(request['request_id'])
+        gateway.operation_id = operation_id
         record = archive.load(operation_id, operation_id)
         legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
         if recover_only and record is None and not legacy:
             raise AnalysisRecoveryError('没有找到原关联返回；本地恢复不会请求模型。')
         record = archive.prepare_request(
             operation_id=operation_id, request_id=operation_id, model_name=service.model,
-            projection='knowledge_links', request=request,
-            question_sources={str(q['question_id']): str(q.get('evidence_version_id') or '') for q in request.get('questions', ())},
-            taxonomy_contracts={str(q['question_id']): q.get('candidates', []) for q in request.get('questions', ())})
+            projection='intake_completion' if completion else 'knowledge_links', request=request,
+            question_sources={str(q['question_id']): str(q.get('source_hash' if completion else 'evidence_version_id') or '') for q in request.get('questions', ())},
+            taxonomy_contracts=(request['candidate_catalogs'] if completion else
+                {str(q['question_id']): q.get('candidates', []) for q in request.get('questions', ())}))
         if record is not None:
             output = str(record.get('raw_response') or '')
             gateway.reused_saved_response = True
@@ -309,6 +330,9 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                             usage=usage_fields(response), latency_ms=int((perf_counter() - started) * 1000))
         gateway.response_received = True
         parsed = parse_json_object_locally(output).payload
+        if completion:
+            from question_bank.services.intake_classification import receive_completion
+            return receive_completion(parsed)
         if not isinstance(parsed, Mapping):
             raise ValueError('knowledge link response must contain questions')
         received, errors = _receive_link_response(parsed)
@@ -327,9 +351,24 @@ def run_knowledge_link_job(**kwargs: Any) -> dict[str, object]:
     keys = [f"question-bank-analysis:{database}"]
     keys.extend(f"tagging-sync:{database}:{int(qid)}" for qid in (ids or []))
     from question_bank.services.question_projection import read_model_write_batch
-    with keyed_execution_locks(keys, cancel_check=context.raise_if_cancelled), read_model_write_batch(
-            kwargs['question_bank_db_path'], kwargs['data_root']):
-        return _run_knowledge_link_job(**kwargs)
+    with keyed_execution_locks(keys, cancel_check=context.raise_if_cancelled):
+        with read_model_write_batch(kwargs['question_bank_db_path'], kwargs['data_root']):
+            summary = _run_knowledge_link_job(**kwargs)
+            authorization = context.payload.get('authorization') or {}
+            if (context.payload.get('mode') == 'missing_links'
+                    and authorization.get('completion_version') == 1):
+                summary['classification_completion'] = _complete_intake_classification(
+                    **kwargs, prior_summary=summary)
+        if context.payload.get('mode') == 'missing_links':
+            from .question_bank_repair import repair_preview
+            from question_bank.services.question_read_service import QuestionBankReadService
+            final = repair_preview(QuestionBankReadService(kwargs['question_bank_db_path'],
+                data_root=kwargs['data_root']), 'all', ids)
+            summary['completion_summary'] = final['completion_summary']
+            summary['outcome'] = 'partial' if final['completion_summary']['needs_attention_count'] else 'complete'
+            summary['remaining'] = [{'id': row['id'], 'missing': row['missing'],
+                'reason': row.get('attention_reason') or row.get('blocked_reason') or ''} for row in final['items']]
+        return summary
 
 
 def _run_knowledge_link_job(
@@ -446,6 +485,7 @@ def _run_knowledge_link_job(
             effective = load_point_links(db_path, [version['evidence_version_id']], release_id,
                 connection=connection).get(version['evidence_version_id'], {})
             markers = []
+            completed_fields = {}
             for row in connection.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'",
                                           (version['question_id'],)):
                 try:
@@ -456,14 +496,25 @@ def _run_knowledge_link_job(
                         and marker.get('evidence_version_id') == version['evidence_version_id']
                         and marker.get('graph_release_id') == release_id):
                     markers.append(marker)
+                if (isinstance(marker, dict) and marker.get('status') == 'intake_classification'
+                        and marker.get('source_hash') == inputs[version['question_id']].source_content_hash
+                        and marker.get('evidence_version_id') == version['evidence_version_id']
+                        and marker.get('scope', {}).get('graph_release_id') == release_id
+                        and marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed', 'no_match', 'matched'}):
+                    completed_fields.setdefault(marker['field'], set()).add(marker.get('point_id', ''))
         knowledge_missing = not any(_is_fine_knowledge_key(link.stable_key)
             for links in effective.values() for link in links if link.resolution_status == 'resolved'
             and link.role in _VALID_ROLES)
         if any(m.get('part') == 'knowledge_points' and m.get('review_source') == 'no_candidates' for m in markers):
             knowledge_missing = False
+        knowledge_reasons = {str(pid) for m in markers if m.get('part') == 'knowledge_points'
+            and m.get('review_source') == 'model_result' for pid, reason in (m.get('point_reasons') or {}).items()
+            if isinstance(reason, str) and reason.strip()}
+        knowledge_reasons.update(completed_fields.get('knowledge', ()))
         version['needs_knowledge'] = knowledge_missing
         reasons = {str(pid) for m in markers if m.get('part') == 'skills' and m.get('review_source') == 'model_result'
                    for pid, reason in (m.get('point_reasons') or {}).items() if isinstance(reason, str) and reason.strip()}
+        reasons.update(completed_fields.get('skills', ()))
         no_skills = any(m.get('part') == 'skills' and m.get('review_source') == 'no_candidates' for m in markers)
         entrance = str(inputs[version['question_id']].tagging_context.exam_type or '') in {'中考', '中考真题', 'entrance'}
         parts = []
@@ -475,10 +526,12 @@ def _run_knowledge_link_job(
                     and pid not in reasons and pid not in skill_reviews.get(version['evidence_version_id'], {})
                     and not any(link.stable_key.startswith('sk_')
                     and link.resolution_status == 'resolved' and link.role in _VALID_ROLES for link in effective.get(pid, ())))
-                if knowledge_missing or needs_skill:
+                needs_knowledge = knowledge_missing and pid not in knowledge_reasons
+                if needs_knowledge or needs_skill:
                     points.append({key: point.get(key, [] if key == 'depends_on' else '')
                         for key in ('evidence_point_id', 'target', 'observable_evidence', 'justification', 'depends_on')}
-                        | {'needs_skill': needs_skill})
+                        | {'needs_skill': needs_skill, **({'needs_knowledge': needs_knowledge}
+                            if (payload.get('authorization') or {}).get('completion_version') == 1 else {})})
             if points:
                 parts.append({'part_id': str(part.get('part_id') or ''), 'points': points})
         return parts
@@ -584,7 +637,7 @@ def _run_knowledge_link_job(
     }
     contracts = governance.prompt_contracts(question_contexts)
     from question_bank.current_knowledge import CurrentKnowledgeResolver
-    current = CurrentKnowledgeResolver.from_active_database(db_path)
+    knowledge_resolver = CurrentKnowledgeResolver.from_active_database(db_path)
 
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
@@ -642,7 +695,7 @@ def _run_knowledge_link_job(
                 continue
             if not term_id or term.get("usage") in {'retrieval_only', 'do_not_use_as_knowledge', 'temporary_observation'}:
                 continue
-            node = current.node(term_id)
+            node = knowledge_resolver.node(term_id)
             if node is None:
                 continue
             result[term_id] = {
@@ -664,7 +717,7 @@ def _run_knowledge_link_job(
             term_id = section["id"]
             if term_id in result:
                 continue
-            node = current.node(term_id)
+            node = knowledge_resolver.node(term_id)
             if node is None:
                 continue
             result[term_id] = {
@@ -754,7 +807,20 @@ def _run_knowledge_link_job(
                     "INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
                     "VALUES(?,'tag_status',?,'taxonomy','')",
                     (item['question_id'], json.dumps(record, ensure_ascii=False, sort_keys=True)))
-        except sqlite3.Error:
+                from dataclasses import replace
+                from question_bank.services.intake_classification import initial_no_match
+                field = 'knowledge' if record['part'] == 'knowledge_points' else 'skills'
+                candidates = [row for key, row in _candidates(item['question_id']).items()
+                    if (key.startswith('sk_') if field == 'skills' else _is_fine_knowledge_key(key))]
+                for pid in record.get('point_ids', []):
+                    initial_no_match(connection, replace(inputs[item['question_id']],
+                        taxonomy_contract=contracts[item['question_id']]), field,
+                        (record.get('point_reasons') or {}).get(pid) or '当前候选没有可用词条',
+                        candidates, point_id=pid, evidence_version_id=item['evidence_version_id'])
+        except sqlite3.Error as exc:
+            if (payload.get('authorization') or {}).get('completion_version') == 1:
+                from question_bank.training_criteria.analysis import AnalysisRecoveryError
+                raise AnalysisRecoveryError('未匹配结论尚未保存，已停止后续请求', category='local_storage') from exc
             return
         summary['no_match_question_ids'].append(item['question_id'])  # type: ignore[union-attr]
 
@@ -903,6 +969,8 @@ def _run_knowledge_link_job(
                 for item in batch
             ],
         }
+        if mode == 'missing_links' and authorization.get('completion_version') == 1:
+            request['field_no_match_version'] = 1
         if mode == 'missing_links' and round_number == 2:
             request['round'] = 2
             for question in request['questions']:
@@ -959,6 +1027,11 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
+            if request.get('field_no_match_version') == 1 and not getattr(link_gateway, 'response_received', False):
+                summary['stop_category'] = category if stops_batch_scheduling(category) else 'outcome_unknown'
+                _mark_not_sent(batch_index + 1, summary['stop_category'],
+                    '原关联请求未取得可靠返回，后续补打未发送；请保留原任务核对')
+                break
             if (isinstance(exc, AnalysisRecoveryError)
                     or (mode == 'missing_links' and stops_batch_scheduling(category))
                     or consecutive_channel_failures >= 3):
@@ -1009,6 +1082,7 @@ def _run_knowledge_link_job(
             )
             by_point: dict[str, list[dict[str, str]]] = {}
             point_reasons: dict[str, str] = {}
+            knowledge_point_reasons: dict[str, str] = {}
             rejected_candidate = False
             entries = (
                 raw_links
@@ -1026,6 +1100,10 @@ def _run_knowledge_link_job(
                     continue
                 if mode == 'missing_links' and isinstance(entry.get('no_match_reason'), str) and entry['no_match_reason'].strip():
                     point_reasons[point_id] = entry['no_match_reason'].strip()
+                if (request.get('field_no_match_version') == 1
+                        and isinstance(entry.get('knowledge_no_match_reason'), str)
+                        and entry['knowledge_no_match_reason'].strip()):
+                    knowledge_point_reasons[point_id] = entry['knowledge_no_match_reason'].strip()
                 links: list[dict[str, str]] = []
                 direct_seen = 0
                 seen_links: set[tuple[str, str]] = set()
@@ -1090,6 +1168,14 @@ def _run_knowledge_link_job(
                         }
                     )
                 by_point[point_id] = links
+            if mode == 'missing_links' and not rejected_candidate and set(by_point) == set(valid_points):
+                reasons = {point['evidence_point_id']: knowledge_point_reasons[point['evidence_point_id']]
+                    for part in item['parts'] for point in part['points']
+                    if point.get('needs_knowledge') and point['evidence_point_id'] in knowledge_point_reasons
+                    and not any(_is_fine_knowledge_key(link['stable_key'])
+                                for link in by_point.get(point['evidence_point_id'], ()))}
+                if reasons:
+                    _record_link_no_match(item, 'model_result', part='knowledge_points', point_reasons=reasons)
             points_to_write: list[dict[str, Any]] = []
             for part in item["parts"]:
                 for point in part["points"]:
@@ -1106,7 +1192,8 @@ def _run_knowledge_link_job(
                             }
                         )
                     if not any(link["role"] == "direct" for link in links):
-                        fallback = _section_fallback(question_id, allowed)
+                        fallback = (_section_fallback(question_id, allowed)
+                                    if mode != 'missing_links' or point_id in by_point else '')
                         if fallback:
                             links = [
                                 link for link in links if link["role"] != "direct"
@@ -1203,7 +1290,7 @@ def _run_knowledge_link_job(
                 and set(by_point) == set(valid_points)
             )
             if not points_to_write and mode != "regenerate":
-                if mode == 'missing_links' and point_reasons:
+                if mode == 'missing_links' and point_reasons and not rejected_candidate:
                     valid_reasons = {point['evidence_point_id']: point_reasons[point['evidence_point_id']]
                         for part in item['parts'] for point in part['points']
                         if point.get('needs_skill') and point['evidence_point_id'] in point_reasons}
@@ -1347,7 +1434,7 @@ def _run_knowledge_link_job(
                 reasons = {point['evidence_point_id']: point_reasons[point['evidence_point_id']]
                     for part in item['parts'] for point in part['points'] if point.get('needs_skill')
                     and point['evidence_point_id'] not in skill_points and point['evidence_point_id'] in point_reasons}
-                if reasons:
+                if reasons and not rejected_candidate:
                     _record_link_no_match(item, 'model_result', part='skills', point_reasons=reasons)
         # 记录写在各题写事务之外：复用同一组复核，任一状态漂移则放弃结论。
         for no_match_item in no_match_attempts:
@@ -1388,6 +1475,124 @@ def _run_knowledge_link_job(
 def _report(db_path: Path, release_id: str) -> dict[str, Any]:
     with connect(db_path) as connection:
         return skill_layer_report(connection, release_id)
+
+
+def _complete_intake_classification(*, context, question_bank_db_path, data_root,
+        link_gateway=None, taxonomy_governance=None, prior_summary):
+    from question_bank.services.intake_classification import (
+        build_completion_work, apply_completion, save_marker, markers, valid_no_match_reason)
+    authorization = context.payload.get('authorization') or {}
+    summary = {'requests_sent': 0, 'reused_saved_response': 0, 'results': [], 'not_sent': [], 'stop_category': ''}
+    ids = sorted(set(context.payload.get('question_ids') or []))
+    if authorization.get('confirmed') is not True:
+        summary.update(not_sent=ids, stop_category='authorization_required')
+        return summary
+    if prior_summary.get('stop_category'):
+        summary.update(not_sent=ids, stop_category=prior_summary['stop_category'])
+        return summary
+    context.raise_if_cancelled()
+    governance = taxonomy_governance or TaxonomyGovernance(knowledge_graph_db_path=question_bank_db_path)
+    work, catalogues = build_completion_work(question_bank_db_path, data_root, ids, governance)
+    limit = max(0, int(authorization.get('classification_request_limit') or 0))
+    with connect(question_bank_db_path, data_root=data_root) as conn:
+        previous = markers(conn, ids)
+    used_requests = {m['request_id'] for rows in previous.values() for m in rows.values()
+        if m.get('job_id') == context.job_id and m.get('request_id')}
+    summary['previous_requests'] = len(used_requests)
+    # The bound is one request per canonical question. Group only identical
+    # field sets and cap both points and serialized input, without cutting a vocabulary.
+    groups = {}
+    for item in work:
+        local, remaining = [], []
+        for unit in item['units']:
+            initial = unit.get('initial') or {}
+            if (initial.get('state') == 'initial_no_match' and valid_no_match_reason(initial.get('reason'))
+                    and initial.get('scope', {}).get('candidate_fingerprint') == unit['scope']['candidate_fingerprint']):
+                local.append({'field': unit['field'], 'point_id': unit['point_id'],
+                    'term_ids': [], 'role': 'direct', 'reason': initial['reason']})
+            else:
+                remaining.append(unit)
+        if local:
+            local_keys = {(row['field'], row['point_id']) for row in local}
+            local_item = {**item, 'units': [u for u in item['units'] if (u['field'], u['point_id']) in local_keys]}
+            summary['results'].extend(apply_completion(question_bank_db_path, data_root,
+                local_item, local, catalogues, job_id=context.job_id, taxonomy_governance=governance))
+        if remaining:
+            groups.setdefault(tuple(sorted({u['field'] for u in remaining})), []).append({**item, 'units': remaining})
+    batches = []
+    for fields, items in groups.items():
+        batch, points = [], 0
+        for item in items:
+            if batch and (len(batch) >= 8 or points + len(item['units']) > 80
+                    or len(json.dumps(batch + [item], ensure_ascii=False)) > 90000):
+                batches.append((fields, batch))
+                batch, points = [], 0
+            batch.append(item)
+            points += len(item['units'])
+        if batch:
+            batches.append((fields, batch))
+    for index, (fields, batch) in enumerate(batches):
+        context.raise_if_cancelled()
+        if len(used_requests) + summary['requests_sent'] >= limit:
+            summary.update(stop_category='authorization_limit',
+                not_sent=sorted({q['question_id'] for _, pending in batches[index:] for q in pending}))
+            break
+        request = {'mode': 'intake_completion', 'candidate_catalogs': {field: catalogues[field] for field in fields},
+            'questions': [{key: value for key, value in item.items() if key != 'units'} |
+                {'units': [{key: value for key, value in unit.items() if key not in {'initial', 'scope'}}
+                           for unit in item['units']]} for item in batch]}
+        request_id = 'intake-completion:' + hashlib.sha256(json.dumps(request, ensure_ascii=False,
+            sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:32]
+        request['request_id'] = request_id
+        if (any(len(item['units']) > 80 for item in batch)
+                or len(json.dumps(request, ensure_ascii=False)) > 500000):
+            summary.update(stop_category='input_too_large',
+                not_sent=sorted({q['question_id'] for _, pending in batches[index:] for q in pending}))
+            break
+        # Saved before model dispatch. Cancellation, parsing, storage and unknown
+        # outcomes all retain this identity across jobs and new fee confirmations.
+        with connect(question_bank_db_path, data_root=data_root) as conn:
+            for item in batch:
+                item['request_id'] = request_id
+                for unit in item['units']:
+                    save_marker(conn, item['question_id'], {key: value for key, value in unit.items()
+                        if key not in {'point', 'initial', 'part_id'}} | {'state': 'sending',
+                        'source_hash': item['source_hash'], 'evidence_version_id': item['evidence_version_id'],
+                        'request_id': request_id, 'job_id': context.job_id, 'reason': '六册补打已发送，等待可靠返回'})
+        # Persist the exact units, proofs and batch shape for free recovery.
+        from question_bank.training_criteria.repository import AnalysisResponseArchive
+        archive = AnalysisResponseArchive(data_root)
+        # Gateway archives the paid request itself. The unit proofs are also part
+        # of that request, so a receive-before-save crash can be recovered locally.
+        request['completion_items'] = batch
+        try:
+            summary['requests_sent'] += 1
+            response = link_gateway(request) or {}
+            if getattr(link_gateway, 'reused_saved_response', False):
+                summary['reused_saved_response'] += 1
+            for item in batch:
+                summary['results'].extend(apply_completion(question_bank_db_path, data_root,
+                    item, response.get(item['question_id'], response.get(str(item['question_id']))),
+                    catalogues, job_id=context.job_id, taxonomy_governance=governance))
+        except Exception as exc:
+            from question_bank.training_criteria.analysis import AnalysisRecoveryError, _error_category
+            received = getattr(link_gateway, 'response_received', False)
+            category = _error_category(exc)
+            state = 'invalid' if received and isinstance(exc, (ValueError, TypeError)) else 'save_failed' if received else 'unknown'
+            summary['stop_category'] = category if isinstance(exc, AnalysisRecoveryError) else state
+            with connect(question_bank_db_path, data_root=data_root) as conn:
+                saved_record = archive.load(request_id, request_id)
+                for item in batch:
+                    for unit in item['units']:
+                        save_marker(conn, item['question_id'], {key: value for key, value in unit.items()
+                            if key not in {'point', 'initial', 'part_id'}} | {'state': state,
+                            'source_hash': item['source_hash'], 'evidence_version_id': item['evidence_version_id'],
+                            'request_id': request_id, 'job_id': context.job_id,
+                            'reason': str(exc)[:200], 'response_saved': bool(saved_record and saved_record.get('state') == 'received')})
+            summary['not_sent'] = sorted({q['question_id'] for _, pending in batches[index + 1:] for q in pending})
+            break
+        context.report(.95, '六册补打', f"已处理 {index + 1}/{len(batches)} 组；只保存缺失字段。")
+    return summary
 
 
 __all__ = ["run_knowledge_link_job"]

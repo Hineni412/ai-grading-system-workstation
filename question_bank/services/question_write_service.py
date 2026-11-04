@@ -3348,6 +3348,10 @@ def sync_question_type_labels(
         "AND CASE WHEN json_valid(tag_value) THEN json_extract(tag_value,'$.status') END='type_unclassified'",
         (question_id,),
     )
+    if primary:
+        conn.execute("DELETE FROM question_tags WHERE question_id=? AND tag_type='tag_status' "
+            "AND json_valid(tag_value)=1 AND json_extract(tag_value,'$.status')='intake_classification' "
+            "AND json_extract(tag_value,'$.field')='types'", (question_id,))
     stale = [int(row[0]) for row in rows if row[1] == 'secondary_type'
              or (row[1] == 'knowledge_point' and any(is_type_key(target.stable_key) for target in resolver.resolve(row[2])))]
     conn.executemany("DELETE FROM question_tags WHERE id=?", [(value,) for value in stale])

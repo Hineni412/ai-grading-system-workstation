@@ -36,7 +36,8 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
             continue
         for part, field in PART_FIELDS.items():
             reason = (row.get('no_match') or {}).get(part)
-            point_reasons = (row.get('skill_point_reasons') or {}) if field == 'skills' else {}
+            point_reasons = (row.get('skill_point_reasons') or {}) if field == 'skills' else (
+                row.get('knowledge_point_reasons') or {}) if field == 'knowledge' else {}
             if point_reasons:
                 reason = '；'.join(point_reasons.values())[:200]
             if not reason:
@@ -46,7 +47,13 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
                 'paper_title': row['paper_title'], 'reason': reason,
                 'revision': row['revision'], 'volume_id': row.get('curriculum_volume_id'),
                 'proposal_id': None, 'proposed_name': '',
-                'point_ids': list(point_reasons) if field == 'skills' else []})
+                'point_ids': list(point_reasons)})
+        for field, reason in (row.get('attribute_no_match') or {}).items():
+            items.append({'key': f"{field}:{row['id']}", 'field': field,
+                'question_ids': [int(row['id'])], 'question_number': row['question_number'],
+                'paper_title': row['paper_title'], 'reason': reason, 'revision': row['revision'],
+                'volume_id': row.get('curriculum_volume_id'), 'proposal_id': None,
+                'proposed_name': '', 'point_ids': []})
     page = taxonomy_suggestions.governance.list_proposals(status='pending')
     _, lookup = taxonomy_suggestions.governance.snapshot_and_identity_lookup()
     for proposal in page['items']:
@@ -58,7 +65,8 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
         normalized = ''.join(str(proposal['proposed_name']).split()).casefold()
         if normalized in lookup.get(field, {}):
             continue
-        ids = sorted({int(qid) for qid in proposal.get('active_question_refs', [])})
+        eligible = {item['question_ids'][0] for item in items if item['field'] == field}
+        ids = sorted({int(qid) for qid in proposal.get('active_question_refs', [])} & eligible)
         if ids:
             items.append({'key': f"term:{proposal['id']}", 'field': field,
                 'question_ids': ids, 'question_number': '', 'paper_title': '',
@@ -212,10 +220,10 @@ def _model_payload(base, field, rows, reserves):
                         pid = str(point.get('evidence_point_id') or '')
                         if not pid:
                             continue
+                        if reserve.get('point_ids') and pid not in reserve['point_ids']:
+                            continue
                         links = row.get('point_links', {}).get(pid, [])
                         if field == 'skills':
-                            if reserve.get('point_ids') and pid not in reserve['point_ids']:
-                                continue
                             covered = any(l['resolved'] and l['role'] == 'direct' and l['stable_key'].startswith('sk_') for l in links)
                         else:
                             from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node

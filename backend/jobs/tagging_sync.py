@@ -127,7 +127,10 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         module = CombinedQuestionAnalysisModule(
             repository=repository, gateway=None,
             tag_writer=ExistingTagProjectionWriter(write_service=writer,
-                tagging_service=SimpleNamespace(taxonomy_governance=taxonomy_governance), fill_missing_only=True),
+                tagging_service=SimpleNamespace(taxonomy_governance=taxonomy_governance), fill_missing_only=True,
+                allow_classification_gaps=(
+                    (source_job.payload.get('link_authorization') or {}).get('completion_version') == 1
+                    or 'classification_requests' in (source_job.payload.get('request_plan') or {}))),
             evidence_writer=SolutionEvidenceProjectionWriter(
                 mapping_repository=CurrentFineTermResolver.from_active_database(db),
                 evidence_repository=SolutionEvidenceRepository(db), taxonomy_governance=taxonomy_governance),
@@ -164,6 +167,8 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                     and after.get(q, {}).get("criteria_ready") and q not in type_remaining]
         remaining = [q for q in ids if q not in complete]
         recovered = [q for q in complete if q in initial_pending]
+        from question_bank.services.intake_classification import recover_completion
+        classification_recovery = recover_completion(db, data_root, ids, job_id=context.job_id)
         completion = repair_preview(QuestionBankReadService(db, data_root=data_root), 'all', ids)
         remaining_details = [{"question_id": q, "reason": reasons.get(q,
             "未找到可接收的完整原返回；本次未调用模型。")} for q in remaining]
@@ -177,7 +182,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                 "failed_count": len(remaining), "remaining": remaining_details,
                 "failures": [{"question_id": row['question_id'], 'category': 'local_recovery',
                               'message': row['reason']} for row in remaining_details],
-                "retryable": False}
+                "classification_recovery": classification_recovery, "retryable": False}
 
 
 def run_tagging_sync_job(
@@ -832,6 +837,9 @@ def _run_unified_tagging_analysis(
     tag_writer = ExistingTagProjectionWriter(
         write_service=tag_write_service,
         tagging_service=ai_service,
+        fill_missing_only=bool(context.payload.get('repair_missing_only')),
+        allow_classification_gaps=((context.payload.get('link_authorization') or {}).get('completion_version') == 1
+                                  or context.payload.get('intake_completion') is True),
     )
     evidence_writer = SolutionEvidenceProjectionWriter(
         mapping_repository=mapping_repository,
@@ -1284,6 +1292,14 @@ def _load_tagging_candidates(
             """,
             question_ids,
         ).fetchall()
+        # A valid mathematical analysis may still need the separately authorized
+        # ability classification. Its saved source identity prevents a second A.
+        from question_bank.services.intake_classification import markers
+        intake_marks = markers(conn, question_ids)
+        core_classification_pending = {qid for qid, fields in intake_marks.items()
+            if (record := fields.get(('ability', ''))) and conn.execute(
+                "SELECT 1 FROM question_analysis_items WHERE question_id=? AND source_content_hash=? "
+                "AND tag_status='succeeded' LIMIT 1", (qid, record.get('source_hash'))).fetchone()}
     rows_by_id = {int(row["id"]): row for row in rows}
     tag_types: dict[int, set[str]] = {}
     derived_pending: set[int] = set()
@@ -1310,7 +1326,7 @@ def _load_tagging_candidates(
         except (TypeError, ValueError):
             difficulty_ready = False
         seen = tag_types.get(qid, set())
-        if (not require_difficulty or difficulty_ready) and 'ability' in seen and analysis_ownership_satisfied(
+        if (not require_difficulty or difficulty_ready) and ('ability' in seen or qid in core_classification_pending) and analysis_ownership_satisfied(
                 seen, derived_pending=qid in derived_pending):
             ready.add(qid)
     context_ids = [qid for qid in question_ids if qid in rows_by_id and not rows_by_id[qid]['is_deleted']

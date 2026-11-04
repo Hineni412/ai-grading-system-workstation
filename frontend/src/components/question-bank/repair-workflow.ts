@@ -6,6 +6,7 @@ export const analysisParts: QuestionRepairPart[] = ['tags', 'evidence', 'criteri
 export const repairPartLabels: Record<QuestionRepairPart, string> = {
   tags: '基础标签与难度', evidence: '解题证据', criteria: '判定点',
   skills: '关键步骤关联', types: '题型', knowledge_points: '知识点关联',
+  attributes: '五维分类缺项',
 }
 
 // 共用清单展示口径；是否允许发起请求仍以后台 blocked_reason 为准。
@@ -21,7 +22,7 @@ export function repairStage(item: RepairItem): RepairStage {
 }
 
 export function noMatchReason(item: RepairItem, part: QuestionRepairPart): string {
-  const saved = part === 'types' || part === 'knowledge_points' || part === 'skills' ? item.no_match?.[part] : undefined
+  const saved = part === 'types' || part === 'knowledge_points' || part === 'skills' || part === 'attributes' ? item.no_match?.[part] : undefined
   return saved ?? (part === 'types' ? item.type_pending_reason ?? '' : '')
 }
 
@@ -105,14 +106,15 @@ export function processingCounts(preview: QuestionRepairPreview | null) {
 }
 
 /* ===== AI 补齐步骤：按题缺失部分推导，no_match 的部分不再提交 ===== */
-export type RepairStepKey = 'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills'
-export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_junior', 'knowledge_points', 'skills']
+export type RepairStepKey = 'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills' | 'attributes'
+export const repairStepOrder: RepairStepKey[] = ['analysis', 'types', 'types_junior', 'knowledge_points', 'skills', 'attributes']
 export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; keep: string; miss: string }> = {
   analysis: { title: '补基础分析', do: '补齐缺失的判定点、解题证据或基础标签与难度', keep: '已有合格内容保留', miss: '留在清单并写明原因' },
-  types: { title: '确认题型', do: '从本册及以前册的候选题型中选主题型；中考题直接用全初中题型', keep: '不改判定点与知识点', miss: '有理由时保留为「完成·待归类」' },
+  types: { title: '补题型缺项', do: '只在七上至九下六册已发布候选中补主题型', keep: '不改判定点与知识点', miss: '六册明确无匹配才进入分类储备' },
   types_junior: { title: '到全初中题型里找', do: '本册及以前册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「分类储备」' },
-  knowledge_points: { title: '补知识点关联', do: '每题至少关联一个细项知识点', keep: '不改判定点正文', miss: 'AI 未给出时仍需处理；没有候选时进入分类储备' },
-  skills: { title: '补关键步骤关联', do: '每个解答步骤关联关键步骤，或说明本小节无合适技能的理由', keep: '已有本册与前置关联保留', miss: '有理由的步骤进入分类储备；无关联且无说明仍需处理' },
+  knowledge_points: { title: '补知识点关联', do: '只补缺失的细项知识点；首轮无匹配后自动检查六册', keep: '不改判定点正文', miss: '六册明确无匹配才进入分类储备；漏回或无效返回需核对' },
+  skills: { title: '补关键步骤关联', do: '补尚未关联的解答判定点；首轮无匹配后自动检查六册', keep: '已有本册与前置关联保留', miss: '六册明确无匹配才进入分类储备；客观结果点无需关键步骤' },
+  attributes: { title: '补五维分类缺项', do: '为首轮明确无匹配的字段检查完整已发布词表', keep: '保留已有标签和允许为空的字段', miss: '完整词表明确无匹配才进入分类储备' },
 }
 export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {
   analysis: analysisParts,
@@ -120,6 +122,7 @@ export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {
   types_junior: ['types'],
   knowledge_points: ['knowledge_points'],
   skills: ['skills'],
+  attributes: ['attributes'],
 }
 
 export function itemRepairSteps(item: RepairItem): RepairStepKey[] {
@@ -128,6 +131,7 @@ export function itemRepairSteps(item: RepairItem): RepairStepKey[] {
   if (item.missing.includes('types') && !noMatchReason(item, 'types')) steps.push(item.type_scope === 'junior' ? 'types_junior' : 'types')
   if (item.missing.includes('knowledge_points') && !noMatchReason(item, 'knowledge_points')) steps.push('knowledge_points')
   if (item.missing.includes('skills') && !noMatchReason(item, 'skills')) steps.push('skills')
+  if (item.missing.includes('attributes') && !noMatchReason(item, 'attributes')) steps.push('attributes')
   return steps
 }
 

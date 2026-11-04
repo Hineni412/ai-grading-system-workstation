@@ -168,12 +168,13 @@ def register_default_job_handlers(
         if int(authorization.get('request_limit') or 0) <= 0:
             return result
         output = dict(result or {})
+        source_job_id = int(context.payload.get('analysis_source_job_id') or context.job_id)
         try:
             job = manager.store.find_latest_job_by_payload(
-                job_type='chapter_type_organize', payload_equals={'source_job_id': int(context.job_id)})
+                job_type='chapter_type_organize', payload_equals={'source_job_id': source_job_id})
             if job is None:
                 job = manager.submit('chapter_type_organize', {
-                    'source_job_id': int(context.job_id), 'authorization': dict(authorization)})
+                    'source_job_id': source_job_id, 'authorization': dict(authorization)})
             output.update(chapter_type_job_id=job.id, chapter_type_state=job.status)
         except (RuntimeError, ValueError):
             output['chapter_type_state'] = 'submission_failed'
@@ -182,6 +183,9 @@ def register_default_job_handlers(
     def tagging_with_type_completion(**kwargs):
         context = kwargs['context']
         result = dict(tagging_sync_runner(**kwargs) or {})
+        if any(row.get('category') == 'local_storage' for row in result.get('failures', [])):
+            result['link_state'] = 'local_storage'
+            return result
         authorization = context.payload.get('link_authorization')
         ids = sorted({int(qid) for qid in result.get('successful_question_ids', [])})
         if ids and isinstance(authorization, dict) and authorization.get('confirmed') is True:
@@ -190,11 +194,21 @@ def register_default_job_handlers(
                     payload_equals={'source_job_id': int(context.job_id), 'mode': 'missing_links'})
                 if job is None:
                     job = manager.submit('knowledge_link', {'question_ids': ids, 'mode': 'missing_links',
-                        'source_job_id': int(context.job_id), 'authorization': dict(authorization)})
+                        'source_job_id': int(context.job_id), 'analysis_source_job_id': int(context.job_id),
+                        'chapter_type_authorization': context.payload.get('chapter_type_authorization'),
+                        'authorization': dict(authorization)})
                 result.update(link_job_id=job.id, link_state=job.status)
+                return result
             except (RuntimeError, ValueError):
                 result['link_state'] = 'submission_failed'
         return submit_chapter_types(context, result)
+
+    def knowledge_link_with_type_completion(**kwargs):
+        result = dict(knowledge_link_runner(**kwargs) or {})
+        completion = result.get('classification_completion') or {}
+        if result.get('outcome') != 'partial' and not result.get('stop_category') and not completion.get('stop_category'):
+            return submit_chapter_types(kwargs['context'], result)
+        return result
 
     def sync_with_type_completion(**kwargs):
         return submit_chapter_types(kwargs['context'], question_bank_sync_runner(**kwargs))
@@ -377,7 +391,7 @@ def register_default_job_handlers(
         _build_knowledge_link_handler(
             question_bank_db_path=resolved_question_bank_db,
             data_root=base_data_root,
-            knowledge_link_runner=knowledge_link_runner,
+            knowledge_link_runner=knowledge_link_with_type_completion,
             gateway_factory=resolved_link_gateway_factory,
             taxonomy_governance=resolved_taxonomy_governance,
         ),

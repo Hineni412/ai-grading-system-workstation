@@ -74,11 +74,13 @@ class ExistingTagProjectionWriter:
         write_service: QuestionBankWriteService,
         tagging_service: AITaggingService,
         fill_missing_only: bool = False,
+        allow_classification_gaps: bool = False,
         connection=None,
     ) -> None:
         self.write_service = write_service
         self.tagging_service = tagging_service
         self.fill_missing_only = fill_missing_only
+        self.allow_classification_gaps = allow_classification_gaps
         self.connection = connection
         self._audit_lock = threading.Lock()
         self._audits: dict[tuple[str, int], dict[str, Any]] = {}
@@ -106,6 +108,7 @@ class ExistingTagProjectionWriter:
             governance=self.tagging_service.taxonomy_governance,
             taxonomy_contract=contract,
             question_ref=str(question.question_id),
+            allow_missing_ability=self.allow_classification_gaps,
         )
         if not is_auto_saveable_result(checked):
             reasons = "；".join(
@@ -168,6 +171,23 @@ class ExistingTagProjectionWriter:
             fill_missing_only=self.fill_missing_only,
         ):
             raise RuntimeError("tag projection could not be saved")
+        from question_bank.services.intake_classification import ATTRIBUTES, initial_no_match
+        with connect(self.write_service.db_path, data_root=self.write_service.data_root,
+                     external_connection=self.connection) as connection:
+            if self.allow_classification_gaps and not checked.analysis.ability_tags:
+                from question_bank.services.intake_classification import save_marker, scope_proof
+                save_marker(connection, question.question_id, {'field': 'ability', 'state': 'missing',
+                    'source_hash': question.source_content_hash, 'reason': '首轮没有返回能力分类，等待完整词表补打',
+                    'scope': scope_proof('ability', question.taxonomy_contract.get('candidates', {}).get('ability', []),
+                        release_id=question.taxonomy_contract.get('knowledge_graph_release_id'),
+                        taxonomy_revision=question.taxonomy_contract.get('taxonomy_revision'))})
+            for proposal in checked.proposals:
+                field = proposal.get('dimension')
+                if field in ATTRIBUTES and not connection.execute(
+                        'SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=?',
+                        (question.question_id, field)).fetchone():
+                    initial_no_match(connection, question, field, str(proposal.get('reason') or ''),
+                        question.taxonomy_contract.get('candidates', {}).get(field, []))
         # 新口径下整题知识点/章归属由判定点关联派生：有可派生链接时写入
         # taxonomy 行，无链接时写入 tag_status='derived_pending' 标记。
         # 持久化校验只要求模型维度（能力）+难度在位，归属按两种落库形态检查。
@@ -224,7 +244,7 @@ class ExistingTagProjectionWriter:
         )
         if (
             stored_question is None
-            or "ability" not in stored_types
+            or ("ability" not in stored_types and not self.allow_classification_gaps)
             or not ownership_ok
             or not 1 <= stored_difficulty <= 10
         ):
@@ -310,6 +330,10 @@ class ExistingTagProjectionWriter:
                     "VALUES(?,'tag_status',?,'taxonomy',?)",
                     (question.question_id, json.dumps(review, ensure_ascii=False, sort_keys=True), model_name),
                 )
+                from question_bank.services.intake_classification import initial_no_match
+                initial_no_match(connection, question, 'types', str(labels['reason']),
+                    [row for row in question.taxonomy_contract.get('candidates', {}).get('knowledge', [])
+                     if is_type_key(row['id'])])
         return dropped
 
     def audit_summary(

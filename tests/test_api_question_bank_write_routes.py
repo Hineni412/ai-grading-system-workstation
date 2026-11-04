@@ -351,10 +351,9 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         service=QuestionBankReadService(service.db_path, data_root=service.data_root),
         manager=preview_route_manager).body)
     assert preview_route['items'] == preview['items']
-    # 本册无匹配是已有结论；扩大候选可另行选择，不自动计为缺失。
-    # 其他真正缺少的必需资料仍可补齐。
+    # 本册无匹配不是全范围结论，显式继续时只补缺项。
     assert preview['items'][0]['type_scope'] == 'junior'
-    assert 'AI 已核对当前候选题型' in preview['items'][0]['no_match']['types']
+    assert 'types' not in preview['items'][0]['no_match']
     assert preview['items'][0]['type_pending_reason'] == ''
     assert preview['items'][0]['legacy_unclassified'] is False
     assert preview['repairable_count'] == 1
@@ -689,7 +688,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         return run_knowledge_link_job(**kwargs)
     flow_preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9060])
     assert flow_preview['request_plan'] == {'analysis_questions': 1, 'link_questions': 1, 'analysis_requests': 1,
-        'repair_requests': 1, 'link_requests': 2, 'request_limit': 4}
+                                            'repair_requests': 1, 'link_requests': 2, 'classification_requests': 1, 'request_limit': 5}
     flow_result = run_question_bank_repair_job(context=JobContext(job_id=889, job_type='question_bank_repair',
         payload={'kind': 'all', 'question_ids': [9060], 'revisions': {'9060': flow_preview['items'][0]['revision']},
                  'request_plan': flow_preview['request_plan']}, store=store),
@@ -895,7 +894,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         tagging_sync_runner=lambda **kwargs: {'successful_question_ids': [9060]})
     read_for_chain = QuestionBankReadService(service.db_path, data_root=service.data_root)
     tagging_preview = preview_tagging_job(QuestionTaggingJobRequest(question_ids=[9060], curriculum_volume_id=volume['id']), service=read_for_chain)
-    assert tagging_preview['link_plan'] == {'question_count': 1, 'request_limit': 2}
+    assert tagging_preview['link_plan'] == {'question_count': 1, 'request_limit': 2,
+        'completion_version': 1, 'classification_request_limit': 1}
     with pytest.raises(ApiError) as changed_limit:
         submit_tagging_sync_job(QuestionTaggingJobRequest(question_ids=[9060], curriculum_volume_id=volume['id'],
             link_authorization={'confirmed': True, 'question_count': 1, 'request_limit': 1}), service=read_for_chain, manager=chain_manager)
@@ -907,7 +907,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert handlers['tagging_sync'](chain_context)['link_job_id'] == first_chain['link_job_id']
     linked_job = chain_store.get_job(first_chain['link_job_id'])
     assert linked_job.payload == {'question_ids': [9060], 'mode': 'missing_links', 'source_job_id': source_chain.id,
-        'authorization': {'question_count': 1, 'request_limit': 2, 'confirmed': True}}
+        'analysis_source_job_id': source_chain.id, 'chapter_type_authorization': None,
+        'authorization': {**tagging_preview['link_plan'], 'confirmed': True}}
     chain_store.finish(source_chain.id, 'succeeded', result=first_chain)
     idempotent = {'question_ids': [9060], 'curriculum_volume_id': volume['id'], 'client_request_token': '8' * 32,
         'link_authorization': {'question_count': 1, 'request_limit': 2, 'confirmed': True}}
@@ -929,6 +930,9 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                    'curriculum_volume_id': 'v2' if index else 'v1'}
                   for index in range(4)]
     assert repair_request_plan(plan_items)['link_requests'] == 4
+    assert repair_request_plan([{'id': 1, 'missing': ['types'], 'blocked_reason': ''}], completion=False) == {
+        'analysis_questions': 1, 'link_questions': 1, 'analysis_requests': 1, 'repair_requests': 1,
+        'link_requests': 2, 'request_limit': 4}
     assert repair_request_plan([{**item, 'curriculum_volume_id': 'v1'}
                                 for item in plan_items])['link_requests'] == 2
     with pytest.raises(ApiError) as cap_changed:
@@ -988,6 +992,60 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert reason['point_reasons'] == {'9041p1': '本小节无合适技能：TEST-没有可观察操作候选'}
     assert 'no_match_reason' in link_request_schema('missing_links')['properties']['questions']['items']['properties']['points']['items']['required']
     assert 'no_match_reason' not in link_request_schema()['properties']['questions']['items']['properties']['points']['items']['required']
+    # A narrow no-match remains pending. One authorized full-field request is
+    # shared by reopening/continuing and preserves the existing knowledge/type.
+    assert repair_preview(read_for_chain, 'all', [9041])['completion_by_question'][9041]['workflow'] == 'needs_attention'
+    full_calls = []
+    def full_skill_response(request):
+        full_calls.append(request)
+        assert request['mode'] == 'intake_completion'
+        assert set(request['candidate_catalogs']) == {'skills'}
+        assert {(u['field'], u['point_id']) for u in request['questions'][0]['units']} == {('skills', '9041p1')}
+        return {9041: [{'field': 'skills', 'point_id': '9041p1', 'term_ids': [], 'role': 'direct',
+                        'reason': 'TEST-六册已发布技能均未描述此处的数学操作'}]}
+    completed_links = run_knowledge_link_job(context=JobContext(job_id=899, job_type='knowledge_link', payload={
+        'mode': 'missing_links', 'question_ids': [9041], 'authorization': {'confirmed': True,
+            'completion_version': 1, 'request_limit': 2, 'classification_request_limit': 1}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=full_skill_response, taxonomy_governance=governance)
+    assert completed_links['classification_completion']['requests_sent'] == 1 and len(full_calls) == 1
+    assert completed_links['classification_completion']['results'][0]['state'] == 'no_match', completed_links
+    again_links = run_knowledge_link_job(context=JobContext(job_id=899, job_type='knowledge_link', payload={
+        'mode': 'missing_links', 'question_ids': [9041], 'authorization': {'confirmed': True,
+            'completion_version': 1, 'request_limit': 2, 'classification_request_limit': 1}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root,
+        link_gateway=lambda request: pytest.fail('全范围结论不重复收费'), taxonomy_governance=governance)
+    assert again_links['classification_completion']['requests_sent'] == 0
+    assert {link.stable_key for link in load_point_links(service.db_path, [link_versions[9041]], release_id)[link_versions[9041]]['9041p1']} == {
+        link.stable_key for link in saved_links[link_versions[9041]]['9041p1']}
+    # One response fills a cross-volume type, point knowledge and ability. The
+    # new type's point copy and the pre-existing skill must survive that write.
+    from backend.jobs.knowledge_link_job import _complete_intake_classification
+    simultaneous_version = _seed_link_question(9050, '9050', typed=False)
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        conn.execute("DELETE FROM question_tags WHERE question_id=9050 AND tag_type='ability'")
+    simultaneous_calls = []
+    simultaneous_fine = []
+    def simultaneous_response(request):
+        simultaneous_calls.append(request)
+        assert set(request['candidate_catalogs']) == {'types', 'knowledge', 'ability'}
+        chosen_fine = next(row['id'] for row in request['candidate_catalogs']['knowledge']
+            if row.get('volume_id') == 'bnu24-math-g8-lower')
+        simultaneous_fine.append(chosen_fine)
+        ability = next(row['id'] for row in request['candidate_catalogs']['ability'] if row['name'] == '运算能力')
+        return {9050: [{'field': unit['field'], 'point_id': unit['point_id'], 'role': 'direct', 'reason': '',
+            'term_ids': [cross_key if unit['field'] == 'types' else ability if unit['field'] == 'ability' else chosen_fine]}
+            for unit in request['questions'][0]['units']]}
+    simultaneous = _complete_intake_classification(context=JobContext(job_id=898, job_type='knowledge_link', payload={
+        'question_ids': [9050], 'authorization': {'confirmed': True, 'classification_request_limit': 1}}, store=store),
+        question_bank_db_path=service.db_path, data_root=service.data_root, taxonomy_governance=governance,
+        link_gateway=simultaneous_response, prior_summary={})
+    assert simultaneous['requests_sent'] == 1 and len(simultaneous_calls) == 1
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=9050 AND tag_type='ability'").fetchone()[0] == '运算能力'
+        actual = {(row[0], row[1]) for row in conn.execute('SELECT stable_key,role FROM effective_evidence_point_knowledge_links '
+            'WHERE evidence_version_id=? AND graph_release_id=?', (simultaneous_version, release_id))}
+        assert {(cross_key, 'direct'), (simultaneous_fine[0], 'direct'), ('sk_TEST', 'direct')} <= actual
     limited_links = run_knowledge_link_job(
         context=JobContext(job_id=891, job_type='knowledge_link', payload={'mode': 'missing_links',
             'question_ids': [9040, 9041, 9042], 'authorization': {'request_limit': 0}}, store=store),
@@ -998,7 +1056,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         'all', [9040, 9041, 9042])
     link_states = link_preview['completion_by_question']
     assert [link_states[key]['workflow'] for key in (9040, 9041, 9042)] == [
-        'complete', 'awaiting_classification', 'needs_attention']
+        'complete', 'awaiting_classification', 'needs_attention'], json.dumps(next(row for row in link_preview['items'] if row['id'] == 9041), ensure_ascii=False)
     assert next(item for item in link_preview['items'] if item['id'] == 9042)['attention_reason'] == '缺细项知识点：AI 未给出'
     summary_states = link_preview['completion_summary']
     assert sum(summary_states[key] for key in ('complete_count', 'awaiting_classification_count', 'needs_attention_count')) == 3
@@ -1018,7 +1076,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 'point_reasons': {'9043p1': '本小节无合适技能：TEST-边界不覆盖'}}),))
     partial_reason = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all', [9043])['items'][0]
     assert partial_reason['completion']['workflow'] == 'needs_attention'
-    assert partial_reason['attention_reason'] == '第 2 步没有关联技能，也没有说明'
+    assert partial_reason['attention_reason'] == '第 1、2 步没有关联技能，也没有说明'
     assert 'skills' not in partial_reason['no_match']
     # 分批助手：按候选集分组不混批，题数与点数同时封顶，超点数的题单独成批。
     from backend.jobs.knowledge_link_job import _link_batches
@@ -1801,6 +1859,16 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert any(tag['tag_type'] == 'method' and tag['tag_value'] == 'TEST-方法'
                for tag in read.get_questions([21])[0]['tags'])
     assert stored[21] == repair_preview(read, 'all', [21])['items'][0]
+    # A pre-completion display snapshot is unreadable until the existing free
+    # maintenance path regenerates it. Reading never silently accepts its pool.
+    from question_bank.services.question_projection import projection_path, maintain_read_models
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+    with sqlite3.connect(projection_path(service.db_path, service.data_root)) as projection:
+        projection.execute("UPDATE repair_row_basis SET basis=json_set(basis,'$.rules',10) WHERE id=1")
+    with pytest.raises(QuestionBankSnapshotUnavailable):
+        repair_preview(read, 'all')
+    maintain_read_models(service.db_path, service.data_root)
+    assert repair_preview(read, 'all')['items'] == list(stored.values())
     # 提交只核对已保存的逐题修订号：过期修订号被拒，不发起任务。
     stale = client.post('/api/question-bank/repair-jobs', json={
         'kind': 'all', 'question_ids': [21], 'revisions': {'21': '0' * 64},
@@ -1815,6 +1883,17 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionService
     suggestions = TaxonomySuggestionService(state_path=service.data_root / 'TEST-suggestions.json',
         governance=governance, question_loader=read.get_questions)
+    def full_skill_no_match(qid, reason):
+        from question_bank.services.intake_classification import complete_candidates, scope_proof, save_marker
+        from backend.jobs.question_bank_repair import load_inputs_by_volume
+        loaded = load_inputs_by_volume(service.db_path, service.data_root, [qid])[0]
+        with connect(service.db_path, data_root=service.data_root) as conn:
+            save_marker(conn, qid, {'field': 'skills', 'point_id': f'{qid}p1', 'state': 'no_match',
+                'source_hash': loaded.source_content_hash, 'evidence_version_id': f'{qid + 100:064x}',
+                'full_scope': True, 'reason': reason, 'scope': scope_proof('skills',
+                    complete_candidates(governance)['skills'],
+                    release_id=load_active_release(service.db_path).release_id,
+                    taxonomy_revision=governance.snapshot()['revision'])})
     current_release = load_active_release(service.db_path).release_id
     for qid in (40, 41, 42, 43):
         seed_pool_question(qid, str(qid))
@@ -1825,6 +1904,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 (qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
                     'evidence_version_id': version, 'graph_release_id': current_release, 'point_ids': [f'{qid}p1'],
                     'point_reasons': {f'{qid}p1': '本小节无合适技能：TEST-操作边界缺候选'}})))
+        full_skill_no_match(qid, 'TEST-全六册技能均不覆盖这个数学操作')
     prepared = prepare_reserve(read, suggestions, 'skills', [f'skills:{qid}' for qid in (40, 41, 42, 43)])
     assert prepared['question_count'] == 4 and prepared['planned_requests'] == 1
     class_calls = []
@@ -1933,6 +2013,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 (review_qid, json.dumps({'status': 'link_unmatched', 'part': 'skills', 'review_source': 'model_result',
                     'evidence_version_id': f'{review_qid + 100:064x}', 'graph_release_id': review_release,
                     'point_reasons': {f'{review_qid}p1': 'TEST-等待审定的步骤'}})))
+        full_skill_no_match(review_qid, 'TEST-全六册技能均不覆盖，等待教师审定')
     one = prepare_reserve(read, suggestions, 'skills', ['skills:44'])
     assert one['question_count'] == 1
     review_group = {'id': 'not-required', 'action': 'not_applicable', 'target_id': '',

@@ -264,7 +264,8 @@ async function startTagging(): Promise<void> {
     const job = await questionBankApi.submitTagging(
       bank.selectedQuestionIds, volumeId, undefined, undefined, false, undefined,
       preview.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined,
-      { ...(preview.link_plan ?? { question_count: count, request_limit: 2 * Math.ceil(count / 8) }), confirmed: true },
+      { ...(preview.link_plan ?? { question_count: count, request_limit: 2 * Math.ceil(count / 8) }),
+        completion_version: 1, classification_request_limit: count, confirmed: true },
     )
     jobStore.track(job, { announce: announceNewJobs })
     feedback.value = `已提交 ${count} 道题的 AI 标注任务。`
@@ -292,7 +293,8 @@ async function retry(job: JobResponse): Promise<void> {
     busy.value = true
     try {
       jobStore.track(await questionBankApi.retryTagging(job.id, ids, undefined,
-        { question_count: ids.length, request_limit: 2 * Math.ceil(ids.length / 8), confirmed: true }), { announce: announceNewJobs })
+        { question_count: ids.length, request_limit: 2 * Math.ceil(ids.length / 8),
+          completion_version: 1, classification_request_limit: ids.length, confirmed: true }), { announce: announceNewJobs })
       feedback.value = '失败题目已提交新的重试任务。'
     } catch {
       feedback.value = '重试任务没有提交，原任务记录保持不变。'

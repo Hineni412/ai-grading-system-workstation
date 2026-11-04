@@ -187,7 +187,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
     deferred = _DEFERRED_WRITE.get()
     if _MAINTAINING.get() or (deferred and Path(db_path).resolve() == deferred[0]):
         return
-    from backend.jobs.question_bank_repair import refresh_repair_rows
+    from backend.jobs.question_bank_repair import refresh_repair_rows, REPAIR_ROW_RULES
     from question_bank.services.question_read_service import (
         QuestionBankReadService, _ACTIVE_READ_SCOPE, _ActiveQuestionReadScope,
         _taxonomy_generation_token)
@@ -202,22 +202,23 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
             bank.row_factory = sqlite3.Row
             bank.execute('PRAGMA busy_timeout=5000')
             marker = json.dumps([_identity(bank), _data_version(bank, 'materials'),
-                                 _data_version(bank, 'materials_global'), _taxonomy_generation_token()],
+                                 _data_version(bank, 'materials_global'), _taxonomy_generation_token(), REPAIR_ROW_RULES],
                                 ensure_ascii=False)
             refresh_tags = True
             old_source = []
             if path.is_file():
                 with closing(sqlite3.connect(path)) as store:
                     try:
-                        previous = store.execute("SELECT json_extract(basis,'$.display_source') "
+                        previous = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.rules'),"
+                            "json_extract(basis,'$.field_catalog_fingerprints') "
                             "FROM repair_row_basis WHERE id=1 AND json_valid(basis)").fetchone()
                     except sqlite3.OperationalError:
                         previous = None
-                    if previous and previous[0] == marker:
+                    if previous and previous[0] == marker and previous[1] == REPAIR_ROW_RULES and previous[2]:
                         return
                     try:
                         old_source = json.loads(previous[0]) if previous and previous[0] else []
-                        refresh_tags = old_source[-1] != json.loads(marker)[-1]
+                        refresh_tags = old_source[3] != json.loads(marker)[3]
                     except (ValueError, TypeError, IndexError):
                         pass
                     with store:

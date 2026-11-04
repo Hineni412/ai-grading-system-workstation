@@ -141,7 +141,7 @@ function cachedPreview(): QuestionRepairPreview | null {
     part === 'tags' || part === 'evidence' || part === 'criteria')
     || item.completion?.basic === 'incomplete' || item.completion?.basic === 'source_review')
   const counts: QuestionRepairPreview['counts'] = {
-    tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0,
+    tags: 0, evidence: 0, criteria: 0, skills: 0, types: 0, knowledge_points: 0, attributes: 0,
   }
   for (const item of items) for (const part of item.missing) counts[part] += 1
   return {
