@@ -182,6 +182,13 @@ _APPROVED_TABLE_DROPS = {
     "044_drop_part_assessment_profiles": frozenset(
         {"question_part_assessment_profiles"}
     ),
+    "063_drop_inactive_knowledge_map": frozenset(
+        {
+            "knowledge_map_link_sources",
+            "knowledge_map_links",
+            "knowledge_map_batches",
+        }
+    ),
 }
 
 # "duplicate column" 错误消息模式

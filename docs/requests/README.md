@@ -7,7 +7,7 @@
 | 需要查什么 | 入口 | 使用范围 |
 |---|---|---|
 | 尚未完成的功能与验证 | [待办](open-items.md) | 当前未完成事项的集中入口 |
-| 学生个人知识图谱 | [教师版原型](student-knowledge-map-prototype-20261031/README.md)、[全项目依据核查](knowledge-relations-evidence-audit-20261031.md)、[知识点关系入库与三个场景](knowledge-only-relations-import-plan-20261031.md) | 2,370 条知识点声明与 7,762 条定位已备份后入库，批次未启用；主图、详情和训练入口有独立原型，正式页面和新题自动维护待接入 |
+| 学生个人知识图谱（已放弃） | 原资料见 Git 历史 `docs/requests/student-knowledge-map-prototype-20261031/` | 2026-11 评估后不做：知识点没有掌握度可着色；按失分小问追溯七年级时几乎所有学生得到同一份清单；按失分步骤追溯时 5 场考试只有 2 场有逐步结果，只找到 6 名学生、2 个七年级项目。未启用的关系批次、导入代码与原型已删除 |
 | 考后讲评 | [重设计原型](review-lesson-redo-20261102/README.md)、[旧版原型](post-exam-review-prototype-20261031/README.md) | 重设计（分档题卡、逐步揭示、真实与预测错因卡）已接入成绩中心，当前规则以阅卷产品文档为准；旧版按知识模块编排的原型与正式实现已被替代，仅留作对比 |
 | 中考题跨学期候选 | [调整前调查](entrance-cross-term-source-20261027.md)、[当前规则](../product/KNOWLEDGE_AND_TRAINING.md#深圳中考参照) | 调查中的参照硬门槛已改为排序与提示；实际选题仍受资料、已学范围、目标、难度和原题排除限制 |
 | 题型与知识标准 | [其他册题型来源与草稿](other-volume-question-types-20261020/README.md)、[九年级目录核查](g9-bnu2024-source-check-20261015.md)、[标签与自动题型方案](question-bank-labels-and-auto-types-plan-20261008.md) | 来源与候选保留；已实现部分以产品文档为准，标准发布与真实重打另行授权 |

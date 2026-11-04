@@ -550,70 +550,12 @@ def test_historical_database_requires_conversion_manifest_and_keeps_its_records(
             assert connection.execute("SELECT COUNT(*) FROM personalized_recommendation_events").fetchone() == (3,)
             assert connection.execute("SELECT resulting_draft_json FROM personalized_recommendation_events WHERE request_token=?", ("c" * 32,)).fetchone() == ("{}",)
             assert connection.execute("SELECT name FROM sqlite_master WHERE name='personalized_recommendation_revisions'").fetchone() is None
-        _assert_disabled_map_roundtrip(database)
+        with sqlite3.connect(database) as connection:
+            assert connection.execute(
+                "SELECT name FROM sqlite_master WHERE name IN "
+                "('knowledge_map_batches','knowledge_map_links','knowledge_map_link_sources')"
+            ).fetchall() == []
         with sqlite3.connect(database) as connection:
             assert stored_json_text(connection.execute("""SELECT r.draft_json
                 FROM personalized_recommendation_drafts d
                 JOIN personalized_recommendation_revisions r USING(draft_id,revision)""").fetchone()[0]) == second_json
-
-
-def _assert_disabled_map_roundtrip(database: Path) -> None:
-    from dataclasses import replace
-    from question_bank.relations.map_storage import (
-        MapImport, import_disabled_batch, verify_import, withdraw_batch,
-    )
-    from tests.current_knowledge_support import install_current_knowledge
-
-    release = install_current_knowledge(database)
-    with sqlite3.connect(database) as c:
-        a, b = [r[0] for r in c.execute("""SELECT stable_key FROM knowledge_graph_node_profiles
-            WHERE release_id=? AND node_kind='core' AND status='active'
-              AND stable_key NOT LIKE 'sk_%' AND stable_key NOT GLOB '*_t[0-9]*'
-            ORDER BY stable_key LIMIT 2""", (release,))]
-        revision = c.execute('SELECT taxonomy_revision FROM knowledge_graph_releases WHERE release_id=?',
-                             (release,)).fetchone()[0]
-    summary = {'declarations': 2, 'source_records': 2, 'node_pairs': 1,
-               'knowledge_nodes': 2, 'source_questions': 1}
-    package = MapImport('TEST-map-import', release, revision, '2026-10-31T17:34:07+08:00',
-        {}, {'decision': 'accepted'}, summary,
-        (('TEST-co', a, b, 'co', 'TEST contextual', 'adopt', 'rule_recommended', '', '[]', 1, 1, a+'|'+b, 1),
-         ('TEST-step', a, b, 'step', 'TEST scoped', 'review', 'teacher_batch_passed', '', '[]', 1, 1, a+'|'+b, 1)),
-        (('TEST-co', 101, 'p1', 'p1', 'co_point', 1, 1, 1, 1, 'TEST-c', 'TEST-e', 'usable', '[]', '[]'),
-         ('TEST-step', 101, 'p1', 'p2', 'step', 1, 1, 1, 2, 'TEST-c', 'TEST-e', 'usable', '[]', '[]')))
-    with sqlite3.connect(database) as c:
-        c.execute('PRAGMA foreign_keys=ON')
-        c.execute('BEGIN IMMEDIATE')
-        with pytest.raises(RuntimeError, match='TEST interrupted'):
-            import_disabled_batch(c, package, actor_ref='TEST', backup_path='TEST.before.db')
-            raise RuntimeError('TEST interrupted')
-        c.rollback()
-        assert c.execute('SELECT COUNT(*) FROM knowledge_map_batches').fetchone() == (0,)
-        assert c.execute('SELECT COUNT(*) FROM knowledge_map_link_sources').fetchone() == (0,)
-        c.execute('BEGIN IMMEDIATE')
-        assert import_disabled_batch(c, package, actor_ref='TEST', backup_path='TEST.before.db')['status'] == 'inactive'
-        c.commit()
-    with sqlite3.connect(database) as c:
-        saved = verify_import(c, package)
-        assert (saved['status'], saved['revision'], saved['source_records']) == ('inactive', 1, 2)
-        assert c.execute("SELECT COUNT(*) FROM knowledge_map_batches WHERE status='active'").fetchone() == (0,)
-        c.execute('BEGIN IMMEDIATE')
-        assert import_disabled_batch(c, package, actor_ref='TEST-repeat', backup_path='unused')['reused'] is True
-        c.commit()
-        assert c.execute('SELECT relation_kind,decision_kind FROM knowledge_map_links ORDER BY relation_id').fetchall() == [
-            ('co', 'rule_recommended'), ('step', 'teacher_batch_passed')]
-        changed = replace(package, links=(package.links[0][:-1]+(2,), package.links[1]))
-        c.execute('BEGIN IMMEDIATE')
-        with pytest.raises(ValueError, match='关系记录'):
-            import_disabled_batch(c, changed, actor_ref='TEST', backup_path='unused')
-        c.rollback()
-        c.execute('BEGIN IMMEDIATE')
-        assert withdraw_batch(c, package.batch_id, actor_ref='TEST', reason='TEST rollback')['changed'] is True
-        c.commit()
-    with sqlite3.connect(database) as c:
-        c.execute('BEGIN IMMEDIATE')
-        repeated = import_disabled_batch(c, package, actor_ref='TEST', backup_path='unused')
-        assert (repeated['status'], repeated['revision'], repeated['reused']) == ('withdrawn', 2, True)
-        assert withdraw_batch(c, package.batch_id, actor_ref='TEST', reason='TEST repeat')['changed'] is False
-        assert c.execute('SELECT COUNT(*) FROM knowledge_map_links').fetchone() == (2,)
-        assert c.execute('SELECT COUNT(*) FROM knowledge_map_link_sources').fetchone() == (2,)
-        assert c.execute('PRAGMA foreign_key_check').fetchall() == []

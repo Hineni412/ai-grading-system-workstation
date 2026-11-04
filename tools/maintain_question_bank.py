@@ -4,7 +4,6 @@ errors --sessions 3 4 5：把仍匹配当前答卷的既有整理成果回挂题
 standard --release PATH [--links PATH]：沿用未变化关联；变化部分须提供已整理的关联。
 source-scores：只读预览题干分值的显示差异，不支持 --apply。
 compress-rich-content：把 question_*.json 富文本压缩为 question_*.json.gz。
-knowledge-map --audit-dir PATH：只读列示已审核的知识点关系；--apply 备份后原子导入未启用批次。
 默认只预演；--apply 仅供已获得本次真实数据操作授权后使用，执行前须关闭应用。
 """
 from __future__ import annotations
@@ -474,145 +473,17 @@ def standard_storage_report(bank: Path, data_root: Path) -> dict:
                 "applied": False}
 
 
-def _compare_original_tables(before_path: Path, connection: sqlite3.Connection,
-                             migration_added: bool) -> dict:
-    """Compare original records in bounded batches; never export their bodies."""
-    tables_compared, records_compared = 0, 0
-    with closing(readonly(before_path)) as before:
-        objects = before.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-        for kind, name, sql in objects:
-            current = connection.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?',
-                                          (kind, name)).fetchone()
-            if current is None or current[0] != sql:
-                raise ValueError('已有数据库结构发生了范围之外的变化')
-        tables = before.execute(
-            "SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-        for name, sql in tables:
-            quoted = '"' + name.replace('"', '""') + '"'
-            if name == 'schema_migrations':
-                old_rows = [tuple(r) for r in before.execute(f'SELECT * FROM {quoted} ORDER BY id')]
-                new_rows = [tuple(r) for r in connection.execute(f'SELECT * FROM {quoted} ORDER BY id')]
-                if new_rows[:len(old_rows)] != old_rows or len(new_rows) != len(old_rows) + int(migration_added):
-                    raise ValueError('已有迁移记录被改变')
-                continue
-            order = 'rowid'
-            if 'WITHOUT ROWID' in str(sql).upper():
-                info = before.execute(f'PRAGMA table_info({quoted})').fetchall()
-                order = ','.join('"' + r[1].replace('"', '""') + '"'
-                                 for r in sorted(info, key=lambda x: x[5]) if r[5])
-            old = before.execute(f'SELECT * FROM {quoted} ORDER BY {order}')
-            new = connection.execute(f'SELECT * FROM {quoted} ORDER BY {order}')
-            while True:
-                a = [tuple(r) for r in old.fetchmany(100)]
-                b = [tuple(r) for r in new.fetchmany(100)]
-                if a != b:
-                    raise ValueError('已有业务记录发生了范围之外的变化')
-                records_compared += len(a)
-                if not a:
-                    break
-            tables_compared += 1
-    return {'original_tables_compared': tables_compared,
-            'original_rows_compared': records_compared,
-            'original_schema_unchanged': True, 'original_records_unchanged': True}
-
-
-def knowledge_map_import(bank: Path, data_root: Path, audit_dir: Path, *, apply: bool) -> dict:
-    from backend.schema_migrations import inspect_schema_version
-    from question_bank.relations.map_import import load_audit_package
-    from question_bank.relations.map_storage import (
-        import_disabled_batch, verify_import, verify_live_sources,
-    )
-    from update_tools.migrate_db import MigrationFile, _execute_sql_safe, _record_migration
-
-    package = load_audit_package(audit_dir)
-    report = {'batch_id': package.batch_id, **package.summary, 'model_calls': 0, 'applied': False}
-    with closing(readonly(bank)) as c:
-        exists = c.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_map_batches'").fetchone()
-        if exists and c.execute('SELECT 1 FROM knowledge_map_batches WHERE batch_id=?',
-                                 (package.batch_id,)).fetchone():
-            saved = verify_import(c, package)
-            if saved['status'] == 'active':
-                raise ValueError('该批已启用，本命令不会改变启用状态')
-            return report | saved | {'reused': True}
-    if not apply:
-        return report | {'status': 'preview', 'backup_created': False}
-
-    backup_dir = data_root / 'backups' / ('knowledge_map_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-    backup_dir.mkdir(parents=True, exist_ok=False)
-    backup = backup_dir / 'question_bank.before.db'
-    snapshot(bank, backup)
-    backup_check = verify_database(backup)
-    migration_path = ROOT / 'migrations/question_bank/062_inactive_knowledge_map.sql'
-    migration = MigrationFile.from_path(migration_path)
-    committed = False
-    try:
-        with closing(sqlite3.connect(bank)) as c:
-            c.row_factory = sqlite3.Row
-            c.execute('PRAGMA foreign_keys=ON')
-            c.execute('PRAGMA busy_timeout=5000')
-            c.execute('BEGIN IMMEDIATE')
-            try:
-                gate = inspect_schema_version('question_bank', bank)
-                if gate.pending not in ((), (migration.name,)):
-                    raise ValueError('除本次三张表外还有待处理结构升级，停止本次入库')
-                verify_live_sources(c, package)
-                if gate.pending:
-                    error = _execute_sql_safe(c, migration.sql)
-                    if error:
-                        raise ValueError(error)
-                    _record_migration(c, migration.name, migration.checksum, True, commit=False)
-                inserted = import_disabled_batch(c, package,
-                    actor_ref='teacher-authorized-local-maintenance', backup_path=str(backup.resolve()))
-                if inserted['status'] != 'inactive':
-                    raise ValueError('本次导入批次没有保持未启用')
-                unchanged = _compare_original_tables(backup, c, bool(gate.pending))
-                if c.execute('PRAGMA foreign_key_check').fetchall():
-                    raise ValueError('入库后的引用检查未通过')
-                c.commit()
-                committed = True
-            except Exception:
-                c.rollback()
-                raise
-        # Reopen after commit to verify durable contents and disabled state.
-        with closing(readonly(bank)) as c:
-            saved = verify_import(c, package)
-            active_count = c.execute("SELECT COUNT(*) FROM knowledge_map_batches WHERE status='active'").fetchone()[0]
-        final_gate = inspect_schema_version('question_bank', bank)
-        report |= saved | unchanged | {'applied': True, 'reused': False,
-            'backup_path': str(backup.resolve()), 'backup_check': backup_check,
-            'active_batches': active_count, 'schema_version': final_gate.current_version,
-            'schema_pending': list(final_gate.pending), 'database_check': verify_database(bank)}
-    except Exception as exc:
-        failure = report | {'status': 'failed', 'committed': committed,
-                            'transaction_rolled_back': not committed,
-                            'backup_path': str(backup.resolve()), 'error': str(exc)}
-        (backup_dir / 'result.json').write_text(json.dumps(failure, ensure_ascii=False, indent=2), encoding='utf-8')
-        raise
-    (backup_dir / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    return report
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage", "knowledge-map"))
+    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage"))
     parser.add_argument("--data-root", type=Path, default=ROOT / "user_data")
     parser.add_argument("--sessions", type=int, nargs="+", default=[])
     parser.add_argument("--release", type=Path)
     parser.add_argument("--links", type=Path)
-    parser.add_argument("--audit-dir", type=Path)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     root = args.data_root.resolve()
     bank, grading = root / "databases/question_bank.db", root / "databases/grading_system.db"
-    if args.operation == 'knowledge-map':
-        if not args.audit_dir:
-            parser.error('knowledge-map 必须指定 --audit-dir')
-        print(json.dumps(knowledge_map_import(bank, root, args.audit_dir.resolve(), apply=args.apply),
-                         ensure_ascii=False, indent=2))
-        return 0
     if args.operation == "standard-storage":
         if args.apply:
             parser.error("standard-storage 只提供引用预览；退役不表示无引用")

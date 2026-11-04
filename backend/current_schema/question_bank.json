@@ -17,9 +17,6 @@
     "CREATE TABLE knowledge_graph_release_relations (\n    release_id TEXT NOT NULL,\n    relation_key TEXT NOT NULL,\n    source_key TEXT NOT NULL,\n    target_key TEXT NOT NULL,\n    relation_type TEXT NOT NULL\n        CHECK (relation_type IN ('parent', 'prerequisite', 'related')),\n    basis_kind TEXT NOT NULL CHECK (basis_kind IN (\n        'mathematical_logic', 'curriculum_structure',\n        'multi_textbook_sequence', 'teacher_judgment',\n        'empirical_evidence'\n    )),\n    strength TEXT NOT NULL\n        CHECK (strength IN ('required', 'recommended', 'contextual')),\n    rationale TEXT NOT NULL,\n    evidence_source_ids_json TEXT NOT NULL\n        CHECK (json_valid(evidence_source_ids_json)),\n    source_locator TEXT NOT NULL,\n    PRIMARY KEY(release_id, relation_key),\n    UNIQUE(release_id, source_key, target_key, relation_type),\n    CHECK (length(relation_key) = 64),\n    CHECK (source_key <> target_key),\n    CHECK (TRIM(rationale) <> ''),\n    CHECK (TRIM(source_locator) <> ''),\n    FOREIGN KEY(release_id, source_key)\n        REFERENCES knowledge_graph_node_profiles(\n            release_id, stable_key\n        ) ON DELETE RESTRICT,\n    FOREIGN KEY(release_id, target_key)\n        REFERENCES knowledge_graph_node_profiles(\n            release_id, stable_key\n        ) ON DELETE RESTRICT\n)",
     "CREATE TABLE \"knowledge_graph_releases\" (\n    release_id TEXT PRIMARY KEY,\n    schema_version TEXT NOT NULL\n        CHECK (schema_version = 'knowledge-graph-release-v1'),\n    taxonomy_revision INTEGER NOT NULL CHECK (taxonomy_revision >= 1),\n    content_hash TEXT NOT NULL UNIQUE,\n    payload_json TEXT NOT NULL CHECK (\n        (typeof(payload_json) = 'blob' AND substr(payload_json, 1, 2) = x'1f8b')\n        OR json_valid(payload_json)\n    ),\n    status TEXT NOT NULL DEFAULT 'candidate'\n        CHECK (status IN ('candidate', 'active', 'retired', 'failed')),\n    predecessor_release_id TEXT,\n    source_reference TEXT NOT NULL,\n    created_by TEXT NOT NULL,\n    activated_by TEXT,\n    activation_note TEXT,\n    activated_at TEXT,\n    retired_at TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (release_id LIKE 'kgr_%'),\n    CHECK (length(content_hash) = 64),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (TRIM(created_by) <> ''),\n    CHECK (\n        (status = 'active' AND activated_by IS NOT NULL AND activated_at IS NOT NULL)\n        OR status <> 'active'\n    ),\n    FOREIGN KEY(predecessor_release_id)\n        REFERENCES knowledge_graph_releases(release_id)\n)",
     "CREATE TABLE knowledge_identity_replacements (\n    release_id TEXT NOT NULL,\n    retired_key TEXT NOT NULL,\n    replacement_key TEXT NOT NULL,\n    replacement_kind TEXT NOT NULL\n        CHECK (replacement_kind IN ('exact', 'broader', 'narrower', 'split')),\n    rationale TEXT NOT NULL,\n    PRIMARY KEY(release_id, retired_key, replacement_key),\n    CHECK (retired_key <> replacement_key),\n    CHECK (TRIM(rationale) <> ''),\n    FOREIGN KEY(release_id)\n        REFERENCES knowledge_graph_releases(release_id) ON DELETE RESTRICT,\n    FOREIGN KEY(retired_key)\n        REFERENCES knowledge_tag_identities(stable_key) ON DELETE RESTRICT,\n    FOREIGN KEY(replacement_key)\n        REFERENCES knowledge_tag_identities(stable_key) ON DELETE RESTRICT\n)",
-    "CREATE TABLE knowledge_map_batches (\n    batch_id TEXT PRIMARY KEY,\n    graph_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    taxonomy_revision INTEGER NOT NULL CHECK (taxonomy_revision > 0),\n    source_audit_at TEXT NOT NULL,\n    source_versions_json TEXT NOT NULL CHECK (json_valid(source_versions_json)),\n    review_record_json TEXT NOT NULL CHECK (json_valid(review_record_json)),\n    summary_json TEXT NOT NULL CHECK (json_valid(summary_json)),\n    status TEXT NOT NULL DEFAULT 'inactive'\n        CHECK (status IN ('inactive', 'active', 'withdrawn')),\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),\n    imported_by TEXT NOT NULL,\n    backup_path TEXT NOT NULL,\n    withdrawn_by TEXT,\n    withdrawal_note TEXT,\n    withdrawn_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(batch_id) <> ''),\n    CHECK (TRIM(imported_by) <> '')\n)",
-    "CREATE TABLE knowledge_map_link_sources (\n    batch_id TEXT NOT NULL,\n    relation_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL CHECK (question_id > 0),\n    from_point_id TEXT NOT NULL,\n    to_point_id TEXT NOT NULL,\n    basis TEXT NOT NULL CHECK (basis IN ('co_point', 'co_part', 'step', 'support')),\n    from_part_no INTEGER NOT NULL CHECK (from_part_no > 0),\n    from_point_no INTEGER NOT NULL CHECK (from_point_no > 0),\n    to_part_no INTEGER NOT NULL CHECK (to_part_no > 0),\n    to_point_no INTEGER NOT NULL CHECK (to_point_no > 0),\n    criterion_version_id TEXT NOT NULL,\n    evidence_version_id TEXT NOT NULL,\n    criterion_status TEXT NOT NULL,\n    origins_json TEXT NOT NULL CHECK (json_valid(origins_json)),\n    source_flags_json TEXT NOT NULL CHECK (json_valid(source_flags_json)),\n    PRIMARY KEY (batch_id, relation_id, question_id, from_point_id, to_point_id, basis),\n    FOREIGN KEY (batch_id, relation_id)\n        REFERENCES knowledge_map_links(batch_id, relation_id)\n)",
-    "CREATE TABLE knowledge_map_links (\n    batch_id TEXT NOT NULL REFERENCES knowledge_map_batches(batch_id),\n    relation_id TEXT NOT NULL,\n    source_key TEXT NOT NULL REFERENCES knowledge_tag_identities(stable_key),\n    target_key TEXT NOT NULL REFERENCES knowledge_tag_identities(stable_key),\n    relation_kind TEXT NOT NULL CHECK (relation_kind IN ('co', 'step', 'support')),\n    scope_note TEXT NOT NULL,\n    original_status TEXT NOT NULL CHECK (original_status IN ('adopt', 'review')),\n    decision_kind TEXT NOT NULL\n        CHECK (decision_kind IN ('rule_recommended', 'teacher_batch_passed')),\n    original_note TEXT NOT NULL,\n    original_flags_json TEXT NOT NULL CHECK (json_valid(original_flags_json)),\n    source_question_count INTEGER NOT NULL CHECK (source_question_count > 0),\n    source_record_count INTEGER NOT NULL CHECK (source_record_count > 0),\n    pair_key TEXT NOT NULL,\n    pair_question_count INTEGER NOT NULL CHECK (pair_question_count > 0),\n    PRIMARY KEY (batch_id, relation_id),\n    CHECK (source_key <> target_key),\n    CHECK (relation_kind <> 'co' OR source_key < target_key)\n)",
     "CREATE TABLE knowledge_relation_amendment_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    relation_id TEXT NOT NULL,\n    from_source_key TEXT NOT NULL,\n    from_target_key TEXT NOT NULL,\n    from_relation_type TEXT NOT NULL\n        CHECK (from_relation_type IN ('parent', 'prerequisite', 'related')),\n    to_source_key TEXT NOT NULL,\n    to_target_key TEXT NOT NULL,\n    to_relation_type TEXT NOT NULL\n        CHECK (to_relation_type IN ('parent', 'prerequisite', 'related')),\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 1),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 2),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(relation_id, resulting_revision),\n    FOREIGN KEY(relation_id) REFERENCES knowledge_relations(relation_id)\n)",
     "CREATE TABLE knowledge_relation_audit_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    relation_id TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('suggested', 'confirmed', 'rejected', 'retired', 'restored')),\n    from_status TEXT\n        CHECK (\n            from_status IS NULL\n            OR from_status IN ('suggested', 'confirmed', 'rejected', 'retired')\n        ),\n    to_status TEXT NOT NULL\n        CHECK (to_status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    actor_kind TEXT NOT NULL\n        CHECK (actor_kind IN ('system', 'model', 'teacher', 'import')),\n    actor_ref TEXT,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),\n    source_operation_id TEXT,\n    model_name TEXT,\n    model_version TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(relation_id, resulting_revision),\n    FOREIGN KEY(relation_id) REFERENCES knowledge_relations(relation_id)\n)",
     "CREATE TABLE knowledge_relation_evidence (\n    evidence_id TEXT PRIMARY KEY,\n    relation_id TEXT NOT NULL,\n    release_id TEXT NOT NULL,\n    basis_kind TEXT NOT NULL CHECK (basis_kind IN (\n        'mathematical_logic', 'curriculum_structure',\n        'multi_textbook_sequence', 'teacher_judgment',\n        'empirical_evidence'\n    )),\n    strength TEXT NOT NULL\n        CHECK (strength IN ('required', 'recommended', 'contextual')),\n    source_reference TEXT NOT NULL,\n    source_locator TEXT NOT NULL,\n    rationale TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(evidence_id) = 64),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (TRIM(source_locator) <> ''),\n    CHECK (TRIM(rationale) <> ''),\n    UNIQUE(relation_id, release_id, basis_kind, source_reference, source_locator),\n    FOREIGN KEY(relation_id)\n        REFERENCES knowledge_relations(relation_id) ON DELETE RESTRICT,\n    FOREIGN KEY(release_id)\n        REFERENCES knowledge_graph_releases(release_id) ON DELETE RESTRICT\n)",
@@ -459,10 +456,6 @@
     "CREATE INDEX idx_knowledge_graph_release_relation_source\nON knowledge_graph_release_relations(\n    release_id, source_key, relation_type, target_key\n)",
     "CREATE INDEX idx_knowledge_graph_release_status\nON knowledge_graph_releases(status, created_at, release_id)",
     "CREATE INDEX idx_knowledge_identity_replacement_source\nON knowledge_identity_replacements(release_id, retired_key, replacement_kind)",
-    "CREATE INDEX idx_knowledge_map_pair ON knowledge_map_links(batch_id, pair_key)",
-    "CREATE INDEX idx_knowledge_map_question\n    ON knowledge_map_link_sources(batch_id, question_id)",
-    "CREATE INDEX idx_knowledge_map_source ON knowledge_map_links(batch_id, source_key)",
-    "CREATE INDEX idx_knowledge_map_target ON knowledge_map_links(batch_id, target_key)",
     "CREATE INDEX idx_knowledge_mapping_identity\nON knowledge_tag_identity_mappings(stable_key, question_tag_id)",
     "CREATE INDEX idx_knowledge_relation_audit\nON knowledge_relation_audit_events(relation_id, resulting_revision)",
     "CREATE INDEX idx_knowledge_relation_evidence_relation\nON knowledge_relation_evidence(relation_id, release_id, basis_kind)",
@@ -619,7 +612,6 @@
     "CREATE TRIGGER recommendation_revision_immutable\nBEFORE UPDATE ON personalized_recommendation_revisions\nBEGIN\n    SELECT RAISE(ABORT, 'recommendation revisions are immutable');\nEND",
     "CREATE UNIQUE INDEX uq_knowledge_active_pair\nON knowledge_relations(\n    graph_release_id,\n    CASE WHEN source_key < target_key THEN source_key ELSE target_key END,\n    CASE WHEN source_key < target_key THEN target_key ELSE source_key END\n)\nWHERE status = 'confirmed' AND graph_release_id IS NOT NULL",
     "CREATE UNIQUE INDEX uq_knowledge_graph_active_release\nON knowledge_graph_releases((1)) WHERE status = 'active'",
-    "CREATE UNIQUE INDEX uq_knowledge_map_active_release\n    ON knowledge_map_batches(graph_release_id) WHERE status='active'",
     "CREATE UNIQUE INDEX uq_paper_question_occurrences\n    ON paper_question_occurrences(paper_id, question_number)"
   ],
   "migration_checksums": [
@@ -874,6 +866,10 @@
     [
       "062_inactive_knowledge_map",
       "1f1da6cbde62f25754dadbe0b02d686d"
+    ],
+    [
+      "063_drop_inactive_knowledge_map",
+      "08974acab95bbf8288539620b33c47a1"
     ]
   ],
   "schema": {
@@ -977,26 +973,6 @@
         "index",
         "idx_knowledge_identity_replacement_source",
         "create index idx_knowledge_identity_replacement_source on knowledge_identity_replacements(release_id, retired_key, replacement_kind)"
-      ],
-      [
-        "index",
-        "idx_knowledge_map_pair",
-        "create index idx_knowledge_map_pair on knowledge_map_links(batch_id, pair_key)"
-      ],
-      [
-        "index",
-        "idx_knowledge_map_question",
-        "create index idx_knowledge_map_question on knowledge_map_link_sources(batch_id, question_id)"
-      ],
-      [
-        "index",
-        "idx_knowledge_map_source",
-        "create index idx_knowledge_map_source on knowledge_map_links(batch_id, source_key)"
-      ],
-      [
-        "index",
-        "idx_knowledge_map_target",
-        "create index idx_knowledge_map_target on knowledge_map_links(batch_id, target_key)"
       ],
       [
         "index",
@@ -1382,11 +1358,6 @@
         "index",
         "uq_knowledge_graph_active_release",
         "create unique index uq_knowledge_graph_active_release on knowledge_graph_releases((1)) where status = 'active'"
-      ],
-      [
-        "index",
-        "uq_knowledge_map_active_release",
-        "create unique index uq_knowledge_map_active_release on knowledge_map_batches(graph_release_id) where status='active'"
       ],
       [
         "index",
@@ -5173,441 +5144,6 @@
               "release_id",
               "retired_key",
               "replacement_key"
-            ],
-            0
-          ]
-        ]
-      },
-      "knowledge_map_batches": {
-        "checks": [
-          "json_valid(review_record_json)",
-          "json_valid(source_versions_json)",
-          "json_valid(summary_json)",
-          "revision > 0",
-          "status in ('inactive', 'active', 'withdrawn')",
-          "taxonomy_revision > 0",
-          "trim(batch_id) <> ''",
-          "trim(imported_by) <> ''"
-        ],
-        "columns": {
-          "backup_path": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "batch_id": [
-            "text",
-            0,
-            "none",
-            1,
-            0
-          ],
-          "created_at": [
-            "text",
-            1,
-            "datetime('now','localtime')",
-            0,
-            0
-          ],
-          "graph_release_id": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "imported_by": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "review_record_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "revision": [
-            "integer",
-            1,
-            "1",
-            0,
-            0
-          ],
-          "source_audit_at": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "source_versions_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "status": [
-            "text",
-            1,
-            "'inactive'",
-            0,
-            0
-          ],
-          "summary_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "taxonomy_revision": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "withdrawal_note": [
-            "text",
-            0,
-            "none",
-            0,
-            0
-          ],
-          "withdrawn_at": [
-            "text",
-            0,
-            "none",
-            0,
-            0
-          ],
-          "withdrawn_by": [
-            "text",
-            0,
-            "none",
-            0,
-            0
-          ]
-        },
-        "foreign_keys": [
-          [
-            "knowledge_graph_releases",
-            "graph_release_id",
-            "release_id",
-            "NO ACTION",
-            "NO ACTION"
-          ]
-        ],
-        "unique_constraints": [
-          [
-            [
-              "batch_id"
-            ],
-            0
-          ],
-          [
-            [
-              "graph_release_id"
-            ],
-            1
-          ]
-        ]
-      },
-      "knowledge_map_link_sources": {
-        "checks": [
-          "basis in ('co_point', 'co_part', 'step', 'support')",
-          "from_part_no > 0",
-          "from_point_no > 0",
-          "json_valid(origins_json)",
-          "json_valid(source_flags_json)",
-          "question_id > 0",
-          "to_part_no > 0",
-          "to_point_no > 0"
-        ],
-        "columns": {
-          "basis": [
-            "text",
-            1,
-            "none",
-            6,
-            0
-          ],
-          "batch_id": [
-            "text",
-            1,
-            "none",
-            1,
-            0
-          ],
-          "criterion_status": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "criterion_version_id": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "evidence_version_id": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "from_part_no": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "from_point_id": [
-            "text",
-            1,
-            "none",
-            4,
-            0
-          ],
-          "from_point_no": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "origins_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "question_id": [
-            "integer",
-            1,
-            "none",
-            3,
-            0
-          ],
-          "relation_id": [
-            "text",
-            1,
-            "none",
-            2,
-            0
-          ],
-          "source_flags_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "to_part_no": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "to_point_id": [
-            "text",
-            1,
-            "none",
-            5,
-            0
-          ],
-          "to_point_no": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ]
-        },
-        "foreign_keys": [
-          [
-            "knowledge_map_links",
-            "batch_id",
-            "batch_id",
-            "NO ACTION",
-            "NO ACTION"
-          ],
-          [
-            "knowledge_map_links",
-            "relation_id",
-            "relation_id",
-            "NO ACTION",
-            "NO ACTION"
-          ]
-        ],
-        "unique_constraints": [
-          [
-            [
-              "batch_id",
-              "relation_id",
-              "question_id",
-              "from_point_id",
-              "to_point_id",
-              "basis"
-            ],
-            0
-          ]
-        ]
-      },
-      "knowledge_map_links": {
-        "checks": [
-          "decision_kind in ('rule_recommended', 'teacher_batch_passed')",
-          "json_valid(original_flags_json)",
-          "original_status in ('adopt', 'review')",
-          "pair_question_count > 0",
-          "relation_kind <> 'co' or source_key < target_key",
-          "relation_kind in ('co', 'step', 'support')",
-          "source_key <> target_key",
-          "source_question_count > 0",
-          "source_record_count > 0"
-        ],
-        "columns": {
-          "batch_id": [
-            "text",
-            1,
-            "none",
-            1,
-            0
-          ],
-          "decision_kind": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "original_flags_json": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "original_note": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "original_status": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "pair_key": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "pair_question_count": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "relation_id": [
-            "text",
-            1,
-            "none",
-            2,
-            0
-          ],
-          "relation_kind": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "scope_note": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "source_key": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "source_question_count": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "source_record_count": [
-            "integer",
-            1,
-            "none",
-            0,
-            0
-          ],
-          "target_key": [
-            "text",
-            1,
-            "none",
-            0,
-            0
-          ]
-        },
-        "foreign_keys": [
-          [
-            "knowledge_map_batches",
-            "batch_id",
-            "batch_id",
-            "NO ACTION",
-            "NO ACTION"
-          ],
-          [
-            "knowledge_tag_identities",
-            "source_key",
-            "stable_key",
-            "NO ACTION",
-            "NO ACTION"
-          ],
-          [
-            "knowledge_tag_identities",
-            "target_key",
-            "stable_key",
-            "NO ACTION",
-            "NO ACTION"
-          ]
-        ],
-        "unique_constraints": [
-          [
-            [
-              "batch_id",
-              "relation_id"
             ],
             0
           ]
