@@ -706,7 +706,7 @@ def _parse_json_text(text: str) -> dict[str, Any]:
 
 def _parse_single_request_json(completion: Any) -> dict[str, Any]:
     diagnostics = response_diagnostics(completion)
-    if diagnostics["output_truncated"]:
+    if is_truncation_finish_reason(diagnostics["finish_reason"]):
         raise LLMOutputTruncatedError(
             finish_reason=str(diagnostics["finish_reason"]),
             response_chars=int(diagnostics["response_chars"]),

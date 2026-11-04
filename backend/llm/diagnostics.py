@@ -20,7 +20,7 @@ from path_manager import get_path_manager
 
 from .json_repair import parse_json_object_locally
 from .trace import safe_host_label, safe_trace_label, utc_timestamp
-from .usage import response_diagnostics
+from .usage import is_truncation_finish_reason, response_diagnostics
 
 DIAGNOSTIC_LOG_FILE = Path("logs/llm_diagnostics.jsonl")
 _MAX_LISTED_CALLS = 100
@@ -411,11 +411,12 @@ def response_text(response: object) -> str:
 def _parse_response_text(
     raw_text: str,
     *,
-    output_truncated: bool = False,
+    provider_truncated: bool = False,
+    heuristic_truncated: bool = False,
 ) -> tuple[str, Any, list[str], str]:
     if not raw_text:
         return "empty", None, [], ""
-    if output_truncated:
+    if provider_truncated:
         return (
             "truncated_json",
             None,
@@ -427,8 +428,14 @@ def _parse_response_text(
     except json.JSONDecodeError:
         try:
             repaired = parse_json_object_locally(raw_text)
-        except (TypeError, ValueError):
-            return "not_json", None, [], "Model response is not valid JSON"
+        except (TypeError, ValueError) as exc:
+            message = str(exc)
+            if heuristic_truncated:
+                message = (
+                    "JSON 没有完整结束（服务未报告长度上限），"
+                    "可能是格式写坏或被截断。" + message
+                )
+            return "not_json", None, [], message
         return (
             "locally_repaired" if repaired.report.repaired else "parsed",
             _json_safe(repaired.payload),
@@ -708,12 +715,16 @@ class JsonlDiagnosticJournal:
     ) -> None:
         raw_text = _sanitize_text(response_text(response))
         diagnostics = response_diagnostics(response)
+        provider_truncated = is_truncation_finish_reason(
+            diagnostics["finish_reason"]
+        )
         parse_status, parsed_result, operations, parse_error = (
             _parse_response_text(
                 raw_text,
-                output_truncated=bool(
+                provider_truncated=provider_truncated,
+                heuristic_truncated=bool(
                     diagnostics.get("output_truncated")
-                ),
+                ) and not provider_truncated,
             )
         )
         event = _base_event(

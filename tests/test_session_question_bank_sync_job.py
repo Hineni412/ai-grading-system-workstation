@@ -418,8 +418,14 @@ def _run_deferred_adoption(
     import json
     from backend.llm.diagnostics import JsonlDiagnosticJournal
     from backend.llm.json_repair import parse_json_object_locally
-    raw = json.dumps(_deferred_sync_result(1), ensure_ascii=False, indent=2).replace('"hidden":', '"hidden:')
-    assert "close_object_key_quote" in parse_json_object_locally(raw).report.operations
+    raw = json.dumps(_deferred_sync_result(1), ensure_ascii=False, indent=2).replace(
+        '"hidden":', '"hidden:').replace('"deduction_policy":', '"deduction_policy')
+    repaired = parse_json_object_locally(raw)
+    assert {"close_object_key_quote", "close_swallowed_object_key"} <= set(repaired.report.operations)
+    assert repaired.payload == _deferred_sync_result(1)
+    closer_repair = parse_json_object_locally('{"a":{"b":[1,2},"c":3}')
+    assert closer_repair.payload == {"a": {"b": [1, 2]}, "c": 3}
+    assert "insert_missing_closer" in closer_repair.report.operations
     with pytest.raises(ValueError):
         parse_json_object_locally('{"answer": "unfinished')
     preserved_string = '{"note": "hidden: 1,", "hidden": 0}'
@@ -446,6 +452,13 @@ def _run_deferred_adoption(
     )
     assert bundle.status == "succeeded"
     from types import SimpleNamespace
+    repair_journal = JsonlDiagnosticJournal(tmp_path / "TEST-diagnostics-repair.jsonl")
+    repair_journal.record_response(
+        operation_id=previous.operation_id, request_id='TEST-repair-request', attempt=1,
+        request_kind='combined', protocol='responses', model='TEST-model',
+        endpoint_host='TEST-host', response=SimpleNamespace(output_text=raw), elapsed_ms=1)
+    repair_call_id = hashlib.sha256(f"{'TEST-repair-request'}\0{1}".encode()).hexdigest()[:24]
+    assert repair_journal.get_call(repair_call_id)["parse_status"] == "locally_repaired"
     latex_journal = JsonlDiagnosticJournal(tmp_path / "TEST-diagnostics-latex.jsonl")
     latex_text = json.dumps({"parts": [{"a": "-1+\\sqrt{5}", "b": "\\frac{14}{3}\\sqrt{3}",
                                        "c": "\\left\\{x=1\\right.", "d": "2\\cdot\\sqrt{3}"}]},

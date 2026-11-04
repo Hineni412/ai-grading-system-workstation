@@ -33,6 +33,10 @@ _MISSING_COLON = re.compile(
     r'(?P<prefix>(?:^|[{,])\s*)(?P<key>"(?:\\.|[^"\\])*")'
     r'(?P<gap>\s*)(?P<value>["{\[\-0-9tfn])'
 )
+_SWALLOWED_OBJECT_KEY = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)((?:\s|\\[nrtbf])*)"
+    r"((?:[\[{](?:\s|\\[nrtbf])*)*)"
+)
 
 
 def parse_json_object_locally(text: str) -> LocalJsonParseResult:
@@ -51,7 +55,12 @@ def parse_json_object_locally(text: str) -> LocalJsonParseResult:
     candidate, repaired_keys = _repair_missing_key_quotes(candidate)
     if repaired_keys:
         operations.append("close_object_key_quote")
-    extracted = _extract_complete_object(candidate)
+    try:
+        extracted = _extract_complete_object(candidate)
+    except ValueError:
+        # Misaligned quotes can hide the closing brackets from the scan; the
+        # parser-located repairs below may still recover a complete object.
+        extracted = candidate
     if extracted != candidate.strip():
         operations.append("extract_json_object")
     candidate = extracted
@@ -80,9 +89,8 @@ def parse_json_object_locally(text: str) -> LocalJsonParseResult:
     if removed:
         operations.append("remove_trailing_comma")
 
-    candidate, inserted_commas = _insert_parser_confirmed_commas(candidate)
-    if inserted_commas:
-        operations.append("insert_missing_comma")
+    candidate, parser_operations = _apply_parser_located_repairs(candidate)
+    operations.extend(parser_operations)
 
     candidate, terminal_closers_repaired = _repair_terminal_closer_sequence(
         candidate
@@ -245,6 +253,10 @@ def _repair_string_escapes(text: str) -> tuple[str, set[str]]:
         else:
             output.append(char)
         index += 1
+    if in_string:
+        # With unbalanced quotes the string model is inverted; escaping
+        # whitespace outside real strings would corrupt structural JSON.
+        return text, set()
     return "".join(output), changed
 
 
@@ -284,31 +296,122 @@ def _remove_trailing_commas(text: str) -> tuple[str, int]:
     return "".join(output), removed
 
 
-def _insert_parser_confirmed_commas(text: str) -> tuple[str, int]:
+def _container_stack(text: str) -> list[str]:
+    stack: list[str] = []
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            stack.append(char)
+        elif char in "}]" and stack:
+            stack.pop()
+    return stack
+
+
+def _apply_parser_located_repairs(text: str) -> tuple[str, list[str]]:
+    """Apply one parser-located token fix per error.
+
+    Comma insertions and control-character escapes carry forward to later
+    stages even when the object still fails; structural edits (missing
+    closers, swallowed keys) are all or nothing.
+    """
     candidate = text
-    inserted = 0
+    operations: list[str] = []
+    bounded_edits = 0
     for _attempt in range(32):
         try:
             json.loads(candidate)
-            return candidate, inserted
+            return candidate, operations
         except json.JSONDecodeError as exc:
-            if exc.msg != "Expecting ',' delimiter":
-                return candidate, inserted
             position = exc.pos
             if position < 0 or position >= len(candidate):
-                return candidate, inserted
-            next_char = candidate[position]
-            previous_index = position - 1
-            while previous_index >= 0 and candidate[previous_index].isspace():
-                previous_index -= 1
-            previous_char = candidate[previous_index] if previous_index >= 0 else ""
-            # Only structural token boundaries are safe. A letter at the error
-            # position is usually an unescaped quote inside business text.
-            if previous_char not in '}]"eElL0123456789' or next_char not in '{["tfn-0123456789':
-                return candidate, inserted
-            candidate = candidate[:position] + "," + candidate[position:]
-            inserted += 1
-    return candidate, inserted
+                break
+            if exc.msg == "Expecting ',' delimiter":
+                next_char = candidate[position]
+                previous_index = position - 1
+                while previous_index >= 0 and candidate[previous_index].isspace():
+                    previous_index -= 1
+                previous_char = candidate[previous_index] if previous_index >= 0 else ""
+                # Only structural token boundaries are safe. A letter at the
+                # error position is usually an unescaped quote in business text.
+                if (
+                    previous_char in '}]"eElL0123456789'
+                    and next_char in '{["tfn-0123456789'
+                ):
+                    candidate = (
+                        candidate[:position] + "," + candidate[position:]
+                    )
+                    operations.append("insert_missing_comma")
+                    continue
+                # A closer was dropped before a closer that still matches an
+                # enclosing container: `["x"}` inside an object needs its `]`.
+                # The mismatched closer must pair with a deeper opener, else
+                # it belongs to the malformed-suffix path handled later.
+                stack = _container_stack(candidate[:position])
+                if bounded_edits < 2 and stack and (
+                    (next_char == "}" and stack[-1] == "[" and "{" in stack[:-1])
+                    or (next_char == "]" and stack[-1] == "{" and "[" in stack[:-1])
+                ):
+                    closer = "]" if stack[-1] == "[" else "}"
+                    candidate = (
+                        candidate[:position] + closer + candidate[position:]
+                    )
+                    bounded_edits += 1
+                    operations.append("insert_missing_closer")
+                    continue
+                break
+            if exc.msg.startswith("Invalid control character"):
+                # The parser, not the string scan, knows this character sits
+                # inside a string even when quotes are misaligned.
+                candidate = (
+                    candidate[:position]
+                    + json.dumps(candidate[position])[1:-1]
+                    + candidate[position + 1 :]
+                )
+                operations.append("escape_control_character")
+                continue
+            if exc.msg == "Expecting ':' delimiter" and bounded_edits < 2:
+                # A key's closing quote and colon were swallowed together with
+                # the following bracket run: `"deduction_policy ["x"]`.
+                end = position - 1
+                while end >= 0 and candidate[end].isspace():
+                    end -= 1
+                start = (
+                    candidate.rfind('"', 0, end)
+                    if end >= 0 and candidate[end] == '"'
+                    else -1
+                )
+                match = (
+                    _SWALLOWED_OBJECT_KEY.fullmatch(candidate[start + 1 : end])
+                    if start >= 0
+                    else None
+                )
+                if match is None or candidate[start + 1 : end] == match.group(1):
+                    break
+                bracket_run = match.group(3)
+                if "\\" in bracket_run:
+                    # String-escape repair may have escaped real newlines that
+                    # belong to the swallowed bracket run; decode them back.
+                    bracket_run = json.loads(f'"{bracket_run}"')
+                candidate = (
+                    candidate[:start]
+                    + '"' + match.group(1) + '":' + bracket_run + '"'
+                    + candidate[end + 1 :]
+                )
+                bounded_edits += 1
+                operations.append("close_swallowed_object_key")
+                continue
+            break
+    return (text, []) if bounded_edits else (candidate, operations)
 
 
 def _repair_terminal_closer_sequence(text: str) -> tuple[str, bool]:
