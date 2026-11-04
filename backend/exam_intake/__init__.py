@@ -176,6 +176,20 @@ def persist_intake_result(
     )
     details["intake_retryable"] = bool(classified.get("retryable"))
     details["intake_message"] = str(classified.get("message") or "")
+    intake_ids = [
+        int(item)
+        for item in (classified.get("intake_question_ids") or [])
+        if int(item) > 0
+    ]
+    if intake_ids:
+        previous_ids = [
+            int(item)
+            for item in details.get("intake_question_ids") or []
+            if int(item) > 0
+        ]
+        details["intake_question_ids"] = list(
+            dict.fromkeys([*previous_ids, *intake_ids])
+        )
     error = None if classified.get("complete") else str(classified.get("message") or "")
     db.sessions.update_question_bank_sync_state(
         int(session_id),

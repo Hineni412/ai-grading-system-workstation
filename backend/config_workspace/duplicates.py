@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,7 @@ def source_duplicate_preview(
     session_name: str,
     question_bank_db_path: Path,
     data_root: Path,
+    same_session_bank_ids: Iterable[int] = (),
 ) -> dict[str, Any]:
     """Classify each active-source question against the question bank.
 
@@ -270,7 +272,9 @@ def source_duplicate_preview(
             if same_questions.match(keys.get(source.source_question_ref, "")) is None
             and source.source_question_ref not in uncertain
         ])
-        linked_ids = _session_linked_bank_ids(conn, session_id)
+        linked_ids = _session_linked_bank_ids(conn, session_id) | {
+            int(item) for item in same_session_bank_ids
+        }
         matched_ids = {
             int(question_id)
             for question_id in uncertain.values()

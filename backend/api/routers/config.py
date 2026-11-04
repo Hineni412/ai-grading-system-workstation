@@ -247,6 +247,7 @@ def get_active_config_source_duplicates(
     from backend.config_workspace.duplicates import source_duplicate_preview
 
     session = _require_session(db.sessions, session_id)
+    from backend.exam_intake import session_intake_details
     try:
         return source_duplicate_preview(
             service=source_service,
@@ -254,6 +255,9 @@ def get_active_config_source_duplicates(
             session_name=str(session.get("name") or ""),
             question_bank_db_path=Path(question_bank_db_path),
             data_root=Path(data_root),
+            same_session_bank_ids=(
+                session_intake_details(session).get("intake_question_ids") or ()
+            ),
         )
     except ConfigSourceError as exc:
         raise _source_api_error(exc) from None
@@ -761,6 +765,47 @@ def get_latest_config_generation_job(
     return _job_response(job)
 
 
+def _config_generation_draft_has_questions(draft: Any) -> bool:
+    if not isinstance(draft, dict):
+        return False
+    meta = draft.get("meta") if isinstance(draft.get("meta"), dict) else {}
+    if isinstance(meta.get("question_states"), list) and meta["question_states"]:
+        return True
+    rubric = draft.get("rubric") if isinstance(draft.get("rubric"), dict) else {}
+    questions = rubric.get("questions")
+    return isinstance(questions, list) and bool(questions)
+
+
+def _ancestor_config_generation_draft(
+    upload_config_dir: Path,
+    manager: JobManager,
+    job: Any,
+    session_id: int,
+) -> dict[str, Any] | None:
+    """Nearest ancestor generation draft for a retry/resume job with none yet."""
+    seen = {int(job.id)}
+    parent = job
+    for _ in range(10):
+        try:
+            source_job_id = int((parent.payload or {}).get("source_job_id"))
+        except (TypeError, ValueError):
+            return None
+        if source_job_id in seen:
+            return None
+        seen.add(source_job_id)
+        parent = manager.store.get_job(source_job_id)
+        if (
+            parent is None
+            or parent.job_type != "config_generation"
+            or int(parent.payload.get("session_id") or 0) != int(session_id)
+        ):
+            return None
+        draft = read_config_generation_draft(upload_config_dir, parent.id)
+        if _config_generation_draft_has_questions(draft):
+            return draft
+    return None
+
+
 @router.get(
     "/sessions/{session_id}/config/generation-jobs/{job_id}/question-states",
     response_model=ConfigGenerationQuestionStatesResponse,
@@ -785,6 +830,12 @@ def get_config_generation_question_states(
     # Windows cannot replace the checkpoint while a progress reader holds it.
     with session_config_lock(upload_config_dir, session_id):
         draft = read_config_generation_draft(upload_config_dir, job.id)
+        if not _config_generation_draft_has_questions(draft):
+            ancestor = _ancestor_config_generation_draft(
+                upload_config_dir, manager, job, session_id
+            )
+            if ancestor is not None:
+                draft = ancestor
     question_ids: list[str] = []
     if draft is not None:
         meta = draft.get("meta") if isinstance(draft.get("meta"), dict) else {}

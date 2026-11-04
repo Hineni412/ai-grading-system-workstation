@@ -1850,6 +1850,11 @@ def _run_exam_paper_intake(
                 evaluated["completion"]["items"]
             )
     classified = classify_intake_result(intake_result)
+    classified["intake_question_ids"] = [
+        int(item["question_id"])
+        for item in adoption_results
+        if int(item.get("question_id") or 0) > 0
+    ]
     failed_bank_ids = {
         int(qid) for qid in intake_result.get("failed_question_ids") or []
     }

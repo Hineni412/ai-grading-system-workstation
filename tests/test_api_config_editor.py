@@ -943,6 +943,26 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     # The free local resume never carries the paid authorization forward.
     assert "link_authorization" not in local_job.payload
 
+    # A resume job has no draft of its own yet; question-states must project
+    # from the nearest ancestor job's draft instead of reporting every
+    # question pending while saved analysis is being relinked.
+    from backend.jobs import config_generation as generation
+    uploaded = tmp_path / "uploaded"
+    generation._write_json_atomic(
+        generation._draft_path(uploaded, intake.id),
+        {"rubric": {"questions": [{"question_id": "Q1"},
+                                  {"question_id": "Q2"}]},
+         "meta": {"question_states": [
+             {"question_id": "Q1", "state": "passed"},
+             {"question_id": "Q2", "state": "blocked"}]}},
+    )
+    states = client.get(
+        f"/api/sessions/{session_id}/config/generation-jobs/{local_job.id}"
+        "/question-states",
+    ).json()["questions"]
+    assert [(item["question_id"], item["state"]) for item in states] == [
+        ("Q1", "passed"), ("Q2", "blocked")]
+
     # A result that still lists fillable bank ids accepts a matching paid
     # authorization for the local resume; a stale plan is rejected.
     gapped = manager.store.create_job("config_generation", dict(source.payload))
