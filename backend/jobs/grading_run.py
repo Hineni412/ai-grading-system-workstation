@@ -35,7 +35,7 @@ def run_grading_job(
     grading_mode: str = "ai",
     scan_batch_id: str | None = None,
     failed_only: bool = False,
-    enhance_images: bool = True,
+    enhance_images: bool = False,
     max_workers: int | None = None,
     requests_per_minute: int | None = None,
     resume_run_id: int | None = None,

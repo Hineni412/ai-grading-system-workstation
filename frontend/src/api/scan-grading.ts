@@ -45,6 +45,7 @@ export interface ScanUploadBatch {
   file_count: number
   total_bytes: number
   frozen_at: string | null
+  enhance_images?: boolean | null
 }
 
 export interface GradingRunSummary {
@@ -110,6 +111,7 @@ export interface ScanPreflightIdentity {
 
 export interface ScanPreflight {
   revision: number
+  enhance_images?: boolean
   input_changed?: boolean
   appended_file_count?: number
   summary: Record<string, number>
@@ -183,8 +185,8 @@ function decodeUploadFile(value: unknown): ScanUploadFile {
 }
 
 function decodeUploadBatch(value: unknown): ScanUploadBatch {
-  if (!isRecord(value) || !hasExactKeys(value, [
-    'batch_id', 'revision', 'state', 'files', 'file_count', 'total_bytes', 'frozen_at',
+  if (!isRecord(value) || !hasOnlyKeys(value, [
+    'batch_id', 'revision', 'state', 'files', 'file_count', 'total_bytes', 'frozen_at', 'enhance_images',
   ])
     || typeof value.batch_id !== 'string' || !value.batch_id
     || !finiteInteger(value.revision)
@@ -192,7 +194,8 @@ function decodeUploadBatch(value: unknown): ScanUploadBatch {
     || !Array.isArray(value.files)
     || !finiteInteger(value.file_count)
     || !finiteInteger(value.total_bytes)
-    || !(typeof value.frozen_at === 'string' || value.frozen_at === null)) {
+    || !(typeof value.frozen_at === 'string' || value.frozen_at === null)
+    || !(value.enhance_images === undefined || value.enhance_images === null || typeof value.enhance_images === 'boolean')) {
     throw new Error('Invalid scan upload batch')
   }
   return { ...value, files: value.files.map(decodeUploadFile) } as ScanUploadBatch
@@ -260,6 +263,7 @@ export function decodeGradingWorkspace(value: unknown): GradingWorkspace {
 
 function decodePreflight(value: unknown): ScanPreflight {
   if (!isRecord(value) || !finiteInteger(value.revision)
+    || (value.enhance_images !== undefined && typeof value.enhance_images !== 'boolean')
     || !Array.isArray(value.groups) || !Array.isArray(value.issues)
     || !Array.isArray(value.absent_students) || !Array.isArray(value.warnings)
     || !Array.isArray(value.decisions) || !finiteInteger(value.pending_issue_count)
@@ -443,9 +447,9 @@ export function commitScanReplacement(sessionId: number, revision: number): Prom
   })
 }
 
-export function startPreflight(sessionId: number): Promise<JobResponse> {
+export function startPreflight(sessionId: number, enhanceImages = false): Promise<JobResponse> {
   return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan/analyze`, {
-    method: 'POST', body: { enhance_images: true }, decode: decodeJobResponse,
+    method: 'POST', body: { enhance_images: enhanceImages }, decode: decodeJobResponse,
   })
 }
 
@@ -502,7 +506,7 @@ export function startGrading(sessionId: number, mode: 'ai', uploadRevision: numb
   return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/run`, {
     method: 'POST',
     body: { grading_mode: mode, upload_revision: uploadRevision, decision_revision: decisionRevision,
-      confirm_pending_issues: confirmPendingIssues, enhance_images: true },
+      confirm_pending_issues: confirmPendingIssues },
     decode: decodeJobResponse,
   })
 }

@@ -355,6 +355,7 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
         )
         assert started.status_code == 202
         assert started.json()["payload"]["grading_mode"] == "ai"
+        assert started.json()["payload"]["enhance_images"] is False
         assert "exams_dir" in started.json()["payload"]
 
         from backend.scan_grading.grading_run_store import GradingRunStore
@@ -496,6 +497,7 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
         analysis_path = session_dir / "scan_analysis_latest.json"
         analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
         analysis["scan_upload_revision"] = manifest["revision"]
+        analysis["enhance_images"] = True
         analysis["groups"].append(
             {
                 "source_label": "002",
@@ -518,6 +520,7 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
         assert submitted.status_code == 202
         assert submitted.json()["payload"]["supplement_only"] is True
         assert submitted.json()["payload"]["supplement_run_id"] == run.id
+        assert submitted.json()["payload"]["enhance_images"] is True
     finally:
         manager.shutdown()
 

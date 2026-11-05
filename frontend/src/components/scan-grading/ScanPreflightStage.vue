@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -142,6 +143,16 @@ function selectStage(id: ScanStageId): void {
         <span><strong>{{ file.name }}</strong><small>{{ file.sha256_prefix }} · {{ formatBytes(file.size_bytes) }}</small></span>
         <AppButton v-if="editableUploadBatch.state === 'draft'" variant="ghost" @click="store.remove(file.id)">移除</AppButton>
       </div>
+    </div>
+    <div class="scan-image-choice">
+      <template v-if="store.canChooseEnhancement">
+        <TCheckbox v-model="store.enhanceImages" :disabled="Boolean(store.busyAction) || preflightActive" aria-describedby="scan-enhancement-help">
+          使用图像增强（纸底提白，可选）
+        </TCheckbox>
+        <p id="scan-enhancement-help">提亮灰色纸底，可能削弱浅色笔迹。姓名识别和批改效果不保证改善；清晰扫描件建议不勾选。</p>
+        <small>本批姓名识别、AI 批改、继续、重试和补批会沿用本次选择。原卷保留。</small>
+      </template>
+      <p v-else>本批使用：<strong>{{ store.imageSourceLabel }}</strong> · 姓名识别与 AI 批改沿用此选择。</p>
     </div>
     <div v-if="store.replacementBatch" class="scan-stage__actions">
       <AppButton variant="secondary" :disabled="!store.replacementBatch.file_count || Boolean(store.busyAction)" @click="store.clear">清空新答卷</AppButton>

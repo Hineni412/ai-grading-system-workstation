@@ -207,6 +207,7 @@ watch(
 <template>
   <article class="scan-grading">
     <PageHeader title="考试批改">
+      <template v-if="!isImportSession && store.workspace" #meta>答卷图像：{{ store.imageSourceLabel }}</template>
       <template #actions>
         <StepProgress
           v-if="!isImportSession"

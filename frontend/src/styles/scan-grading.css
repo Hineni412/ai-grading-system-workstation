@@ -98,6 +98,9 @@
 .scan-transfer { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-left: var(--border-selected-width) solid var(--color-warning); background: var(--color-warning-subtle); font-size: var(--font-size-caption); }
 
 .scan-stage__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.scan-image-choice { display: grid; gap: var(--space-1); margin-top: var(--space-3); color: var(--color-text-primary); font-size: var(--font-size-dense); }
+.scan-image-choice p { margin: 0; }
+.scan-image-choice small { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .scan-warning, .scan-confirm, .scan-grading__notice { padding: var(--space-3) var(--space-4); border-left: var(--border-selected-width) solid var(--color-warning); background: var(--color-warning-subtle); }
 .scan-confirm { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
 .scan-start-summary { margin: var(--space-2) 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }

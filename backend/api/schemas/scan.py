@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class ScanAnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    enhance_images: bool = True
+    enhance_images: bool = False
     ocr_workers: int | None = Field(default=None, ge=1, le=100)
     front_page_parity: Literal["odd", "even"] | None = None
 
@@ -31,6 +31,7 @@ class ScanUploadBatchResponse(BaseModel):
     file_count: int = Field(ge=0)
     total_bytes: int = Field(ge=0)
     frozen_at: str | None = None
+    enhance_images: bool | None = None
 
 
 class ScanUploadResponse(BaseModel):
@@ -146,6 +147,7 @@ class ScanPreflightIdentityResponse(BaseModel):
 
 class ScanPreflightResponse(BaseModel):
     revision: int = Field(ge=0)
+    enhance_images: bool = False
     input_changed: bool = False
     appended_file_count: int = Field(default=0, ge=0)
     summary: ScanPreflightSummaryResponse

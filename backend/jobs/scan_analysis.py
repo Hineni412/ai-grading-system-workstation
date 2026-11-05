@@ -30,7 +30,7 @@ def run_scan_analysis(
     data_root: Path,
     llm_client_factory: Callable[[], Any],
     scanner_factory: ScannerFactory = Scanner,
-    enhance_images: bool = True,
+    enhance_images: bool = False,
     ocr_workers: int | None = None,
     front_page_parity: str | None = None,
     template_id: int | None = None,

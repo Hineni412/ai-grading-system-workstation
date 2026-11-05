@@ -146,7 +146,16 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     api_e2e.controls.uploaded_scan_paths = {
         name: workspace.frozen_scan_dir(sid) / f'{digest}.png' for name, digest in uploaded.items()
     }
+    from backend.media.image_preprocessor import enhance_image_file
+
+    original = next(iter(api_e2e.controls.uploaded_scan_paths.values()))
+    original_content = original.read_bytes()
+    enhanced = enhance_image_file(original, original.parent / '_enhanced')
+    assert enhanced != original and enhanced.is_file()
+    assert original.read_bytes() == original_content
+    assert enhance_image_file(original, original.parent / '_enhanced') == enhanced
     api_e2e.scan(sid)
+    assert client.get(f'/api/sessions/{sid}/scan/preflight').json()['enhance_images'] is False
     plan = client.post(f'/api/sessions/{sid}/grading/plan', json={'grading_mode': 'ai'})
     assert plan.status_code == 200, plan.json()
     assert plan.json()['status'] == 'ready'
@@ -358,12 +367,30 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     api_e2e,
     prepared_session_id,
 ) -> None:
+    # Exercise the frozen batch used by the page, including its saved choice.
+    from PIL import Image
+
+    for index, source in enumerate(sorted(api_e2e.paths.exams_dir.glob('SYN-*.png'))):
+        with Image.open(source) as image:
+            image.putpixel((0, 0), (index, 0, 0))
+            image.save(source)
+        uploaded = api_e2e.client.post(
+            f"/api/sessions/{prepared_session_id}/scan-uploads", content=source.read_bytes(),
+            headers={'content-type': 'image/png', 'x-upload-filename': source.name},
+        )
+        assert uploaded.status_code == 201
+    batch = api_e2e.client.get(f"/api/sessions/{prepared_session_id}/grading-workspace").json()["upload_batch"]
+    frozen = api_e2e.client.post(
+        f"/api/sessions/{prepared_session_id}/scan-uploads/freeze",
+        json={"expected_revision": batch["revision"]},
+    )
+    assert frozen.status_code == 200
     api_e2e.controls.scan_failures_remaining = 1
     failed = api_e2e.client.post(
         f"/api/sessions/{prepared_session_id}/scan/analyze",
-        json={"enhance_images": False},
     )
     assert failed.status_code == 202
+    assert failed.json()["payload"]["enhance_images"] is False
     first_job = api_e2e.poll_job(failed.json()["id"], "failed")
     assert first_job["error"] == "synthetic scan failure"
     assert not (
@@ -378,6 +405,14 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         ).glob(".scan_analysis_latest.*.tmp")
     ) == []
     assert api_e2e.paper_statuses(prepared_session_id) == []
+
+    conflicting_choice = api_e2e.client.post(
+        f"/api/sessions/{prepared_session_id}/scan/analyze",
+        json={"enhance_images": True},
+    )
+    assert conflicting_choice.status_code == 409
+    assert api_e2e.controls.scan_runner_calls == 1
+    assert api_e2e.client.get(f"/api/sessions/{prepared_session_id}/grading-workspace").json()["upload_batch"]["enhance_images"] is False
 
     retried = api_e2e.client.post(
         f"/api/sessions/{prepared_session_id}/scan/analyze",
@@ -406,6 +441,7 @@ def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
         json={"grading_mode": "ai", "enhance_images": False},
     )
     assert submitted.status_code == 202
+    assert submitted.json()["payload"]["enhance_images"] is False
     job = api_e2e.poll_job(submitted.json()["id"], "succeeded")
     assert job["result"]["state"] == "completed"
     assert job["result"]["summary"]["graded"] == 1
@@ -432,6 +468,7 @@ def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
         json={"failed_only": True, "enhance_images": False},
     )
     assert retried.status_code == 202
+    assert retried.json()["payload"]["enhance_images"] is False
     recovered = api_e2e.poll_job(retried.json()["id"], "succeeded")
     assert recovered["result"]["state"] == "completed"
     assert recovered["result"]["summary"]["graded"] == 1

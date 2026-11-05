@@ -363,16 +363,38 @@ class ScanGradingWorkspace:
                 raise ScanSourcesReleased()
             clean_payload = dict(payload)
             clean_payload["session_id"] = int(session_id)
-            if self.upload_batch_exists(session_id):
+            has_upload_batch = self.upload_batch_exists(session_id)
+            if has_upload_batch:
                 scan_dir, scan_batch_id = self.frozen_scan_input(session_id)
                 clean_payload["exams_dir"] = str(scan_dir)
                 clean_payload["scan_batch_id"] = scan_batch_id
                 manifest = self._load_or_create_manifest(session_id)
                 clean_payload["scan_upload_revision"] = int(manifest["revision"])
-            return self.job_manager.submit_unique_active(
+                chosen = self.batch_enhance_images(session_id, manifest)
+                requested = bool(clean_payload.get("enhance_images", False))
+                if chosen is not None and chosen != requested:
+                    raise ScanGradingWorkspaceError("本批已固定图像处理方式，请沿用当前选择；新批次可重新选择。")
+            job = self.job_manager.submit_unique_active(
                 "scan_analysis",
                 clean_payload,
             )
+            if has_upload_batch:
+                manifest["enhance_images"] = bool(clean_payload.get("enhance_images", False))
+                self._write_manifest(session_id, manifest)
+            return job
+
+    def batch_enhance_images(self, session_id: int, manifest: dict[str, Any] | None = None) -> bool | None:
+        manifest = manifest if manifest is not None else self._load_or_create_manifest(session_id)
+        if isinstance(manifest.get("enhance_images"), bool):
+            return manifest["enhance_images"]
+        # Compatibility input: old batches stored this choice only in preflight.
+        try:
+            analysis = json.loads((self._session_dir(session_id) / "scan_analysis_latest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(analysis, dict) or str(analysis.get("scan_batch_id") or "") != str(manifest["batch_id"]):
+            return None
+        return bool(analysis.get("enhance_images", False))
 
     def pause_grading_run(self, session_id: int, run_id: int) -> dict[str, Any]:
         if self.grading_db_path is None:
@@ -461,7 +483,7 @@ class ScanGradingWorkspace:
             "session_id": int(session_id),
             "grading_mode": run.grading_mode,
             "failed_only": False,
-            "enhance_images": True,
+            "enhance_images": bool(self.batch_enhance_images(session_id)),
             "resume_run_id": run.id,
         }
         return payload
@@ -518,7 +540,7 @@ class ScanGradingWorkspace:
             "session_id": int(session_id),
             "grading_mode": run.grading_mode,
             "failed_only": True,
-            "enhance_images": True,
+            "enhance_images": bool(self.batch_enhance_images(session_id)),
             "source_run_id": run.id,
         }
         return payload
@@ -550,7 +572,7 @@ class ScanGradingWorkspace:
             "failed_only": False,
             "supplement_only": True,
             "supplement_run_id": run.id,
-            "enhance_images": True,
+            "enhance_images": bool(self.batch_enhance_images(session_id)),
         }
         return payload
 
@@ -653,7 +675,7 @@ class ScanGradingWorkspace:
                 "session_id": int(session_id),
                 "grading_mode": "ai",
                 "failed_only": False,
-                "enhance_images": bool(enhance_images),
+                "enhance_images": bool(analysis.get("enhance_images", False)),
                 "config_revision": config_revision,
                 "expected_rubric_path": str(
                     current_session.get("rubric_path") or ""
@@ -1381,6 +1403,7 @@ class ScanGradingWorkspace:
             payload = {
                 "scan_batch_id": str(manifest["batch_id"]),
                 "revision": int(state["revision"]),
+                "enhance_images": bool(analysis.get("enhance_images", False)),
                 "input_changed": self._preflight_input_changed(manifest, analysis),
                 "appended_file_count": len(appended_files),
                 "summary": {
@@ -2126,6 +2149,7 @@ class ScanGradingWorkspace:
             "file_count": len(files),
             "total_bytes": sum(int(item["size_bytes"]) for item in files),
             "frozen_at": manifest.get("frozen_at"),
+            "enhance_images": manifest.get("enhance_images"),
         }
 
     @staticmethod

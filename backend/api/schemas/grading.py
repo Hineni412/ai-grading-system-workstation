@@ -10,7 +10,7 @@ class GradingRunRequest(BaseModel):
 
     grading_mode: Literal["ai"] = "ai"
     failed_only: bool = False
-    enhance_images: bool = True
+    enhance_images: bool = False
     max_workers: int | None = Field(default=None, ge=1, le=100)
     requests_per_minute: int | None = Field(default=None, ge=1, le=10_000)
     resume_run_id: int | None = Field(default=None, ge=1)

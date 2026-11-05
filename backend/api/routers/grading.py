@@ -214,8 +214,10 @@ def _submit_controlled_grading_job(
     workspace: ScanGradingWorkspace,
 ) -> JobResponse:
     session_id = int(payload["session_id"])
-    if workspace.upload_batch_exists(session_id) and not bool(payload.get("failed_only")):
-        payload["exams_dir"] = str(workspace.frozen_scan_dir(session_id))
+    if workspace.upload_batch_exists(session_id):
+        payload["enhance_images"] = bool(workspace.batch_enhance_images(session_id))
+        if not bool(payload.get("failed_only")):
+            payload["exams_dir"] = str(workspace.frozen_scan_dir(session_id))
     try:
         job = manager.submit_unique_active("grading_run", payload)
     except ActiveJobExistsError as exc:

@@ -136,7 +136,7 @@ const gradingModes: GradingModeOption[] = [
   {
     mode: 'ai',
     label: 'AI 批改',
-    title: '整页原图，按题批改',
+    title: '整页答卷，按题批改',
     note: '会调用 AI · 执行前显示请求估算',
   },
   {
@@ -521,7 +521,7 @@ watch(
         <p v-else class="grading-plan__batching">
           客观题整区 {{ formatPlanNumber(store.gradingPlan.requests, ['objective_sheet', 'objective_requests']) }} 次 ·
           解答题 {{ formatPlanNumber(store.gradingPlan.requests, ['subjective_batches', 'subjective_requests']) }} 次
-          （每位考生每道解答题一次，整页原图）。<span data-teacher-score-priority-note>已人工确认的分数始终有效，AI 不会替代人工分。</span>
+          （每位考生每道解答题一次，整页答卷；本批使用{{ store.imageSourceLabel }}）。<span data-teacher-score-priority-note>已人工确认的分数始终有效，AI 不会替代人工分。</span>
         </p>
 
         <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>

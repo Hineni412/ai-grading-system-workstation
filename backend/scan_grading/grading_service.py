@@ -44,7 +44,7 @@ from backend.scan_grading.grading_limits import (
     OBJECTIVE_BATCH_SIZE_MIN,
     bounded_int,
 )
-from backend.media.image_preprocessor import enhance_image_file, is_standard_pdf_page
+from backend.media.image_preprocessor import enhance_image_file
 from integration.question_tag_projection_service import QuestionTagProjectionService
 from backend.llm.llm_client import LLMClient
 from path_manager import get_path_manager
@@ -163,7 +163,7 @@ class GradingService:
         grading_model: str | None = None,
         scan_analysis: ScanAnalysis | dict | None = None,
         manual_decisions: list[dict] | None = None,
-        enhance_images: bool = True,
+        enhance_images: bool = False,
         max_workers: int | None = None,
         requests_per_minute: int | None = None,
         grading_mode: str = "ai",
@@ -541,6 +541,9 @@ class GradingService:
         if _cancel_requested():
             yield _finish_cancelled_run(release_session=True)
             return
+
+        if failed_only and enhance_images:
+            _attach_enhanced_paths(ScanAnalysis(groups=[group for _paper_id, group, _student_id in matched_records]), exams_dir / "_enhanced")
 
         total = len(matched_records)
         execution_profile = getattr(
@@ -1723,8 +1726,6 @@ def _attach_enhanced_paths(analysis: ScanAnalysis, output_dir: Path) -> None:
 
 
 def _enhance_or_original(path: Path, output_dir: Path) -> Path:
-    if is_standard_pdf_page(path):
-        return path
     try:
         return enhance_image_file(path, output_dir)
     except Exception:

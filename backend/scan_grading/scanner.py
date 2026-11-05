@@ -22,7 +22,7 @@ from backend.answer_regions.answer_region_geometry import scaled_region_bbox
 from backend.domain_models import ExamPaperGroup
 from backend.llm.execution import execution_snapshot_from_profile
 from backend.scan_grading.grading_limits import PRECHECK_WORKERS_MAX, PRECHECK_WORKERS_MIN, bounded_int
-from backend.media.image_preprocessor import ENHANCER_VERSION, enhance_for_ai, enhance_image_file
+from backend.media.image_preprocessor import enhance_for_ai, enhance_image_file
 from backend.llm.llm_client import LLMClient
 
 try:
@@ -246,19 +246,21 @@ def render_pdf_to_standard_pages(
         output_dir = render_root / safe_stem
         output_dir.mkdir(parents=True, exist_ok=True)
         previous_manifest = _read_standard_page_manifest(output_dir)
-        force_render = bool(previous_manifest) and bool(previous_manifest.get("enhance_images")) != bool(enhance_images)
+        legacy_enhanced = bool(previous_manifest.get("enhance_images"))
+        if legacy_enhanced and not enhance_images:
+            raise ValueError("旧批次标准页已增强，请从原始 PDF 建立新批次以使用原卷。")
 
         records: list[PageRecord] = []
         doc = fitz.open(pdf_path)
         try:
             for page_index in range(doc.page_count):
                 image_path = output_dir / f"page_{page_index + 1:03d}.jpg"
-                if force_render or not image_path.exists():
+                if not image_path.exists():
                     page = doc.load_page(page_index)
                     pix = page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
                     image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     try:
-                        if enhance_images:
+                        if legacy_enhanced:
                             image = enhance_for_ai(image)
                         image.save(image_path, format="JPEG", quality=STANDARD_PAGE_QUALITY, optimize=True)
                     finally:
@@ -268,7 +270,7 @@ def render_pdf_to_standard_pages(
                         image_path=image_path,
                         source_file=pdf_path.name,
                         page_number=page_index + 1,
-                        enhanced_image_path=image_path if enhance_images else None,
+                        enhanced_image_path=None,
                     )
                 )
                 if page_prepared is not None:
@@ -285,10 +287,14 @@ def render_pdf_to_standard_pages(
             "rendered_at": datetime.now().isoformat(timespec="seconds"),
             "render_scale": PDF_RENDER_SCALE,
             "page_quality": STANDARD_PAGE_QUALITY,
-            "enhance_images": bool(enhance_images),
-            "enhancer_version": ENHANCER_VERSION if enhance_images else None,
+            "enhance_images": legacy_enhanced,
+            "enhancer_version": previous_manifest.get("enhancer_version") if legacy_enhanced else None,
         }
         (output_dir / STANDARD_PAGE_MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if enhance_images:
+            for record in records:
+                record.enhanced_image_path = enhance_image_file(record.image_path, render_root.parent / "_enhanced")
 
         if delete_source_pdf:
             pdf_path.unlink(missing_ok=True)
@@ -302,7 +308,7 @@ class Scanner:
         exams_dir: Path,
         llm_client: LLMClient | None,
         ocr_model: str | None = None,
-        enhance_images: bool = True,
+        enhance_images: bool = False,
         ocr_workers: int | None = None,
         name_region: dict[str, Any] | None = None,
         front_page_parity: str | None = None,
@@ -500,6 +506,12 @@ class Scanner:
                 "model_requests": 0,
             }
 
+        if self.enhance_images:
+            for item in [*analysis.groups, *analysis.issues]:
+                item.enhanced_front_image = self._ai_image_path(item.front_image)
+                if item.back_image is not None:
+                    item.enhanced_back_image = self._ai_image_path(item.back_image)
+
         for group in analysis.groups:
             if group.student_id is not None:
                 matched_student_ids.add(int(group.student_id))
@@ -546,12 +558,14 @@ class Scanner:
             manifest = _read_standard_page_manifest(page_dir)
             source_name = str(manifest.get("source_pdf_name") or page_dir.name)
             is_enhanced = bool(manifest.get("enhance_images"))
+            if is_enhanced and not self.enhance_images:
+                raise ValueError("旧批次标准页已增强，请提供原始 PDF 后重新建立批次。")
             pages = [
                 PageRecord(
                     image_path=path,
                     source_file=source_name,
                     page_number=index,
-                    enhanced_image_path=path if is_enhanced else None,
+                    enhanced_image_path=(path if is_enhanced else self._ai_image_path(path)) if self.enhance_images else None,
                 )
                 for index, path in enumerate(image_paths, start=1)
             ]
@@ -952,7 +966,7 @@ class Scanner:
         total = len(fronts)
         for position, (file_key, image_path) in enumerate(fronts, start=1):
             try:
-                with Image.open(image_path) as page_image:
+                with Image.open(self._ai_image_path(image_path)) as page_image:
                     evidence = extract_paper_evidence(
                         page_image.convert("RGB"),
                         self.name_region,
@@ -986,7 +1000,7 @@ class Scanner:
         image_path: Path,
         student_lookup: dict[str, dict[str, Any]] | None,
     ) -> tuple[bytes, str | None, float, str | None]:
-        with Image.open(image_path) as image:
+        with Image.open(self._ai_image_path(image_path)) as image:
             rgb_image = image.convert("RGB")
             crop = rgb_image.crop(
                 _student_name_crop_box(self.name_region, *rgb_image.size)
@@ -1088,7 +1102,7 @@ class Scanner:
     def _extract_student_name(self, front_image: Path, student_lookup: dict[str, dict[str, Any]] | None = None, report: Any = None) -> str | None:
         if report:
             report(None, "识别姓名", f"[{front_image.name}] 正在提取本地 OCR 文本...")
-        with Image.open(front_image) as image:
+        with Image.open(self._ai_image_path(front_image)) as image:
             rgb_image = image.convert("RGB")
             width, height = rgb_image.size
             crop_box = _student_name_crop_box(self.name_region, width, height)

@@ -560,7 +560,7 @@ def analyze_session_scans(
         raise ApiError(
             409,
             "scan_upload_batch_not_frozen",
-            "Freeze the scan upload batch before preflight",
+            str(exc),
         ) from exc
     except ActiveJobExistsError as exc:
         raise ApiError(

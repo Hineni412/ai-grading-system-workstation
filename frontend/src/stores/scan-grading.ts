@@ -40,6 +40,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   const sessionId = ref<number | null>(null)
   const workspace = ref<GradingWorkspace | null>(null)
   const preflight = ref<ScanPreflight | null>(null)
+  const enhanceImages = ref(false)
   const students = ref<ScanStudentMatchOption[]>([])
   const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const busyAction = ref('')
@@ -61,6 +62,11 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   const uploadBatch = computed(() => workspace.value?.upload_batch ?? null)
   const replacementBatch = computed(() => workspace.value?.replacement_batch ?? null)
+  const batchEnhancement = computed(() => replacementBatch.value
+    ? replacementBatch.value.enhance_images ?? null
+    : preflight.value?.enhance_images ?? uploadBatch.value?.enhance_images ?? null)
+  const canChooseEnhancement = computed(() => batchEnhancement.value === null)
+  const imageSourceLabel = computed(() => (batchEnhancement.value ?? enhanceImages.value) ? '增强卷' : '原卷')
   const gradingRun = computed(() => workspace.value?.grading_run ?? null)
   const preflightJob = computed(() => (
     preflightJobId.value === null ? null : jobStore.jobs[preflightJobId.value] ?? null
@@ -162,6 +168,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   }
 
   function applyWorkspaceSnapshot(next: GradingWorkspace): void {
+    if (next.upload_batch.batch_id !== workspace.value?.upload_batch.batch_id) enhanceImages.value = false
     workspace.value = next
     const gradingJob = projectedGradingJob(next)
     if (next.grading_run === null) {
@@ -420,7 +427,10 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     if (!id || replacementBatch.value) return
     await runAction('begin-replacement', id, current, async () => {
       const batch = await beginScanReplacement(id)
-      if (isCurrent(id, current) && workspace.value) workspace.value.replacement_batch = batch
+      if (isCurrent(id, current) && workspace.value) {
+        enhanceImages.value = false
+        workspace.value.replacement_batch = batch
+      }
     })
   }
 
@@ -457,14 +467,16 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   async function analyze(): Promise<void> {
     const id = sessionId.value; const batch = uploadBatch.value; const current = generation
     if (!id || !batch) return
+    const enhancement = batchEnhancement.value ?? enhanceImages.value
     await runAction('preflight', id, current, async () => {
       if (batch.state === 'draft') {
         const frozen = await freezeScans(id, batch.revision)
         if (!isCurrent(id, current)) return
         if (workspace.value) workspace.value.upload_batch = frozen
       }
-      const job = await startPreflight(id)
+      const job = await startPreflight(id, enhancement)
       if (!isCurrent(id, current)) return
+      if (workspace.value) workspace.value.upload_batch.enhance_images = enhancement
       jobStore.track(job)
       preflightJobId.value = job.id
     })
@@ -633,6 +645,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       const batch = await startNewScanBatch(id)
       if (!isCurrent(id, current) || !workspace.value) return
       workspace.value.upload_batch = batch
+      enhanceImages.value = false
       workspace.value.grading_run = null
       preflight.value = null
       activeJobId.value = null
@@ -651,6 +664,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   async function commitReplacement(): Promise<void> {
     const id = sessionId.value; const candidate = replacementBatch.value; const current = generation
+    const selectedEnhancement = enhanceImages.value
     if (!id || !candidate || !candidate.file_count) return
     await runAction('commit-replacement', id, current, async () => {
       let batch
@@ -677,7 +691,9 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       resetPlanSelection()
       let job: JobResponse
       try {
-        job = await startPreflight(id)
+        enhanceImages.value = selectedEnhancement
+        job = await startPreflight(id, selectedEnhancement)
+        workspace.value.upload_batch.enhance_images = selectedEnhancement
       } catch {
         throw new Error('最新答卷已经替换成功，但预检没有启动。旧数据已按确认永久清除；请点击“运行或重新运行预检”。')
       }
@@ -690,6 +706,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   return { sessionId, workspace, preflight, students, loadState, busyAction, errorMessage, decisionConflicts,
     activeJobId, preflightJobId, selectedMode, gradingPlan, planState, planErrorMessage,
     uploadBatch, replacementBatch, gradingRun, preflightJob, gradingJob,
+    enhanceImages, canChooseEnhancement, imageSourceLabel,
     load, prefetch, cachedInterventionSummary, rememberInterventionSummary,
     addFiles, appendFiles, beginReplacement, remove, clear, analyze, refreshPreflight,
     saveDecisions, previewPlan, begin, control, cancel, supplement, newBatch,

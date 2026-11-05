@@ -918,7 +918,7 @@ def _build_grading_run_handler(
                 else None
             ),
             failed_only=bool(context.payload.get("failed_only", False)),
-            enhance_images=bool(context.payload.get("enhance_images", True)),
+            enhance_images=bool(context.payload.get("enhance_images", False)),
             max_workers=int(max_workers) if max_workers is not None else None,
             requests_per_minute=int(requests_per_minute) if requests_per_minute is not None else None,
             resume_run_id=int(resume_run_id) if resume_run_id is not None else None,
@@ -973,7 +973,7 @@ def _build_scan_analysis_handler(
             "session_work_dir": templates_dir / f"session_{session_id}",
             "data_root": data_root,
             "llm_client_factory": llm_client_factory,
-            "enhance_images": bool(context.payload.get("enhance_images", True)),
+            "enhance_images": bool(context.payload.get("enhance_images", False)),
             "ocr_workers": int(ocr_workers) if ocr_workers is not None else None,
             "front_page_parity": (
                 str(context.payload["front_page_parity"])
