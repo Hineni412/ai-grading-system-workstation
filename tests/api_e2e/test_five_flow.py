@@ -64,11 +64,12 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
         if image.shape[1] != 2000:
             return [], 0.0
         ids = (1, 2) if marker == 1 else (3, 4)  # Teacher must supplement Q6.
-        rows = [_ocr_row(f'{number}. printed', 50, y, w=820)
+        rows = [_ocr_row('①. printed question' if marker == 2 and number == 4 else f'{number}. printed', 50, y, w=820)
                 for number, y in zip(ids, (450, 800))]
         rows.append(_ocr_row('continued answer from left column', 1050, 200, w=820))
         if marker == 1:
             rows.insert(0, _ocr_row('姓名：', 220, 70, w=50))
+            rows.append(_ocr_row('printed text at the top of the right column', 1050, 60, w=820))
             # No new question number anywhere in the front right column.
             rows.append(_ocr_row('final line of Q2', 1050, 350, w=820))
         else:
@@ -91,6 +92,8 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
         ('back', 'Q4', 0), ('back', 'Q4', 1000), ('back', 'Q5', 1000),
     ]
     assert all(r['w'] == 1000 for r in regions if r['mapped_question_id'] != '__student_name__')
+    name_region = next(r for r in regions if r['mapped_question_id'] == '__student_name__')
+    assert name_region['x'] + name_region['w'] < 1000
     assert next(r for r in regions if r['page'] == 'back' and r['mapped_question_id'] == 'Q2')['y'] == 122
     request = {'revision': 1, 'expected_revision': 0, 'regions': regions,
                'expected_template_fingerprint': proposal['template_fingerprint']}

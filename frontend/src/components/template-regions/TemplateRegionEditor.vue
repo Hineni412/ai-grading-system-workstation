@@ -48,6 +48,7 @@ const props = defineProps<{
   issues: EditorIssue[]
   readOnly?: boolean
   saveStatus?: string
+  finishDisabled?: boolean
   activePage?: 'front' | 'back'
   singlePage?: boolean
 }>()
@@ -85,6 +86,7 @@ function initialize(): void {
       validation_issues: props.issues,
       read_only: props.readOnly,
       save_status: props.saveStatus,
+      finish_disabled: props.finishDisabled,
     },
     renderMappingSelect(element: HTMLElement, { 'aria-label': label, ...selectProps }: SelectProps & { 'aria-label': string }) {
       const vnode = h(Select, { ...selectProps, class: 'app-select' })
@@ -130,7 +132,7 @@ function scheduleInitialize(): void {
 onMounted(initialize)
 watch(
   () => [props.images, props.manualQuestionOptions, props.automaticCandidates, props.issues,
-    props.readOnly],
+    props.readOnly, props.finishDisabled],
   scheduleInitialize,
   { deep: true },
 )

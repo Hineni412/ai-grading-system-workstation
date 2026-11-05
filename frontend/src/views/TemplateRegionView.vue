@@ -22,6 +22,11 @@ const store = useTemplateRegionStore()
 const { confirm } = useConfirm()
 const routeSessionId = computed(() => Number(route.params.sessionId))
 const isImportSession = ref(false)
+const finishing = ref(false)
+const draftSaveLabel = computed(() => store.saveState === 'saving' ? '正在保存草稿…'
+  : store.saveState === 'saved' && !store.hasUnsavedWork ? '草稿已保存'
+    : ['error', 'conflict'].includes(store.saveState) ? '草稿尚未保存'
+      : store.hasUnsavedWork ? '有未保存的更改' : '按原图像素记录')
 const focusLayout = computed(() => store.workspace !== null && store.editorReady)
 let mainWorkspace: HTMLElement | null = null
 
@@ -76,9 +81,23 @@ function loadRoute(): void {
   }).catch(() => { void store.load(id) })
 }
 async function finish(): Promise<void> {
-  if (!await confirm({ title: '保存为正式版本？', message: commitSummary.value, confirmLabel: '保存' })) return
-  const result = await store.commit()
-  if (result?.committed && !result.snapshot_pending) await openGradingRun()
+  if (finishing.value || store.autoProposalState === 'loading') return
+  finishing.value = true
+  try {
+    if (!await confirm({ title: '保存为正式版本？', message: commitSummary.value, confirmLabel: '保存' })) return
+    const result = await store.commit()
+    if (result?.committed && !result.snapshot_pending) await openGradingRun()
+  } finally {
+    finishing.value = false
+  }
+}
+async function reloadServerDraft(): Promise<void> {
+  if (store.hasUnsavedWork && !await confirm({
+    title: '读取服务器草稿？',
+    message: '当前页面尚未保存的画框将被替换，请确认已保留需要的改动。',
+    confirmLabel: '读取服务器草稿', danger: true,
+  })) return
+  await store.load(routeSessionId.value)
 }
 async function retrySnapshotAndContinue(): Promise<void> {
   await store.retrySnapshot()
@@ -173,7 +192,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
     <section v-else-if="store.workspace && !isImportSession" class="template-regions-view__workspace">
       <div class="template-regions-view__ruler" :data-state="store.readOnly ? 'confirmed' : 'draft'">
         <strong>{{ store.readOnly ? '正式版本 · 只读' : '草稿标定中' }}</strong>
-        <span>{{ store.saveState === 'saving' ? '正在保存草稿' : store.saveState === 'saved' ? '草稿已保存' : '按原图像素记录' }}</span>
+        <span>{{ draftSaveLabel }}</span>
         <span v-if="store.snapshotPending">正式区域已保存，确认快照待补写</span>
         <div v-if="store.editorReady" class="template-regions-view__faces app-segmented" aria-label="正反面题框状态">
           <button type="button" :aria-pressed="store.editorState.active_page === 'front'"
@@ -185,7 +204,11 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <div class="template-regions-view__messages">
         <div v-if="store.editorReady && !store.readOnly" class="template-regions-view__auto" role="status">
           <div>
-            <p v-if="store.autoProposalState === 'loading'">正在自动框题…扫描任务运行时需等待，可取消后手动框选。</p>
+            <div v-if="store.autoProposalState === 'loading'" class="template-regions-view__auto-progress" aria-busy="true">
+              <strong>正在自动框题，请稍候…</strong>
+              <p>正在识别正反面的题号和姓名区；完成后会显示题框，可取消后手动框选。</p>
+              <progress aria-label="正在识别正反面的题号和姓名区"></progress>
+            </div>
             <p v-else-if="store.autoProposalMessage">{{ store.autoProposalMessage }}</p>
             <FeedbackBanner v-if="store.autoProposalState !== 'loading' && missingLabels" role="alert" tone="warning"
               :description="`未框：${missingLabels}，请补框。未框题目不会被批改。`" />
@@ -193,9 +216,9 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
           <AppButton v-if="store.autoProposalState === 'loading'" type="button" variant="secondary" @click="store.cancelAutoProposal">取消自动框题</AppButton>
           <AppButton v-else type="button" variant="secondary" :disabled="!store.canAutoPropose" @click="regenerate">重新自动框题</AppButton>
         </div>
-        <FeedbackBanner v-if="store.errorMessage" role="alert" tone="error" :description="store.errorMessage" />
-        <FeedbackBanner v-if="store.saveState === 'error'" role="alert" tone="error" description="草稿仍保留在当前页面，可以再次尝试保存。" action-label="重试保存草稿" @action="store.flushDraft" />
-        <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" description="服务器已有较新草稿，自动保存已停止。" action-label="重新加载服务器草稿" @action="store.load(routeSessionId)" />
+        <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
+        <FeedbackBanner v-if="store.saveState === 'error'" role="alert" tone="error" :title="store.errorMessage" description="请保留当前页面，点击重试保存。保存成功后此提示会消失。" action-label="重试保存草稿" @action="store.flushDraft" />
+        <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" :title="store.errorMessage" description="自动保存已暂停，当前画框仍保留在本页；读取服务器草稿前会再次确认。" action-label="读取服务器草稿" @action="reloadServerDraft" />
         <FeedbackBanner v-if="store.draftChoiceRequired" role="status" tone="info" title="发现上次未完成的草稿" description="已保存的草稿可以继续查看。若样卷换过，使用前请核对题框位置。">
           <div class="template-regions-view__choice-actions">
             <AppButton type="button" variant="secondary" @click="store.continueDraft">继续上次草稿</AppButton>
@@ -221,9 +244,10 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         :manual-question-options="store.workspace.manual_question_options"
         :automatic-candidates="store.workspace.automatic_candidates"
         :issues="store.workspace.issues"
-        :read-only="store.readOnly"
+        :read-only="store.readOnly || finishing"
+        :finish-disabled="finishing || store.autoProposalState === 'loading' || store.saveState === 'conflict'"
         :active-page="store.editorState.active_page"
-        :save-status="store.saveState === 'saved' ? '草稿已保存' : '草稿'"
+        :save-status="finishing ? '正在确认题框…' : draftSaveLabel"
         @update:model-value="store.updateEditor"
         @finish="finish"
         @exit="router.push('/sessions')"

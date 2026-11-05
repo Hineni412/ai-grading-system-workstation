@@ -417,7 +417,9 @@ export default function answerRegionEditor(component) {
     });
     group.append(box);
 
-    const label = `${region.region_order || "?"} · ${region.mapped_question_id || "未绑定"}`;
+    const label = region.mapped_question_id === "__student_name__"
+      ? "姓名"
+      : region.mapped_question_id || `待绑定 ${region.region_order || "?"}`;
     const labelHeight = 22 / zoom;
     const labelWidth = Math.max(58, label.length * 8) / zoom;
     const labelX = x + 2 / zoom;
@@ -556,7 +558,7 @@ export default function answerRegionEditor(component) {
     root.querySelector('[data-action="delete"]').disabled = readOnly || !selectedUuid;
     root.querySelector('[data-action="undo"]').disabled = readOnly || undoStack.length === 0;
     root.querySelector('[data-action="redo"]').disabled = readOnly || redoStack.length === 0;
-    root.querySelector('[data-action="finish"]').disabled = readOnly;
+    root.querySelector('[data-action="finish"]').disabled = readOnly || Boolean(data.finish_disabled);
     root.querySelector('[data-action="drawer"]').classList.toggle(
       "is-active",
       drawerOpen,
@@ -907,7 +909,7 @@ export default function answerRegionEditor(component) {
         return;
       }
       const size = currentImageSize();
-      const geometry = roundedRegion(clampRegion(draftRegion, size));
+      const geometry = roundedRegion(clampRegion(draftRegion, size, Number.POSITIVE_INFINITY));
       const regionUuid = newRegionUuid();
       const maxOrder = regions.reduce(
         (maximum, region) => Math.max(maximum, numberOr(region.region_order)),

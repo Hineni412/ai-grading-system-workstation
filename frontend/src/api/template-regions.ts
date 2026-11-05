@@ -113,7 +113,7 @@ function decodeWorkspace(value: unknown): RegionWorkspace {
   return { ...value, template: decodeTemplate(value.template) } as unknown as RegionWorkspace
 }
 function decodeDraft(value: unknown): RegionDraftResponse {
-  if (!isRecord(value) || !exact(value, ['status', 'session_id', 'template_id', 'template_fingerprint', 'draft'])
+  if (!isRecord(value) || !exact(value, ['status', 'session_id', 'template_id', 'template_fingerprint', 'draft', ...('reason' in value ? ['reason'] : [])])
     || (value.reason != null && typeof value.reason !== 'string')
     || typeof value.status !== 'string' || !positive(value.session_id) || !positive(value.template_id)
     || !revision(value.template_fingerprint) || (value.draft !== null && (!isRecord(value.draft)

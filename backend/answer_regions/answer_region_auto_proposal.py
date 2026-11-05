@@ -91,7 +91,7 @@ def propose_answer_regions(
                 merged.append(item)
             ordered_candidates.extend(sorted(merged, key=lambda item: (item["y"], item["x"])))
 
-    anchors = _increasing_anchors(ordered_candidates)
+    anchors = _recover_circled_anchors(_increasing_anchors(ordered_candidates), pages, parents)
     regions = []
     for page, data in pages.items():
         _, height = data["size"]
@@ -161,6 +161,42 @@ def _increasing_anchors(candidates: list[dict[str, Any]]) -> list[dict[str, Any]
     return max(chains, key=_chain_quality, default=[])
 
 
+def _recover_circled_anchors(anchors: list[dict[str, Any]], pages: dict[str, Any],
+                             expected: set[str]) -> list[dict[str, Any]]:
+    """Recover one circled misread only when adjacent printed numbers identify it."""
+    recovered = []
+    for previous, following in zip(anchors, anchors[1:]):
+        number = int(previous["question_id"][1:]) + 1
+        if (f"Q{number}" not in expected or previous["page"] != following["page"]
+            or int(following["question_id"][1:]) != number + 1):
+            continue
+        data = pages[previous["page"]]
+        matches = []
+        for column in range(previous["column"], following["column"] + 1):
+            left, right = data["columns"][column]
+            peers = [item for item in anchors if item["page"] == previous["page"] and item["column"] == column]
+            if not peers:
+                continue
+            reference_x = median(item["x"] for item in peers)
+            start = previous["y"] + previous["h"] if column == previous["column"] else 0
+            stop = following["y"] if column == following["column"] else data["size"][1]
+            for line in data["lines"]:
+                # Circled subparts are normally indented. Require a printed-number
+                # margin, a delimiter, a substantial text line and a unique match.
+                if (line["confidence"] >= 0.7 and len(line["text"].strip()) >= 8
+                    and re.match(r"^\s*[①-⑳❶-❿]\s*[.．、:：]\s*\S", line["text"])
+                    and left <= line["x"] < right
+                    and abs(line["x"] - reference_x) <= max(6, min(line["h"] * .5, (right-left) * .025))
+                    and start <= line["y"] and line["y"] + line["h"] <= stop
+                    and line["w"] >= max(40, line["h"] * 4)):
+                    matches.append({**{key: value for key, value in line.items() if key != "text"},
+                                    "column": column, "question_id": f"Q{number}", "kind": "ocr-context",
+                                    "confidence": min(.8, line["confidence"])})
+        if len(matches) == 1:
+            recovered.extend(matches)
+    return sorted([*anchors, *recovered], key=lambda item: (item["page"] == "back", item["column"], item["y"]))
+
+
 def _chain_quality(chain: list[dict[str, Any]]) -> tuple[int, float, int]:
     return len(chain), sum(item["confidence"] for item in chain), -sum(item["x"] for item in chain)
 
@@ -193,11 +229,15 @@ def _name_region(data: dict[str, Any] | None, anchors: list[dict[str, Any]]) -> 
     width, height = data["size"]
     margin_y = max(12, label["h"])
     margin_x = max(24, round(width * 0.04))
-    first_question_y = min((item["y"] for item in anchors if item["page"] == "front"),
-                           default=height)
+    column, (left, right) = next(((index, bounds) for index, bounds in enumerate(data["columns"])
+                                  if bounds[0] <= label["x"] < bounds[1]), (0, (0, width)))
+    first_question_y = min((item["y"] for item in anchors
+                            if item["page"] == "front" and item["column"] == column), default=height)
     label_bottom = label["y"] + label["h"]
     header_stop = min(first_question_y, label_bottom + label["h"])
-    header = [line for line in lines if line["y"] < header_stop and line["confidence"] >= 0.55
+    header = [line for line in lines if left <= line["x"] < right
+              and line["x"] + line["w"] <= right
+              and line["y"] < header_stop and line["confidence"] >= 0.55
               and (line["y"] <= label_bottom
                    or any(value in line["text"] for value in _NAME_FOLLOWING_LABELS))
               and not _PAGE_HEADING.search(re.sub(r"\s+", "", line["text"]))]
@@ -207,9 +247,9 @@ def _name_region(data: dict[str, Any] | None, anchors: list[dict[str, Any]]) -> 
     if first_question_y > header_bottom:
         bottom = min(bottom, max(header_bottom, first_question_y - 4))
     return _region(label, NAME_ID,
-                   (min(line["x"] for line in header) - margin_x,
+                   (max(left, min(line["x"] for line in header) - margin_x),
                     min(line["y"] for line in header) - margin_y,
-                    max(line["x"] + line["w"] for line in header) + margin_x,
+                    min(right, max(line["x"] + line["w"] for line in header) + margin_x),
                     bottom),
                    data["size"])
 

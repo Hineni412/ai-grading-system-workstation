@@ -43,7 +43,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   let generation = 0
   let savedRevision = 0
   let saveTimer: ReturnType<typeof setTimeout> | undefined
-  let saveInFlight = false
+  let saveInFlight: Promise<void> | null = null
 
   const readOnly = computed(() => workspace.value?.template_ready === true && !editingConfirmed.value)
   const snapshotPending = computed(() => workspace.value?.template.regions_snapshot_pending === true)
@@ -175,10 +175,12 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   }
 
   function updateEditor(value: EditorState): void {
-    if (!editorReady.value || readOnly.value || saveState.value === 'conflict') return
+    if (!editorReady.value || readOnly.value) return
     if (autoProposalState.value === 'loading') cancelAutoProposal()
     editorState.value = structuredClone(value)
-    saveState.value = 'idle'
+    // A conflict pauses writes, but must never discard the teacher's next edit.
+    if (saveState.value === 'conflict') return
+    saveState.value = saveInFlight ? 'saving' : 'idle'
     clearTimeout(saveTimer)
     saveTimer = setTimeout(() => { void flushDraft() }, 500)
   }
@@ -186,42 +188,50 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   async function flushDraft(): Promise<void> {
     clearTimeout(saveTimer)
     saveTimer = undefined
+    if (saveInFlight !== null) {
+      await saveInFlight
+      return flushDraft()
+    }
     const id = sessionId.value
     const current = workspace.value
-    if (id === null || current === null || readOnly.value || saveInFlight
+    if (id === null || current === null || readOnly.value
       || editorState.value.revision <= savedRevision || saveState.value === 'conflict') return
     const requestGeneration = generation
     const sent = structuredClone(toRaw(editorState.value))
-    saveInFlight = true
     saveState.value = 'saving'
-    try {
-      const response = await saveRegionDraft(id, {
-        revision: sent.revision,
-        regions: sent.regions as Region[],
-        expected_template_fingerprint: current.template.template_fingerprint,
-        expected_revision: savedRevision,
-      })
-      if (requestGeneration !== generation || sessionId.value !== id) return
-      savedRevision = response.draft?.revision ?? sent.revision
-      if (workspace.value !== null) {
-        workspace.value = { ...workspace.value, draft: {
-          status: 'compatible', revision: savedRevision, regions: response.draft?.regions ?? sent.regions as Region[],
-        } }
+    errorMessage.value = ''
+    saveInFlight = (async () => {
+      try {
+        const response = await saveRegionDraft(id, {
+          revision: sent.revision,
+          regions: sent.regions as Region[],
+          expected_template_fingerprint: current.template.template_fingerprint,
+          expected_revision: savedRevision,
+        })
+        if (requestGeneration !== generation || sessionId.value !== id) return
+        savedRevision = response.draft?.revision ?? sent.revision
+        if (workspace.value !== null) {
+          workspace.value = { ...workspace.value, draft: {
+            status: 'compatible', revision: savedRevision, regions: response.draft?.regions ?? sent.regions as Region[],
+          } }
+        }
+        saveState.value = editorState.value.revision > savedRevision ? 'idle' : 'saved'
+        errorMessage.value = ''
+      } catch (error) {
+        if (requestGeneration !== generation || sessionId.value !== id) return
+        saveState.value = error instanceof ApiError && error.status === 409 ? 'conflict' : 'error'
+        errorMessage.value = saveState.value === 'conflict'
+          ? '服务器草稿已变化，当前画框尚未保存。请核对后读取服务器草稿。'
+          : '草稿尚未保存成功，当前画框仍保留在本页。'
+      } finally {
+        saveInFlight = null
       }
-      saveState.value = 'saved'
-    } catch (error) {
-      if (requestGeneration !== generation || sessionId.value !== id) return
-      saveState.value = error instanceof ApiError && error.status === 409 ? 'conflict' : 'error'
-      errorMessage.value = saveState.value === 'conflict'
-        ? '草稿已在另一处变化。为避免覆盖，自动保存已停止，请刷新后继续。'
-        : '草稿暂时没有保存，画框仍保留在当前页面。'
-    } finally {
-      saveInFlight = false
-      if (requestGeneration === generation && editorState.value.revision > savedRevision
-        && !['error', 'conflict'].includes(saveState.value)) {
-        saveTimer = setTimeout(() => { void flushDraft() }, 0)
-      }
-    }
+    })()
+    await saveInFlight
+    // Completion must wait for edits made while the previous save was running.
+    if (requestGeneration === generation && sessionId.value === id
+      && editorState.value.revision > savedRevision
+      && !['error', 'conflict'].includes(saveState.value)) await flushDraft()
   }
 
   async function upload(file: File, firstPageRole: PageRole): Promise<void> {
@@ -319,6 +329,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     editorReady.value = true
     editingConfirmed.value = current.template_ready
     saveState.value = 'saved'
+    errorMessage.value = ''
   }
 
   async function restartFromFormal(): Promise<void> {
