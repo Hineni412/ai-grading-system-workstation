@@ -453,6 +453,10 @@ class SemesterMasteryStore:
 
     def publish(self, volume_id, revision, as_of, values, *, profile, overview, assembly_data,
                 mastery_inputs=None, reused_from=None, key_step_data=None, page_responses=()):
+        from integration.wrong_question_selection import prepare_summaries
+
+        with closing(self._connect()) as source:
+            wrong_book_rows = prepare_summaries(profile, source, db_path=self.db_path, volume_id=volume_id)
         # Retain reused values only while their publication is still current.
         # Values, student views and publication identity stay in one transaction.
         with closing(self._connect(writable=True)) as connection, connection:
@@ -516,6 +520,10 @@ class SemesterMasteryStore:
                 "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
                 ((volume_id, str(key), validity, sqlite3.Binary(encode_stored_blob(content)))
                  for key, validity, content in page_responses))
+            connection.executemany(
+                "INSERT INTO semester_mastery_responses (volume_id,request_key,validity,content) VALUES(?,?,?,?)",
+                ((volume_id, key, validity, sqlite3.Binary(content)) for key, validity, content in wrong_book_rows),
+            )
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 connection.executemany(
                     "INSERT INTO semester_mastery_students (volume_id,view_kind,student_id,result_blob) VALUES(?,?,?,?)",

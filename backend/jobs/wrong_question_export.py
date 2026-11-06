@@ -11,7 +11,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from backend.jobs.manager import JobCancellationRequested, JobContext
 from backend.repositories.grading_database import open_grading_repositories
 from backend.students.wrong_question_book import build_wrong_question_books
-from backend.students.wrong_question_parts import select_calculation_parts
+from backend.students.wrong_question_parts import (
+    _label_path, normalize_print_content, repair_floating_pictures, select_question_parts,
+)
 from question_bank.document_pipeline.legacy_exports import data_root_for_database, published_math_metadata
 from question_bank.exporters.export_config import ExportConfig
 from question_bank.exporters.paper_docx_exporter import export_question_paper_docx
@@ -21,6 +23,56 @@ from question_bank.services.assembly_basket_state import SectionSpec
 
 def _filename_part(value: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', value).strip(' .') or '未命名'
+
+
+def prepare_book_question(book, qid, questions, metadata, variants):
+    """Reuse one print variant for every student who needs the same small parts."""
+    question = questions[qid]
+    labels = book.get('part_labels', {}).get(qid) or question.get('_print_labels') or {}
+    selected = book.get('selected_parts', {}).get(qid)
+    if qid in book.get('blocked_slices', set()):
+        labels = {}
+    if selected is None and labels:
+        wrong = book['wrong_parts'].get(qid, set())
+        instruction = str(question.get('question_text') or '').split('\n', 1)[0]
+        if wrong and None not in wrong and re.match(r'^\s*(?:计算|化简|求值|解方程|解不等式)', instruction):
+            mapped = {pid for pid, label in labels.items() if _label_path(label)[1].isdigit()
+                      and int(_label_path(label)[1]) in wrong}
+            if len(mapped) == len(wrong):
+                selected = mapped
+    key = qid, tuple(sorted(selected)) if selected is not None else None, tuple(sorted(labels.items()))
+    if key not in variants:
+        prepared, rich, partial = select_question_parts(question, metadata[qid], selected or set(labels), labels)
+        actual = selected if prepared.get('_selected_part_count') is not None else None
+        actual = None if actual is None else set(actual) | set(prepared.get('_reference_part_ids', []))
+        tasks = [part for part in question.get('_print_parts', [])
+                 if actual is None or part['part_id'] in actual]
+        if tasks:
+            modes = {part.get('response_mode') for part in tasks}
+            process_points = sum(len(part.get('evidence_points', [])) for part in tasks
+                                 if part.get('response_mode') == 'process_required')
+            lines = 0 if modes == {'exact_objective'} else min(8, max(2, len(tasks), (process_points + 1) // 2))
+            prepared = dict(prepared, _answer_space_lines=lines)
+        variants[key] = prepared, rich, partial
+    return variants[key]
+
+
+def prepare_book_materials(db_path, questions, metadata=None):
+    from question_bank.solution_evidence.part_assessments import load_profiles
+
+    data_root = data_root_for_database(db_path)
+    metadata = metadata if metadata is not None else {
+        qid: published_math_metadata(qid, data_root=data_root,
+            question_text=str(question.get('question_text') or ''), answer_text=str(question.get('answer_text') or ''))
+        for qid, question in questions.items()}
+    repair_floating_pictures(questions, metadata, db_path=db_path, data_root=data_root)
+    profiles = load_profiles(db_path, list(questions))
+    for qid in questions:
+        questions[qid], metadata[qid] = normalize_print_content(questions[qid], metadata[qid], data_root=data_root)
+        parts = profiles.get(qid, {}).get('evidence', {}).get('parts', [])
+        questions[qid]['_print_labels'] = {part['part_id']: part.get('label') or '' for part in parts}
+        questions[qid]['_print_parts'] = parts
+    return metadata
 
 
 def run_wrong_question_export(
@@ -35,6 +87,7 @@ def run_wrong_question_export(
             db, question_bank_db_path, context.payload["student_ids"],
             context.payload["curriculum_volume_id"], context.payload["session_ids"],
             context.payload.get("scope_keys", ()), for_export=True,
+            filter_current_needs=context.payload.get('filter_current_needs', False),
         )
     finally:
         db.close()
@@ -46,10 +99,7 @@ def run_wrong_question_export(
     format_label = 'PDF' if format_name == 'pdf' else 'Word'
     required = {qid for book in plan['books'] for section in book['sections'] for qid in section['question_ids']}
     questions = {qid: plan['export_questions'][qid] for qid in required}
-    data_root = data_root_for_database(question_bank_db_path)
-    metadata = {qid: published_math_metadata(qid, data_root=data_root,
-        question_text=str(question.get('question_text') or ''), answer_text=str(question.get('answer_text') or ''))
-        for qid, question in questions.items()}
+    metadata = prepare_book_materials(question_bank_db_path, questions)
     variants = {}
     class_folders = {}
     for name in sorted({str(student.get('class_name') or '未分班') for student in plan['students']}):
@@ -62,6 +112,8 @@ def run_wrong_question_export(
     result = dict(generated_students=[], empty_students=plan['empty_students'], failed_students=[],
                   missing_items=plan["missing_items"], out_of_scope_count=plan['out_of_scope_count'], question_count=0,
                   format=format_name, partial_question_count=0)
+    result.update({key: plan[key] for key in ('filtered_items', 'learned_part_count', 'too_hard_part_count',
+                                             'unchecked_question_count', 'filter_pending', 'duplicate_question_count')})
     from contextlib import ExitStack as _StorageExitStack
     from pathlib import Path as _StoragePath
     from backend.files.storage_ledger import track_storage_files
@@ -100,11 +152,7 @@ def run_wrong_question_export(
                         prepared_questions, prepared_metadata, notes = [], {}, {}
                         partial_count = 0
                         for qid in question_ids:
-                            parts = book['wrong_parts'].get(qid, set())
-                            key = (qid, tuple(sorted(parts))) if parts and None not in parts else (qid, ())
-                            if key not in variants:
-                                variants[key] = select_calculation_parts(questions[qid], metadata[qid], set(key[1]))
-                            question, math_metadata, partial = variants[key]
+                            question, math_metadata, partial = prepare_book_question(book, qid, questions, metadata, variants)
                             prepared_questions.append(question)
                             prepared_metadata[qid] = math_metadata
                             partial_count += int(partial)
@@ -112,12 +160,15 @@ def run_wrong_question_export(
                             if not context.payload.get('include_source_label', True):
                                 note = note.split(' · 来源：', 1)[0] if note.startswith(('题型：', '知识点：', '技能：')) else ''
                             history = book['history_notes'].get(qid, '')
-                            suffix = '仅收原题' + '、'.join(f'第（{part}）小问' for part in key[1]) if partial else ''
+                            suffix = '仅收本次需重做的小问' if partial else ''
+                            if question.get('_reference_part_ids'):
+                                suffix += '；另保留前问条件'
                             notes[qid] = ' · '.join(item for item in (note, suffix, history) if item)
                         options = dict(title=f"{student['name']} 错题本", include_answer=True,
                             sections=[SectionSpec(title=section["title"], question_ids=section["question_ids"]) for section in book["sections"]],
                             include_answer_space=context.payload.get('include_answer_space', True), include_student_fields=False,
                             include_choice_answer_table=False, question_notes=notes,
+                            strip_answer_echo=True,
                             prepared_questions=prepared_questions, prepared_metadata=prepared_metadata)
                         if format_name == 'docx':
                             options.update(config=ExportConfig(answer_key_position='end'),

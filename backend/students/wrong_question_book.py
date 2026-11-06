@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
@@ -50,6 +51,7 @@ def build_wrong_question_books(
     session_ids: list[int] | None = None,
     scope_keys=(),
     *, for_export: bool = False,
+    filter_current_needs: bool = True,
 ) -> dict:
     volume = curriculum_volume(volume_id=curriculum_volume_id)
     if volume is None:
@@ -74,11 +76,14 @@ def build_wrong_question_books(
     service = QuestionBankReadService(question_bank_db_path)
     read = service.get_questions_for_export if for_export else service.get_questions
     questions = {int(row["id"]): row for row in read(bank_ids)} if bank_ids and question_bank_db_path.exists() else {}
-    placements = {}
+    placements, same_questions = {}, {}
     if questions:
         conn = sqlite3.connect(question_bank_db_path.resolve().as_uri() + '?mode=ro', uri=True)
         conn.row_factory = sqlite3.Row
         try:
+            from question_bank.services.question_identity import same_question_ids
+            same_questions = same_question_ids(conn, questions, data_root=data_root_for_database(question_bank_db_path),
+                                               db_path=question_bank_db_path, printed_rows=questions)
             skills = question_primary_skills(conn, question_bank_db_path,
                                             data_root_for_database(question_bank_db_path), list(questions))
             located = skill_placements(conn, [key for key in skills.values() if key], curriculum_volume_id)
@@ -88,6 +93,13 @@ def build_wrong_question_books(
             conn.close()
     books = {int(student["id"]): dict(student=student, sections=[], notes={}, sources={},
               missing_items=[], wrong_count=0, out_of_scope_count=0, part_results={}, wrong_parts={}, history_notes={}) for student in students}
+    from integration.wrong_question_selection import read_summaries
+
+    summaries = read_summaries(question_bank_db_path, curriculum_volume_id, student_ids) if filter_current_needs else {}
+    decisions = {student_id: {} for student_id in books}
+    filtered_items = []
+    unchecked_questions = set()
+    duplicate_count = 0
     seen_source = set()
     seen_questions = {student_id: set() for student_id in books}
     counts = {sid: set() for sid in session_map}
@@ -103,6 +115,7 @@ def build_wrong_question_books(
             continue
         if session_id in selected and bank_id in questions:
             books[student_id]['wrong_parts'].setdefault(bank_id, set()).add(coordinates[1] if coordinates else None)
+            decisions[student_id].setdefault(bank_id, []).append((row, summaries.get(student_id, {}).get(f"{session_id}:{row['question_id']}")))
         parent_id = _parent_id(str(row["question_id"]))
         source_key = student_id, session_id, parent_id
         if source_key in seen_source:
@@ -133,6 +146,53 @@ def build_wrong_question_books(
         book["sources"].setdefault(bank_id, []).append(dict(session_map[session_id], question_id=parent_id, question_label=label))
     empty_students = []
     for book in books.values():
+        had_printable = bool(book['sources'])
+        book['selected_parts'], book['part_labels'], book['blocked_slices'] = {}, {}, set()
+        for qid, references in decisions[book['student']['id']].items():
+            if qid not in book['sources']:
+                continue
+            known = all(parts for _, parts in references)
+            parts = [part for _, items in references for part in (items or [])]
+            labels = {pid: label for part in parts for pid, label in part.get('all_labels', {}).items()}
+            book['part_labels'][qid] = labels
+            if any(part.get('all_labels') != labels for part in parts):
+                known = False
+                book['blocked_slices'].add(qid)
+            if not filter_current_needs or not known:
+                if filter_current_needs:
+                    unchecked_questions.add((book['student']['id'], qid))
+                continue
+            kept = {part['part_id'] for part in parts if not part['learned'] and not part['too_hard']}
+            all_parts = {part['part_id'] for part in parts}
+            if kept and kept != all_parts and not all(part.get('can_slice') for part in parts):
+                unchecked_questions.add((book['student']['id'], qid))
+                continue
+            # Repeated appearances of a part remain until every source supports
+            # exclusion; an unresolved/newer failure keeps that part in print.
+            book['selected_parts'][qid] = kept
+            for pid in sorted(all_parts - kept):
+                matches = [part for part in parts if part['part_id'] == pid]
+                reason = '已经学会' if all(part['learned'] for part in matches) else '当前难度过高'
+                filtered_items.append(dict(student_id=book['student']['id'], student_name=book['student']['name'],
+                    bank_question_id=qid, part_id=pid, part_label=matches[0]['label'] or '整题', reason=reason,
+                    source_label='、'.join(source['session_name'] + ' ' + source['question_label'] for source in book['sources'][qid])))
+            if not kept:
+                del book['sources'][qid]
+        representatives = {}
+        for qid in sorted(list(book['sources'])):
+            # Different multipart contracts are not interchangeable. Exact
+            # single-question identities can share one printed source entry.
+            numbered = set(re.findall(r'[（(]([1-9]\d?)[）)]', str(questions[qid].get('question_text') or '')))
+            if len(book['part_labels'].get(qid, {})) > 1 or {'1', '2'}.issubset(numbered):
+                continue
+            peers = set(same_questions.get(qid, (qid,))) & set(questions)
+            representative = next((representatives[peer] for peer in peers if peer in representatives), qid)
+            representatives[qid] = representative
+            if representative != qid:
+                book['sources'][representative].extend(book['sources'].pop(qid))
+                for sid, results in book['part_results'].get(qid, {}).items():
+                    book['part_results'].setdefault(representative, {}).setdefault(sid, {}).update(results)
+                duplicate_count += 1
         entries = [OrderEntry(qid, parsed_difficulty(questions[qid].get('difficulty')),
                              str(questions[qid].get('question_type') or ''),
                              str(questions[qid].get('question_text') or '')) for qid in book['sources']]
@@ -147,11 +207,15 @@ def build_wrong_question_books(
             for source in sources:
                 results = book['part_results'].get(qid, {}).get(source['session_id'], {})
                 if results:
-                    history.append(f"{source['session_name']} {source['question_label']}：" + '；'.join(
-                        f"第（{number}）小问{labels[status]}" for number, status in sorted(results.items())))
+                    groups = {status: [str(number) for number, value in sorted(results.items()) if value == status]
+                              for status in ('wrong', 'correct', 'achieved', 'unknown')}
+                    summary = '；'.join(labels[status] + '（' + '、'.join(numbers) + '）' for status, numbers in groups.items() if numbers)
+                    history.append((source['session_name'] + '：' if len(sources) > 1 else '') + '原阅卷小问：' + summary)
             book['history_notes'][qid] = '；'.join(history)
         if not entries:
-            reason = '没有错题' if not book['wrong_count'] else '错题均不在所选章节'                 if book['out_of_scope_count'] else '错题均缺少题库原题'
+            reason = ('没有错题' if not book['wrong_count'] else '当前可用错题均已学会或难度过高' if had_printable
+                      else '错题均不在所选章节' if book['out_of_scope_count']
+                      else '错题均缺少题库原题')
             empty_students.append(dict(student_id=book['student']['id'], student_name=book['student']['name'], reason=reason))
     result = {
         "students": students, "sessions": sessions,
@@ -163,6 +227,13 @@ def build_wrong_question_books(
         "session_wrong_counts": {str(sid): len(items) for sid, items in counts.items()},
         "out_of_scope_count": sum(book['out_of_scope_count'] for book in books.values()),
         "empty_students": empty_students,
+        "filter_current_needs": filter_current_needs,
+        "filtered_items": filtered_items,
+        "learned_part_count": sum(item['reason'] == '已经学会' for item in filtered_items),
+        "too_hard_part_count": sum(item['reason'] == '当前难度过高' for item in filtered_items),
+        "filter_pending": filter_current_needs and any(sid not in summaries for sid in requested),
+        "unchecked_question_count": len(unchecked_questions),
+        "duplicate_question_count": duplicate_count,
     }
     if for_export:
         result['export_questions'] = questions

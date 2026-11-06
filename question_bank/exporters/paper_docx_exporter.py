@@ -107,10 +107,9 @@ def _render_question_body(
     body_start = _body_content_size(document)
     inline_prefix = _question_prefix(index)
     question_paragraph_start = len(document.paragraphs)
-    minimum_lines = answer_space_lines(
-        question.get("question_type"),
-        question.get("question_text"),
-    )
+    minimum_lines = question.get('_answer_space_lines')
+    if minimum_lines is None:
+        minimum_lines = answer_space_lines(question.get("question_type"), question.get("question_text"))
     if answer_space_cap is not None:
         minimum_lines = min(minimum_lines, answer_space_cap)
     style_profile = WordStyleProfile.from_export_config(config)
@@ -758,7 +757,8 @@ def _unembedded_image_paths(paths, embedded_paths) -> list[str]:
 def _rich_image_paths(rich_content, key, data_root) -> set[str]:
     paths = set()
     for block in _rich_blocks(rich_content, key):
-        for value in (block.get("image_relationships") or {}).values():
+        for value in [*(block.get("image_relationships") or {}).values(),
+                      *_image_paths_from_text(block.get('text') or '')]:
             path = _resolve_image_path(value, data_root=data_root)
             if path is not None:
                 paths.add(str(path))

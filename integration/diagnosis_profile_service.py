@@ -715,6 +715,7 @@ class DiagnosisProfileService:
                 reference = {
                     "session_id": int(row.get("session_id") or 0),
                     "session_name": str(row.get("session_name") or ""),
+                    "occurred_at": str(row.get("exam_created_at") or row.get("graded_at") or ""),
                     "question_id": str(row.get("question_id") or ""),
                     "bank_question_id": int(row.get("bank_question_id") or 0),
                     "score_awarded": point_score if has_contributions else awarded,

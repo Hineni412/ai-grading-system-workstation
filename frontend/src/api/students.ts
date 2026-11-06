@@ -29,6 +29,11 @@ export interface WrongQuestionBookPreview {
   missing_items: WrongQuestionMissingItem[]
   session_wrong_counts: Record<string, number>
   out_of_scope_count: number
+  learned_part_count?: number
+  too_hard_part_count?: number
+  unchecked_question_count?: number
+  filter_pending?: boolean
+  filtered_items?: Array<{ student_id: number; student_name: string; bank_question_id: number; part_id: string; part_label: string; reason: string; source_label: string }>
   empty_students: Array<{ student_id: number; student_name: string; reason: string }>
 }
 
@@ -51,7 +56,7 @@ function decodeWrongQuestionPreview(value: unknown): WrongQuestionBookPreview {
 }
 
 export function previewWrongQuestionBooks(body: {
-  curriculum_volume_id: string; student_ids: number[]; session_ids?: number[] | null; scope_keys?: string[]
+  curriculum_volume_id: string; student_ids: number[]; session_ids?: number[] | null; scope_keys?: string[]; filter_current_needs?: boolean
 }, signal?: AbortSignal): Promise<WrongQuestionBookPreview> {
   return apiClient.request('/api/students/wrong-question-books/preview', {
     method: 'POST', readOnly: true, body, decode: decodeWrongQuestionPreview, signal,
@@ -60,7 +65,7 @@ export function previewWrongQuestionBooks(body: {
 
 export function submitWrongQuestionBooks(body: {
   curriculum_volume_id: string; student_ids: number[]; session_ids: number[]
-  scope_keys?: string[]; include_source_label?: boolean; include_answer_space?: boolean
+  scope_keys?: string[]; include_source_label?: boolean; include_answer_space?: boolean; filter_current_needs?: boolean
   format?: 'pdf' | 'docx'
 }): Promise<JobResponse> {
   return apiClient.request('/api/students/wrong-question-books', { method: 'POST', body, decode: decodeJobResponse })

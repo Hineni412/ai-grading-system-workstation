@@ -8,7 +8,8 @@ import { useJobStore } from '../../stores/jobs'
 
 export function useWrongQuestionBookExport(scope: () => { studentIds: string[]; volumeId: string; scopeKeys: string[] },
   selectedSessions: Ref<number[] | null>, includeSourceLabel: Ref<boolean>, includeAnswerSpace: Ref<boolean>,
-  jobId: Ref<number | null> = ref(null), format: Ref<'pdf' | 'docx'> = ref('pdf')) {
+  jobId: Ref<number | null> = ref(null), format: Ref<'pdf' | 'docx'> = ref('pdf'),
+  filterCurrentNeeds: Ref<boolean> = ref(true)) {
   const preview = ref<WrongQuestionBookPreview | null>(null)
   const loading = ref(false), submitting = ref(false), downloading = ref(false), downloaded = ref(false)
   const message = ref('')
@@ -22,7 +23,7 @@ export function useWrongQuestionBookExport(scope: () => { studentIds: string[]; 
   const normalizedScope = computed(() => ({ curriculum_volume_id: scope().volumeId,
     student_ids: [...new Set(scope().studentIds.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))].sort((a, b) => a - b),
     scope_keys: [...new Set(scope().scopeKeys)].sort() }))
-  const previewKey = computed(() => JSON.stringify([normalizedScope.value, selectedSessions.value]))
+  const previewKey = computed(() => JSON.stringify([normalizedScope.value, selectedSessions.value, filterCurrentNeeds.value]))
   const job = computed(() => jobId.value === null ? null : jobs.jobs[jobId.value] ?? null)
   const busy = computed(() => submitting.value || (jobId.value !== null && restoringJobId.value === jobId.value)
     || Boolean(job.value && !TERMINAL_JOB_STATUSES.has(job.value.status)))
@@ -60,7 +61,8 @@ export function useWrongQuestionBookExport(scope: () => { studentIds: string[]; 
     const excluded = new Set(knownSessionIds.filter(id => previousSelection !== null && !previousSelection.includes(id)))
     loading.value = true; message.value = ''
     try {
-      let response = await previewWrongQuestionBooks({ ...normalizedScope.value, session_ids: scopeChanged ? null : previousSelection }, active.signal)
+      let response = await previewWrongQuestionBooks({ ...normalizedScope.value, session_ids: scopeChanged ? null : previousSelection,
+        filter_current_needs: filterCurrentNeeds.value }, active.signal)
       if (active.signal.aborted || key !== previewKey.value) return
       if (scopeChanged || previousSelection === null) {
         const available = response.sessions.map(session => session.session_id)
@@ -70,7 +72,8 @@ export function useWrongQuestionBookExport(scope: () => { studentIds: string[]; 
         selectedSessions.value = selected
         lastPreviewKey = previewKey.value
         if (selected.length !== available.length) {
-          response = await previewWrongQuestionBooks({ ...normalizedScope.value, session_ids: selected }, active.signal)
+          response = await previewWrongQuestionBooks({ ...normalizedScope.value, session_ids: selected,
+            filter_current_needs: filterCurrentNeeds.value }, active.signal)
           if (active.signal.aborted || lastPreviewKey !== previewKey.value) return
         }
       }
@@ -85,7 +88,8 @@ export function useWrongQuestionBookExport(scope: () => { studentIds: string[]; 
     if (!preview.value || !preview.value.question_count || loading.value || busy.value || !selectedSessions.value?.length) return
     submitting.value = true; message.value = ''
     try { acceptJob(await submitWrongQuestionBooks({ ...normalizedScope.value, session_ids: [...selectedSessions.value],
-      include_source_label: includeSourceLabel.value, include_answer_space: includeAnswerSpace.value, format: format.value })) }
+      include_source_label: includeSourceLabel.value, include_answer_space: includeAnswerSpace.value, format: format.value,
+      filter_current_needs: filterCurrentNeeds.value })) }
     catch (error) {
       message.value = isAmbiguousWriteError(error)
         ? '导出结果未能确认，请先到任务中心核对是否已生成，再决定是否重新导出。'

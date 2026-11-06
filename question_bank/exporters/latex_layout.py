@@ -862,6 +862,18 @@ class PaperLatexLayout:
                     entries.append(("image", "", asset_info(pict, rels, data_root)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
+            # Floating source-paper figures should follow the stem as a block;
+            # inserting their full height in a text line leaves holes in the stem.
+            block_drawings = [node for node in drawings if visible and self.mode == 'question'
+                              and any(tag(item) == 'anchor' for item in node)]
+            if block_drawings:
+                infos = [asset_info(node, rels, data_root) for node in block_drawings]
+                for node in block_drawings:
+                    parent = next(parent for parent in el.iter() if node in list(parent))
+                    parent.remove(node)
+                drawings = [node for node in drawings if node not in block_drawings]
+            else:
+                infos = []
             if not visible and drawings:
                 if (
                     entries
@@ -901,6 +913,7 @@ class PaperLatexLayout:
                 entries.append(
                     ("text", text + "\\par\n", {"plain": visible, "first": first})
                 )
+            entries.extend(('image', '', info) for info in infos)
         if not numbered:
             entries.insert(0, ("text", rf"\textbf{{{number}.}}\par" + "\n", None))
         return entries

@@ -10,6 +10,7 @@ class WrongQuestionBookPreviewRequest(BaseModel):
     student_ids: list[int] = Field(min_length=1, max_length=500)
     session_ids: list[int] | None = None
     scope_keys: list[str] = Field(default_factory=list, max_length=50)
+    filter_current_needs: bool = True
 
     @field_validator("student_ids", "session_ids")
     @classmethod

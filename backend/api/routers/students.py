@@ -65,7 +65,8 @@ def preview_wrong_question_books(
 ) -> dict:
     try:
         plan = build_wrong_question_books(db, question_bank_db_path, body.student_ids,
-                                         body.curriculum_volume_id, body.session_ids, body.scope_keys)
+                                         body.curriculum_volume_id, body.session_ids, body.scope_keys,
+                                         filter_current_needs=body.filter_current_needs)
     except ValueError as exc:
         raise ApiError(422, "wrong_question_scope_invalid", str(exc)) from exc
     return {key: value for key, value in plan.items() if key != "books"}

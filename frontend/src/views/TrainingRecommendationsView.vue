@@ -61,6 +61,7 @@ const wrongBookJobId = ref<number | null>(savedPaperSelection?.wrongBook?.jobId 
 const wrongBookFormat = ref<'pdf' | 'docx'>(savedPaperSelection?.wrongBook?.format ?? 'pdf')
 const includeSourceLabel = ref(savedPaperSelection?.wrongBook?.includeSourceLabel !== false)
 const includeAnswerSpace = ref(savedPaperSelection?.wrongBook?.includeAnswerSpace !== false)
+const filterCurrentNeeds = ref(savedPaperSelection?.wrongBook?.filterCurrentNeeds !== false)
 const quickStudent = shallowRef<TrainingReadStudent | null>(null)
 const quickOpen = ref(false)
 function showStudent(student: TrainingReadStudent) { quickStudent.value = student; quickOpen.value = true }
@@ -499,7 +500,7 @@ watch(
     selectedTargetKeys,
     selectedRangeKeys,
     questionCount, purpose, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, selectedStudentIds,
-    maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, wrongBookJobId, wrongBookFormat, includeSourceLabel, includeAnswerSpace,
+    maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, wrongBookJobId, wrongBookFormat, includeSourceLabel, includeAnswerSpace, filterCurrentNeeds,
     difficultyMax,
     teachingProgressChapterId,
     scopeMode,
@@ -514,7 +515,7 @@ watch(
       rangeKeys: [...selectedRangeKeys.value],
       questionCount: questionCount.value,
       purpose: purpose.value, selectedStudentIds: [...selectedStudentIds.value], trainingRules: { ...trainingRules.value }, handoutRules: { ...handoutRules.value },
-      wrongBook: { sessionIds: wrongBookSessionIds.value, jobId: wrongBookJobId.value, format: wrongBookFormat.value, includeSourceLabel: includeSourceLabel.value, includeAnswerSpace: includeAnswerSpace.value }, maxQuestionsPerSkill: maxQuestionsPerSkill.value,
+      wrongBook: { sessionIds: wrongBookSessionIds.value, jobId: wrongBookJobId.value, format: wrongBookFormat.value, includeSourceLabel: includeSourceLabel.value, includeAnswerSpace: includeAnswerSpace.value, filterCurrentNeeds: filterCurrentNeeds.value }, maxQuestionsPerSkill: maxQuestionsPerSkill.value,
       maxWrittenQuestions: maxWrittenQuestions.value, recentActivityCount: recentActivityCount.value,
       difficultyMax: difficultyMax.value,
       teachingProgressChapterId: teachingProgressChapterId.value,
@@ -621,7 +622,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
           v-model:question-count="questionCount" v-model:difficulty-max="difficultyMax" v-model:max-questions-per-skill="maxQuestionsPerSkill"
           v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount"
           v-model:max-consolidation-questions="maxConsolidationQuestions" v-model:max-unmeasured-questions="maxUnmeasuredQuestions"
-          v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:wrong-book-job-id="wrongBookJobId" v-model:wrong-book-format="wrongBookFormat" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace"
+          v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:wrong-book-job-id="wrongBookJobId" v-model:wrong-book-format="wrongBookFormat" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace" v-model:filter-current-needs="filterCurrentNeeds"
           @go-paper="goPaper(paperMode)" @remove-student="removeSelectedStudent">
           <template #range>
             <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"

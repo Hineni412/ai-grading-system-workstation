@@ -190,7 +190,7 @@ def same_question(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return bool(text_identity) and text_identity == b.get("text_identity")
 
 
-def same_question_ids(conn, question_ids, *, data_root, db_path) -> dict[int, frozenset[int]]:
+def same_question_ids(conn, question_ids, *, data_root, db_path, printed_rows=None) -> dict[int, frozenset[int]]:
     """All active bank ids that are the same question as each given id."""
     wanted = {int(qid) for qid in question_ids}
     if not wanted:
@@ -208,6 +208,29 @@ def same_question_ids(conn, question_ids, *, data_root, db_path) -> dict[int, fr
     result: dict[int, set[int]] = {qid: {qid} for qid in wanted}
     for qid, same in conn.execute(sql, parameters):
         result[int(qid)].add(int(same))
+    if printed_rows:
+        from question_bank.models.question import normalize_identity_text
+        from question_bank.services.rich_content_service import strip_question_source_score
+
+        # A printed book can also fold identical complete literal stems whose
+        # old Word formula run styles differ. Keep exponents/HTML unchanged,
+        # and require no figure; other identity callers retain their contract.
+        groups = {}
+        for qid, row in printed_rows.items():
+            text = str(row.get('question_text') or '')
+            if row.get('has_images') or row.get('image_paths') or re.search(r'\[\[|<img|如图|[下右左]图', text):
+                continue
+            number = re.escape(str(row.get('question_number') or ''))
+            text = re.sub(r'^\s*' + number + r'\s*[.．、]\s*', '', text) if number else text
+            text = normalize_identity_text(strip_question_source_score(text))
+            if not text:
+                continue
+            key = (str(row.get('question_type') or ''), text,
+                   normalize_identity_text(json.dumps(row.get('options') or [], ensure_ascii=False, sort_keys=True)))
+            groups.setdefault(key, set()).add(int(qid))
+        for peers in groups.values():
+            for qid in peers:
+                result[qid].update(peers)
     return {qid: frozenset(ids) for qid, ids in result.items()}
 
 

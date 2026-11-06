@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
@@ -11,9 +12,15 @@ const jobId = defineModel<number | null>('jobId', { default: null })
 const format = defineModel<'pdf' | 'docx'>('format', { default: 'pdf' })
 const includeSourceLabel = defineModel<boolean>('includeSourceLabel', { default: true })
 const includeAnswerSpace = defineModel<boolean>('includeAnswerSpace', { default: true })
+const filterCurrentNeeds = defineModel<boolean>('filterCurrentNeeds', { default: true })
 const { preview, loading, submitting, downloading, downloaded, message, job, jobs, busy, result,
   missing, emptyStudents, failedStudents, canSelect, refreshJob, loadPreview, submit, download, reset } = useWrongQuestionBookExport(
-    () => ({ studentIds: props.studentIds, volumeId: props.volumeId, scopeKeys: props.scopeKeys }), sessionIds, includeSourceLabel, includeAnswerSpace, jobId, format)
+    () => ({ studentIds: props.studentIds, volumeId: props.volumeId, scopeKeys: props.scopeKeys }), sessionIds, includeSourceLabel, includeAnswerSpace, jobId, format, filterCurrentNeeds)
+const filterStats = computed(() => job.value?.status === 'succeeded' ? result.value : preview.value)
+const filteredItems = computed(() => {
+  const items = filterStats.value?.filtered_items
+  return Array.isArray(items) ? items as Array<{ student_id: number; student_name: string; bank_question_id: number; part_id: string; part_label: string; reason: string; source_label: string }> : []
+})
 </script>
 <template>
   <div class="wrong-book-export">
@@ -22,10 +29,15 @@ const { preview, loading, submitting, downloading, downloaded, message, job, job
         <TCheckbox v-for="exam in preview?.sessions ?? []" :key="exam.session_id" :checked="(sessionIds ?? []).includes(exam.session_id)" @change="checked => sessionIds = checked ? [...(sessionIds ?? []), exam.session_id] : (sessionIds ?? []).filter(value => value !== exam.session_id)" :value="exam.session_id" :disabled="!valid"><span>{{ exam.session_name }}<small>已选学生错题 {{ preview?.session_wrong_counts[String(exam.session_id)] ?? 0 }} 道</small></span></TCheckbox>
         <p v-if="preview && !preview.sessions.length">当前学期没有所选学生的考试成绩。</p>
       </fieldset>
-      <div class="wrong-book-options"><label class="wrong-book-format">导出格式<AppSelect v-select-input v-model="format" aria-label="错题本导出格式" :options="[{ value: 'pdf', label: 'PDF（发给家长）' }, { value: 'docx', label: 'Word（可编辑）' }]" /></label><TCheckbox v-model="includeSourceLabel">每题标注来源（考试 · 题号）</TCheckbox><TCheckbox v-model="includeAnswerSpace">每题后留作答空白</TCheckbox></div>
+      <div class="wrong-book-options"><label class="wrong-book-format">导出格式<AppSelect v-select-input v-model="format" aria-label="错题本导出格式" :options="[{ value: 'pdf', label: 'PDF（发给家长）' }, { value: 'docx', label: 'Word（可编辑）' }]" /></label><TCheckbox v-model="filterCurrentNeeds">只收当前需要重做的小问</TCheckbox><TCheckbox v-model="includeSourceLabel">每题标注来源（考试 · 题号）</TCheckbox><TCheckbox v-model="includeAnswerSpace">每题后留作答空白</TCheckbox></div>
+      <p v-if="filterCurrentNeeds">依据当前学情，暂不收录已学会或明显过难的小问；资料不清的原题保留。取消勾选可导出完整错题范围。</p>
       <p v-if="loading" role="status">正在统计错题…</p>
-      <p v-else-if="preview" class="wrong-book-summary" role="status">{{ preview.students.length }} 人 · 可导出 {{ preview.question_count }} 道错题 · 缺题库原题 {{ preview.missing_items.length }} 道 · {{ preview.empty_students.length }} 人无错题不生成<span v-if="scopeKeys.length"> · 不在所选章节 {{ preview.out_of_scope_count }} 道</span></p>
+      <p v-else-if="preview" class="wrong-book-summary" role="status">{{ preview.students.length }} 人 · 可导出 {{ preview.question_count }} 道错题 · 缺题库原题 {{ preview.missing_items.length }} 道 · {{ preview.empty_students.length }} 人本次不生成<span v-if="scopeKeys.length"> · 不在所选章节 {{ preview.out_of_scope_count }} 道</span></p>
     </template>
+    <p v-if="filterStats?.filter_pending" role="status">学情筛选摘要正在更新，本次先保留尚未核对的原题。</p>
+    <p v-if="filterStats && (filterStats.learned_part_count || filterStats.too_hard_part_count)">暂不收录：已学会 {{ filterStats.learned_part_count || 0 }} 题/小问 · 当前难度过高 {{ filterStats.too_hard_part_count || 0 }} 题/小问</p>
+    <p v-if="filterStats?.unchecked_question_count">资料或小问边界待核对，保留 {{ filterStats.unchecked_question_count }} 个原题题位。</p>
+    <details v-if="filteredItems.length"><summary>查看暂不收录的原因（{{ filteredItems.length }} 题/小问）</summary><ul><li v-for="item in filteredItems" :key="`${item.student_id}:${item.bank_question_id}:${item.part_id}`">{{ item.student_name }} · {{ item.source_label }} · {{ item.part_label }}：{{ item.reason }}</li></ul></details>
     <div v-if="jobId !== null" aria-live="polite">
       <template v-if="job"><template v-if="busy"><p>{{ job.detail || '正在生成错题本…' }}</p><progress :value="job.progress" max="1" /></template><p v-else-if="job.status === 'succeeded'">已完成 · {{ result.question_count || 0 }} 道错题</p><p v-else>本次导出未完成，请重新选择后导出。</p><p v-if="job.status === 'succeeded' && result.question_count && !result.download_url && !downloaded">下载文件已清理，如需再次下载，请重新选择导出。</p></template>
       <p v-else-if="busy">正在读取导出任务…</p><p v-if="jobs.syncErrors[jobId] || (!job && !busy)">任务状态暂时无法更新。<AppButton @click="refreshJob()">查询任务</AppButton></p>

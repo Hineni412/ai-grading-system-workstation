@@ -41,8 +41,9 @@ def _source_score_span(text: str, question_number: str | None = None):
             rf"[（(]\s*{number}\s*[）)])\s*)?"
         )
     return re.match(
-        rf"^\s*{number_prefix}"
-        r"(?P<score>[（(][ \t\u3000]*\d+(?:\.\d+)?[ \t\u3000]*分"
+        rf"^\s*{number_prefix}(?:计算[ \t\u3000]*)?"
+        r"(?P<score>[（(][ \t\u3000]*(?:本小题|本题|满分|每题)?[ \t\u3000]*"
+        r"\d+(?:\.\d+)?[ \t\u3000]*分(?:[，,][ \t\u3000]*共[ \t\u3000]*\d+(?:\.\d+)?[ \t\u3000]*分)?"
         r"[ \t\u3000]*[）)][ \t\u3000]*)",
         text,
     )
@@ -87,6 +88,28 @@ def _strip_source_score_xml(xml: str, question_number: str | None) -> str:
     root = parse_xml(xml)
     pieces = _source_score_xml_pieces(root)
     match = _source_score_span("".join(text for _, text in pieces), question_number)
+    if match is None:
+        # A few Word papers store the score's brackets/digits as literal OMML
+        # runs. Expose only those literal glyphs; real formulas stay opaque.
+        pieces = []
+        def walk(node):
+            if node.tag == qn('w:t'):
+                pieces.append((node, node.text or ''))
+            elif node.tag in {qn('m:oMath'), qn('m:oMathPara')}:
+                texts = list(node.iter(qn('m:t')))
+                value = ''.join(item.text or '' for item in texts)
+                structural = {qn('m:f'), qn('m:rad'), qn('m:d'), qn('m:sSup'), qn('m:sSub')}
+                if re.fullmatch(r'[\d()（）.\s]+', value) and not any(child.tag in structural for child in node.iter()):
+                    pieces.extend((item, item.text or '') for item in texts)
+                else:
+                    pieces.append((None, '\0'))
+            elif node.tag in {qn('w:br'), qn('w:tab')}:
+                pieces.append((None, '\0'))
+            else:
+                for child in node:
+                    walk(child)
+        walk(root)
+        match = _source_score_span(''.join(text for _, text in pieces), question_number)
     if match is None:
         raise ValueError("题干分值与 Word 文字无法一致清理，请核对原文件")
     start, end = match.span("score")
@@ -247,6 +270,7 @@ def strip_answer_question_echo(
         for block in question_blocks
         for path in _block_image_paths(block)
     }
+    retained_media = []
     for index, block in enumerate(answer_blocks):
         normalized = _echo_normalized_text(_block_echo_text(block))
         if normalized and normalized_question and normalized in normalized_question:
@@ -256,7 +280,12 @@ def strip_answer_question_echo(
             image_identity(path) for path in images
         } <= question_images:
             continue
-        return list(answer_blocks[index:])
+        if not normalized and images:
+            # A solution may use a redrawn figure before repeating the options.
+            # Retain that figure and continue removing exact text echoes.
+            retained_media.append(block)
+            continue
+        return [*retained_media, *answer_blocks[index:]]
     return list(answer_blocks)
 
 

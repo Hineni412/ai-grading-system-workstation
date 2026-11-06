@@ -123,7 +123,8 @@ def _blocks(
         embedded = {
             _checked_image(value, data_root)
             for block in blocks
-            for value in (block.get("image_relationships") or {}).values()
+            for value in [*(block.get("image_relationships") or {}).values(),
+                          *_image_paths_from_text(block.get("text") or "")]
         }
         paths = [Path(path) for path in _unembedded_image_paths(paths, embedded)]
         if not paths:
@@ -249,9 +250,9 @@ def _render_source(
                 body.append(lead_in + answer_table)
                 lead_in = ''
         for index, question in group:
-            lines = answer_space_lines(
-                question.get("question_type"), question.get("question_text")
-            )
+            lines = question.get('_answer_space_lines')
+            if lines is None:
+                lines = answer_space_lines(question.get("question_type"), question.get("question_text"))
             if answer_space_cap is not None:
                 lines = min(lines, answer_space_cap)
             note = (question_notes or {}).get(int(question["id"]))
@@ -495,10 +496,11 @@ def export_question_paper_pdf_batch(db_path, papers: list[dict], output_dir, *, 
         for question in questions:
             qid = int(question['id'])
             metadata = paper['prepared_metadata'][qid]
-            key = qid, id(metadata)
+            key = qid, id(metadata), bool(paper.get('include_answer')), bool(paper.get('strip_answer_echo'))
             if key not in prepared_variants:
                 prepared_variants[key] = (_blocks(question, metadata, 'question_blocks', data_root),
-                    _blocks(question, metadata, 'answer_blocks', data_root) if paper.get('include_answer') else [])
+                    _blocks(question, metadata, 'answer_blocks', data_root,
+                            strip_echo=paper.get('strip_answer_echo', False)) if paper.get('include_answer') else [])
             prepared[qid] = prepared_variants[key]
         contents.append((_groups(questions, False, paper.get('sections')), prepared))
     root = Path(output_dir).resolve()

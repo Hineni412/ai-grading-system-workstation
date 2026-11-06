@@ -510,6 +510,7 @@ class TrainingEvidenceReplayResponse(_TrainingModel):
 class TrainingEvidenceReference(_TrainingModel):
     session_id: int
     session_name: str
+    occurred_at: str | None = None
     question_id: str
     bank_question_id: int
     score_awarded: float

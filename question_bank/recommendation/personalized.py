@@ -559,7 +559,8 @@ def _coarse_loss(target: Mapping[str, Any]) -> bool:
 
 def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
                      target: Mapping[str, Any] | None = None,
-                     profile: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                     profile: Mapping[str, Any] | None = None, *,
+                     anchor_losses: bool = True) -> dict[str, Any]:
     """One skill history, including successes; an explainable range, not probability.
 
     Each distinct part response contributes once. Median demonstrated levels
@@ -592,7 +593,7 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
     rows = observations((target or {}).get("source_question_refs", []) or ([ref] if ref else []))
     own_count = len(rows)
     correct_count = sum(rate >= 1.0 for _, rate in rows)
-    failed = [difficulty for difficulty, rate in rows if rate < 1.]
+    failed = [difficulty for difficulty, rate in rows if rate < 1.] if anchor_losses else []
     logit_mean = (target or {}).get("logit_mean")
     slope = (target or {}).get("difficulty_slope")
     has_student_evidence = any((point.get("evidence_count") or 0) > 0
