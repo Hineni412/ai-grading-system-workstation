@@ -291,14 +291,14 @@ function selectStage(id: ScanStageId): void {
                 </span>
               </div>
               <div v-if="rowSuggestions(selectedRow).length" class="scan-review-detail__suggest">
-                <span>建议</span>
+                <span>候选，需看卷确认</span>
                 <button
-                  v-for="(suggestion, index) in rowSuggestions(selectedRow)" :key="suggestion.student_id"
+                  v-for="suggestion in rowSuggestions(selectedRow)" :key="suggestion.student_id"
                   type="button" class="scan-suggestion-chip"
                   :data-suggestion-id="suggestion.student_id"
                   :aria-pressed="selectedStudents[selectedRowId] === suggestion.student_id"
                   @click="applySuggestion(selectedRow, suggestion)"
-                >{{ suggestionLabel(suggestion) }}<em v-if="index === 0" class="scan-suggestion-chip__best">最可能</em></button>
+                >{{ suggestionLabel(suggestion) }}</button>
               </div>
               <div class="scan-review-detail__controls">
                 <StudentMatchSelect

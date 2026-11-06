@@ -427,9 +427,14 @@ export function useScanPreflight(sessionId: Ref<number>) {
   }
 
   function rowSuggestions(row: ReviewRow | null): ScanIssueSuggestion[] {
-    if (!row || row.targetType !== 'issue') return []
+    if (!row || row.targetType !== 'issue' || row.item.assignment_locked) return []
+    if (!String(row.item.detected_name ?? '').trim()) return []
+    const decision = decisionFor('issue', String(row.item.id))
+    if (decision?.action === 'match' || decision?.action === 'invalid') return []
     const list = (row.item as { suggested_students?: ScanIssueSuggestion[] }).suggested_students
-    return Array.isArray(list) ? list : []
+    return Array.isArray(list)
+      ? list.filter((suggestion) => !assignedByStudent.value.has(suggestion.student_id))
+      : []
   }
 
   function applySuggestion(row: ReviewRow, suggestion: ScanIssueSuggestion): void {

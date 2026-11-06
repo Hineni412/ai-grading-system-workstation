@@ -118,8 +118,6 @@
 .scan-suggestion-chip:hover { border-color: var(--color-accent); background: var(--color-accent-subtle); }
 .scan-suggestion-chip[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-accent); font-weight: var(--font-weight-medium); }
 .scan-suggestion-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.scan-suggestion-chip__best { margin-inline-start: var(--space-2); padding: 0 var(--space-1); border-radius: var(--radius-tag); background: var(--color-accent-subtle); color: var(--color-accent); font-size: var(--font-size-caption); font-style: normal; font-weight: var(--font-weight-medium); }
-.scan-suggestion-chip[aria-pressed="true"] .scan-suggestion-chip__best { background: var(--color-accent); color: var(--color-bg-surface); }
 
 .scan-grade-start { display: grid; gap: var(--space-3); align-items: start; }
 .scan-grade-start__intro { min-width: 0; }

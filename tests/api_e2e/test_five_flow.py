@@ -146,6 +146,57 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     api_e2e.controls.uploaded_scan_paths = {
         name: workspace.frozen_scan_dir(sid) / f'{digest}.png' for name, digest in uploaded.items()
     }
+    import numpy as np
+    from backend.scan_grading.scan_identity import (
+        PaperEvidence, RosterEntry, assign_identities, build_vocabulary, extract_paper_evidence,
+    )
+
+    roster = [RosterEntry(1, '甲乙', '9'), RosterEntry(2, '丙丁戊', '9'), RosterEntry(3, '己庚辛', '9')]
+    vocabulary = build_vocabulary(roster)
+    blank = np.full((80, len(vocabulary)), 1e-8)
+    blank[:, 0] = 0.99
+
+    class IdentityOcr:
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self, image):
+            return [], 0.0
+
+        def character_columns(self, chars):
+            return {char: index for index, char in enumerate(chars)}
+
+        def line_probabilities(self, image, columns, *, detect=True):
+            if list(columns) == [0]:
+                return [('班级9', 0.99, np.ones((1, 1)))]
+            if not self.name:
+                return [('姓名：班级9', 0.99, blank), ('', 0.0, blank)]
+            reading = np.full((9, len(vocabulary)), 1e-8)
+            reading[:, 0] = 0.8
+            for index, char in zip((1, 4, 7), self.name):
+                reading[index, 0] = 0.05
+                reading[index, vocabulary.index(char)] = 0.8
+            return [(self.name, 0.3, reading * 0.04), ('第10周学情小结', 0.99, blank), ('', 0.0, blank)]
+
+    evidence = [extract_paper_evidence(
+        Image.new('RGB', (300, 100), 'white'), {'x': 0, 'y': 0, 'w': 100, 'h': 40},
+        roster, vocabulary, key=f'TEST-name-{student.student_id}', file_key='TEST',
+        ocr=IdentityOcr(student.name),
+    ) for student in roster[1:]]
+    assert [decision.suggestions[0][0] for decision in assign_identities(evidence, roster)] == [2, 3]
+    no_name = extract_paper_evidence(
+        Image.new('RGB', (300, 100), 'white'), None, roster, vocabulary,
+        key='TEST-empty-name', file_key='TEST', ocr=IdentityOcr(None),
+    )
+    empty_decision = assign_identities([no_name], roster)[0]
+    assert empty_decision.status == 'review' and empty_decision.suggestions == ()
+    duplicate_readings = [
+        PaperEvidence('TEST-clear', 'TEST', '丙丁戊', '9', np.array([-9.0, 0.0, -9.0])),
+        PaperEvidence('TEST-duplicate', 'TEST', '丙丁戊', '9', np.array([-9.0, 0.0, -2.4])),
+    ]
+    clear, uncertain = assign_identities(duplicate_readings, roster)
+    assert clear.student_id == 2 and clear.status == 'auto'
+    assert uncertain.student_id is None and uncertain.status == 'review'
     from backend.media.image_preprocessor import enhance_image_file
 
     original = next(iter(api_e2e.controls.uploaded_scan_paths.values()))

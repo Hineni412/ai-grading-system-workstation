@@ -301,13 +301,23 @@ def extract_paper_evidence(
         ocr.line_probabilities(class_bgr, [0], detect=True) if class_bgr.size else []
     )
 
-    matrices = [probs for _text, _conf, probs in name_lines]
+    def usable_name_lines(lines):
+        usable = [line for line in lines
+                  if (text := _clean_student_name_text(line[0]))
+                  and any(char.isalpha() for char in text) and not any(char.isdigit() for char in text)]
+        labeled = [line for line in usable if re.search(r"姓名\s*[:：]?", str(line[0]))]
+        return labeled or usable
+
+    # The last entry is a whole-crop fallback, not another detected name line.
+    # A blank fallback has less CTC cost for short names and must not win.
+    scoring_lines = usable_name_lines(name_lines[:-1]) or usable_name_lines(name_lines[-1:])
+    matrices = [probs for _text, _conf, probs in scoring_lines]
     per_line = _stack_scores(matrices, roster, available)
     best_per_name = per_line.max(axis=0) if len(per_line) else np.full(len(roster), -np.inf)
-    scores = np.where(np.isfinite(best_per_name), best_per_name, -1e4)
+    scores = best_per_name
     line_best = per_line.max(axis=1) if per_line.size else np.array([-np.inf])
     best_line = int(np.argmax(line_best)) if len(line_best) else -1
-    raw_text = name_lines[best_line][0] if 0 <= best_line < len(name_lines) else ""
+    raw_text = scoring_lines[best_line][0] if 0 <= best_line < len(scoring_lines) else ""
     display_text = _clean_student_name_text(raw_text) or ""
     class_names = sorted({entry.class_name for entry in roster if entry.class_name})
     class_name = read_class_name(
@@ -387,8 +397,8 @@ def assign_identities(
 ) -> list[IdentityDecision]:
     """One-to-one paper -> student assignment via per-file class prior + Hungarian.
 
-    A paper is auto-assigned only when its posterior under the class prior is at
-    least AUTO_POSTERIOR and the CTC evidence reaches MIN_EVIDENCE. Everything
+    A paper is auto-assigned only when its full-roster posterior under the class
+    prior reaches AUTO_POSTERIOR and the CTC evidence reaches MIN_EVIDENCE. Everything
     else goes to review with up to three suggestions among the still-free
     students, so a duplicate scan or a weak reading can never silently steal a
     student's slot.
@@ -398,6 +408,7 @@ def assign_identities(
     n = len(papers)
     if n == 0 or not roster:
         return []
+    has_evidence = np.array([np.isfinite(paper.scores).any() for paper in papers])
     raw = np.stack([
         np.where(np.isfinite(np.asarray(paper.scores, dtype=np.float64)),
                  np.asarray(paper.scores, dtype=np.float64), -1e4)
@@ -412,7 +423,7 @@ def assign_identities(
             file_votes[paper.file_key][str(readings[i])] += 1
         post = _softmax(raw[i])
         winner = int(post.argmax())
-        if post[winner] > 0.9:
+        if has_evidence[i] and post[winner] > 0.9:
             file_votes[paper.file_key][str(classes[winner])] += 1
     file_class: dict[str, str] = {}
     for file_key, votes in file_votes.items():
@@ -429,6 +440,11 @@ def assign_identities(
             penalty = READING_PENALTY if readings[i] else FILE_PENALTY
             logits[i] += np.where(classes == cls, 0.0, penalty)
 
+    # Confidence stays relative to the full roster. Removing accepted students
+    # must not turn an ambiguous reading into a new high-confidence identity.
+    posteriors = np.stack([_softmax(row) for row in logits])
+    posteriors[~has_evidence] = 0.0
+
     m = len(roster)
     accepted: dict[int, int] = {}
     accepted_posterior: dict[int, float] = {}
@@ -439,8 +455,9 @@ def assign_identities(
         if not pending:
             break
         cols = sorted(free_students)
-        sub = logits[np.ix_(pending, cols)]
-        posts = np.stack([_softmax(row) for row in sub])
+        if not cols:
+            break
+        posts = posteriors[np.ix_(pending, cols)]
         # Leaving a paper unassigned costs -log(leave_p); Hungarian keeps it one-to-one.
         cost = np.full((len(pending), len(cols) + len(pending)), 1e6)
         cost[:, :len(cols)] = -np.log(np.clip(posts, 1e-12, 1))
@@ -478,7 +495,7 @@ def assign_identities(
                 class_name=cls,
             ))
             continue
-        row = _softmax(logits[i, cols]) if cols else np.array([])
+        row = posteriors[i, cols] if cols else np.array([])
         top = np.argsort(-row)[:3]
         decisions.append(IdentityDecision(
             key=paper.key,
@@ -486,7 +503,7 @@ def assign_identities(
             student_id=None,
             posterior=float(row.max()) if len(row) else 0.0,
             evidence=float(raw[i].max()) if len(raw[i]) else float("-inf"),
-            suggestions=tuple((ids[cols[p]], float(row[p])) for p in top),
+            suggestions=tuple((ids[cols[p]], float(row[p])) for p in top if row[p] > 0),
             class_name=cls,
         ))
     return decisions
