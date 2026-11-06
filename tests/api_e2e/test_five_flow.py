@@ -154,6 +154,12 @@ def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, 
     assert enhanced != original and enhanced.is_file()
     assert original.read_bytes() == original_content
     assert enhance_image_file(original, original.parent / '_enhanced') == enhanced
+    legacy_enhanced = enhanced.parent / 'prior-enhanced.jpg'
+    with Image.open(enhanced) as image:
+        image.save(legacy_enhanced, format='JPEG', comment=b'ai-grading-enhancer:v6')
+    legacy_content = legacy_enhanced.read_bytes()
+    assert enhance_image_file(legacy_enhanced) == legacy_enhanced
+    assert legacy_enhanced.read_bytes() == legacy_content
     api_e2e.scan(sid)
     assert client.get(f'/api/sessions/{sid}/scan/preflight').json()['enhance_images'] is False
     plan = client.post(f'/api/sessions/{sid}/grading/plan', json={'grading_mode': 'ai'})

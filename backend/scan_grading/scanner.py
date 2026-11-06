@@ -22,7 +22,7 @@ from backend.answer_regions.answer_region_geometry import scaled_region_bbox
 from backend.domain_models import ExamPaperGroup
 from backend.llm.execution import execution_snapshot_from_profile
 from backend.scan_grading.grading_limits import PRECHECK_WORKERS_MAX, PRECHECK_WORKERS_MIN, bounded_int
-from backend.media.image_preprocessor import enhance_for_ai, enhance_image_file
+from backend.media.image_preprocessor import enhance_image_file, restore_legacy_enhanced_page
 from backend.llm.llm_client import LLMClient
 
 try:
@@ -261,7 +261,7 @@ def render_pdf_to_standard_pages(
                     image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     try:
                         if legacy_enhanced:
-                            image = enhance_for_ai(image)
+                            image = restore_legacy_enhanced_page(image)
                         image.save(image_path, format="JPEG", quality=STANDARD_PAGE_QUALITY, optimize=True)
                     finally:
                         image.close()

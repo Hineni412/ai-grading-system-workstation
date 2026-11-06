@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from PIL import Image, ImageOps
 
-ENHANCER_VERSION = "v6"
+ENHANCER_VERSION = "v7"
 _ENHANCER_COMMENT = f"ai-grading-enhancer:{ENHANCER_VERSION}".encode("ascii")
 _PNG_TEXT_KEY = "ai-grading-enhancer"
 
@@ -29,7 +29,7 @@ def enhance_image_file(
     source_path = Path(source_path)
     if not source_path.is_file():
         raise FileNotFoundError(source_path)
-    if _working_image_is_tagged(source_path):
+    if _working_image_is_tagged(source_path, include_legacy=True):
         return source_path
     if is_standard_pdf_page(source_path):
         manifest = json.loads((source_path.parent / "source_manifest.json").read_text(encoding="utf-8"))
@@ -59,8 +59,55 @@ def enhance_image_file(
 
 
 def enhance_for_ai(image: Image.Image) -> Image.Image:
-    rgb = ImageOps.exif_transpose(image).convert("RGB")
-    return _whiten_paper_only(rgb)
+    import cv2
+    import numpy as np
+
+    gray = np.asarray(ImageOps.exif_transpose(image).convert("L"))
+    paper = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, np.ones((51, 51), np.uint8))
+    paper = cv2.GaussianBlur(paper.astype(np.float32), (0, 0), 8.5)
+    norm = np.clip(gray.astype(np.float32) / np.maximum(paper, 1), 0, 1)
+    del paper
+    value = 255 * norm
+
+    # Morphology computes protection weights, never replacement strokes.
+    local = cv2.GaussianBlur(value, (0, 0), 1.6) - value
+    nearby = cv2.dilate(local, np.ones((21, 21), np.uint8))
+    keep = _smoothstep(14, 30, nearby)
+    del local, nearby
+    narrow = np.maximum(cv2.GaussianBlur(value, (0, 0), 0.9) - value, 0)
+    del value
+    response = np.zeros_like(norm)
+    for angle in np.arange(0, np.pi, np.pi / 12):
+        kernel = np.zeros((9, 9), np.uint8)
+        dx = int(round(4 * np.cos(angle)))
+        dy = int(round(4 * np.sin(angle)))
+        cv2.line(kernel, (4 - dx, 4 - dy), (4 + dx, 4 + dy), 1, 1)
+        response = np.maximum(response, cv2.morphologyEx(narrow, cv2.MORPH_OPEN, kernel))
+    line_keep = cv2.dilate(_smoothstep(0.9, 3.5, response), np.ones((5, 5), np.uint8))
+    keep = cv2.GaussianBlur(np.maximum(keep, line_keep), (0, 0), 0.8)
+    del narrow, response, line_keep
+
+    darkness = 255 * (1 - norm)
+    del norm
+    reduced_noise = darkness * darkness / (darkness + 2)
+    protected = 255 * (1 - np.power(1 - reduced_noise / 255, 1.20))
+    protected += reduced_noise * np.exp(-reduced_noise / 25)
+    background = 0.10 * darkness * darkness / (darkness + 5)
+    foreground = keep * protected + (1 - keep) * background
+    result = np.rint(255 - np.clip(foreground, 0, 255)).astype(np.uint8)
+    return Image.fromarray(result).convert("RGB")
+
+
+def _smoothstep(lo: float, hi: float, value):
+    import numpy as np
+
+    value = np.clip((value - lo) / (hi - lo), 0, 1)
+    return value * value * (3 - 2 * value)
+
+
+def restore_legacy_enhanced_page(image: Image.Image) -> Image.Image:
+    """Rebuild a missing historical v6 page without mixing enhancer versions."""
+    return _whiten_paper_only(ImageOps.exif_transpose(image).convert("RGB"))
 
 
 def _whiten_paper_only(image: Image.Image) -> Image.Image:
@@ -70,8 +117,7 @@ def _whiten_paper_only(image: Image.Image) -> Image.Image:
     luma = arr[:, :, 0] * 0.299 + arr[:, :, 1] * 0.587 + arr[:, :, 2] * 0.114
     result = arr.copy()
 
-    # Do not touch dark/mid-dark pixels: printed text, handwriting, diagrams,
-    # pencil strokes and anti-aliased text edges stay exactly as scanned.
+    # Historical v6 rendering only; new opt-in processing uses enhance_for_ai.
     paper_mask = luma >= 140
     white_mask = luma >= 198
     lift = ((luma - 140) / 58).clip(0, 1) ** 0.60
@@ -91,21 +137,24 @@ def _sidecar_temp(source_path: Path, purpose: str) -> Path:
     return source_path.with_name(f".{uuid4().hex}.{purpose}")
 
 
-def _working_image_is_tagged(path: Path) -> bool:
+def _working_image_is_tagged(path: Path, *, include_legacy: bool = False) -> bool:
+    versions = {ENHANCER_VERSION, "v6"} if include_legacy else {ENHANCER_VERSION}
     try:
         with Image.open(path) as image:
             comment = image.info.get("comment")
             if isinstance(comment, bytes):
-                if comment.rstrip(b"\x00") == _ENHANCER_COMMENT:
+                if comment.rstrip(b"\x00") in {
+                    f"ai-grading-enhancer:{version}".encode("ascii") for version in versions
+                }:
                     return True
-            elif isinstance(comment, str) and comment.rstrip("\x00") == (
-                _ENHANCER_COMMENT.decode("ascii")
-            ):
+            elif isinstance(comment, str) and comment.rstrip("\x00") in {
+                f"ai-grading-enhancer:{version}" for version in versions
+            }:
                 return True
             png_tag = image.info.get(_PNG_TEXT_KEY)
             if png_tag is None:
                 png_tag = (getattr(image, "text", {}) or {}).get(_PNG_TEXT_KEY)
-            if str(png_tag or "") == ENHANCER_VERSION:
+            if str(png_tag or "") in versions:
                 return True
     except Exception:
         return False
