@@ -457,6 +457,55 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     assert stem_image.status_code == answer_image.status_code == 200
     assert stem_image.content == answer_image.content == picture.getvalue()
 
+    # A drawing anchored inside the previous stem needs a review candidate;
+    # binding it must remove that original XML picture on the next parse too.
+    from PIL import ImageDraw
+    from docx.oxml.ns import qn
+    from question_bank.importers.docx_importer import import_docx
+    from question_bank.importers.batch_importer import apply_asset_overrides, map_rich_content_by_number
+    from docx.oxml import parse_xml
+
+    diagram = Image.new('RGB', (48, 48), 'white')
+    ImageDraw.Draw(diagram).rectangle((8, 8, 40, 40), outline='black', width=3)
+    diagram_bytes = BytesIO()
+    diagram.save(diagram_bytes, format='PNG')
+    mixed = Document()
+    preceding = mixed.add_paragraph('1. 9的平方根是（  ）')
+    floating = preceding.add_run().add_picture(BytesIO(diagram_bytes.getvalue()))._inline
+    floating.tag = qn('wp:anchor')
+    mixed.add_paragraph('A. 3  B. ±3  C. 9  D. ±9')
+    mixed.add_paragraph('2. 如图，求长方体的体积。')
+    mixed.add_paragraph('参考答案')
+    mixed.add_paragraph('2. 【答案】体积为96。')
+    mixed.add_picture(BytesIO(diagram_bytes.getvalue()))
+    mixed_buffer = BytesIO()
+    mixed.save(mixed_buffer)
+    reviewed = client.post(f'/api/sessions/{session_id}/config/sources',
+        content=mixed_buffer.getvalue(), headers={'x-upload-filename': 'mixed-drawing.docx'})
+    assert reviewed.status_code == 201, reviewed.json()
+    reopened_mixed = client.get(f'/api/sessions/{session_id}/config/sources/active')
+    assert reopened_mixed.json() == reviewed.json()
+    assert len(reviewed.json()['ambiguous_assets']) == 1
+    assert {question['question_id'] for question in reviewed.json()['questions']} == {'Q1', 'Q2'}
+    assert all(question['parse_warnings'] for question in reviewed.json()['questions'])
+    extracted_mixed = import_docx(BytesIO(mixed_buffer.getvalue()), source_name='mixed-drawing.docx',
+        asset_root=tmp_path / 'mixed-drawing-assets', asset_root_is_output_dir=True)
+    bound_path = extracted_mixed.image_paths[0]
+    binding = dict(sha256=hashlib.sha256(Path(bound_path).read_bytes()).hexdigest(),
+        action='bind', question_number='2', asset_kind='question')
+    rebound = apply_asset_overrides(extracted_mixed, [binding])
+    rebound_content = map_rich_content_by_number(rebound.rich_paragraphs, source_file='mixed-drawing.docx')
+    owned = rebound_content['question']
+    assert '9的平方根' in ''.join(block.get('text', '') for block in owned['1'])
+    assert not any(parse_xml(block['xml']).xpath('.//w:drawing') for block in owned['1'] if block.get('xml'))
+    assert bound_path in ''.join(block.get('text', '') for block in owned['2'])
+    assert bound_path in ''.join(block.get('text', '') for block in rebound_content['answer']['2'])
+    assert any(parse_xml(block['xml']).xpath('.//w:drawing')
+        for block in rebound_content['answer']['2'] if block.get('xml'))
+    assert not any('浮动配图归属待核对' in warning
+        for block in rebound.rich_paragraphs for warning in block.get('parse_warnings', []))
+    assert apply_asset_overrides(extracted_mixed, [binding]).rich_paragraphs == rebound.rich_paragraphs
+
     def word_bytes(lines, table=None):
         document = Document()
         for line in lines:

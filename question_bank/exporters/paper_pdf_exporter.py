@@ -311,7 +311,7 @@ def _render_source(
     header = header.replace("\\thispagestyle{titlepage}\n", "")
     header = header.replace(
         r"\begin{document}",
-        r"\usepackage{xcolor}" + "\n" + MACROS + TABLE_PROBE_MACROS + "\n" + footer + "\n" + r"\begin{document}",
+        MACROS + TABLE_PROBE_MACROS + "\n" + footer + "\n" + r"\begin{document}",
     )
     return (
         header

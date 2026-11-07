@@ -332,6 +332,14 @@ def _run_latex_segments(
                         underline.get(f"{{{_W}}}val") or "single"
                     ) not in ("none", ""):
                         content = f"\\underline{{{content}}}"
+                    for property_name, command in (('b', 'textbf'), ('i', 'textit')):
+                        style = rpr.find(f'{{{_W}}}{property_name}')
+                        if style is not None and str(style.get(f'{{{_W}}}val') or '1').lower() not in {'0', 'false', 'off'}:
+                            content = f'\\{command}{{{content}}}'
+                    color = rpr.find(f'{{{_W}}}color')
+                    value = str(color.get(f'{{{_W}}}val') or '') if color is not None else ''
+                    if re.fullmatch(r'[0-9a-fA-F]{6}', value):
+                        content = rf'\textcolor[HTML]{{{value}}}{{{content}}}'
                 parts.append(content)
         elif name in ("oMath", "oMathPara"):
             math_text = _math_latex(child)
@@ -845,6 +853,7 @@ _HEADER = r"""\documentclass[11pt]{article}
 \usepackage{fancyhdr}
 \usepackage{amssymb}
 \usepackage{amsmath}
+\usepackage{xcolor}
 \geometry{a4paper,top=20mm,bottom=28mm,left=18mm,right=18mm}
 \setCJKmainfont[AutoFakeBold=2.5]{SimSun}
 \setmainfont{SimSun}

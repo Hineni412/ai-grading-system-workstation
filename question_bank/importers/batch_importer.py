@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
-from lxml.etree import XMLSyntaxError
+from lxml.etree import XMLSyntaxError, tostring
 
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline.contracts import TextLayerState
@@ -2235,7 +2235,10 @@ def apply_asset_overrides(
                 target_number,
             )
             continue
-        paragraphs = _remove_image_marker_paths(paragraphs, matched_paths)
+        uncertain = [item for item in partition_ambiguous_floating_images(paragraphs)[1]
+                     if item['path'] in matched_paths]
+        owners = {(item['source_section'], item['previous_question_id'].lstrip('Qq')) for item in uncertain}
+        paragraphs = _remove_image_marker_paths(paragraphs, matched_paths, owners=owners or None)
         if action == "bind":
             insert_at = _question_span_end(
                 paragraphs,
@@ -2265,7 +2268,7 @@ def apply_asset_overrides(
         has_images=extracted.has_images,
         needs_image_review=extracted.needs_image_review,
         image_paths=list(extracted.image_paths),
-        rich_paragraphs=paragraphs,
+        rich_paragraphs=warn_ambiguous_floating_images(paragraphs),
         document_snapshot=extracted.document_snapshot,
     )
 
@@ -2290,33 +2293,57 @@ def _question_span_end(
 def _remove_image_marker_paths(
     paragraphs: list[dict[str, Any]],
     paths: list[str],
+    *, owners: set[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
-    for paragraph in paragraphs:
-        text = str(paragraph.get("text") or "")
-        updated = text
-        for path in paths:
-            updated = updated.replace(f"[[IMAGE:{path}]]", "")
-        if updated != text:
-            updated = "\n".join(
-                line for line in updated.splitlines() if line.strip()
-            )
-            paragraph = {**paragraph, "text": updated}
+    positions = _rich_question_positions(paragraphs) if owners else {}
+    current = None
+    for index, paragraph in enumerate(paragraphs):
+        if _ANSWER_HEADING.search(_boundary_text(str(paragraph.get('text') or ''))):
+            current = ('answer', '')
+        current = positions.get(index, current)
+        if owners is not None and current not in owners:
+            cleaned.append(paragraph)
+            continue
+        paragraph = _without_picture_paths(paragraph, set(paths))
         if not str(paragraph.get("text") or "").strip():
             continue
         cleaned.append(paragraph)
     return cleaned
 
 
+def _without_picture_paths(paragraph, paths):
+    """Keep text and formulas while removing the same pictures from text and XML."""
+    item = dict(paragraph)
+    text = str(item.get('text') or '')
+    relationships = item.get('image_relationships') or {}
+    if not paths.intersection(relationships.values()) and not any(f'[[IMAGE:{path}]]' in text for path in paths):
+        return item
+    for path in paths:
+        text = text.replace(f'[[IMAGE:{path}]]', '')
+    item['text'] = '\n'.join(line for line in text.splitlines() if line.strip())
+    if item.get('xml'):
+        root = parse_xml(item['xml'])
+        for drawing in list(root.xpath('.//w:drawing | .//w:pict')):
+            ids = [node.get(qn('r:embed')) or node.get(qn('r:id'))
+                   for node in drawing.xpath('.//*[local-name()="blip" or local-name()="imagedata"]')]
+            if any(relationships.get(rid) in paths for rid in ids):
+                drawing.getparent().remove(drawing)
+        item['xml'] = tostring(root, encoding='unicode')
+    item['image_relationships'] = {rid: path for rid, path in relationships.items() if path not in paths}
+    item['floating_image_paths'] = [path for path in item.get('floating_image_paths', []) if path not in paths]
+    return item
+
+
 def partition_ambiguous_floating_images(
     rich_paragraphs: list[dict[str, object]],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """Remove only floating image-only blocks sitting between adjacent questions.
+    """Separate uncertain floating pictures without discarding mixed paragraph text.
 
     Word anchors describe drawing placement, not semantic ownership.  When such
-    an image appears after one numbered question and before the next, neither
-    neighbour is a safe automatic choice.  Inline images and end-of-question
-    images remain on the existing high-confidence path.
+    Review boundary drawings and text-anchored drawings whose owner has no
+    figure reference while the next question requires one. Inline option
+    pictures remain attached to their original options.
     """
     normalized: list[dict[str, object]] = []
     candidates: list[dict[str, object]] = []
@@ -2341,31 +2368,45 @@ def partition_ambiguous_floating_images(
             section, current_number = positions[index]
 
         next_number: str | None = None
-        if current_number and _is_floating_image_only_paragraph(paragraph):
-            future_section = section
+        floating = set(paragraph.get('floating_image_paths') or [])
+        if not floating and '<wp:anchor' in str(paragraph.get('xml') or ''):
+            root = parse_xml(paragraph['xml'])
+            relationships = paragraph.get('image_relationships') or {}
+            floating = {relationships.get(node.get(qn('r:embed')))
+                        for node in root.xpath('.//wp:anchor//a:blip')}
+            floating.discard(None)
+        marked = {match.group('path').strip() for match in _IMAGE_MARKER.finditer(text)}
+        paths = floating & marked
+        if current_number and paths:
+            following_texts = []
+            next_index = None
             for following_index, following in enumerate(rich_paragraphs[index + 1 :], start=index + 1):
                 following_text = str(following.get("text") or "").strip()
                 if _ANSWER_HEADING.search(following_text):
-                    future_section = "answer"
-                    if future_section != section:
-                        break
-                    continue
+                    break
                 if following_index in positions:
                     next_section, next_number = positions[following_index]
                     if next_section != section:
                         next_number = None
+                    next_index = following_index
                     break
-                if _IMAGE_MARKER.sub("", following_text).strip() and question_section_type(following_text) is None:
-                    # More text/subparts belonging to this question follows the
-                    # drawing. This is not an image between two questions.
-                    break
-            paths = [
-                match.group("path").strip()
-                for match in _IMAGE_MARKER.finditer(text)
-                if match.group("path").strip()
-            ]
-            if next_number and next_number != current_number and paths:
-                for path in dict.fromkeys(paths):
+                if question_section_type(_boundary_text(following_text)) is None:
+                    following_texts.append(_boundary_text(following_text))
+            boundary_picture = not any(following_texts)
+            figure_reference = re.compile(r'如图|[下右左]图|图[象像形①-⑳1-9]|示意图|所示')
+            owner_start = max((at for at in positions if at <= index), default=0)
+            owner_text = '\n'.join(_boundary_text(str(p.get('text') or ''))
+                                  for p in rich_paragraphs[owner_start:next_index or index + 1])
+            next_end = next((at for at in positions if next_index is not None and at > next_index), len(rich_paragraphs))
+            next_text = '\n'.join(_boundary_text(str(p.get('text') or ''))
+                                 for p in rich_paragraphs[next_index:next_end]) if next_index is not None else ''
+            owner_reference = bool(figure_reference.search(owner_text))
+            next_reference = bool(figure_reference.search(next_text))
+            mismatched_reference = not owner_reference and next_reference
+            boundary_review = boundary_picture and (_is_floating_image_only_paragraph(paragraph)
+                                                    or not owner_reference or next_reference)
+            if next_number and next_number != current_number and (boundary_review or mismatched_reference):
+                for path in sorted(paths):
                     candidates.append(
                         {
                             "path": path,
@@ -2374,9 +2415,28 @@ def partition_ambiguous_floating_images(
                             "source_section": section,
                         }
                     )
+                if not _is_floating_image_only_paragraph(paragraph):
+                    normalized.append(_without_picture_paths(paragraph, paths))
                 continue
         normalized.append(paragraph)
     return normalized, candidates
+
+
+def warn_ambiguous_floating_images(paragraphs):
+    """Use the existing per-question review lane for both Word import routes."""
+    prefix = '浮动配图归属待核对：'
+    paragraphs = [dict(p, parse_warnings=[str(w) for w in p.get('parse_warnings', [])
+                  if not str(w).startswith(prefix)]) for p in paragraphs]
+    _, candidates = partition_ambiguous_floating_images(paragraphs)
+    positions = _rich_question_positions(paragraphs)
+    for item in candidates:
+        previous, following = item['previous_question_id'], item['next_question_id']
+        warning = f'{prefix}{previous} 与 {following} 之间的图片挂靠段落不能确定实际归属。'
+        for at, (section, number) in positions.items():
+            if section == item['source_section'] and f'Q{number}' in {previous, following}:
+                if warning not in paragraphs[at]['parse_warnings']:
+                    paragraphs[at]['parse_warnings'].append(warning)
+    return paragraphs
 
 
 def _move_image_only_paragraphs_to_following_question(

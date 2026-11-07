@@ -144,6 +144,9 @@ def import_docx(
         if record["text"]
     ]
     rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
+    from question_bank.importers.batch_importer import warn_ambiguous_floating_images
+
+    rich_paragraphs = warn_ambiguous_floating_images(rich_paragraphs)
     paragraphs = [str(record["text"]) for record in rich_paragraphs]
     image_paths = list(saved_images.values())
     has_images = bool(image_paths) or bool(document.inline_shapes) or any(

@@ -43,6 +43,55 @@ def _outcome(row: dict) -> str:
     return 'wrong' if float(awarded) < float(maximum) else 'correct'
 
 
+def _select_representative_tasks(book, task_parts, questions, placements, filtered_items):
+    """Keep one recent task per known operation and nearby difficulty level."""
+    def priority(qid):
+        latest = max(str(source.get('exam_created_at') or '') for source in book['sources'][qid])
+        form = int('填空' in str(questions[qid].get('question_type') or ''))
+        return latest, form, qid
+
+    representatives = {}
+    removed = 0
+    for qid in sorted(list(book['sources']), key=priority, reverse=True):
+        placement = placements.get(qid)
+        target = placement.skill_key if placement else None
+        labels = book['part_labels'].get(qid, {})
+        independent = all(row.get('independent_calculation') for rows in task_parts.get(qid, {}).values() for row in rows)
+        if not target or len(labels) > 1 and not independent:
+            continue
+        selected = book['selected_parts'].get(qid)
+        if selected is None:
+            continue
+        for pid in sorted(list(selected)):
+            rows = task_parts.get(qid, {}).get(pid, [])
+            if not rows or not rows[0].get('task_key'):
+                continue
+            if any(row.get('task_key') != rows[0]['task_key'] or row.get('difficulty') is None for row in rows):
+                continue
+            mode = rows[0].get('response_mode')
+            if mode is None or any(row.get('response_mode') != mode for row in rows):
+                continue
+            difficulty = max(float(row['difficulty']) for row in rows)
+            key = target, rows[0]['task_key'], mode
+            peers = representatives.setdefault(key, [])
+            matched = next((peer for peer in peers if abs(peer[2] - difficulty) <= 1), None)
+            if matched is None:
+                peers.append((qid, pid, difficulty))
+                continue
+            kept_qid, kept_pid, _ = matched
+            retained = book['sources'][kept_qid][-1]
+            kept_label = book['part_labels'][kept_qid].get(kept_pid) or '整题'
+            filtered_items.append(dict(student_id=book['student']['id'], student_name=book['student']['name'],
+                bank_question_id=qid, part_id=pid, part_label=labels.get(pid) or '整题',
+                reason=f"同类任务已保留代表题：{retained['session_name']} {retained['question_label']} {kept_label}",
+                source_label='、'.join(source['session_name'] + ' ' + source['question_label'] for source in book['sources'][qid])))
+            selected.remove(pid)
+            removed += 1
+        if not selected:
+            del book['sources'][qid]
+    return removed
+
+
 def build_wrong_question_books(
     db: GradingRepositoryAccess,
     question_bank_db_path: Path,
@@ -100,6 +149,7 @@ def build_wrong_question_books(
     filtered_items = []
     unchecked_questions = set()
     duplicate_count = 0
+    similar_part_count = 0
     seen_source = set()
     seen_questions = {student_id: set() for student_id in books}
     counts = {sid: set() for sid in session_map}
@@ -147,6 +197,7 @@ def build_wrong_question_books(
     empty_students = []
     for book in books.values():
         had_printable = bool(book['sources'])
+        task_parts = {}
         book['selected_parts'], book['part_labels'], book['blocked_slices'] = {}, {}, set()
         for qid, references in decisions[book['student']['id']].items():
             if qid not in book['sources']:
@@ -164,12 +215,16 @@ def build_wrong_question_books(
                 continue
             kept = {part['part_id'] for part in parts if not part['learned'] and not part['too_hard']}
             all_parts = {part['part_id'] for part in parts}
-            if kept and kept != all_parts and not all(part.get('can_slice') for part in parts):
+            if (kept and kept != all_parts and any(part.get('independent_calculation') for part in parts)
+                    and not all(part.get('can_slice') for part in parts)):
                 unchecked_questions.add((book['student']['id'], qid))
                 continue
             # Repeated appearances of a part remain until every source supports
             # exclusion; an unresolved/newer failure keeps that part in print.
             book['selected_parts'][qid] = kept
+            task_parts[qid] = {}
+            for part in parts:
+                task_parts[qid].setdefault(part['part_id'], []).append(part)
             for pid in sorted(all_parts - kept):
                 matches = [part for part in parts if part['part_id'] == pid]
                 reason = '已经学会' if all(part['learned'] for part in matches) else '当前难度过高'
@@ -193,6 +248,8 @@ def build_wrong_question_books(
                 for sid, results in book['part_results'].get(qid, {}).items():
                     book['part_results'].setdefault(representative, {}).setdefault(sid, {}).update(results)
                 duplicate_count += 1
+        if filter_current_needs:
+            similar_part_count += _select_representative_tasks(book, task_parts, questions, placements, filtered_items)
         entries = [OrderEntry(qid, parsed_difficulty(questions[qid].get('difficulty')),
                              str(questions[qid].get('question_type') or ''),
                              str(questions[qid].get('question_text') or '')) for qid in book['sources']]
@@ -234,6 +291,7 @@ def build_wrong_question_books(
         "filter_pending": filter_current_needs and any(sid not in summaries for sid in requested),
         "unchecked_question_count": len(unchecked_questions),
         "duplicate_question_count": duplicate_count,
+        "similar_part_count": similar_part_count,
     }
     if for_export:
         result['export_questions'] = questions

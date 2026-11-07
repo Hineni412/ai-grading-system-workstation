@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import html
+import math
 from copy import deepcopy
 from dataclasses import replace
 
@@ -213,11 +215,73 @@ def _keep(layout, selected):
             or isinstance(owner, tuple) and any(all(not v or v == paths[pid][i] for i, v in enumerate(owner)) for pid in selected)]
 
 
+def independent_calculation(question):
+    """Only an explicit calculation instruction makes sibling tasks separable."""
+    text = strip_question_source_score(str(question.get('question_text') or ''),
+        question_number=str(question.get('question_number') or ''))
+    heading = re.split(r'[（(][1-9]\d?[）)]|[\r\n]', text, maxsplit=1)[0].strip()
+    if not re.fullmatch(r'(?:计算(?:下列各[题式])?|化简(?:下列各式)?|解(?:下列)?(?:方程(?:组)?|不等式(?:组)?))[：:\s]*', heading):
+        return False
+    body = html.unescape(re.sub(r'<[^>]*>', '', text[text.find(heading) + len(heading):]))
+    body = re.sub(r'解(?:方程组?|不等式组?)|计算|化简', '', body)
+    if re.search(r'[\u3400-\u9fff]', body):
+        return False
+    # Mixed unknowns can encode an unstated dependency on an earlier result.
+    return len(set(re.findall(r'[A-Za-z]', body))) <= 1 if heading.startswith('解') else '=' not in body and '＝' not in body
+
+
+def practice_task_key(question):
+    """Identify explicit elementary tasks; unfamiliar conditions stay distinct."""
+    value = strip_question_source_score(str(question.get('question_text') or ''),
+        question_number=str(question.get('question_number') or ''))
+    value = re.sub(r'<sup>(.*?)</sup>', r'^(\1)', value)
+    value = html.unescape(re.sub(r'<[^>]*>|\[\[IMAGE:[^\]]+\]\]', '', value))
+    if question.get('prompt_has_images') or '[[IMAGE:' in str(question.get('question_text') or ''):
+        return None
+    stem = re.split(r'(?:^|[\n\t]|\s{2,})[A-DＡ-Ｄ][．.、]', value, maxsplit=1)[0]
+    stem = re.sub(r'\s+', '', stem).replace('﹣', '-').replace('−', '-')
+    root = re.fullmatch(r'(\d+)的平方根(?:是|为)?[（()）_．。]*', stem)
+    if root:
+        number = int(root[1])
+        if number > 0 and math.isqrt(number) ** 2 == number:
+            return ('positive-square-roots',)
+    axes = set(re.findall(r'关于([xyXY])轴对称', stem))
+    if (len(axes) == 1 and len(re.findall(r'关于[xyXY]轴对称', stem)) == 1
+            and not re.search(r'平移|旋转|距离|面积|象限|乘积|之和|原点|同时|且|\^', stem)
+            and re.search(r'坐标.*(?:为|是)|[a-z][，,、][a-z].*(?:分别|为|是)', stem)):
+        coordinates = re.findall(r'[（(]([^（()）]*?)[，,]([^（()）]*?)[）)]', stem)
+        atoms = [atom for coordinate in coordinates for atom in coordinate]
+        if (1 <= len(coordinates) <= 2 and sum(bool(re.fullmatch(r'[+\-]?\d+(?:\.\d+)?', atom)) for atom in atoms) >= 2
+                and all(re.fullmatch(r'[+\-]?\d+(?:\.\d+)?|[A-Za-z]', atom) for atom in atoms)):
+            axis = next(iter(axes)).lower()
+            on_axis = any(coordinate[1 if axis == 'x' else 0] == '0' for coordinate in coordinates)
+            return ('axis-reflection-coordinates', axis, on_axis)
+    if (re.search(r'各组|四组|组测量', stem) and '数据' in stem and '直角三角形' in stem
+            and not re.search(r'∠|角度|面积|周长|求|勾股数|正整数|所有|多少|几组|的组数|的个数|有[（(]', stem)):
+        return ('right-triangle-three-sides', bool(re.search(r'不能|不可|不是', stem)))
+    if independent_calculation(question):
+        instruction, _, expression = value.partition('\n')
+        if not expression:
+            match = _PART.search(value)
+            if match:
+                instruction, expression = value[:match.start()], value[match.start():]
+        expression = re.sub(r'\s+', '', _PART.sub('', expression.strip())).replace('﹣', '-').replace('−', '-')
+        if expression and not re.search(r'[\u3400-\u9fff]', expression):
+            # Preserve constants and names: numeric substitutions can change
+            # conjugate factors, like radicals, or the required method.
+            return ('calculation', re.sub(r'[：:\s]', '', instruction), expression)
+    return None
+
+
 def select_question_parts(question, metadata, selected_parts, labels):
     """Slice only known printed boundaries; retain explicit prerequisite tasks."""
     rich = metadata.rich_content or {}
     if not labels or not selected_parts or not set(selected_parts).issubset(labels):
         return question, metadata, False
+    if len(labels) > 1 and not independent_calculation(question):
+        return dict(question, _preserve_subquestion_numbers=True,
+            _selected_part_count=len(selected_parts), _retained_context=True,
+            _reference_part_ids=sorted(set(labels) - set(selected_parts))), metadata, False
     try:
         prompt = strip_leading_question_number(strip_question_source_score_blocks(
             list(rich.get('question_blocks') or [{'text': question.get('question_text') or ''}]),

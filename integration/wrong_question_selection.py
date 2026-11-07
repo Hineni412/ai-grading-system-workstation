@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import pickle
+import re
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ from pathlib import Path
 from question_bank.stored_json import encode_stored_blob, load_stored_json, stored_blob
 
 SUMMARY_PREFIX = "wrong-book:"
-SUMMARY_VERSION = "wrong-book-v2"
+SUMMARY_VERSION = "wrong-book-v3"
 _MODES = {"exact_objective": 0, "short_answer_points": 1, "process_required": 2}
 
 
@@ -62,6 +63,7 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
     """Compute a batch once, using the same frozen identities as diagnosis."""
     from question_bank.recommendation.personalized import _difficulty_plan
     from question_bank.solution_evidence.part_assessments import load_profiles
+    from backend.students.wrong_question_parts import independent_calculation
 
     connection.row_factory = sqlite3.Row
     students = profile.get("students", [])
@@ -70,7 +72,7 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
     ids = sorted({int(ref["bank_question_id"]) for ref in references if ref.get("bank_question_id")})
     version_ids = sorted({str((ref.get("assessment") or {}).get("evidence_version_id"))
                           for ref in references if (ref.get("assessment") or {}).get("evidence_version_id")})
-    versions, assessments = {}, {}
+    versions, assessments, questions = {}, {}, {}
     for start in range(0, len(version_ids), 400):
         batch = version_ids[start:start + 400]
         for row in connection.execute(
@@ -79,11 +81,52 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
             versions[str(row[0])] = load_stored_json(row[1])
     for start in range(0, len(ids), 400):
         assessments.update(load_profiles(Path(db_path), ids[start:start + 400], connection=connection))
+        for row in connection.execute('SELECT id,question_text,question_type,question_number,answer_text,has_images FROM questions '
+                'WHERE id IN (' + ','.join('?' for _ in ids[start:start + 400]) + ')', ids[start:start + 400]):
+            questions[int(row['id'])] = dict(row)
+            questions[int(row['id'])]['independent_calculation'] = independent_calculation(dict(row))
     print_catalog = {}
+    task_catalog = {}
+    metadata_catalog = {}
+
+    def question_metadata(bank_id):
+        from question_bank.document_pipeline.legacy_exports import data_root_for_database, published_math_metadata
+
+        if bank_id not in metadata_catalog:
+            question = questions[bank_id]
+            metadata_catalog[bank_id] = published_math_metadata(bank_id, data_root=data_root_for_database(db_path),
+                question_text=question['question_text'], answer_text=question.get('answer_text') or '')
+        return metadata_catalog[bank_id]
+
+    def task_key(ref, part):
+        from backend.students.wrong_question_parts import practice_task_key, select_question_parts
+
+        bank_id = int(ref.get('bank_question_id') or 0)
+        pid = part['part_id']
+        if assessments.get(bank_id, {}).get('evidence_version_id') != (ref.get('assessment') or {}).get('evidence_version_id'):
+            return None
+        key = bank_id, pid
+        if key not in task_catalog:
+            question = questions.get(bank_id)
+            labels, _ = print_info(ref)
+            task_catalog[key] = None
+            if question and len(labels) <= 1:
+                candidate = practice_task_key(question)
+                if candidate:
+                    blocks = (question_metadata(bank_id).rich_content or {}).get('question_blocks', [])
+                    images = any('[[IMAGE:' in str(block.get('text') or '') or
+                        re.search(r'<(?:[\w.-]+:)?(?:drawing|pict)\b', str(block.get('xml') or '')) for block in blocks)
+                    if not images and (blocks or not question.get('has_images')):
+                        task_catalog[key] = candidate
+            elif question and question['independent_calculation']:
+                metadata = question_metadata(bank_id)
+                sliced, _, partial = select_question_parts(question, metadata, {pid}, labels)
+                if partial and not sliced.get('image_paths'):
+                    task_catalog[key] = practice_task_key(sliced)
+        return task_catalog[key]
 
     def print_info(ref):
         from backend.students.wrong_question_parts import select_question_parts
-        from question_bank.document_pipeline.legacy_exports import data_root_for_database, published_math_metadata
 
         vid = str((ref.get("assessment") or {}).get("evidence_version_id"))
         if vid not in print_catalog:
@@ -91,11 +134,9 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
             labels = {part["part_id"]: str(part.get("label") or "") for part in versions.get(vid, {}).get("parts", [])}
             capable = len(labels) == 1
             if len(labels) > 1:
-                row = connection.execute("SELECT * FROM questions WHERE id=? AND is_deleted=0", (bank_id,)).fetchone()
-                if row:
-                    question = dict(row)
-                    metadata = published_math_metadata(bank_id, data_root=data_root_for_database(db_path),
-                        question_text=question["question_text"], answer_text=question.get("answer_text") or "")
+                question = questions.get(bank_id)
+                if question:
+                    metadata = question_metadata(bank_id)
                     capable = select_question_parts(question, metadata, {next(iter(labels))}, labels)[2]
             print_catalog[vid] = labels, capable
         return print_catalog[vid]
@@ -166,6 +207,8 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                         too_hard=bool(difficulty is not None and maximum is not None and difficulty > maximum),
                         maximum=maximum, bank_question_id=bank_id,
                         all_labels=labels, can_slice=can_slice,
+                        task_key=task_key(ref, part),
+                        independent_calculation=questions.get(bank_id, {}).get('independent_calculation', False),
                     ))
         items = {}
         for source, groups in collected.items():
@@ -174,6 +217,8 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                 part = dict(candidates[0])
                 part["learned"] = all(item["learned"] for item in candidates)
                 part["too_hard"] = any(item["too_hard"] for item in candidates)
+                if any(item.get('task_key') != part.get('task_key') for item in candidates):
+                    part['task_key'] = None
                 parts.append(part)
             items[source] = parts
         results.append((str(student["student_id"]), items))

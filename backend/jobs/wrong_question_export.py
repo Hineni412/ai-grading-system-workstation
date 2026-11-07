@@ -44,7 +44,8 @@ def prepare_book_question(book, qid, questions, metadata, variants):
     if key not in variants:
         prepared, rich, partial = select_question_parts(question, metadata[qid], selected or set(labels), labels)
         actual = selected if prepared.get('_selected_part_count') is not None else None
-        actual = None if actual is None else set(actual) | set(prepared.get('_reference_part_ids', []))
+        actual = (None if actual is None else set(actual) if prepared.get('_retained_context')
+                  else set(actual) | set(prepared.get('_reference_part_ids', [])))
         tasks = [part for part in question.get('_print_parts', [])
                  if actual is None or part['part_id'] in actual]
         if tasks:
@@ -112,7 +113,7 @@ def run_wrong_question_export(
                   missing_items=plan["missing_items"], out_of_scope_count=plan['out_of_scope_count'], question_count=0,
                   format=format_name, partial_question_count=0)
     result.update({key: plan[key] for key in ('filtered_items', 'learned_part_count', 'too_hard_part_count',
-                                             'unchecked_question_count', 'filter_pending', 'duplicate_question_count')})
+                                             'unchecked_question_count', 'filter_pending', 'duplicate_question_count', 'similar_part_count')})
     from contextlib import ExitStack as _StorageExitStack
     from pathlib import Path as _StoragePath
     from backend.files.storage_ledger import track_storage_files
@@ -160,7 +161,12 @@ def run_wrong_question_export(
                                 note = note.split(' · 来源：', 1)[0] if note.startswith(('题型：', '知识点：', '技能：')) else ''
                             history = book['history_notes'].get(qid, '')
                             suffix = '仅收本次需重做的小问' if partial else ''
-                            if question.get('_reference_part_ids'):
+                            if question.get('_retained_context') and question.get('_reference_part_ids'):
+                                selected = book['selected_parts'].get(qid)
+                                labels = book['part_labels'].get(qid) or question.get('_print_labels') or {}
+                                required = '、'.join(labels[pid] for pid in labels if selected and pid in selected)
+                                suffix = '综合题保留完整上下文' + (f'；本次重做{required}' if required else '')
+                            elif question.get('_reference_part_ids'):
                                 suffix += '；另保留前问条件'
                             notes[qid] = ' · '.join(item for item in (note, suffix, history) if item)
                         options = dict(title=f"{student['name']} 错题本", include_answer=True,

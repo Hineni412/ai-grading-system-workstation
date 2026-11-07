@@ -31,6 +31,7 @@ export interface WrongQuestionBookPreview {
   out_of_scope_count: number
   learned_part_count?: number
   too_hard_part_count?: number
+  similar_part_count?: number
   unchecked_question_count?: number
   filter_pending?: boolean
   filtered_items?: Array<{ student_id: number; student_name: string; bank_question_id: number; part_id: string; part_label: string; reason: string; source_label: string }>

@@ -153,6 +153,16 @@ def image_tex(info, *, height=230):
     )
 
 
+def prompt_figure_info(info, mode):
+    """Cap print dimensions, retaining aspect ratio and smaller source drawings."""
+    if mode != 'question':
+        return info
+    asset, width, height, ratio = info
+    maximum = 145 if ratio >= 4 else 115 if ratio >= 1.6 else 72
+    scale = min(1., maximum / width, 65 / height)
+    return asset, width * scale, height * scale, ratio
+
+
 def inline_image(
     drawing, relationships, *, data_root, max_height_mm=22, force_inline=False
 ):
@@ -198,7 +208,9 @@ def run_segments(
         inline_max_height_mm=inline_max_height_mm,
         escape_text=escape_text,
         render_image=partial(inline_image, force_inline=option),
-        line_break=r"\newline{}" if table_cell else "\\\\\n",
+        # A Word break after a block picture starts an empty text line. TeX
+        # needs horizontal mode there before it can emit the explicit break.
+        line_break=r"\newline{}" if table_cell else "\\leavevmode\\\\\n",
     )
 
 
@@ -832,9 +844,9 @@ class PaperLatexLayout:
                                 (
                                     "image",
                                     "",
-                                    asset_info_path(
+                                    prompt_figure_info(asset_info_path(
                                         marker.group(1), data_root
-                                    ),
+                                    ), self.mode),
                                 )
                             )
                         continue
@@ -859,7 +871,7 @@ class PaperLatexLayout:
                 raise lr.LatexRenderError("unsupported block")
             for pict in [n for n in el.iter() if tag(n) == "pict"]:
                 if lr._vml_line_tex(pict) is None:
-                    entries.append(("image", "", asset_info(pict, rels, data_root)))
+                    entries.append(("image", "", prompt_figure_info(asset_info(pict, rels, data_root), self.mode)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
             # Floating source-paper figures should follow the stem as a block;
@@ -867,7 +879,7 @@ class PaperLatexLayout:
             block_drawings = [node for node in drawings if visible and self.mode == 'question'
                               and any(tag(item) == 'anchor' for item in node)]
             if block_drawings:
-                infos = [asset_info(node, rels, data_root) for node in block_drawings]
+                infos = [prompt_figure_info(asset_info(node, rels, data_root), self.mode) for node in block_drawings]
                 for node in block_drawings:
                     parent = next(parent for parent in el.iter() if node in list(parent))
                     parent.remove(node)
@@ -889,12 +901,13 @@ class PaperLatexLayout:
                     entries[-1] = ("option", entries[-1][1] + graphic, None)
                     continue
                 for drawing in drawings:
-                    entries.append(("image", "", asset_info(drawing, rels, data_root)))
+                    entries.append(("image", "", prompt_figure_info(asset_info(drawing, rels, data_root), self.mode)))
                 continue
             options = split_options(el, rels, data_root)
             if options:
                 for option in options:
                     entries.append(("option", option, None))
+                entries.extend(('image', '', info) for info in infos)
                 continue
             text = run_segments(
                 el,
