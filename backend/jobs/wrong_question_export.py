@@ -12,7 +12,7 @@ from backend.jobs.manager import JobCancellationRequested, JobContext
 from backend.repositories.grading_database import open_grading_repositories
 from backend.students.wrong_question_book import build_wrong_question_books
 from backend.students.wrong_question_parts import (
-    _label_path, normalize_print_content, repair_floating_pictures, select_question_parts,
+    _label_path, normalize_print_content, select_question_parts,
 )
 from question_bank.document_pipeline.legacy_exports import data_root_for_database, published_math_metadata
 from question_bank.exporters.export_config import ExportConfig
@@ -65,7 +65,6 @@ def prepare_book_materials(db_path, questions, metadata=None):
         qid: published_math_metadata(qid, data_root=data_root,
             question_text=str(question.get('question_text') or ''), answer_text=str(question.get('answer_text') or ''))
         for qid, question in questions.items()}
-    repair_floating_pictures(questions, metadata, db_path=db_path, data_root=data_root)
     profiles = load_profiles(db_path, list(questions))
     for qid in questions:
         questions[qid], metadata[qid] = normalize_print_content(questions[qid], metadata[qid], data_root=data_root)

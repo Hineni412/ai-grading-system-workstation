@@ -16,7 +16,7 @@ from pathlib import Path
 from question_bank.stored_json import encode_stored_blob, load_stored_json, stored_blob
 
 SUMMARY_PREFIX = "wrong-book:"
-SUMMARY_VERSION = "wrong-book-v1"
+SUMMARY_VERSION = "wrong-book-v2"
 _MODES = {"exact_objective": 0, "short_answer_points": 1, "process_required": 2}
 
 
@@ -120,7 +120,7 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                 continue
             target = dict(point, source_question_refs=refs)
             plan = _difficulty_plan({}, student.get("score_rate"), 10, target, student, anchor_losses=False)
-            maximum = plan["maximum"] if plan.get("evidence_count", 0) else None
+            maximum = plan["maximum"] if plan.get("model_based") or plan.get("evidence_count", 0) else None
             events = defaultdict(list)
             for ref in refs:
                 activity = str(ref.get("activity_id") or f"exam:{ref.get('session_id')}")

@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
@@ -285,95 +284,3 @@ def normalize_print_content(question, metadata, *, data_root):
     return dict(question, question_text=strip_question_source_score(str(question.get('question_text') or ''),
         question_number=str(question.get('question_number') or ''))), replace(metadata,
             rich_content=dict(rich, question_blocks=units if units is not None else prompt, answer_blocks=answers))
-
-
-def repair_floating_pictures(questions, metadata, *, db_path, data_root):
-    """Relocate a provable adjacent floating figure in the export copy only.
-
-    Restrict correction to a scalar roots question, an anchored figure, and a
-    following figure-dependent question without a figure. No file is rewritten.
-    """
-    import json
-    import sqlite3
-    from question_bank.document_pipeline.legacy_exports import published_math_metadata
-
-    hint = re.compile(r'如图|[下右左]图|图[象像形①②1-9]|坐标系|示意图|所示')
-    def scalar_roots(question):
-        text = strip_question_source_score(str(question.get('question_text') or ''),
-                                          question_number=str(question.get('question_number') or ''))
-        text = re.sub(r'^\s*\d+[.．、]\s*', '', text).split('\n', 1)[0]
-        return bool(re.match(r'^[0-9\s√³+\-−/()（）.]+的(?:平方根|立方根)(?:是|为)', text))
-    peers = dict(questions)
-    extra_meta = dict(metadata)
-    with sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True) as connection:
-        connection.row_factory = sqlite3.Row
-        for question in list(questions.values()):
-            number = str(question.get('question_number') or '')
-            if not number.isdigit():
-                continue
-            text = str(question.get('question_text') or '')
-            if not (hint.search(text) or re.search(r'平方根|立方根', text)):
-                continue
-            for neighbor in [int(number)-1, int(number)+1]:
-                row = connection.execute('SELECT * FROM questions WHERE paper_id=? AND question_number=? AND is_deleted=0 LIMIT 1',
-                    (question.get('paper_id'), str(neighbor))).fetchone()
-                if row and int(row['id']) not in peers:
-                    peer = dict(row)
-                    peer['image_paths'] = json.loads(peer.get('image_paths') or '[]')
-                    peers[peer['id']] = peer
-                    extra_meta[peer['id']] = published_math_metadata(peer['id'], data_root=data_root,
-                        question_text=peer['question_text'], answer_text=peer.get('answer_text') or '')
-    by_number = {(q.get('paper_id'), str(q.get('question_number'))): q for q in peers.values()}
-    for qid, question in peers.items():
-        text = str(question.get('question_text') or '')
-        if hint.search(text) or not scalar_roots(question):
-            continue
-        rich = extra_meta[qid].rich_content or {}
-        floats = []
-        for block in rich.get('question_blocks', []):
-            if not block.get('xml'):
-                continue
-            root = parse_xml(block['xml'])
-            for drawing in root.xpath('.//w:drawing'):
-                if not any(node.tag.endswith('}anchor') for node in drawing):
-                    continue
-                ids = [node.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed')
-                       for node in drawing.iter() if node.tag.endswith('}blip')]
-                relationships = {rid: block.get('image_relationships', {})[rid] for rid in ids if rid in block.get('image_relationships', {})}
-                if relationships:
-                    floats.append((drawing, relationships))
-        if not floats:
-            continue
-        paths = {value for _, relationships in floats for value in relationships.values()}
-        resolved_paths = {Path(value).resolve() for value in paths}
-        def clean(block):
-            item = dict(block)
-            for path in paths:
-                item['text'] = str(item.get('text') or '').replace('[[IMAGE:' + path + ']]', '')
-            if item.get('xml'):
-                root = parse_xml(item['xml'])
-                for drawing in list(root.xpath('.//w:drawing')):
-                    ids = [node.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed')
-                           for node in drawing.iter() if node.tag.endswith('}blip')]
-                    if any(block.get('image_relationships', {}).get(rid) in paths for rid in ids):
-                        drawing.getparent().remove(drawing)
-                item['xml'] = etree.tostring(root, encoding='unicode')
-            item['image_relationships'] = {rid: p for rid, p in item.get('image_relationships', {}).items() if p not in paths}
-            return item
-        if qid in questions:
-            questions[qid] = dict(question, image_paths=[p for p in question.get('image_paths', []) if Path(p).resolve() not in resolved_paths])
-            metadata[qid] = replace(extra_meta[qid], rich_content=dict(rich, question_blocks=[clean(b) for b in rich.get('question_blocks', [])]))
-        number = str(question.get('question_number') or '')
-        following = by_number.get((question.get('paper_id'), str(int(number)+1))) if number.isdigit() else None
-        if following is None or following['id'] not in questions or not hint.search(str(following.get('question_text') or '')):
-            continue
-        fid = following['id']
-        target = metadata[fid].rich_content or {}
-        if any(b.get('image_relationships') or '[[IMAGE:' in str(b.get('text') or '') for b in target.get('question_blocks', [])):
-            continue
-        blocks = list(target.get('question_blocks', []))
-        for drawing, relationships in floats:
-            paragraph = parse_xml('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:r/></w:p>')
-            paragraph[0].append(deepcopy(drawing))
-            blocks.append(dict(text='', xml=etree.tostring(paragraph, encoding='unicode'), image_relationships=relationships))
-        metadata[fid] = replace(metadata[fid], rich_content=dict(target, question_blocks=blocks))
