@@ -274,6 +274,35 @@ MACROS = r"""
 \newsavebox{\ChoiceA}\newsavebox{\ChoiceB}\newsavebox{\ChoiceC}\newsavebox{\ChoiceD}
 \newdimen\LayoutWidth
 \newdimen\LayoutHeight
+\newcommand{\LayoutAnswerHeading}[1]{\par\addvspace{7pt}%
+  {\noindent\Large\bfseries #1\par}\nobreak\vspace{3pt}}
+\newsavebox{\LayoutFigureBox}
+\newsavebox{\LayoutFigureTrial}
+\newdimen\LayoutFigureTextWidth
+\newif\ifLayoutFigureOpen
+\newcommand{\LayoutFigureParagraph}[1]{%
+  \ifLayoutFigureOpen
+    \setbox\LayoutFigureTrial=\vbox{\hsize=\LayoutFigureTextWidth
+      \linewidth=\hsize \LayoutFigureLeft #1\par}%
+    \ifdim\dimexpr\ht\LayoutFigureTrial+\dp\LayoutFigureTrial\relax>
+      \dimexpr\ht\LayoutFigureBox+\dp\LayoutFigureBox\relax
+      \LayoutFigureOpenfalse\def\LayoutFigureRest{#1}%
+    \else
+      \expandafter\def\expandafter\LayoutFigureLeft\expandafter{\LayoutFigureLeft #1}%
+    \fi
+  \else
+    \expandafter\def\expandafter\LayoutFigureRest\expandafter{\LayoutFigureRest #1}%
+  \fi}
+\newcommand{\LayoutAnswerFigure}[4]{\begingroup
+  \sbox{\LayoutFigureBox}{#2}%
+  \LayoutFigureTextWidth=\dimexpr\linewidth-#1-6mm\relax
+  \def\LayoutFigureLeft{#3}\def\LayoutFigureRest{}\LayoutFigureOpentrue
+  #4%
+  \noindent\begin{minipage}[t]{\LayoutFigureTextWidth}\vspace{0pt}%
+    \LayoutFigureLeft\end{minipage}\hfill
+  \begin{minipage}[t]{#1}\vspace{0pt}\centering
+    \usebox{\LayoutFigureBox}\end{minipage}\par
+  \LayoutFigureRest\endgroup}
 \newcommand{\LayoutReserve}[1]{\ifinner\else\Needspace{#1}\fi}
 \newcommand{\LayoutNeed}[1]{\par\begingroup
   \setbox\LayoutBox=\vbox{\hsize=\linewidth #1\par}
@@ -874,10 +903,12 @@ class PaperLatexLayout:
                     entries.append(("image", "", prompt_figure_info(asset_info(pict, rels, data_root), self.mode)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
-            # Floating source-paper figures should follow the stem as a block;
-            # inserting their full height in a text line leaves holes in the stem.
-            block_drawings = [node for node in drawings if visible and self.mode == 'question'
-                              and any(tag(item) == 'anchor' for item in node)]
+            # Floating figures need a separate layout entry. Treating a source
+            # answer's anchor as a tall text glyph also leaves empty line areas.
+            block_drawings = [node for node in drawings if visible and (
+                any(tag(item) == 'anchor' for item in node)
+                or self.mode == 'answer' and any(tag(item) == 'extent'
+                    and float(item.get('cy') or 0) > 22 * 36000 for item in node.iter()))]
             if block_drawings:
                 infos = [prompt_figure_info(asset_info(node, rels, data_root), self.mode) for node in block_drawings]
                 for node in block_drawings:
@@ -1023,6 +1054,22 @@ class PaperLatexLayout:
                 emit(pending[:-keep])
                 pending = pending[-keep:]
             prefix = "".join(e[1] for e in pending)
+            if (self.mode == 'answer' and len(images) == 1 and prefix
+                    and images[0][3] < 2.5 and images[0][1] <= 85 and images[0][2] <= 110):
+                following = []
+                while i < len(entries) and entries[i][0] == 'text':
+                    plain = (entries[i][2] or {}).get('plain', '')
+                    if (re.match(r'^(?:[（(]\d+[）)]|[①-⑳]|【)', plain)
+                            or i + 1 < len(entries) and entries[i + 1][0] != 'text'):
+                        break
+                    following.append(r'\LayoutFigureParagraph{' + entries[i][1] + '}')
+                    i += 1
+                if following:
+                    chunks.append(self._guard(
+                        rf'\LayoutAnswerFigure{{{images[0][1]:.3f}mm}}'
+                        + '{' + image_tex(images[0]) + '}{' + prefix + '}{' + ''.join(following) + '}'))
+                    pending = []
+                    continue
             group, used = self._block_images(
                 prefix, images, number, answer_lines, i == len(entries)
             )

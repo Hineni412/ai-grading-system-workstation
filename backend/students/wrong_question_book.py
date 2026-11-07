@@ -259,7 +259,7 @@ def build_wrong_question_books(
             skill_note = f"{target_label(placement.skill_key)}：{placement.skill_name} · " if placement and placement.skill_name else ''
             source_note = '、'.join(f"{source['session_name']} {source['question_label']}" for source in sources)
             book['notes'][qid] = f"{skill_note}来源：{source_note}"
-            labels = {'correct': '已得满分', 'achieved': '诊断达成', 'wrong': '需重做', 'unknown': '结果未知'}
+            labels = {'correct': '已得满分', 'achieved': '诊断达成', 'wrong': '失分', 'unknown': '结果未知'}
             history = []
             for source in sources:
                 results = book['part_results'].get(qid, {}).get(source['session_id'], {})
@@ -267,7 +267,7 @@ def build_wrong_question_books(
                     groups = {status: [str(number) for number, value in sorted(results.items()) if value == status]
                               for status in ('wrong', 'correct', 'achieved', 'unknown')}
                     summary = '；'.join(labels[status] + '（' + '、'.join(numbers) + '）' for status, numbers in groups.items() if numbers)
-                    history.append((source['session_name'] + '：' if len(sources) > 1 else '') + '原阅卷小问：' + summary)
+                    history.append((source['session_name'] + '：' if len(sources) > 1 else '') + '原阅卷：' + summary)
             book['history_notes'][qid] = '；'.join(history)
         if not entries:
             reason = ('没有错题' if not book['wrong_count'] else '当前可用错题均已学会或难度过高' if had_printable

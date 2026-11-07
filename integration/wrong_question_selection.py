@@ -17,7 +17,7 @@ from pathlib import Path
 from question_bank.stored_json import encode_stored_blob, load_stored_json, stored_blob
 
 SUMMARY_PREFIX = "wrong-book:"
-SUMMARY_VERSION = "wrong-book-v3"
+SUMMARY_VERSION = "wrong-book-v4"
 _MODES = {"exact_objective": 0, "short_answer_points": 1, "process_required": 2}
 
 

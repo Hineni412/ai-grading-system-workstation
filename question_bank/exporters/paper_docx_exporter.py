@@ -12,7 +12,7 @@ from typing import Any
 from docx import Document
 from docx.enum.table import WD_ALIGN_VERTICAL
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 from PIL import Image
@@ -101,7 +101,10 @@ def _render_question_body(
     body_paragraph_start = len(document.paragraphs)
     note = (question_notes or {}).get(int(question['id']))
     if note:
-        run = document.add_paragraph().add_run(note)
+        paragraph = document.add_paragraph()
+        paragraph.paragraph_format.keep_with_next = True
+        paragraph.paragraph_format.keep_together = True
+        run = paragraph.add_run(note)
         run.font.size = Pt(9)
         run.font.color.rgb = RGBColor.from_string('666666')
     body_start = _body_content_size(document)
@@ -243,12 +246,22 @@ def _render_answer_body(
     elif missing_images:
         _add_images(document, missing_images)
     for _ in range(trailing_blank):
-        document.add_paragraph("")
+        spacer = document.add_paragraph("").paragraph_format
+        spacer.line_spacing = Pt(3)
+        spacer.space_before = Pt(0)
+        spacer.space_after = Pt(0)
     _reserve_floating_picture_space(
         document,
         body_start,
         style=WordStyleProfile.from_export_config(config),
     )
+
+
+def _add_answer_heading(document, text, level):
+    heading = document.add_heading(text, level=level)
+    heading.paragraph_format.space_before = Pt(6)
+    heading.paragraph_format.space_after = Pt(3)
+    return heading
 
 
 def _body_content_size(document: Document) -> int:
@@ -528,10 +541,10 @@ def export_question_paper_docx(
         # 答案区：同样按 sections 分段
         if include_answer:
             document.add_page_break()
-            document.add_heading("答案", level=1)
+            _add_answer_heading(document, "答案", level=1)
             for sec_idx, (sec_title, sec_qs) in enumerate(sections_indexed):
                 heading = f"{_section_index_label(sec_idx)}、{sec_title} 答案"
-                document.add_heading(heading, level=2)
+                _add_answer_heading(document, heading, level=2)
                 for idx, q in sec_qs:
                     _render_answer_body(
                         document,
@@ -618,7 +631,7 @@ def export_question_paper_docx(
 
     if include_answer:
         document.add_page_break()
-        document.add_heading("答案", level=1)
+        _add_answer_heading(document, "答案", level=1)
 
         if grouped_by_type:
             choices, blanks, solutions = _group_indexed_questions(questions, active_config.numbering_mode)
@@ -629,7 +642,7 @@ def export_question_paper_docx(
             ):
                 if not group:
                     continue
-                document.add_heading(heading, level=2)
+                _add_answer_heading(document, heading, level=2)
                 for index, question in group:
                     _render_answer_body(
                         document, question, index, active_config,
@@ -692,7 +705,26 @@ def _rich_blocks(rich_content: dict[str, object] | None, key: str) -> list[dict[
     blocks = rich_content.get(key)
     if not isinstance(blocks, list):
         return []
-    return [block for block in blocks if isinstance(block, dict)]
+    result = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        xml = str(block.get('xml') or '')
+        if key == 'question_blocks' and xml:
+            root = parse_xml(xml)
+            # A one-cell, text-free picture wrapper is not a data table.
+            # Unwrap an export copy; retain real tables and all answer XML.
+            cells = root.xpath('./w:tr/w:tc') if root.tag == qn('w:tbl') else []
+            if (len(cells) == 1 and len(root.xpath('./w:tr')) == 1
+                    and not root.xpath('.//w:tbl | .//m:oMath | .//w:instrText')
+                    and not ''.join(root.xpath('.//w:t/text() | .//m:t/text()')).strip()
+                    and root.xpath('.//a:blip[@r:embed] | .//*[local-name()="imagedata"][@r:id]')):
+                for paragraph in cells[0].xpath('./w:p'):
+                    if paragraph.xpath('.//w:drawing | .//w:pict'):
+                        result.append(dict(block, text='', xml=paragraph.xml))
+                continue
+        result.append(block)
+    return result
 
 
 def _add_rich_blocks(

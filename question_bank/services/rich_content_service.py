@@ -41,7 +41,8 @@ def _source_score_span(text: str, question_number: str | None = None):
             rf"[（(]\s*{number}\s*[）)])\s*)?"
         )
     return re.match(
-        rf"^\s*{number_prefix}(?:计算[ \t\u3000]*)?"
+        rf"^\s*{number_prefix}(?:(?:计算(?:下列各[题式])?|化简(?:下列各式)?|"
+        r"解(?:下列)?(?:方程(?:组)?|不等式(?:组)?))[ \t\u3000]*)?"
         r"(?P<score>[（(][ \t\u3000]*(?:本小题|本题|满分|每题)?[ \t\u3000]*"
         r"\d+(?:\.\d+)?[ \t\u3000]*分(?:[，,][ \t\u3000]*共[ \t\u3000]*\d+(?:\.\d+)?[ \t\u3000]*分)?"
         r"[ \t\u3000]*[）)][ \t\u3000]*)",

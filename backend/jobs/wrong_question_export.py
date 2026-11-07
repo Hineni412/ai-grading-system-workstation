@@ -75,6 +75,29 @@ def prepare_book_materials(db_path, questions, metadata=None):
     return metadata
 
 
+def prepare_book_note(book, qid, question, partial, *, include_source_label=True):
+    note = book['notes'][qid]
+    if not include_source_label:
+        note = note.split(' · 来源：', 1)[0] if note.startswith(('题型：', '知识点：', '技能：')) else ''
+    selected = book['selected_parts'].get(qid)
+    labels = book['part_labels'].get(qid) or question.get('_print_labels') or {}
+    required = []
+    for pid, label in labels.items():
+        if selected is not None and len(selected) < len(labels) and pid in selected:
+            stage, major, minor = _label_path(label)
+            compact = stage + (f'（{major}）' if major else '') + minor
+            if compact and compact not in required:
+                required.append(compact)
+    suffix = '本次练' + '、'.join(required) if required else ''
+    if question.get('_retained_context') and question.get('_reference_part_ids'):
+        suffix += '；其余小问供参考'
+    elif question.get('_reference_part_ids'):
+        suffix += '；保留前问条件'
+    elif partial and not suffix:
+        suffix = '本次练所列小问'
+    return ' · '.join(filter(None, (note, suffix.lstrip('；'), book['history_notes'].get(qid, ''))))
+
+
 def run_wrong_question_export(
     *, context: JobContext, db_path: Path, question_bank_db_path: Path,
     reports_dir: Path, docx_exporter=export_question_paper_docx, pdf_exporter=export_question_paper_pdf,
@@ -156,19 +179,8 @@ def run_wrong_question_export(
                             prepared_questions.append(question)
                             prepared_metadata[qid] = math_metadata
                             partial_count += int(partial)
-                            note = book['notes'][qid]
-                            if not context.payload.get('include_source_label', True):
-                                note = note.split(' · 来源：', 1)[0] if note.startswith(('题型：', '知识点：', '技能：')) else ''
-                            history = book['history_notes'].get(qid, '')
-                            suffix = '仅收本次需重做的小问' if partial else ''
-                            if question.get('_retained_context') and question.get('_reference_part_ids'):
-                                selected = book['selected_parts'].get(qid)
-                                labels = book['part_labels'].get(qid) or question.get('_print_labels') or {}
-                                required = '、'.join(labels[pid] for pid in labels if selected and pid in selected)
-                                suffix = '综合题保留完整上下文' + (f'；本次重做{required}' if required else '')
-                            elif question.get('_reference_part_ids'):
-                                suffix += '；另保留前问条件'
-                            notes[qid] = ' · '.join(item for item in (note, suffix, history) if item)
+                            notes[qid] = prepare_book_note(book, qid, question, partial,
+                                include_source_label=context.payload.get('include_source_label', True))
                         options = dict(title=f"{student['name']} 错题本", include_answer=True,
                             sections=[SectionSpec(title=section["title"], question_ids=section["question_ids"]) for section in book["sections"]],
                             include_answer_space=context.payload.get('include_answer_space', True), include_student_fields=False,

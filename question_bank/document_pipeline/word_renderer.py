@@ -1007,6 +1007,12 @@ def _style_rich_paragraphs(element, *, line_spacing: float) -> None:
         spacing.set(qn("w:after"), "0")
         if properties.find(qn("w:widowControl")) is None:
             properties.append(OxmlElement("w:widowControl"))
+        # Imported list IDs belong to the source document. An explicit part
+        # label already numbers this paragraph; a second list marker is noise.
+        if re.match(r'^(?:[（(]\s*\d+\s*[）)]|[①-⑳])', _paragraph_visible_text(paragraph)):
+            numbering = properties.find(qn('w:numPr'))
+            if numbering is not None:
+                properties.remove(numbering)
 
 
 _OPTION_LETTER_PREFIX = re.compile(r"^\s*[A-DＡ-Ｄ][.、．]")

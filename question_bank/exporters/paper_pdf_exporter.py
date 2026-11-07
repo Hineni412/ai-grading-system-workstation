@@ -277,13 +277,13 @@ def _render_source(
             body.append(flow)
             lead_in = ''
     if include_answer:
-        body.append(r"\newpage")
-        lead_in = r"\section*{答案解析}"
+        body.append(r"\newpage\setlength{\parskip}{1.5pt}")
+        lead_in = r"\LayoutAnswerHeading{答案解析}"
         layout.mode = "answer"
         for section_index, (heading, group) in enumerate(groups):
             if heading:
                 lead_in += (
-                    r"\section*{"
+                    r"\LayoutAnswerHeading{"
                     + escape_text(
                         f"{_section_index_label(section_index)}、{heading}答案"
                     )
