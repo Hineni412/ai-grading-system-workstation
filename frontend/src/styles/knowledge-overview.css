@@ -276,16 +276,12 @@
   background: var(--color-danger-subtle); color: var(--color-danger);
 }
 .weak-bar-wrap { display: inline-flex; align-items: center; }
-.weakbar {
-  display: inline-flex; width: 90px; height: 8px; border-radius: 999px;
-  overflow: hidden; background: var(--color-bg-subtle); vertical-align: middle;
-}
-.weakbar i { display: block; height: 100%; }
-.wb-weak { background: var(--color-danger); }
-.wb-unsteady { background: var(--color-warning); }
-.wb-rest { background: var(--color-border-strong); }
-.weaknum { font-weight: 700; color: var(--color-danger); margin-left: 8px; }
+.weaknum { font-weight: 700; color: var(--color-danger); margin-right: 8px; }
 .weaknum.zero { color: var(--color-text-muted); font-weight: 400; }
+.weaknames {
+  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--color-text-secondary); font-size: var(--font-size-caption);
+}
 .standing-detail-row td { background: var(--color-bg-app); padding: var(--space-4) var(--space-6); }
 .detail-grid { display: flex; gap: var(--space-7); flex-wrap: wrap; }
 .detail-grid h4 { margin: 0 0 8px; font-size: var(--font-size-caption); color: var(--color-text-muted); font-weight: var(--font-weight-semibold); }

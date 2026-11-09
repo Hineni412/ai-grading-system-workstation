@@ -22,6 +22,7 @@ import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 
 const SWING_BIG = 0.3
 const TREND_STEP = 0.15
+const WEAK_GROUP_PREVIEW = 6
 const TIER_ORDER: StandingTier[] = ['top', 'upper', 'lower', 'support']
 const CONDS: Array<[string, string]> = [
   ['swing', '波动大（位次相差≥30 个点）'],
@@ -45,6 +46,7 @@ const sortKey = ref<'avg' | 'trend' | 'weak'>('avg')
 const sortDir = ref(-1)
 const checked = ref(new Set<string>())
 const expanded = ref(new Set<string>())
+const weakExpanded = ref(new Set<string>())
 
 const sessions = computed(() => {
   const names = new Map((props.overview.exam_scope.sessions ?? [])
@@ -78,14 +80,22 @@ function standingOf(student: TrainingOverviewStudent) {
 }
 
 type WeakEntry = { node: TrainingOverviewNode; mastery: number }
+type WeakTargets = { weak: WeakEntry[]; unsteady: number; evidence: number; chapters: Map<string, number> }
+const nodeByKey = computed(() => new Map(props.overview.nodes.map(n => [n.knowledge_key, n])))
+function chapterName(node: TrainingOverviewNode): string {
+  const chapter = nodeByKey.value.get(node.chapter_key)
+  return chapter ? shortNodeName(chapter) : '其他'
+}
 const targetMap = computed(() => {
-  const map = new Map<string, { weak: WeakEntry[]; unsteady: number; evidence: number }>()
+  const map = new Map<string, WeakTargets>()
   for (const node of props.overview.nodes) {
     if (node.in_volume === false || !isItem(node)) continue
+    const chapter = chapterName(node)
     for (const entry of node.students) {
       let t = map.get(entry.student_id)
-      if (!t) { t = { weak: [], unsteady: 0, evidence: 0 }; map.set(entry.student_id, t) }
+      if (!t) { t = { weak: [], unsteady: 0, evidence: 0, chapters: new Map<string, number>() }; map.set(entry.student_id, t) }
       t.evidence += 1
+      t.chapters.set(chapter, (t.chapters.get(chapter) ?? 0) + 1)
       const tier = tierOf(entry.tier)
       if (tier === 'weak') t.weak.push({ node, mastery: entry.mastery })
       else if (tier === 'unsteady') t.unsteady += 1
@@ -94,22 +104,32 @@ const targetMap = computed(() => {
   for (const t of map.values()) t.weak.sort((a, b) => a.mastery - b.mastery)
   return map
 })
-function targetsOf(student: TrainingOverviewStudent) {
-  return targetMap.value.get(student.student_id) ?? { weak: [] as WeakEntry[], unsteady: 0, evidence: 0 }
+function targetsOf(student: TrainingOverviewStudent): WeakTargets {
+  return targetMap.value.get(student.student_id)
+    ?? { weak: [], unsteady: 0, evidence: 0, chapters: new Map<string, number>() }
+}
+function weakPreview(student: TrainingOverviewStudent): string {
+  const weak = targetsOf(student).weak
+  return weak.slice(0, 2).map(w => shortNodeName(w.node)).join('、') + (weak.length > 2 ? ' 等' : '')
 }
 
-const nodeByKey = computed(() => new Map(props.overview.nodes.map(n => [n.knowledge_key, n])))
-function chapterName(node: TrainingOverviewNode): string {
-  const chapter = nodeByKey.value.get(node.chapter_key)
-  return chapter ? shortNodeName(chapter) : '其他'
-}
-function weakGroups(student: TrainingOverviewStudent) {
+type WeakGroup = { name: string; key: string; open: boolean; total: number; evidence: number; items: WeakEntry[] }
+function weakGroups(student: TrainingOverviewStudent): WeakGroup[] {
+  const targets = targetsOf(student)
   const groups = new Map<string, WeakEntry[]>()
-  for (const item of targetsOf(student).weak) {
+  for (const item of targets.weak) {
     const name = chapterName(item.node)
     groups.set(name, [...(groups.get(name) ?? []), item])
   }
-  return [...groups].map(([name, items]) => ({ name, items }))
+  return [...groups].map(([name, all]) => {
+    const key = `${student.student_id}|${name}`
+    const open = weakExpanded.value.has(key)
+    return {
+      name, key, open, total: all.length,
+      evidence: targets.chapters.get(name) ?? 0,
+      items: open ? all : all.slice(0, WEAK_GROUP_PREVIEW),
+    }
+  })
 }
 
 const tierCounts = computed(() => {
@@ -313,11 +333,8 @@ watch(() => route.query.student, (id) => {
                   </template><span v-else class="standing-muted">—</span></td>
                 <td><span class="weak-bar-wrap"
                     :title="targetsOf(item.student).weak.length ? '明显薄弱：' + targetsOf(item.student).weak.slice(0, 5).map(w => shortNodeName(w.node)).join('、') + (targetsOf(item.student).weak.length > 5 ? ` 等 ${targetsOf(item.student).weak.length} 项` : '') + ` · 还不稳 ${targetsOf(item.student).unsteady} 项` : '暂无明显薄弱项'">
-                    <span class="weakbar"><i v-if="targetsOf(item.student).weak.length" class="wb-weak"
-                        :style="{ width: `${targetsOf(item.student).weak.length / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i><i v-if="targetsOf(item.student).unsteady" class="wb-unsteady"
-                        :style="{ width: `${targetsOf(item.student).unsteady / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i><i class="wb-rest"
-                        :style="{ width: `${Math.max(targetsOf(item.student).evidence - targetsOf(item.student).weak.length - targetsOf(item.student).unsteady, 0) / Math.max(targetsOf(item.student).evidence, 1) * 100}%` }"></i></span>
                     <b class="weaknum" :class="{ zero: !targetsOf(item.student).weak.length }">{{ targetsOf(item.student).weak.length }}</b>
+                    <span v-if="targetsOf(item.student).weak.length" class="weaknames">{{ weakPreview(item.student) }}</span>
                   </span></td>
               </tr>
               <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row"><td colspan="8">
@@ -327,11 +344,13 @@ watch(() => route.query.student, (id) => {
                     <h4>明显薄弱 {{ targetsOf(item.student).weak.length }}</h4>
                     <template v-if="targetsOf(item.student).weak.length">
                       <div v-for="group in weakGroups(item.student)" :key="group.name">
-                        <div class="chap-label">{{ group.name }}</div>
+                        <div class="chap-label">{{ group.name }} · {{ group.total }} / {{ group.evidence }} 项</div>
                         <button v-for="w in group.items" :key="w.node.knowledge_key" type="button" class="mchip"
                           :title="`掌握度 ${Math.round(w.mastery * 100)}% · 点击查看题型详情`"
                           :style="{ background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : 'var(--color-danger)' }"
                           @click.stop="openType(w.node.knowledge_key)">{{ shortNodeName(w.node) }}</button>
+                        <button v-if="group.total > WEAK_GROUP_PREVIEW" type="button" class="link-btn2"
+                          @click.stop="toggle(weakExpanded, group.key)">{{ group.open ? '收起' : `还有 ${group.total - WEAK_GROUP_PREVIEW} 项` }}</button>
                       </div>
                     </template>
                     <p v-else class="fnote">暂无明显薄弱项</p>
