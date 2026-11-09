@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import type {
+  ConfigEditorCommand,
   ConfigEditorResponse,
   ConfigEditorSaveRequest,
   ConfigEditorSaveResponse,
@@ -171,7 +172,51 @@ describe('ConfigSaveResult', () => {
     expect(mounted.workspace.editor?.rows[0]?.standard_answer).toBe('旧答案')
     mounted.unmount()
 
+    // 结构命令接管该题全部待保存行编辑；撤销命令后未保存状态按剩余编辑重算。
+    const structureRow = (row_id: string, question_id: string, step_id: string, score: number) => ({
+      row_id, question_id, part_id: 'P1', step_id, part_label: '第 1 问',
+      question_type: 'proof', core_goal: `${question_id} ${step_id}`, score,
+      standard_answer: '', accepted_answers: [], match_rule: '按要素',
+      answer_only_max_score: null, require_final_answer: true, required_elements: [],
+      deduction_rules: [], part_deduction_rules: [], final_answer_rule: '',
+    })
+    mounted.workspace.setEditor({
+      session_id: 7, configured: true, revision: 'a'.repeat(64), total_score: 100,
+      source: null, issues: [],
+      rows: [structureRow('row-qa-s1', 'Q-A', 'S1', 4), structureRow('row-qa-s2', 'Q-A', 'S2', 6),
+        structureRow('row-qb-s1', 'Q-B', 'S1', 10)],
+    })
+    mounted.workspace.updateEditor({ row_id: 'row-qa-s1', score: 5 })
+    mounted.workspace.updateEditor({ row_id: 'row-qa-s2', deduction_rules: ['不算步骤二'] })
+    mounted.workspace.updateEditor({ row_id: 'row-qb-s1', score: 12 })
 
+    const commandA: ConfigEditorCommand = {
+      kind: 'replace_question_structure', question_id: 'Q-A',
+      parts: [{ part_id: 'P1', steps: [
+        { step_id: 'S1', score: 10, core_goal: 'Q-A 合并步骤', source_step_ids: ['S1', 'S2'] },
+      ] }],
+    }
+    mounted.workspace.addEditorCommand(commandA)
+
+    const request = mounted.workspace.buildSaveRequest()
+    expect(request.commands).toEqual([commandA])
+    expect(request.edits).toEqual([{ row_id: 'row-qb-s1', score: 12 }])
+
+    mounted.workspace.removeStructureCommand('Q-A')
+    expect(mounted.workspace.editorCommands).toEqual([])
+    expect(mounted.workspace.editorEdits).toEqual([{ row_id: 'row-qb-s1', score: 12 }])
+    expect(mounted.workspace.hasDirtyEditor).toBe(true)
+
+    mounted.workspace.addEditorCommand({
+      kind: 'replace_question_structure', question_id: 'Q-B',
+      parts: [{ part_id: 'P1', steps: [
+        { step_id: 'S1', score: 10, core_goal: 'Q-B 步骤' },
+      ] }],
+    })
+    expect(mounted.workspace.editorEdits).toEqual([])
+    mounted.workspace.removeStructureCommand('Q-B')
+    expect(mounted.workspace.editorCommands).toEqual([])
+    expect(mounted.workspace.hasDirtyEditor).toBe(false)
   })
 
 })

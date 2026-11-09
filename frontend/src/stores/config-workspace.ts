@@ -997,12 +997,29 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (command.kind === 'replace_question_structure') {
       editorCommands.value = editorCommands.value.filter(item => item.kind !== command.kind
         || item.question_id !== command.question_id)
+      // 结构命令已包含该题全部步骤的分值与目标；保留旧行编辑会让保存时
+      // 命中已合并消失的行（unknown_row_id）或用旧值覆盖命令结果。
+      const questionByRow = new Map((editor.value?.rows ?? [])
+        .map((row) => [row.row_id, row.question_id]))
+      editorEdits.value = editorEdits.value.filter((edit) =>
+        questionByRow.get(edit.row_id) !== command.question_id)
     }
     editorCommands.value.push(command)
     editorContextGeneration += 1
     serverIssues.value = []
     if (saveStatus.value === 'saving' || saveStatus.value === 'failure') saveStatus.value = 'idle'
     editorDirty.value = true
+  }
+
+  function removeStructureCommand(questionId: string): void {
+    const remaining = editorCommands.value.filter(item => item.kind !== 'replace_question_structure'
+      || item.question_id !== questionId)
+    if (remaining.length === editorCommands.value.length) return
+    editorCommands.value = remaining
+    editorContextGeneration += 1
+    serverIssues.value = []
+    if (saveStatus.value === 'saving' || saveStatus.value === 'failure') saveStatus.value = 'idle'
+    editorDirty.value = editorEdits.value.length > 0 || editorCommands.value.length > 0
   }
 
   function captureEditorContext(): ConfigEditorContextToken {
@@ -1125,7 +1142,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     setQuestionStates,
     markJobSubmissionPending, clearGenerationSubmissionPending,
     reloadEditorForGeneration, loadSelectedSessionWorkspace,
-    updateEditor, addEditorCommand, captureEditorContext,
+    updateEditor, addEditorCommand, removeStructureCommand, captureEditorContext,
     isEditorContextCurrent, recordServerIssues, noteSaveFailed, noteSaveUnknown,
     buildSaveRequest, beginSave, markConflict, replaceWithAuthoritativeEditor,
     replaceWithReconciledEditor,

@@ -1,7 +1,4 @@
 <script setup lang="ts">
-import { vSelectInput } from '../lib/utils'
-import { Option as TOption } from 'tdesign-vue-next'
-import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
@@ -85,7 +82,7 @@ const activePanel = ref<'source' | 'editor'>('source')
 const sourceStage = ref<'draft' | 'source' | 'generation'>('draft')
 const transitionName = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
 const pendingStageFocus = ref<'draft' | 'source' | 'generation' | null>(null)
-const selectedScoringQuestion = ref('')
+const structureQuestion = ref('')
 const regenerationSubmitting = ref(false)
 const activeRegenerationMode = ref<'batched' | null>(null)
 const regenerationMessage = ref('')
@@ -176,22 +173,51 @@ const scoringQuestions = computed(() => [...new Set(
     .filter((row) => solutionQuestionTypes.has(row.question_type))
     .map((row) => row.question_id),
 )])
-const activeScoringQuestion = computed(() => {
-  if (scoringQuestions.value.includes(selectedScoringQuestion.value)) return selectedScoringQuestion.value
-  return scoringQuestions.value[0] ?? ''
-})
-const activeScoringRows = computed(() => configStore.effectiveEditorRows.filter(
-  (row) => row.question_id === activeScoringQuestion.value,
-))
-const activeScoringCommand = computed(() => configStore.editorCommands.find(
+const structureEditable = computed(() => scoringQuestions.value.length > 0 && !isImportSession.value)
+const structureCommands = computed(() => configStore.editorCommands.filter(
   (command): command is Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }> =>
-    command.kind === 'replace_question_structure' && command.question_id === activeScoringQuestion.value,
+    command.kind === 'replace_question_structure',
 ))
-watch(scoringQuestions, (questionIds) => {
-  if (!questionIds.includes(selectedScoringQuestion.value)) {
-    selectedScoringQuestion.value = questionIds[0] ?? ''
+const structureBlockedQuestionIds = computed(() => {
+  const solutionIds = new Set(scoringQuestions.value)
+  if (solutionIds.size === 0) return []
+  const questionByRow = new Map((configStore.editor?.rows ?? [])
+    .map((row) => [row.row_id, row.question_id]))
+  const blocked = new Set<string>()
+  for (const edit of configStore.editorEdits) {
+    const touchesStructure = Object.entries(edit).some(([field, value]) => (
+      field !== 'row_id' && field !== 'score' && field !== 'core_goal' && value !== undefined
+    ))
+    if (!touchesStructure) continue
+    const questionId = questionByRow.get(edit.row_id)
+    if (questionId !== undefined && solutionIds.has(questionId)) blocked.add(questionId)
   }
-}, { immediate: true })
+  return [...blocked]
+})
+const reviewQuestionIds = computed(() => scoringQuestions.value
+  .filter((questionId) => pendingScoreReviewQuestions.value.has(questionId)))
+function structureRowsFor(questionId: string) {
+  return configStore.effectiveEditorRows.filter((row) => row.question_id === questionId)
+}
+function structureCommandFor(questionId: string) {
+  return configStore.editorCommands.find(
+    (command): command is Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }> =>
+      command.kind === 'replace_question_structure' && command.question_id === questionId,
+  )
+}
+function syncStructureQuestion(): void {
+  if (structureQuestion.value && !scoringQuestions.value.includes(structureQuestion.value)) {
+    structureQuestion.value = ''
+  }
+  if (!structureQuestion.value && reviewQuestionIds.value.length > 0) {
+    structureQuestion.value = reviewQuestionIds.value[0]!
+  }
+}
+watch([scoringQuestions, reviewQuestionIds], syncStructureQuestion)
+watch(() => configStore.editor?.revision, () => {
+  structureQuestion.value = ''
+  syncStructureQuestion()
+})
 const templateAction = computed(() => templateReady.value ? '查看已确认版本'
   : templatePresent.value ? '继续标定' : '准备样卷')
 const templateSummary = computed(() => templateReady.value
@@ -423,6 +449,7 @@ function queueCommand(command: ConfigEditorCommand): void {
       ...scoreReviewSatisfiedQuestions.value,
       command.question_id,
     ])
+    structureQuestion.value = ''
   }
 }
 
@@ -714,6 +741,7 @@ watch(
   () => sessionStore.currentSession?.id ?? null,
   (sessionId) => {
     loadScoreReviewRequirements(sessionId)
+    structureQuestion.value = ''
     inlineRegenerationJobId.value = null
     inlineRegenerationContext = null
     activeRegenerationMode.value = null
@@ -854,32 +882,31 @@ watch(
             :regeneration-question-ids="blockingQualityQuestionIds"
             :regeneration-message="regenerationMessage"
             :regeneration-error="regenerationError"
+            :structure-editable="structureEditable"
+            v-model:structure-question="structureQuestion"
+            :structure-commands="structureCommands"
+            :structure-blocked-question-ids="structureBlockedQuestionIds"
+            :review-question-ids="reviewQuestionIds"
             @edit="configStore.updateEditor"
             @validity="rubricInputValid = $event"
             @regenerate="regenerateBlockedEditor"
-          />
-
-          <details v-if="scoringQuestions.length && !isImportSession" class="config-editor__units">
-            <summary>调整解答题小问与步骤点</summary>
-            <label class="config-editor__question-picker">
-              <span>选择题号</span>
-              <TSelect v-select-input class="app-select" v-model="selectedScoringQuestion" aria-label="评分单元题号">
-                <TOption v-for="questionId in scoringQuestions" :key="questionId" :value="questionId" :label="(questionId)" />
-              </TSelect>
-            </label>
-            <ScoringUnitEditor
-              v-if="activeScoringQuestion"
-              :question-id="activeScoringQuestion"
-              :rows="activeScoringRows"
-              :command="activeScoringCommand"
-              :score-review-required="pendingScoreReviewQuestions.has(activeScoringQuestion)"
-              :disabled="saving || configJobActive || submissionPending"
-              @command="queueCommand"
-              @retry="regenerateSelectedScoringQuestion"
-            />
-            <p class="config-editor__refine-note">AI 只重试选中一题，完成后需重新确认赋分。</p>
-            <p v-if="regenerationError" class="config-editor__refine-error" role="alert">{{ regenerationError }}</p>
-          </details>
+            @revert-structure="configStore.removeStructureCommand"
+          >
+            <template #structure="{ questionId }">
+              <ScoringUnitEditor
+                :question-id="questionId"
+                :rows="structureRowsFor(questionId)"
+                :command="structureCommandFor(questionId)"
+                :score-review-required="pendingScoreReviewQuestions.has(questionId)"
+                :disabled="saving || configJobActive || submissionPending"
+                @command="queueCommand"
+                @retry="regenerateSelectedScoringQuestion"
+                @close="structureQuestion = ''"
+              />
+              <p class="config-editor__refine-note">AI 只重试选中一题，完成后需重新确认赋分。</p>
+              <p v-if="regenerationError" class="config-editor__refine-error" role="alert">{{ regenerationError }}</p>
+            </template>
+          </RubricEditorTable>
 
           <div class="config-editor__save-bar">
             <span v-if="saveBlocked" class="config-editor__save-state is-blocked">

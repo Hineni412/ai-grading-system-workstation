@@ -29,6 +29,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   command: [command: ConfigEditorCommand]
   retry: [questionId: string]
+  close: []
 }>()
 
 const localParts = ref<ScoringPartDraft[]>([])
@@ -302,6 +303,11 @@ watch(
       本题由 {{ expectedTotal }} 分调整为 {{ draftTotal }} 分，可以按当前人工设置保存。
     </p>
     <footer class="scoring-unit-editor__actions">
+      <AppButton
+        type="button"
+        name="取消结构调整"
+        variant="ghost" size="small" @click="emit('close')"
+      >取消</AppButton>
       <AppButton
         type="button"
         name="单题AI重试"

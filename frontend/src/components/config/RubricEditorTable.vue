@@ -4,7 +4,7 @@ import AppButton from '../design-system/AppButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 
-import type { ConfigEditorEdit, ConfigEditorIssue, ConfigEditorRow } from '../../api/config-workspace'
+import type { ConfigEditorCommand, ConfigEditorEdit, ConfigEditorIssue, ConfigEditorRow } from '../../api/config-workspace'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 
 const props = withDefaults(defineProps<{
@@ -21,6 +21,11 @@ const props = withDefaults(defineProps<{
   regenerationQuestionIds?: string[]
   regenerationMessage?: string
   regenerationError?: string
+  structureEditable?: boolean
+  structureQuestion?: string
+  structureCommands?: Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }>[]
+  structureBlockedQuestionIds?: string[]
+  reviewQuestionIds?: string[]
 }>(), {
   issues: () => [],
   originalScores: false,
@@ -33,12 +38,22 @@ const props = withDefaults(defineProps<{
   regenerationQuestionIds: () => [],
   regenerationMessage: '',
   regenerationError: '',
+  structureEditable: false,
+  structureQuestion: '',
+  structureCommands: () => [],
+  structureBlockedQuestionIds: () => [],
+  reviewQuestionIds: () => [],
 })
 
 const emit = defineEmits<{
   edit: [edit: ConfigEditorEdit]
   validity: [valid: boolean]
   regenerate: []
+  'update:structureQuestion': [questionId: string]
+  'revert-structure': [questionId: string]
+}>()
+defineSlots<{
+  structure(props: { questionId: string }): unknown
 }>()
 const root = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
@@ -219,6 +234,106 @@ function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] })
   const total = groupTotal(group)
   const score = total === null ? '满分待确定' : `共 ${total} 分`
   return `${count} · ${score}`
+}
+
+// —— 解答题结构调整：题号级状态，挂在第一小问分组位置 ——
+const solutionQuestionTypes = new Set(['proof', 'calculation', 'comprehensive'])
+const structureCommandQuestionIds = computed(() => new Set(
+  props.structureCommands.map((command) => command.question_id),
+))
+const blockedStructureQuestionIds = computed(() => new Set(props.structureBlockedQuestionIds))
+const reviewStructureQuestionIds = computed(() => new Set(props.reviewQuestionIds))
+
+const solutionGroups = computed(() => {
+  const firstKeyByQuestion = new Map<string, string>()
+  for (const group of scoringGroups.value) {
+    const questionId = group.reference.question_id
+    if (!solutionQuestionTypes.has(group.reference.question_type)) continue
+    if (!firstKeyByQuestion.has(questionId)) firstKeyByQuestion.set(questionId, group.key)
+  }
+  return firstKeyByQuestion
+})
+
+function firstStructureGroupKey(questionId: string): string | null {
+  return solutionGroups.value.get(questionId) ?? null
+}
+
+function isFirstStructureGroup(group: { key: string; reference: ConfigEditorRow }): boolean {
+  return firstStructureGroupKey(group.reference.question_id) === group.key
+}
+
+const structureModeKey = computed(() => (
+  props.structureQuestion ? firstStructureGroupKey(props.structureQuestion) : null
+))
+
+const previewStructureQuestionIds = computed(() => new Set(
+  props.structureCommands
+    .map((command) => command.question_id)
+    .filter((questionId) => questionId !== props.structureQuestion),
+))
+
+function structureCommandFor(questionId: string) {
+  return props.structureCommands.find((command) => command.question_id === questionId) ?? null
+}
+
+// 结构调整中或已有未保存结构命令的题：只保留第一小问分组，其余分组隐藏。
+function groupSuppressedByStructure(group: { key: string; reference: ConfigEditorRow }): boolean {
+  const questionId = group.reference.question_id
+  if (!solutionQuestionTypes.has(group.reference.question_type)) return false
+  const firstKey = firstStructureGroupKey(questionId)
+  if (firstKey === null) return false
+  if (props.structureQuestion === questionId) return group.key !== firstKey
+  return previewStructureQuestionIds.value.has(questionId) && group.key !== firstKey
+}
+
+function previewCommandForGroup(group: { key: string; reference: ConfigEditorRow }) {
+  const questionId = group.reference.question_id
+  if (!previewStructureQuestionIds.value.has(questionId)) return null
+  if (firstStructureGroupKey(questionId) !== group.key) return null
+  return structureCommandFor(questionId)
+}
+
+function outlineScrollKey(group: { key: string; reference: ConfigEditorRow }): string {
+  if (!groupSuppressedByStructure(group)) return group.key
+  return firstStructureGroupKey(group.reference.question_id) ?? group.key
+}
+
+function outlineScoreText(group: { reference: ConfigEditorRow; rows: ConfigEditorRow[]; objective: boolean }): string {
+  if (structureCommandQuestionIds.value.has(group.reference.question_id)) return '待保存'
+  const total = groupTotal(group)
+  return total === null ? '待确定' : `${total} 分`
+}
+
+const structureBlockedReason = '本题有未保存的达成规则或参考解答修改，请先保存评分依据再调整结构'
+
+function structureButtonState(group: { reference: ConfigEditorRow }): { disabled: boolean; reason: string } {
+  const questionId = group.reference.question_id
+  if (props.disabled) return { disabled: true, reason: '当前有保存或任务进行中' }
+  if (props.structureQuestion && props.structureQuestion !== questionId) {
+    return { disabled: true, reason: `先应用或取消正在调整的 ${props.structureQuestion}` }
+  }
+  if (blockedStructureQuestionIds.value.has(questionId)) {
+    return { disabled: true, reason: structureBlockedReason }
+  }
+  return { disabled: false, reason: '' }
+}
+
+function quickScoreEditable(row: ConfigEditorRow): boolean {
+  return !props.disabled && !scoreLocked(row)
+    && !structureCommandQuestionIds.value.has(row.question_id)
+}
+
+function rulesFoldSummary(row: ConfigEditorRow): string {
+  const segments = ['达成规则']
+  const equivalent = row.equivalent_rules?.length ?? 0
+  const deduction = row.deduction_rules.length
+  if (equivalent > 0) segments.push(`也算达成 ${equivalent} 条`)
+  if (deduction > 0) segments.push(`不算达成 ${deduction} 条`)
+  return segments.join(' · ')
+}
+
+function blurQuickScore(event: Event): void {
+  (event.currentTarget as HTMLInputElement).blur()
 }
 
 const unknownQuestionNumbers = computed(() => {
@@ -524,7 +639,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           :key="group.key"
           type="button"
           :class="{ 'is-active': activePartKey === group.key }"
-          @click="scrollToGroup(group.key)"
+          @click="scrollToGroup(outlineScrollKey(group))"
         >
           <span class="rubric-ledger__outline-title">{{ group.title }}</span>
           <span
@@ -534,7 +649,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             aria-label="有需核对项"
           >●</span>
           <span class="rubric-ledger__outline-score">
-            {{ groupTotal(group) === null ? '待确定' : `${groupTotal(group)} 分` }}
+            {{ outlineScoreText(group) }}
           </span>
         </button>
       </nav>
@@ -620,13 +735,72 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
     </div>
 
     <div class="rubric-ledger__cards" aria-label="评分依据评分点卡片">
-      <section v-for="group in scoringGroups" :key="group.key" class="rubric-part" :class="{ 'rubric-part--objective': group.objective }" :aria-label="`${group.title}评分标准`" :data-part-key="group.key">
+      <section v-for="group in scoringGroups" :key="group.key" class="rubric-part" :class="{ 'rubric-part--objective': group.objective, 'rubric-part--structure': structureModeKey === group.key || Boolean(previewCommandForGroup(group)) }" :aria-label="`${group.title}评分标准`" :data-part-key="group.key" v-show="!groupSuppressedByStructure(group)">
+        <template v-if="structureModeKey === group.key">
+          <header class="rubric-part__heading">
+            <h3>{{ structureQuestion }}</h3>
+            <span v-if="reviewStructureQuestionIds.has(structureQuestion)" class="rubric-part__review-tag">需重新确认结构</span>
+          </header>
+          <slot name="structure" :question-id="structureQuestion" />
+        </template>
+        <template v-else-if="previewCommandForGroup(group)">
+          <header class="rubric-part__heading">
+            <h3>{{ group.reference.question_id }}</h3>
+            <span class="rubric-part__structure-pending">结构已改，待保存</span>
+            <span v-if="reviewStructureQuestionIds.has(group.reference.question_id)" class="rubric-part__review-tag">需重新确认结构</span>
+          </header>
+          <div class="rubric-part__structure-preview">
+            <div v-for="(part, partIndex) in previewCommandForGroup(group)?.parts ?? []" :key="part.part_id" class="rubric-part__structure-part">
+              <strong>第 {{ partIndex + 1 }} 小问</strong>
+              <ul class="rubric-part__structure-steps">
+                <li v-for="step in part.steps" :key="step.step_id">
+                  <strong>{{ step.step_id }}</strong>
+                  <QuestionHtmlBlock :text="step.core_goal" inline />
+                  <span class="rubric-part__structure-score">{{ step.score }} 分</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+          <div class="rubric-part__structure-actions">
+            <AppButton
+              type="button"
+              size="small"
+              variant="secondary"
+              :disabled="structureButtonState(group).disabled"
+              :title="structureButtonState(group).reason || undefined"
+              @click="emit('update:structureQuestion', group.reference.question_id)"
+            >继续调整</AppButton>
+            <AppButton
+              type="button"
+              size="small"
+              variant="ghost"
+              :disabled="disabled"
+              :title="disabled ? '当前有保存或任务进行中' : undefined"
+              @click="emit('revert-structure', group.reference.question_id)"
+            >撤销本题结构修改</AppButton>
+          </div>
+        </template>
+        <template v-else>
         <header class="rubric-part__heading">
           <h3>{{ group.title }}</h3>
           <span>{{ groupHeaderMeta(group) }}</span>
           <span v-if="!group.objective && !groupLocked(group)" class="rubric-part__mode">
             {{ requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
           </span>
+          <AppButton
+            v-if="structureEditable && isFirstStructureGroup(group)"
+            type="button"
+            size="small"
+            variant="ghost"
+            class="rubric-part__structure-button"
+            :disabled="structureButtonState(group).disabled"
+            :title="structureButtonState(group).reason || undefined"
+            @click="emit('update:structureQuestion', group.reference.question_id)"
+          >调整 {{ group.reference.question_id }} 结构</AppButton>
+          <span
+            v-if="structureEditable && isFirstStructureGroup(group) && blockedStructureQuestionIds.has(group.reference.question_id)"
+            class="rubric-part__structure-reason"
+          >{{ structureBlockedReason }}</span>
         </header>
         <div v-if="group.objective" class="rubric-part__rules">
           <strong>答对得满分，答错得 0 分</strong><span>接受等价答案，不要求过程。</span>
@@ -745,8 +919,8 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         }"
         :data-row-id="row.row_id"
       >
+        <div v-show="editingRowId !== row.row_id" class="rubric-unit-card__preview-wrap">
         <button
-          v-show="editingRowId !== row.row_id"
           type="button"
           class="rubric-unit-card__preview"
           :aria-controls="editorId(row.row_id)"
@@ -762,7 +936,6 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
             </span>
             <span v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-kind">按条件判对</span>
-            <strong v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
             <span
               v-if="!group.objective && row.required_elements.length"
               class="rubric-unit-card__preview-conditions"
@@ -798,6 +971,26 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             </span>
           </span>
         </button>
+        <span v-if="quickScoreEditable(row)" class="rubric-unit-card__quick-score">
+          <span v-if="!group.objective" class="rubric-unit-card__quick-score-max">最高</span>
+          <span class="rubric-unit-card__quick-score-field">
+            <input class="app-input"
+              type="number"
+              step="any"
+              :aria-label="`${identity(row)} 分值（快速修改）`"
+              :value="scoreDrafts[row.row_id] ?? row.score"
+              :aria-invalid="scoreErrors[row.row_id] ? 'true' : 'false'"
+              @input="numberEdit(row, $event)"
+              @change="numberEdit(row, $event)"
+              @keydown.enter.prevent="blurQuickScore"
+            >
+            <small v-if="scoreErrors[row.row_id]" class="rubric-ledger__field-error" role="alert">
+              {{ scoreErrors[row.row_id] }}
+            </small>
+          </span>
+        </span>
+        <strong v-else-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
+        </div>
 
         <section
           v-show="editingRowId === row.row_id"
@@ -867,6 +1060,12 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 @change="textEdit(row, 'standard_answer', $event)"
               />
             </label>
+            <component
+              :is="isObjective(row) ? 'div' : 'details'"
+              class="rubric-unit-card__rules-fold"
+              :class="{ 'rubric-unit-card__rules-fold--flat': isObjective(row) }"
+            >
+              <summary v-if="!isObjective(row)">{{ rulesFoldSummary(row) }}</summary>
             <label>
               <span>{{ row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成' }}</span>
               <textarea class="app-input"
@@ -903,6 +1102,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
                 @change="listEdit(row, 'deduction_rules', $event)"
               />
             </label>
+            </component>
             <label v-if="group.objective && firstRowIds.has(row.row_id)">
               <span>等价答案（每行一个）</span>
               <textarea class="app-input"
@@ -969,6 +1169,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         </section>
       </article>
         </div>
+        </template>
       </section>
     </div>
       </div>
