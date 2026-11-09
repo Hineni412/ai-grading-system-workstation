@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import copy
+import json
 import threading
 from collections import OrderedDict
-from datetime import datetime
 from pathlib import Path
 
 from backend.report_results import (
@@ -135,25 +135,32 @@ def personal_report_summary(repositories, session_id: int, reports_dir: Path) ->
 
 
 def _read_generation(repositories, root: Path, reports_dir: Path):
+    """渲染上下文的失效输入：成绩、题库资料与班级整理；掌握度改读报告内快照。"""
     from integration.data_generation import commit_generation, data_version_token
     from integration.diagnosis_profile_service import _dir_generation
     bank = root / "databases" / "question_bank.db"
     return (
         data_version_token(repositories.db_path, "results")
         or commit_generation(repositories.db_path),
-        (
-            data_version_token(bank, "materials", "training_records", "training_ops")
-            or commit_generation(bank)
-        )
+        data_version_token(bank, "materials") or commit_generation(bank)
         if bank.is_file()
         else None,
-        _dir_generation(reports_dir / ".class_analysis"), datetime.now().date().isoformat())
+        _dir_generation(reports_dir / ".class_analysis"))
+
+
+def _grading_generation(repositories):
+    """历次考试列表只依赖阅卷库；不读题库与报告目录。"""
+    from integration.data_generation import commit_generation, data_version_token
+    return (
+        data_version_token(repositories.db_path, "results")
+        or commit_generation(repositories.db_path),
+    )
 
 
 def student_personal_report_exams(repositories, student_id: int, reports_dir: Path, volume_id=None) -> dict:
     """历次考试按保存归属读取，当前成绩不可用也保留已存正文入口。"""
     root = infer_data_root(repositories.db_path)
-    key = (str(repositories.db_path), volume_id, _read_generation(repositories, root, reports_dir))
+    key = (str(repositories.db_path), volume_id, _grading_generation(repositories))
     def prepare():
         summaries = []
         for row in repositories.sessions.list_grading_sessions():
@@ -213,8 +220,8 @@ def personal_render_context(repositories, session_id: int, reports_dir: Path) ->
     def prepare():
         data = assemble_session_analysis(repositories, session_id, data_root=root)
         enrich_personal_questions(repositories, data, root)
-        # 掌握与步骤资料的底层计算覆盖整学期。每场只准备一次，翻页直接取该生数据。
-        enrich_personal_knowledge(repositories, data, root)
+        # 掌握度在生成时随报告保存；读取只做知识点归属解析，不重算学期掌握度。
+        enrich_personal_knowledge(repositories, data, root, include_mastery=False)
         context = dict(data=data, root=root,
             groups=split_session_analysis_by_class(data), histories=_load_student_histories(repositories, data, root),
             regions=load_session_regions(repositories, session_id, data_root=root),
@@ -234,12 +241,17 @@ def personal_render_context(repositories, session_id: int, reports_dir: Path) ->
     return _cached_context(_contexts, key, prepare)
 
 
-def crop_personal_report_shot(image_path: Path, region) -> str | None:
-    """同一答卷的多个题框复用解码结果；仅在内存保留最多两页、128 MiB。"""
+def crop_personal_report_shot(image_path: Path, region) -> bytes | None:
+    """同一答卷的多个题框复用解码结果；仅在内存保留最多两页、128 MiB。
+
+    全局锁只覆盖缓存读写与 PIL crop；缩放与 JPEG 编码在锁外完成。
+    """
     from PIL import Image
-    from backend.reporting.analysis_report_exporter import _crop_region_data_uri
+    from backend.answer_regions.answer_region_geometry import scaled_region_bbox
+    from backend.reporting.analysis_report_exporter import _SHOT_PADDING, _encode_shot_jpeg
     state = image_path.stat()
     key = (str(image_path), state.st_dev, state.st_ino, state.st_size, state.st_mtime_ns)
+    oversized = False
     with _page_lock:
         image = _page_images.get(key)
         if image is None:
@@ -247,16 +259,32 @@ def crop_personal_report_shot(image_path: Path, region) -> str | None:
                 image = source.copy()
             size = image.width * image.height * len(image.getbands())
             if size > 128 * 1024 * 1024:
-                try:
-                    return _crop_region_data_uri(image_path, region, decoded_image=image)
-                finally:
-                    image.close()
-            _page_images[key] = image
-            while len(_page_images) > 2 or sum(i.width * i.height * len(i.getbands()) for i in _page_images.values()) > 128 * 1024 * 1024:
-                _page_images.popitem(last=False)[1].close()
+                oversized = True
+            else:
+                _page_images[key] = image
+                while len(_page_images) > 2 or sum(i.width * i.height * len(i.getbands()) for i in _page_images.values()) > 128 * 1024 * 1024:
+                    _page_images.popitem(last=False)[1].close()
         else:
             _page_images.move_to_end(key)
-        return _crop_region_data_uri(image_path, region, decoded_image=image)
+        try:
+            bbox = (
+                scaled_region_bbox(region, image.width, image.height, padding=_SHOT_PADDING)
+                if region is not None else (0, 0, image.width, image.height)
+            )
+            cropped = image.crop(bbox)
+        except Exception:
+            cropped = None
+    if cropped is None:
+        if oversized:
+            image.close()
+        return None
+    try:
+        return _encode_shot_jpeg(cropped)
+    except Exception:
+        return None
+    finally:
+        if oversized:
+            image.close()
 
 
 def render_personal_report(repositories, session_id: int, student_id: int, reports_dir: Path,
@@ -290,6 +318,20 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
     # 其他学生只参与已经算出的匿名统计；单生渲染不复制全班步骤与历次证据。
     group = copy.deepcopy(group, {id(s): s for s in group.students})
     student = copy.deepcopy(student)
+    # 掌握度随报告生成时保存；旧报告没有快照时保留本卷范围并注明，不重算。
+    knowledge = saved.get("knowledge") if isinstance(saved, dict) else None
+    if isinstance(knowledge, dict):
+        if isinstance(knowledge.get("structure"), dict):
+            group.knowledge_structure = knowledge["structure"]
+        if isinstance(knowledge.get("mastery"), dict):
+            student.knowledge_mastery = knowledge["mastery"]
+        if isinstance(knowledge.get("portrait"), dict):
+            student.portrait_mastery = knowledge["portrait"]
+    else:
+        group.knowledge_structure = {
+            **(group.knowledge_structure or {}),
+            "note": "生成个人报告后显示当时的掌握度；下方保留本卷考查范围与得分。",
+        }
     released = originals_state(context["root"], session_id) in {"clearing", "cleared"}
     page_assets: dict | None = None
     kwargs = dict(regions=context["regions"], data_root=context["root"], include_full=True)
@@ -311,3 +353,60 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
         step_diagnoses=context["step_diagnoses"].get(student_id),
         page_assets=None if online else page_assets,
         narrative_saved_at=saved.get("generated_at") if isinstance(saved, dict) else None)
+
+
+def personal_report_knowledge_candidates(reports_dir: Path, session_id: int) -> list[int]:
+    """Saved report files that have a narrative but no knowledge snapshot yet."""
+    session_dir = PersonalReportStore(Path(reports_dir))._session_dir(session_id)
+    candidates = []
+    try:
+        files = sorted(session_dir.glob("*.json"))
+    except OSError:
+        return candidates
+    for file in files:
+        try:
+            payload = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not (isinstance(payload, dict) and isinstance(payload.get("narrative"), dict)):
+            continue
+        if "knowledge" in payload:
+            continue
+        try:
+            candidates.append(int(file.stem))
+        except ValueError:
+            continue
+    return candidates
+
+
+def backfill_personal_report_knowledge(
+    repositories, session_id: int, reports_dir: Path,
+) -> dict:
+    """Attach the generation-time knowledge snapshot to saved reports lacking it.
+
+    Read path never writes; this explicit maintenance routine assembles the
+    session once and reuses the same enrich call as report generation.
+    """
+    store = PersonalReportStore(Path(reports_dir))
+    candidates = personal_report_knowledge_candidates(reports_dir, session_id)
+    result = {"candidates": len(candidates), "attached": 0, "missing": []}
+    if not candidates:
+        return result
+    root = infer_data_root(repositories.db_path)
+    data = assemble_session_analysis(repositories, int(session_id), data_root=root)
+    from backend.session_analysis import enrich_personal_knowledge
+    enrich_personal_knowledge(
+        repositories, data, root, student_ids=set(candidates), include_mastery=True,
+    )
+    by_student = {student.student_id: student for student in data.students}
+    from backend.reporting.analysis_report_exporter import personal_knowledge_snapshot
+    for student_id in candidates:
+        student = by_student.get(student_id)
+        if student is None:
+            result["missing"].append(student_id)
+            continue
+        if store.attach_knowledge(
+            session_id, student_id, personal_knowledge_snapshot(data, student)
+        ):
+            result["attached"] += 1
+    return result

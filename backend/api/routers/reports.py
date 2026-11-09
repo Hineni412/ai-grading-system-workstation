@@ -109,7 +109,6 @@ def get_personal_report_html(session_id: int, student_id: int,
 @router.get("/sessions/{session_id}/personal-reports/{student_id}/shots/{shot_key}")
 def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
         db=Depends(get_grading_db), reports_dir: Path = Depends(get_reports_dir)):
-    import base64
     from fastapi.responses import Response
     from backend.reporting.analysis_report_exporter import lost_question_shot_specs
     from backend.personal_reports import personal_render_context, crop_personal_report_shot
@@ -125,7 +124,8 @@ def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
     if student is None:
         raise ApiError(404, "personal_report_shot_not_found", "没有这张作答图")
     specs = lost_question_shot_specs(db, context["data"], student,
-        regions=context["regions"], data_root=root, include_full=True)
+        regions=context["regions"], data_root=root, include_full=True,
+        only_parent=shot_key.split(":", 1)[0])
     spec = next((s for s in specs if s["key"] == shot_key), None)
     if spec is None:
         raise ApiError(404, "personal_report_shot_not_found", "没有这张作答图")
@@ -139,15 +139,15 @@ def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
     except (ControlledFileExpired, ControlledFileTypeError) as exc:
         raise ApiError(404, "personal_report_shot_not_found", "作答图暂不可用") from exc
     try:
-        uri = crop_personal_report_shot(file.path, spec["region"])
+        payload = crop_personal_report_shot(file.path, spec["region"])
     except (OSError, ValueError) as exc:
         raise ApiError(404, "personal_report_shot_not_found", "作答图暂不可用") from exc
-    if uri is None:
+    if payload is None:
         raise ApiError(404, "personal_report_shot_not_found", "作答图暂不可用")
     # 清理可能发生在读取期间，读取完成后再核对一次。
     if originals_state(root, session_id) in {"clearing", "cleared"}:
         raise ApiError(410, "session_originals_unavailable", "原卷已释放")
-    return Response(base64.b64decode(uri.split(",", 1)[1]), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(payload, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/students/{student_id}/personal-reports")

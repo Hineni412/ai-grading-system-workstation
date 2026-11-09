@@ -428,13 +428,38 @@ def _resolve_page_image(raw_path: str, data_root: Path | None) -> Path:
     return resolve_stored_file_path(raw_path, data_root=data_root)
 
 
-def _crop_region_data_uri(
+def _resolved_page_pixel_size(image_path: Path) -> tuple[int, int] | None:
+    """Header-only size of the exact file that will be cropped."""
+    try:
+        with Image.open(image_path) as image:
+            return int(image.width), int(image.height)
+    except Exception:
+        return None
+
+
+def _encode_shot_jpeg(cropped: Image.Image, *, max_width: int = _SHOT_MAX_WIDTH) -> bytes:
+    if cropped.width > max_width:
+        ratio = max_width / cropped.width
+        cropped = cropped.resize(
+            (max_width, max(1, round(cropped.height * ratio))),
+            Image.Resampling.LANCZOS,
+        )
+    buffer = io.BytesIO()
+    cropped.convert("RGB").save(
+        buffer,
+        format="JPEG",
+        quality=_SHOT_JPEG_QUALITY,
+    )
+    return buffer.getvalue()
+
+
+def _crop_region_jpeg(
     image_path: Path,
     region: dict[str, Any] | None,
     *,
     max_width: int = _SHOT_MAX_WIDTH,
     decoded_image=None,
-) -> str | None:
+) -> bytes | None:
     try:
         from contextlib import nullcontext
         with Image.open(image_path) if decoded_image is None else nullcontext(decoded_image) as image:
@@ -443,25 +468,27 @@ def _crop_region_data_uri(
                 scaled_region_bbox(region, image.width, image.height, padding=_SHOT_PADDING)
                 if region is not None else (0, 0, image.width, image.height)
             )
-            cropped = image.crop(bbox)
-            if cropped.width > max_width:
-                ratio = max_width / cropped.width
-                cropped = cropped.resize(
-                    (max_width, max(1, round(cropped.height * ratio))),
-                    Image.Resampling.LANCZOS,
-                )
-            buffer = io.BytesIO()
-            cropped.convert("RGB").save(
-                buffer,
-                format="JPEG",
-                quality=_SHOT_JPEG_QUALITY,
-            )
+            return _encode_shot_jpeg(image.crop(bbox), max_width=max_width)
     except Exception as exc:
         logging.getLogger(__name__).warning(
-            "optional operation unavailable: _crop_region_data_uri (%s)", type(exc).__name__,
+            "optional operation unavailable: _crop_region_jpeg (%s)", type(exc).__name__,
         )
         return None
-    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _crop_region_data_uri(
+    image_path: Path,
+    region: dict[str, Any] | None,
+    *,
+    max_width: int = _SHOT_MAX_WIDTH,
+    decoded_image=None,
+) -> str | None:
+    payload = _crop_region_jpeg(
+        image_path, region, max_width=max_width, decoded_image=decoded_image,
+    )
+    if payload is None:
+        return None
+    encoded = base64.b64encode(payload).decode("ascii")
     return f"data:image/jpeg;base64,{encoded}"
 
 
@@ -498,6 +525,7 @@ def lost_question_shot_specs(
     data_root: Path | None,
     paper_context: dict[str, Any] | None = None,
     include_full: bool = False,
+    only_parent: str | None = None,
 ) -> list[dict[str, Any]]:
     """默认取失分题截图；报告阅读可取满分题，不扩大模型用图范围。"""
     if not regions:
@@ -518,29 +546,57 @@ def lost_question_shot_specs(
         lost_by_parent,
         key=lambda parent: (-lost_by_parent[parent], parent),
     )
+    if only_parent is not None:
+        ordered_parents = [parent for parent in ordered_parents if parent == only_parent]
+
+    # 每个逻辑页（正/反面）每场只解析一次落盘文件；像素尺寸同样按文件缓存，
+    # 供 crop_box 与实际裁切共用同一坐标基准。
+    page_paths: dict[str, Path | None] = {}
+    page_sizes: dict[Path, tuple[int, int] | None] = {}
+
+    def _page_image(page: str) -> Path | None:
+        if page not in page_paths:
+            raw_path = str((paper_context or {}).get(f"{page}_image") or "")
+            resolved: Path | None = None
+            if raw_path:
+                try:
+                    candidate = _resolve_page_image(raw_path, data_root)
+                    if data_root is not None:
+                        candidate.resolve().relative_to(Path(data_root).resolve())
+                        resolved = candidate
+                except (ValueError, OSError):
+                    resolved = None
+            page_paths[page] = resolved
+        return page_paths[page]
+
+    def _pixel_size(image_path: Path) -> tuple[int, int] | None:
+        if image_path not in page_sizes:
+            page_sizes[image_path] = _resolved_page_pixel_size(image_path)
+        return page_sizes[image_path]
 
     shots: list[dict[str, Any]] = []
     for parent in ordered_parents:
         matching = _find_question_regions(regions, parent)
         for index, region in enumerate(matching):
             page = _region_page(region)
-            raw_path = str((paper_context or {}).get(f"{page}_image") or "")
-            if not raw_path:
+            image_path = _page_image(page)
+            if image_path is None:
                 continue
-            try:
-                image_path = _resolve_page_image(raw_path, data_root)
-            except ValueError:
-                continue
-            if data_root is None:
-                continue
-            try:
-                image_path.resolve().relative_to(Path(data_root).resolve())
-            except (ValueError, OSError):
-                continue
+            size = _pixel_size(image_path)
+            crop_box = None
+            if size is not None:
+                width, height = size
+                left, top, right, bottom = scaled_region_bbox(
+                    region, width, height, padding=_SHOT_PADDING)
+                crop_box = {
+                    "x": left / width, "y": top / height,
+                    "w": (right - left) / width, "h": (bottom - top) / height,
+                }
             region_id = str(region.get("mapped_question_id") or region.get("detected_question_id") or parent)
             shots.append({
                 "key": parent if index == 0 else f"{parent}:{index}",
                 "image_path": image_path, "region": region, "page": page,
+                "crop_box": crop_box,
                 "parent_question_id": parent,
                 "region_question_id": region_id,
                 "caption": f"{_question_display_label(region_id)}作答区截图（原卷截图）",
@@ -592,7 +648,7 @@ def capture_lost_question_shots(repositories, data, student, *, regions, data_ro
             display_w = min(crop_w, _SHOT_MAX_WIDTH)
             display_h = max(1, round(crop_h * display_w / crop_w))
             shots[spec["key"]] = {
-                k: spec[k] for k in ("parent_question_id", "region_question_id", "caption", "page", "region")
+                k: spec[k] for k in ("parent_question_id", "region_question_id", "caption", "page", "region", "crop_box")
             }
             shots[spec["key"]].update({
                 "page_asset_id": asset["id"],
@@ -608,7 +664,7 @@ def capture_lost_question_shots(repositories, data, student, *, regions, data_ro
             continue
         used_bytes += encoded_size
         shots[spec["key"]] = {
-            k: spec[k] for k in ("parent_question_id", "region_question_id", "caption", "page", "region")
+            k: spec[k] for k in ("parent_question_id", "region_question_id", "caption", "page", "region", "crop_box")
         }
         shots[spec["key"]]["data_uri"] = data_uri
     return shots
@@ -838,6 +894,22 @@ border-radius:8px;padding:5px 14px;min-height:44px;font-size:14px;cursor:pointer
 .shot img,.shot svg{max-width:100%;display:block;margin:0 auto;border-radius:4px}
 .shot svg{height:auto}
 .shot .cap{font-size:11.5px;color:var(--muted);margin-top:6px;text-align:center}
+.shot-frame{position:relative;display:inline-block;max-width:100%;line-height:0}
+.step-box{position:absolute;border:2px solid;border-radius:3px;pointer-events:none}
+.step-box b{position:absolute;left:-2px;top:-1.5em;max-width:240px;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:700;line-height:1.4;
+padding:0 5px;border-radius:4px 4px 4px 0;color:#fff}
+.step-box.tone-red{border-color:var(--bad)} .step-box.tone-red b{background:var(--bad)}
+.step-box.tone-orange{border-color:var(--warn);border-style:dashed}
+.step-box.tone-orange b{background:var(--warn)}
+.step-box.tone-green{border-color:var(--good)} .step-box.tone-green b{background:var(--good)}
+.steplist{display:flex;flex-direction:column;gap:3px;font-size:12.5px;margin-top:2px}
+.steplist .stp{line-height:1.6}
+.steplist .stp .mark{font-weight:700}
+.steplist .stp.met .mark{color:var(--good)}
+.steplist .stp:not(.met) .mark{color:var(--bad)}
+.steplist .stp .score{color:var(--muted);white-space:nowrap}
+.steplist .stp .note{display:block;color:var(--muted);font-size:12px;padding-left:1.7em}
 .question-stem>summary{cursor:pointer;font-size:13px;color:var(--accent)}
 .shot-reference{font-size:12.5px;margin-top:8px}
 .shot-reference a{color:var(--accent)}
@@ -987,6 +1059,10 @@ _PERSONAL_GRID_JS = """
       var source = document.getElementById(slot.dataset.shotGroup);
       if(!source) return;
       Array.from(source.childNodes).forEach(function(node){slot.appendChild(node.cloneNode(true));});
+      slot.querySelectorAll('img[data-src]').forEach(function(img){
+        img.src = img.dataset.src;
+        img.removeAttribute('data-src');
+      });
       slot.dataset.loaded = 'true';
     });
   }
@@ -994,8 +1070,9 @@ _PERSONAL_GRID_JS = """
   document.addEventListener('click', function(e){
     var shot = e.target.closest('.shot-enlarge');
     if(shot && viewer){
-      var img = shot.querySelector('img,svg');
-      var enlarged = img.cloneNode(true);
+      var frame = shot.querySelector('.shot-frame');
+      var target = frame || shot.querySelector('img,svg');
+      var enlarged = target.cloneNode(true);
       viewer.querySelector('.shot-viewer-scroll').replaceChildren(enlarged);
       viewer.showModal();
     }
@@ -1233,6 +1310,68 @@ def _knowledge_rows(
         )
     rows.sort(key=lambda row: (row["rate"] is None, row["rate"] or 0))
     return rows
+
+
+def personal_knowledge_snapshot(data: SessionAnalysisData, student: StudentReportData) -> dict[str, Any]:
+    """Per-student knowledge snapshot stored inside a saved personal report.
+
+    Keeps only what the renderers read: this student's exam backfill keys and
+    portrait keys, plus their catalog ancestor chains (chapter/section labels
+    and parent references walk them). Catalog keeps needed items, associations
+    keep edges whose two endpoints are both needed, mastery keeps needed keys.
+    """
+    snapshot = data.knowledge_structure or {}
+    catalog = {
+        str(item.get("knowledge_key")): item
+        for item in snapshot.get("catalog") or []
+        if isinstance(item, dict)
+    }
+    needed = {str(key) for key in (student.portrait_mastery or {})}
+    for record in student.records:
+        if record.max_score <= 0:
+            continue
+        entries = data.knowledge_backfill.get(record.question_id)
+        if entries is None:
+            entries = data.knowledge_backfill.get(parent_question_id(record.question_id), [])
+        for entry in entries or []:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("stable_key") or entry.get("path") or "")
+            if key:
+                needed.add(key)
+    for key in list(needed):
+        cursor = catalog.get(key) or {}
+        seen = {key}
+        while cursor:
+            parent = str(cursor.get("parent_knowledge_key") or "")
+            if not parent or parent in seen:
+                break
+            seen.add(parent)
+            needed.add(parent)
+            cursor = catalog.get(parent) or {}
+    structure = {
+        field: value for field, value in snapshot.items()
+        if field not in {"catalog", "associations"}
+    }
+    structure["catalog"] = [
+        item for item in snapshot.get("catalog") or []
+        if isinstance(item, dict) and str(item.get("knowledge_key")) in needed
+    ]
+    structure["associations"] = [
+        edge for edge in snapshot.get("associations") or []
+        if isinstance(edge, dict)
+        and str(edge.get("topic_key")) in needed
+        and str(edge.get("skill_key")) in needed
+    ]
+    mastery = {
+        key: value for key, value in (student.knowledge_mastery or {}).items()
+        if str(key) in needed
+    }
+    return {
+        "structure": structure,
+        "mastery": mastery,
+        "portrait": student.portrait_mastery or {},
+    }
 
 
 def _personal_knowledge_view(data: SessionAnalysisData, student: StudentReportData) -> dict[str, Any]:
@@ -2059,6 +2198,130 @@ def _page_asset_defs(page_assets: dict[str, dict[str, Any]] | None) -> str:
             f'<defs>{images}</defs></svg>')
 
 
+def _rect_iou(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+    intersection = ix * iy
+    if intersection <= 0:
+        return 0.0
+    union = aw * ah + bw * bh - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def _merge_step_rects(
+    candidates: list[tuple[str, tuple[float, float, float, float]]],
+) -> list[tuple[list[str], tuple[float, float, float, float]]]:
+    """IoU>0.8 的笔迹框合并为一个覆盖矩形；返回 (states, union_rect)。"""
+    clusters: list[dict[str, Any]] = []
+    for state, (x, y, w, h) in candidates:
+        target = None
+        for cluster in clusters:
+            if _rect_iou((x, y, w, h), cluster["rect"]) > 0.8:
+                target = cluster
+                break
+        if target is None:
+            clusters.append({"states": [state], "rect": (x, y, w, h)})
+        else:
+            target["states"].append(state)
+            ox, oy, ow, oh = target["rect"]
+            left, top = min(ox, x), min(oy, y)
+            target["rect"] = (
+                left, top,
+                max(ox + ow, x + w) - left,
+                max(oy + oh, y + h) - top,
+            )
+    return [(cluster["states"], cluster["rect"]) for cluster in clusters]
+
+
+def _step_overlay_rects(
+    shot: dict[str, Any],
+    parents: list[str],
+    student: StudentReportData,
+    step_diagnoses: dict[str, dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """逐小问把笔迹框换算成截图窗口内的覆盖矩形；无框步骤不产生覆盖。"""
+    crop = shot.get("crop_box")
+    if not isinstance(crop, dict):
+        return []
+    try:
+        cx, cy, cw, ch = (float(crop[key]) for key in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError):
+        return []
+    if cw <= 0 or ch <= 0:
+        return []
+    page = str(shot.get("page") or "front")
+    records_by_parent: dict[str, list[StudentQuestionRecord]] = {}
+    for record in student.records:
+        records_by_parent.setdefault(parent_question_id(record.question_id), []).append(record)
+    overlays: list[dict[str, Any]] = []
+    for parent in parents or []:
+        for record in records_by_parent.get(parent, []):
+            diagnosis = (step_diagnoses or {}).get(record.question_id)
+            if not isinstance(diagnosis, dict) or diagnosis.get("availability") != "available":
+                continue
+            candidates = []
+            for step in diagnosis.get("steps") or []:
+                state = str(step.get("state") or "")
+                if not state or state in {"blank", "unknown"}:
+                    continue
+                box = step.get("box")
+                if not isinstance(box, dict) or str(box.get("page") or "") != page:
+                    continue
+                try:
+                    rect = tuple(float(box[key]) for key in ("x", "y", "w", "h"))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                x, y, w, h = rect
+                if w <= 0 or h <= 0:
+                    continue
+                if not (cx <= x + w / 2 <= cx + cw and cy <= y + h / 2 <= cy + ch):
+                    continue
+                candidates.append((state, rect))
+            coordinates = question_id_coordinates(record.question_id)
+            part = coordinates[1] if coordinates is not None else None
+            label = (f"({part})" if part is not None
+                     else _question_cell_label(record.question_id))
+            label += f" {fmt_num(record.score)}/{fmt_num(record.max_score)}"
+            for states, rect in _merge_step_rects(candidates):
+                tone = ("red" if any(s in {"independent", "carried"} for s in states)
+                        else "orange" if "uncertain" in states else "green")
+                overlays.append({"rect": rect, "tone": tone, "label": label})
+    return overlays
+
+
+def _step_overlay_style(
+    rect: tuple[float, float, float, float],
+    crop: dict[str, Any],
+) -> str:
+    """页内比例矩形 → 截图窗口内的百分比定位（钳制在 0–100）。"""
+    cx, cy, cw, ch = (float(crop[key]) for key in ("x", "y", "w", "h"))
+    x, y, w, h = rect
+    left = min(100.0, max(0.0, (x - cx) / cw * 100))
+    top = min(100.0, max(0.0, (y - cy) / ch * 100))
+    width = min(100.0 - left, max(0.0, w / cw * 100))
+    height = min(100.0 - top, max(0.0, h / ch * 100))
+    return (f"left:{left:.2f}%;top:{top:.2f}%;"
+            f"width:{width:.2f}%;height:{height:.2f}%;")
+
+
+def _shot_overlay_marks(shot: dict[str, Any]) -> str:
+    overlays = shot.get("step_overlays") or []
+    crop = shot.get("crop_box")
+    if not overlays or not isinstance(crop, dict):
+        return ""
+    return "".join(
+        f'<span class="step-box tone-{overlay["tone"]}" '
+        f'style="{_step_overlay_style(overlay["rect"], crop)}">'
+        f'<b>{esc(overlay["label"])}</b></span>'
+        for overlay in overlays
+    )
+
+
 def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True) -> str:
     sources = []
     for key, group in shots.items():
@@ -2066,12 +2329,19 @@ def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True)
         def _shot_visual(shot: dict[str, Any]) -> str:
             if shot.get("page_asset_id"):
                 left, top, width, height = shot["view_box"]
-                return (f'<svg viewBox="{left} {top} {width} {height}" '
+                visual = (f'<svg viewBox="{left} {top} {width} {height}" '
                         f'width="{shot["display_width"]}" height="{shot["display_height"]}" '
                         f'role="img" aria-label="{esc(label)}作答截图">'
                         f'<use href="#{esc(shot["page_asset_id"])}"/></svg>')
-            return (f'<img src="{esc(shot.get("src") or shot["data_uri"])}" '
-                    f'alt="{esc(label)}作答截图">')
+            else:
+                source = shot.get("src") or shot.get("data_uri")
+                if hidden and shot.get("src"):
+                    # 隐藏源不写 src：打开题目面板时由脚本补上，避免首屏全量请求。
+                    visual = f'<img data-src="{esc(source)}" alt="{esc(label)}作答截图">'
+                else:
+                    lazy = ' loading="lazy"' if not hidden and shot.get("src") else ""
+                    visual = f'<img src="{esc(source)}"{lazy} alt="{esc(label)}作答截图">'
+            return f'<div class="shot-frame">{visual}{_shot_overlay_marks(shot)}</div>'
         images = "".join(
             f'<div class="shot"><button type="button" class="shot-enlarge" aria-label="放大{esc(label)}作答截图">'
             f'{_shot_visual(shot)}</button>'
@@ -2244,8 +2514,9 @@ def _question_detail_template(
         body.append(f'<div class="qd-fb">{_report_paragraphs(feedback)}</div>')
     more = ['<div class="qmore" hidden>']
     fallback = ((info.question_text or info.stem_summary) if info is not None else "") or title
-    more.append(_stem_block_html(info, fallback, _question_display_label(parent)))
     evidence = _shots_html(shots, parent, title, inline=True)
+    if not evidence:
+        more.append(_stem_block_html(info, fallback, _question_display_label(parent)))
     more.append(evidence or ('<div class="note">原卷已释放，无法显示作答图；分数与批语不受影响。</div>'
                             if originals_released else '<div class="note">未找到本题作答截图；分数与批语保留。</div>'))
     kv = []
@@ -2255,10 +2526,9 @@ def _question_detail_template(
     comment = _real_teacher_comment(record)
     if comment:
         kv.append(f'<dt>老师批语</dt><dd>{_report_inline_math(comment)}</dd>')
-    if record.lost:
-        step_row = _step_diagnosis_html(step_diagnosis, _personal_cell_status(record))
-        if step_row:
-            kv.append(step_row)
+    step_row = _step_list_html(step_diagnosis, _personal_cell_status(record))
+    if step_row:
+        kv.append(step_row)
     if kv:
         more.append(f'<dl class="kv">{"".join(kv)}</dl>')
     if analysis and analysis.get("solution_source") == "reference" and not (info and info.reference_analysis):
@@ -2272,35 +2542,55 @@ def _question_detail_template(
     return "".join(body)
 
 
-def _step_diagnosis_html(
+_STEP_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
+
+
+def _step_list_html(
     diagnosis: dict[str, Any] | None,
     record_status: str = "",
 ) -> str:
+    """逐步得分列表：每步一行，含目标、分值、达成标记与失分说明。"""
     if not diagnosis or record_status == "blank":
         return ""
-    from backend.step_diagnosis import STEP_STATE_LABELS, STEP_SOURCE_LABELS
     if diagnosis.get("availability") != "available":
         return ""
-    independent = next(
-        (key for key, label in STEP_STATE_LABELS.items() if label == "独立失分"),
-        "independent",
-    )
-    rows = []
-    for step in diagnosis.get("steps") or []:
-        if step.get("state") != independent:
-            continue
-        reason = str(step.get("reason") or "").strip()
-        note = (
-            f'<div class="note">{_report_inline_math(reason)}</div>'
-            if reason and not _STEP_REASON_BOILERPLATE_RE.match(reason)
-            else ""
-        )
-        rows.append(f'<div>{_report_inline_math(str(step.get("goal") or ""))}{note}</div>')
-    if not rows:
+    from backend.step_diagnosis import STEP_SOURCE_LABELS
+    steps = [step for step in (diagnosis.get("steps") or []) if isinstance(step, dict)]
+    if not steps:
         return ""
-    source = STEP_SOURCE_LABELS.get(diagnosis.get("source"), "")
-    title = f"卡在哪一步（{source}）" if source else "卡在哪一步"
-    return f'<dt>{esc(title)}</dt><dd>{"".join(rows)}</dd>'
+    source = STEP_SOURCE_LABELS.get(str(diagnosis.get("source") or ""), "")
+    title = f"各步得分（{source}）" if source else "各步得分"
+    rows = []
+    for index, step in enumerate(steps):
+        state = str(step.get("state") or "")
+        met = state == "met"
+        goal = _report_inline_math(str(step.get("goal") or ""))
+        max_score = step.get("max_score")
+        score_text = f"（{fmt_num(max_score)}分）" if max_score is not None else ""
+        note = ""
+        if not met:
+            parts = []
+            brief = str(step.get("brief") or "").strip()
+            reason = str(step.get("reason") or "").strip()
+            if brief:
+                parts.append(brief)
+            elif reason and not _STEP_REASON_BOILERPLATE_RE.match(reason):
+                parts.append(reason)
+            if state == "carried":
+                parts.append("受前一步影响")
+            elif state == "uncertain":
+                parts.append("AI 判不准")
+            if not step.get("box"):
+                parts.append("（卷面未找到这一步）")
+            note = "；".join(part for part in parts if part)
+        number = _STEP_CIRCLED[index] if index < len(_STEP_CIRCLED) else f"({index + 1})"
+        note_html = f'<div class="note">{_report_inline_math(note)}</div>' if note else ""
+        rows.append(
+            f'<div class="stp{" met" if met else ""}"><b class="mark">{"✓" if met else "✗"}</b> '
+            f'{number} <span class="goal">{goal}</span> <span class="score">{esc(score_text)}</span>'
+            f'{note_html}</div>'
+        )
+    return f'<dt>{esc(title)}</dt><dd><div class="steplist">{"".join(rows)}</div></dd>'
 
 
 def _lost_appendix_html(
@@ -2343,9 +2633,9 @@ def _lost_appendix_html(
             f'<span class="score">得 {fmt_num(gscore)} 分 / 满分 {fmt_num(gmax)} 分</span></div>',
             _personal_review_link(parent) if review_links else "",
         ]
-        if not objective:
-            parts.append(_stem_block_html(info, fallback, title))
         group_has_shots = bool(_shots_for_parent(shots, parent))
+        if not objective and not group_has_shots:
+            parts.append(_stem_block_html(info, fallback, title))
         for record in sorted(recs, key=lambda r: question_id_coordinates(r.question_id) or (10**9, 0)):
             part_info = info_by_qid.get(record.question_id)
             analysis = analysis_by_qid.get(record.question_id)
@@ -2355,7 +2645,7 @@ def _lost_appendix_html(
                 and not (part_info and part_info.reference_analysis)
             ):
                 analysis = {**analysis, "solution_source": "ai"}
-            step_row = _step_diagnosis_html(
+            step_row = _step_list_html(
                 (step_diagnoses or {}).get(record.question_id),
                 _personal_cell_status(record),
             )
@@ -2397,7 +2687,7 @@ def _lost_appendix_html(
                 + analysis_html
                 + "</div>"
             )
-        if objective:
+        if objective and not group_has_shots:
             parts.append(f'<details class="question-stem"><summary>查看题面 · {esc(title)}</summary>'
                          f'{_stem_block_html(info, fallback, title)}</details>')
         parts.append(_shots_html(shots, parent, title, inline=True, shown_groups=shown_groups))
@@ -2588,6 +2878,11 @@ def _render_personal_html(
     pending_ai = bool(ai_placeholder) and narrative is None
     info_by_qid = {info.question_id: info for info in data.questions}
     shots = _display_shot_groups(shots, info_by_qid)
+    if step_diagnoses:
+        for shot_group in shots.values():
+            for shot in shot_group["items"]:
+                shot["step_overlays"] = _step_overlay_rects(
+                    shot, shot_group["parents"], student, step_diagnoses)
     analysis_by_qid = _narrative_analysis_index(narrative, info_by_qid)
     history = [e for e in (history or []) if isinstance(e, dict)]
     error_map = error_map or {}
@@ -3387,6 +3682,7 @@ class AnalysisReportGenerator:
                             source=dict(session_name=data.session_name, student_name=student.student_name,
                                         student_code=student.student_code, class_name=student.class_name),
                             generated_at=self._input_sampled_at,
+                            knowledge=personal_knowledge_snapshot(data, student),
                         )
                     if self.reports_dir is not None and narrative_mode == "generate" and not from_store and narrative is not None:
                         updated_student_ids.add(student.student_id)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from question_bank.stored_json import load_stored_json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -172,6 +173,27 @@ def session_step_diagnosis_token(
             snapshot_path(root / "config" / "uploaded", int(session_id))
         ),
     )
+
+
+def _step_evidence_box(record: Any) -> dict[str, Any] | None:
+    """Validated page-relative box from an AI step record; None when absent/invalid."""
+    if not isinstance(record, Mapping):
+        return None
+    box = record.get("evidence_box")
+    if not isinstance(box, Mapping):
+        return None
+    page = str(box.get("page") or "").strip().lower()
+    if page not in {"front", "back"}:
+        return None
+    try:
+        values = {key: float(box.get(key)) for key in ("x", "y", "w", "h")}
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in values.values()):
+        return None
+    if values["w"] <= 0 or values["h"] <= 0:
+        return None
+    return {"page": page, **{key: round(values[key], 4) for key in ("x", "y", "w", "h")}}
 
 
 def _build_session_step_diagnosis_uncached(
@@ -354,15 +376,42 @@ def _build_session_step_diagnosis_uncached(
             if teacher is None and state.get("answer_is_blank_or_no_valid_work"):
                 states = {str(step["step_id"]): "blank" for step in item.steps}
             by_step = {str(record.get("step_id")): record for record in records if isinstance(record, Mapping)}
+            # 位置框与简短批注只来自 AI 记录：教师逐步记录不含笔迹坐标。
+            ai_records = [
+                record for record in (state.get("step_assessments") or [])
+                if isinstance(record, Mapping)
+            ]
+            step_parts = {
+                str(step["step_id"]): str(step.get("part_id") or "")
+                for step in item.steps
+            }
+
+            def _ai_step_record(sid: str) -> Mapping | None:
+                part_id = step_parts.get(sid, "")
+                matches = [
+                    record for record in ai_records
+                    if str(record.get("step_id") or "") == sid
+                    and (not record.get("part_id") or not part_id
+                         or str(record["part_id"]) == part_id)
+                ]
+                return matches[0] if matches else None
+
             entries = []
             for sid, status in states.items():
                 step_info = info[(qid, sid)]
                 step_info["counts"][status] += 1
                 if source == "teacher_confirmed_ai" and status == "independent":
                     step_info["counts"]["independent_confirmed_ai"] += 1
+                ai_record = _ai_step_record(sid)
+                brief = ""
+                if source in {"ai", "teacher_confirmed_ai"} and ai_record is not None:
+                    brief = str(ai_record.get("brief") or "").strip()
                 entries.append({"step_id": sid, "goal": step_info["goal"], "state": status,
                     "key_steps": step_info["key_steps"],
-                    "reason": "" if status == "blank" else _step_reason(by_step.get(sid) or {}, source)})
+                    "reason": "" if status == "blank" else _step_reason(by_step.get(sid) or {}, source),
+                    "box": _step_evidence_box(ai_record),
+                    "max_score": step_info["score"],
+                    "brief": brief})
                 for target in step_info["key_steps"]:
                     bucket = buckets[target["key"]]
                     bucket[status].add(student_id)
