@@ -20,17 +20,6 @@ _PERSONAL_REPORT_REPLACE_LOCK = threading.Lock()
 _LEGACY_INDEX_CACHE = ResultCache(32, max_bytes=8 * 1024 * 1024)
 
 
-def _json_safe(value: Any) -> Any:
-    """Recursively keep only JSON-native values; other objects become their str()."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    return str(value)
-
-
 def resolve_result_state(
     stored: Mapping[str, Any] | None,
     kind: str,
@@ -135,7 +124,6 @@ class PersonalReportStore:
         needs_update: bool = False,
         source: Mapping[str, Any] | None = None,
         generated_at: str | None = None,
-        knowledge: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(self._path(session_id, student_id)) as storage_temporary:
@@ -145,8 +133,6 @@ class PersonalReportStore:
                      "generated_at": generated_at or datetime.now().isoformat(timespec="seconds")}
             if source is not None:
                 entry["source"] = dict(source)
-            if knowledge is not None:
-                entry["knowledge"] = _json_safe(dict(knowledge))
             session_dir = self._session_dir(session_id)
             session_dir.mkdir(parents=True, exist_ok=True)
             target = self._path(session_id, student_id)
@@ -160,38 +146,6 @@ class PersonalReportStore:
             finally:
                 temp.unlink(missing_ok=True)
             return entry
-
-    def attach_knowledge(
-        self,
-        session_id: int,
-        student_id: int,
-        knowledge: Mapping[str, Any],
-    ) -> bool:
-        """Add/overwrite only the "knowledge" key of an existing saved file.
-
-        Legacy-index-only entries have no file and are skipped (returns False).
-        """
-        from backend.files.storage_ledger import track_storage_files
-        target = self._path(session_id, student_id)
-        try:
-            payload = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return False
-        if not isinstance(payload, dict):
-            return False
-        payload["knowledge"] = _json_safe(dict(knowledge))
-        session_dir = self._session_dir(session_id)
-        with track_storage_files(target) as storage_temporary:
-            with tempfile.NamedTemporaryFile(dir=session_dir, prefix=f".{target.stem}.", suffix=".tmp", delete=False) as handle:
-                temp = Path(handle.name)
-                storage_temporary.append(temp)
-            try:
-                temp.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-                with _PERSONAL_REPORT_REPLACE_LOCK:
-                    os.replace(temp, target)
-            finally:
-                temp.unlink(missing_ok=True)
-        return True
 
     def list(self, session_id: int) -> dict[int, dict[str, Any]]:
         entries: dict[int, dict[str, Any]] = {}

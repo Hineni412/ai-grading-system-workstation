@@ -423,6 +423,21 @@ class SemesterMasteryStore:
                 return None
             return (stored_blob(saved[0]), saved[1]), stale
 
+    def read_personal_portrait(self, volume_id, session_id):
+        """Published per-exam portrait rows for one session, or None.
+
+        Content is {student_id: {knowledge_key: {tier, observation_count,
+        full_correct_count, recent_trend}}} computed at publish time.
+        """
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT content FROM semester_mastery_responses "
+                "WHERE volume_id=? AND request_key=?",
+                (str(volume_id), f"personal-portrait:{int(session_id)}")).fetchone()
+        if row is None:
+            return None
+        return pickle.loads(stored_blob(row[0]))
+
     def publication_identity(self, volume_id):
         """(source_revision, natural_week, parameter_version, published_at) or None."""
         with closing(self._connect()) as connection:
@@ -444,6 +459,8 @@ class SemesterMasteryStore:
                 "AND r.validity<>'key-step-evidence') "
                 "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id "
                 "AND r.request_key=?) "
+                "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id "
+                "AND r.request_key='personal-portrait:index') "
                 "ORDER BY u.volume_id", (_KEY_STEP_EVIDENCE,))]
 
     def volumes(self):

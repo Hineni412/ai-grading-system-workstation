@@ -1312,68 +1312,6 @@ def _knowledge_rows(
     return rows
 
 
-def personal_knowledge_snapshot(data: SessionAnalysisData, student: StudentReportData) -> dict[str, Any]:
-    """Per-student knowledge snapshot stored inside a saved personal report.
-
-    Keeps only what the renderers read: this student's exam backfill keys and
-    portrait keys, plus their catalog ancestor chains (chapter/section labels
-    and parent references walk them). Catalog keeps needed items, associations
-    keep edges whose two endpoints are both needed, mastery keeps needed keys.
-    """
-    snapshot = data.knowledge_structure or {}
-    catalog = {
-        str(item.get("knowledge_key")): item
-        for item in snapshot.get("catalog") or []
-        if isinstance(item, dict)
-    }
-    needed = {str(key) for key in (student.portrait_mastery or {})}
-    for record in student.records:
-        if record.max_score <= 0:
-            continue
-        entries = data.knowledge_backfill.get(record.question_id)
-        if entries is None:
-            entries = data.knowledge_backfill.get(parent_question_id(record.question_id), [])
-        for entry in entries or []:
-            if not isinstance(entry, dict):
-                continue
-            key = str(entry.get("stable_key") or entry.get("path") or "")
-            if key:
-                needed.add(key)
-    for key in list(needed):
-        cursor = catalog.get(key) or {}
-        seen = {key}
-        while cursor:
-            parent = str(cursor.get("parent_knowledge_key") or "")
-            if not parent or parent in seen:
-                break
-            seen.add(parent)
-            needed.add(parent)
-            cursor = catalog.get(parent) or {}
-    structure = {
-        field: value for field, value in snapshot.items()
-        if field not in {"catalog", "associations"}
-    }
-    structure["catalog"] = [
-        item for item in snapshot.get("catalog") or []
-        if isinstance(item, dict) and str(item.get("knowledge_key")) in needed
-    ]
-    structure["associations"] = [
-        edge for edge in snapshot.get("associations") or []
-        if isinstance(edge, dict)
-        and str(edge.get("topic_key")) in needed
-        and str(edge.get("skill_key")) in needed
-    ]
-    mastery = {
-        key: value for key, value in (student.knowledge_mastery or {}).items()
-        if str(key) in needed
-    }
-    return {
-        "structure": structure,
-        "mastery": mastery,
-        "portrait": student.portrait_mastery or {},
-    }
-
-
 def _personal_knowledge_view(data: SessionAnalysisData, student: StudentReportData) -> dict[str, Any]:
     from question_bank.question_types import is_type_key
 
@@ -3682,7 +3620,6 @@ class AnalysisReportGenerator:
                             source=dict(session_name=data.session_name, student_name=student.student_name,
                                         student_code=student.student_code, class_name=student.class_name),
                             generated_at=self._input_sampled_at,
-                            knowledge=personal_knowledge_snapshot(data, student),
                         )
                     if self.reports_dir is not None and narrative_mode == "generate" and not from_store and narrative is not None:
                         updated_student_ids.add(student.student_id)

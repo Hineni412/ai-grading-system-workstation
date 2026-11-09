@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -134,17 +133,21 @@ def personal_report_summary(repositories, session_id: int, reports_dir: Path) ->
     return counts
 
 
-def _read_generation(repositories, root: Path, reports_dir: Path):
-    """渲染上下文的失效输入：成绩、题库资料与班级整理；掌握度改读报告内快照。"""
+def _read_generation(repositories, session_id: int, root: Path, reports_dir: Path):
+    """渲染上下文的失效输入：成绩、题库资料、班级整理与学期掌握度发布版本。"""
     from integration.data_generation import commit_generation, data_version_token
     from integration.diagnosis_profile_service import _dir_generation
+    from integration.semester_mastery_store import publication_identity
     bank = root / "databases" / "question_bank.db"
+    session = repositories.sessions.get_grading_session(session_id) or {}
+    volume = str(session.get('curriculum_volume_id') or '')
     return (
         data_version_token(repositories.db_path, "results")
         or commit_generation(repositories.db_path),
         data_version_token(bank, "materials") or commit_generation(bank)
         if bank.is_file()
         else None,
+        publication_identity(bank, volume) if bank.is_file() and volume else None,
         _dir_generation(reports_dir / ".class_analysis"))
 
 
@@ -216,12 +219,12 @@ def personal_render_context(repositories, session_id: int, reports_dir: Path) ->
         except OSError:
             pass
     key = (str(repositories.db_path), session_id, mtime, originals_state(root, session_id),
-           tuple((s.get('id'), s.get('name'), s.get('graded_at'), s.get('is_deleted')) for s in sessions), _read_generation(repositories, root, reports_dir), snapshot_stamp)
+           tuple((s.get('id'), s.get('name'), s.get('graded_at'), s.get('is_deleted')) for s in sessions), _read_generation(repositories, session_id, root, reports_dir), snapshot_stamp)
     def prepare():
         data = assemble_session_analysis(repositories, session_id, data_root=root)
         enrich_personal_questions(repositories, data, root)
-        # 掌握度在生成时随报告保存；读取只做知识点归属解析，不重算学期掌握度。
-        enrich_personal_knowledge(repositories, data, root, include_mastery=False)
+        # 掌握度每次渲染都读后台发布的学期结果；后台更新期间显示上一版。
+        enrich_personal_knowledge(repositories, data, root)
         context = dict(data=data, root=root,
             groups=split_session_analysis_by_class(data), histories=_load_student_histories(repositories, data, root),
             regions=load_session_regions(repositories, session_id, data_root=root),
@@ -318,20 +321,6 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
     # 其他学生只参与已经算出的匿名统计；单生渲染不复制全班步骤与历次证据。
     group = copy.deepcopy(group, {id(s): s for s in group.students})
     student = copy.deepcopy(student)
-    # 掌握度随报告生成时保存；旧报告没有快照时保留本卷范围并注明，不重算。
-    knowledge = saved.get("knowledge") if isinstance(saved, dict) else None
-    if isinstance(knowledge, dict):
-        if isinstance(knowledge.get("structure"), dict):
-            group.knowledge_structure = knowledge["structure"]
-        if isinstance(knowledge.get("mastery"), dict):
-            student.knowledge_mastery = knowledge["mastery"]
-        if isinstance(knowledge.get("portrait"), dict):
-            student.portrait_mastery = knowledge["portrait"]
-    else:
-        group.knowledge_structure = {
-            **(group.knowledge_structure or {}),
-            "note": "生成个人报告后显示当时的掌握度；下方保留本卷考查范围与得分。",
-        }
     released = originals_state(context["root"], session_id) in {"clearing", "cleared"}
     page_assets: dict | None = None
     kwargs = dict(regions=context["regions"], data_root=context["root"], include_full=True)
@@ -353,60 +342,3 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
         step_diagnoses=context["step_diagnoses"].get(student_id),
         page_assets=None if online else page_assets,
         narrative_saved_at=saved.get("generated_at") if isinstance(saved, dict) else None)
-
-
-def personal_report_knowledge_candidates(reports_dir: Path, session_id: int) -> list[int]:
-    """Saved report files that have a narrative but no knowledge snapshot yet."""
-    session_dir = PersonalReportStore(Path(reports_dir))._session_dir(session_id)
-    candidates = []
-    try:
-        files = sorted(session_dir.glob("*.json"))
-    except OSError:
-        return candidates
-    for file in files:
-        try:
-            payload = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        if not (isinstance(payload, dict) and isinstance(payload.get("narrative"), dict)):
-            continue
-        if "knowledge" in payload:
-            continue
-        try:
-            candidates.append(int(file.stem))
-        except ValueError:
-            continue
-    return candidates
-
-
-def backfill_personal_report_knowledge(
-    repositories, session_id: int, reports_dir: Path,
-) -> dict:
-    """Attach the generation-time knowledge snapshot to saved reports lacking it.
-
-    Read path never writes; this explicit maintenance routine assembles the
-    session once and reuses the same enrich call as report generation.
-    """
-    store = PersonalReportStore(Path(reports_dir))
-    candidates = personal_report_knowledge_candidates(reports_dir, session_id)
-    result = {"candidates": len(candidates), "attached": 0, "missing": []}
-    if not candidates:
-        return result
-    root = infer_data_root(repositories.db_path)
-    data = assemble_session_analysis(repositories, int(session_id), data_root=root)
-    from backend.session_analysis import enrich_personal_knowledge
-    enrich_personal_knowledge(
-        repositories, data, root, student_ids=set(candidates), include_mastery=True,
-    )
-    by_student = {student.student_id: student for student in data.students}
-    from backend.reporting.analysis_report_exporter import personal_knowledge_snapshot
-    for student_id in candidates:
-        student = by_student.get(student_id)
-        if student is None:
-            result["missing"].append(student_id)
-            continue
-        if store.attach_knowledge(
-            session_id, student_id, personal_knowledge_snapshot(data, student)
-        ):
-            result["attached"] += 1
-    return result

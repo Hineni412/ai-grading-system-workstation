@@ -1570,16 +1570,30 @@ def _slim_personal_mastery_item(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def personal_portrait_items(mastery, student_id, resolver) -> dict[str, dict[str, Any]]:
+    """Filter a semester_mastery result down to one student's portrait keys.
+
+    The background publication stores these rows; reports only read them.
+    """
+    from question_bank.question_types import is_training_target
+    parents = {r.target_key for r in resolver.relations if r.relation_type == 'parent'}
+    return {
+        key: {field: getattr(item, field) for field in
+              ('tier', 'observation_count', 'full_correct_count', 'recent_trend')}
+        for (sid, key), item in mastery.items()
+        if sid == str(student_id) and key not in parents
+        and int(item.observation_count or 0) > 0
+        and is_training_target(key, resolver)}
+
+
 def enrich_personal_knowledge(
     repositories: GradingRepositoryAccess, data: SessionAnalysisData,
     data_root: Path | None, *, student_ids: set[int] | None = None,
-    include_mastery: bool = True,
 ) -> None:
     """Freeze the existing semester diagnosis once for the whole export batch.
 
-    include_mastery=False keeps only the cheap resolver pass (stable keys and
-    target kinds); callers that render a saved report use the stored snapshot
-    instead of recomputing semester mastery.
+    掌握度每次渲染都读后台发布的学期结果；发布更新期间显示上一版并注明。
+    学情肖像读发布时按本场时间算好的行，缺失时留空，不现算。
     """
     from integration.diagnosis_profile_service import DiagnosisProfileService
     from question_bank.current_knowledge import (
@@ -1597,10 +1611,23 @@ def enrich_personal_knowledge(
     selected = [student for student in data.students if student_ids is None or student.student_id in student_ids]
     for student in selected:
         student.knowledge_mastery = {}
+        student.portrait_mastery = {}
     if not path.is_file() or not selected:
         return
     session = repositories.sessions.get_grading_session(data.session_id) or {}
     volume = str(session.get('curriculum_volume_id') or '').strip()
+    if volume:
+        # 学情肖像是发布时按本场考试时间算好的快照；未发布时留空，不现算。
+        try:
+            from integration.semester_mastery_store import SemesterMasteryStore
+            portraits = SemesterMasteryStore(path).read_personal_portrait(volume, data.session_id)
+            if not isinstance(portraits, dict):
+                portraits = None
+            for student in selected:
+                student.portrait_mastery = dict(
+                    (portraits or {}).get(str(student.student_id)) or {})
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            pass  # 肖像只是附加汇总，缺失不阻断报告。
     try:
         resolver = CurrentKnowledgeResolver.from_active_database(path)
         # Exact current identities only; never join two nodes by a short label.
@@ -1620,33 +1647,16 @@ def enrich_personal_knowledge(
         if not volume:
             snapshot['note'] = '这场考试尚未关联教学学期，暂不展示当前掌握度；下方保留本卷考查范围与得分。'
             return
-        if include_mastery:
-            with reading(path) as connection:
-                service = DiagnosisProfileService(repositories.db_path, path, grading_db=repositories,
-                                                  question_bank_connection=connection, data_root=root)
-                profile = service.build_tag_profiles(
-                    scope={'mode': 'selected', 'student_ids': [str(student.student_id) for student in selected], 'use_historical_fallback': False},
-                    exam_scope={'mode': 'semester', 'curriculum_volume_id': volume},
-                )
-                try:
-                    # 学情肖像按本场时间截取掌握度：之后的考试与训练不影响本场报告。
-                    from question_bank.mastery.current import _parse_datetime
-                    cutoff = _parse_datetime(service.mastery_session_times(
-                        exam_scope={'mode': 'semester', 'curriculum_volume_id': volume}
-                    ).get(str(data.session_id)))
-                    if cutoff is not None:
-                        mastery = service.semester_mastery(profile, as_of=cutoff, evidence_until=cutoff)
-                        parents = {r.target_key for r in resolver.relations if r.relation_type == 'parent'}
-                        for student in selected:
-                            student.portrait_mastery = {
-                                key: {field: getattr(item, field) for field in
-                                      ('tier', 'observation_count', 'full_correct_count', 'recent_trend')}
-                                for (sid, key), item in mastery.items()
-                                if sid == str(student.student_id) and key not in parents
-                                and int(item.observation_count or 0) > 0
-                                and is_training_target(key, resolver)}
-                except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, ValueError, TypeError):
-                    pass  # 肖像只是附加汇总，缺失不阻断报告。
+        with reading(path) as connection:
+            from path_manager import get_path_manager
+            service = DiagnosisProfileService(
+                repositories.db_path, path, grading_db=repositories,
+                question_bank_connection=connection, data_root=root,
+                materialized_mastery=bool(getattr(get_path_manager(), 'materialized_mastery', False)))
+            profile = service.build_tag_profiles(
+                scope={'mode': 'selected', 'student_ids': [str(student.student_id) for student in selected], 'use_historical_fallback': False},
+                exam_scope={'mode': 'semester', 'curriculum_volume_id': volume},
+            )
             snapshot.update(catalog=profile.get('knowledge_catalog') or [],
                             associations=profile.get('knowledge_associations') or [],
                             target_kind=profile.get('target_kind') or snapshot['target_kind'],
@@ -1654,8 +1664,6 @@ def enrich_personal_knowledge(
         observed_kinds = {entry.get('target_kind') for entries in data.knowledge_backfill.values() for entry in entries if entry.get('target_kind')}
         if observed_kinds:
             snapshot['target_kind'] = next(iter(observed_kinds)) if len(observed_kinds) == 1 else 'mixed'
-        if not include_mastery:
-            return
         profiles = {str(item['student_id']): item for item in profile.get('students', [])}
         for student in selected:
             student.knowledge_mastery = {
@@ -1673,6 +1681,8 @@ def enrich_personal_knowledge(
                 if snapshot.get('target_kind') in {'knowledge', 'mixed'}
                 else '仅展开本卷涉及的知识与技能。当前掌握度综合本学期考试、训练、题目难度与时间；本次考试得分单独列出。'
             )
+        if getattr(service, 'stale_semester_publication', False):
+            snapshot['note'] = f"{snapshot.get('note') or ''}掌握度正在后台更新，当前显示上一版结果。"
     except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, ValueError, TypeError):
         # A missing graph must never prevent delivery of the scored report.
         return

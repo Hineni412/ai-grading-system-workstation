@@ -55,48 +55,52 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     store.save(sid, student_id, narrative=PERSONAL_NARRATIVE,
                source={'student_name': 'TEST-saved-name', 'session_name': 'TEST-saved-exam'})
 
-    # attach_knowledge 只补 knowledge 键；读取用已存快照，不重算掌握度。
+    # 掌握度每次渲染都读后台发布；学情肖像读发布行，渲染不做按时间的现算。
     from backend.reporting import analysis_report_exporter as exporter_module
     from integration.diagnosis_profile_service import DiagnosisProfileService
+    from question_bank.database.schema import initialize_database
+    from question_bank.stored_json import encode_stored_blob
+    from tests.current_knowledge_support import install_current_knowledge
+    import pickle
+    from backend.session_analysis import infer_data_root
+    qb_path = infer_data_root(db.db_path) / "databases" / "question_bank.db"
+    qb_path.parent.mkdir(parents=True, exist_ok=True)
+    initialize_database(qb_path)
+    install_current_knowledge(qb_path)
+    volume = "TEST-volume"
+    with sqlite3.connect(db.db_path) as connection:
+        connection.execute(
+            "UPDATE grading_sessions SET curriculum_volume_id=? WHERE id=?",
+            (volume, sid))
+    present_id = next(p['student_id'] for p in papers if p['student_id'] != student_id)
+    portrait = {str(present_id): {"k-portrait": {
+        "tier": "stable", "observation_count": 3,
+        "full_correct_count": 2, "recent_trend": "up"}}}
+    with sqlite3.connect(qb_path) as connection:
+        connection.execute(
+            "INSERT INTO semester_mastery_responses (volume_id,request_key,validity,content) "
+            "VALUES(?,?,?,?)",
+            (volume, f"personal-portrait:{sid}", "personal-portrait",
+             encode_stored_blob(pickle.dumps(portrait))))
     knowledge_calls = []
-    profile_calls = []
+    mastery_calls = []
     from backend.session_analysis import enrich_personal_knowledge as real_enrich_knowledge
     def _spy_enrich_knowledge(repositories, data, root, **kwargs):
-        knowledge_calls.append(kwargs.get("include_mastery", True))
+        knowledge_calls.append(kwargs)
         return real_enrich_knowledge(repositories, data, root, **kwargs)
-    class _SpyProfileService(DiagnosisProfileService):
-        def __init__(self, *args, **kwargs):
-            profile_calls.append("init")
-            super().__init__(*args, **kwargs)
-    monkeypatch.setattr("backend.session_analysis.enrich_personal_knowledge", _spy_enrich_knowledge)
-    monkeypatch.setattr("integration.diagnosis_profile_service.DiagnosisProfileService", _SpyProfileService)
+    real_semester_mastery = DiagnosisProfileService.semester_mastery
+    def _spy_semester_mastery(self, profile, **kwargs):
+        mastery_calls.append(kwargs)
+        return real_semester_mastery(self, profile, **kwargs)
     seen_knowledge = []
     real_knowledge_view = exporter_module._personal_knowledge_view
     def _spy_knowledge_view(data, student):
-        seen_knowledge.append((data.knowledge_structure, student.knowledge_mastery))
+        seen_knowledge.append((data.knowledge_structure, student.knowledge_mastery,
+                               student.portrait_mastery))
         return real_knowledge_view(data, student)
+    monkeypatch.setattr("backend.session_analysis.enrich_personal_knowledge", _spy_enrich_knowledge)
+    monkeypatch.setattr(DiagnosisProfileService, "semester_mastery", _spy_semester_mastery)
     monkeypatch.setattr(exporter_module, "_personal_knowledge_view", _spy_knowledge_view)
-    saved_path = reports / ".personal_reports" / f"session_{sid}" / f"{student_id}.json"
-    before_payload = json.loads(saved_path.read_text(encoding="utf-8"))
-    assert store.attach_knowledge(sid, student_id, knowledge={
-        "structure": {"note": "TEST-knowledge-snapshot"},
-        "mastery": {"k1": {"mastery": 0.5}},
-        "portrait": {"k1": {"tier": "stable"}},
-    })
-    after_payload = json.loads(saved_path.read_text(encoding="utf-8"))
-    for key in ("narrative", "needs_update", "generated_at", "source"):
-        assert after_payload[key] == before_payload[key]
-    assert after_payload["knowledge"]["structure"]["note"] == "TEST-knowledge-snapshot"
-    assert store.load(sid, student_id)["knowledge"]["mastery"] == {"k1": {"mastery": 0.5}}
-    # 在册学生同样保存带快照的报告，供下方页面渲染验证快照进入视图。
-    other_id = next(p['student_id'] for p in papers if p['student_id'] != student_id)
-    store.save(sid, other_id, narrative=PERSONAL_NARRATIVE,
-               source={'student_name': 'TEST-other-name', 'session_name': 'TEST-saved-exam'})
-    assert store.attach_knowledge(sid, other_id, knowledge={
-        'structure': {'note': 'TEST-knowledge-snapshot'},
-        'mastery': {'k1': {'mastery': 0.5}},
-        'portrait': {'k1': {'tier': 'stable'}},
-    })
 
     with sqlite3.connect(db.db_path) as connection:
         connection.execute("UPDATE session_attendance SET attendance_status='absent' WHERE session_id=? AND student_id=?", (sid, student_id))
@@ -110,9 +114,8 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert '选择题全对，基础扎实' in html.text
     assert 'TEST-saved-name' in html.text
     assert '当前没有可展示的成绩' in html.text
-    # 缺考学生走已存叙述渲染；读取路径不重算掌握度。
-    assert knowledge_calls and all(flag is False for flag in knowledge_calls)
-    assert not profile_calls
+    # 缺考学生走已存叙述渲染；读取路径每次都经 enrich 读发布结果。
+    assert knowledge_calls and all('include_mastery' not in call for call in knowledge_calls)
     exported = client.post(f'/api/sessions/{sid}/reports/export', json={'report_type': 'personal_analysis_html'})
     assert exported.status_code == 202
     manager.wait(exported.json()['id'], timeout=5)
@@ -131,45 +134,12 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert offline_html.count('data-answer-page-key=') == 1
     assert '<use href="#ap-' in offline_html
     assert 'data:image' in offline_html  # 自包含单 HTML 仍内嵌唯一页面
-    # 在册学生渲染使用生成时保存的知识快照（结构与掌握度原样进入视图）。
+    # 在册学生渲染从发布行读到学情肖像；渲染全程不按时间现算掌握度。
     assert any(
-        structure.get("note") == "TEST-knowledge-snapshot"
-        and mastery == {"k1": {"mastery": 0.5}}
-        for structure, mastery in seen_knowledge
+        portrait.get('k-portrait', {}).get('observation_count') == 3
+        for _, _, portrait in seen_knowledge
     )
-
-    # 保存快照按学生裁剪：只保留本生考查键、肖像键及其祖先链。
-    from backend.reporting.analysis_report_exporter import personal_knowledge_snapshot
-    fake_data = SimpleNamespace(
-        knowledge_structure={
-            'as_of': 'T', 'target_kind': 'skill', 'note': 'n', 'chapter_target_kinds': {},
-            'catalog': [
-                {'knowledge_key': 'chap', 'node_kind': 'chapter', 'knowledge_point': '第1章', 'parent_knowledge_key': ''},
-                {'knowledge_key': 'sec', 'node_kind': 'section', 'knowledge_point': '1.1', 'parent_knowledge_key': 'chap'},
-                {'knowledge_key': 'sk_needed', 'node_kind': 'skill', 'knowledge_point': '技能', 'parent_knowledge_key': 'sec'},
-                {'knowledge_key': 'sk_other', 'node_kind': 'skill', 'knowledge_point': '其他', 'parent_knowledge_key': 'chap'},
-            ],
-            'associations': [
-                {'topic_key': 'sk_needed', 'skill_key': 'sk_other'},
-                {'topic_key': 'sk_needed', 'skill_key': 'sk_needed'},
-            ],
-        },
-        knowledge_backfill={'Q1': [{'stable_key': 'sk_needed', 'path': 'p'}]},
-    )
-    fake_student = SimpleNamespace(
-        records=[SimpleNamespace(question_id='Q1', max_score=1)],
-        knowledge_mastery={
-            'sk_needed': {'mastery': 0.5}, 'sk_other': {'mastery': 0.9},
-            'sk_unrelated': {'mastery': 0.1},
-        },
-        portrait_mastery={'sk_needed': {'tier': 'stable'}},
-    )
-    trimmed = personal_knowledge_snapshot(fake_data, fake_student)
-    assert {item['knowledge_key'] for item in trimmed['structure']['catalog']} == {'chap', 'sec', 'sk_needed'}
-    assert [edge['skill_key'] for edge in trimmed['structure']['associations']] == ['sk_needed']
-    assert set(trimmed['mastery']) == {'sk_needed'}
-    assert trimmed['portrait'] == {'sk_needed': {'tier': 'stable'}}
-    assert trimmed['structure']['as_of'] == 'T' and trimmed['structure']['note'] == 'n'
+    assert all(call.get('evidence_until') is None for call in mastery_calls)
 
     # ZIP 打包同一物理页只落一个资源文件，解包搬到新目录后仍可显示。
     from backend.reporting.analysis_report_exporter import _write_personal_zip, _personal_image_inputs

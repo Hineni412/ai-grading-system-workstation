@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import pickle
+import sqlite3
 import sys
 import threading
 import time
@@ -185,6 +187,40 @@ class SemesterMasteryUpdates:
                     if self._stop.is_set():
                         return {"published_semesters": completed, "interrupted": True}
                     rows.append(row)
+                # 学情肖像按各场考试时间预计算，随发布一起存储；报告渲染直接读取。
+                from backend.session_analysis import personal_portrait_items
+                from question_bank.current_knowledge import CurrentKnowledgeUnavailable
+                from question_bank.mastery.current import _parse_datetime
+                covered = []
+                try:
+                    session_times = service.mastery_session_times(exam_scope=exam_scope)
+                    for item in resolved.sessions:
+                        context.raise_if_cancelled()
+                        if self._stop.is_set():
+                            return {"published_semesters": completed, "interrupted": True}
+                        sid = int(item["id"])
+                        cutoff = _parse_datetime(session_times.get(str(sid)))
+                        if cutoff is None:
+                            continue
+                        try:
+                            mastery = service.semester_mastery(
+                                profile, as_of=cutoff, evidence_until=cutoff)
+                        except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
+                                ValueError, TypeError):
+                            continue  # 肖像缺失不阻断发布；该场报告留空。
+                        portrait = {}
+                        for student in resolved.students:
+                            items = personal_portrait_items(mastery, student["id"], resolver)
+                            if items:
+                                portrait[str(student["id"])] = items
+                        rows.append((f"personal-portrait:{sid}", "personal-portrait",
+                                     pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
+                        covered.append(sid)
+                except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
+                        ValueError, TypeError):
+                    pass
+                rows.append(("personal-portrait:index", "personal-portrait",
+                             pickle.dumps(sorted(covered), pickle.HIGHEST_PROTOCOL)))
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
