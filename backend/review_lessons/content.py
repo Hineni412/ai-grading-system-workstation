@@ -41,6 +41,8 @@ def classroom_deck(store, draft, media, *, cancel_check=lambda: None):
         card = deck["cards"][cid]
         content = store.source_content(draft["source_id"], cid)
         card["figures_q"], card["figures_a"] = content["figures_q"], content["figures_a"]
+        card["assets"] = dict(content.get("assets") or {})
+        assets.update(content.get("assets") or {})
         for item in card["items"]:
             item.pop("crop_pool", None)
             for part in item["parts"]:

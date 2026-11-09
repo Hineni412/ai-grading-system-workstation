@@ -26,6 +26,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const selected = ref<{ type: 'block' | 'card'; id: string } | null>(null)
   const sid = ref(props.sessionId), cls = ref(props.className), jobs = useJobStore()
   const contentCache = reactive<Record<string, LessonCardContent>>({})
+  const deckAssets: Record<string, string> = {}
   const savedSignature = ref('')
   let savePromise: Promise<boolean> | null = null, saveTimer: ReturnType<typeof setTimeout> | null = null
   let loadController: AbortController | null = null, scopeGeneration = 0
@@ -53,9 +54,13 @@ export function useReviewLesson(props: ReviewLessonProps) {
     if (state.deck) {
       for (const [cid, c] of Object.entries(state.deck.cards)) {
         const cached = contentCache[cid]
-        if (cached) { c.figures_q = cached.figures_q; c.figures_a = cached.figures_a }
+        if (cached) {
+          c.figures_q = cached.figures_q; c.figures_a = cached.figures_a
+          if (cached.assets) { c.assets = { ...cached.assets }; Object.assign(deckAssets, cached.assets) }
+        }
       }
       deck.value = state.deck
+      deck.value.assets = { ...deckAssets, ...(deck.value.assets ?? {}) }
       savedSignature.value = JSON.stringify(extractPlan(state.deck)); saveError.value = ''
       touch()
     }
@@ -93,6 +98,8 @@ export function useReviewLesson(props: ReviewLessonProps) {
     draft.value = null; deck.value = null; refresh.value = null; notice.value = ''
     exportJob.value = null; pendingExport.value = false; refreshing.value = false
     selected.value = null; previewOpen.value = false
+    for (const k of Object.keys(deckAssets)) delete deckAssets[k]
+    for (const k of Object.keys(contentCache)) delete contentCache[k]
     try {
       const state = await api.get(nextSid, nextClass, controller.signal)
       if (generation !== scopeGeneration || controller.signal.aborted) return
@@ -214,6 +221,10 @@ export function useReviewLesson(props: ReviewLessonProps) {
     contentCache[cardId] = value
     deck.value.cards[cardId].figures_q = value.figures_q
     deck.value.cards[cardId].figures_a = value.figures_a
+    if (value.assets) {
+      deck.value.cards[cardId].assets = { ...value.assets }
+      Object.assign(deckAssets, value.assets)
+    }
     touch()
   }
   async function ensureContents(ids?: string[]) {

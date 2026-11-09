@@ -115,6 +115,7 @@ function dragend(e: DragEvent) {
                   <input type="checkbox" :checked="part.included"
                     @change="props.onPart(item.id, part.key, ($event.target as HTMLInputElement).checked)">
                   包含{{ part.label ? ' ' + part.label : '该问' }}（{{ part.steps.length }} 步）
+                  <span class="rl-part-rate">{{ pct(item.rate) }}</span>
                 </label>
               </template>
             </template>
@@ -124,7 +125,7 @@ function dragend(e: DragEvent) {
       <template v-if="skipCards(block).length">
         <button type="button" class="rl-fold"
           @click="ui.folds[block.id] = !ui.folds[block.id]">
-          不讲 · {{ skipCards(block).length }} 题（得分率 ≥70%）{{ ui.folds[block.id] ? '▾' : '▸' }}
+          不讲 · {{ skipCards(block).length }} 题（小问得分率 ≥60%）{{ ui.folds[block.id] ? '▾' : '▸' }}
         </button>
         <div v-if="ui.folds[block.id]" class="rl-fold-list">
           <div v-for="card in skipCards(block)" :key="card.id" class="rl-card rl-card-fold"

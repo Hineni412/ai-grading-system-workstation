@@ -81,7 +81,8 @@ class LessonStore:
         value = read_json(self.source_root(source_id) / f"content-{encoded(card_id)}.json",
                           missing={})
         return {"figures_q": list(value.get("figures_q") or []),
-                "figures_a": list(value.get("figures_a") or [])}
+                "figures_a": list(value.get("figures_a") or []),
+                "assets": dict(value.get("assets") or {})}
 
     def publish_source(self, source_id, deck, contents):
         root = self.source_root(source_id)

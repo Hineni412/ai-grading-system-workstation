@@ -9,6 +9,19 @@ from backend.reporting.analysis_report_exporter import _report_inline_math
 REAL_CAUSE_KINDS = {"error", "process", "carry_forward"}
 CAUSE_SOURCE = {"error": "整理错因", "process": "整理错因", "carry_forward": "前问延续"}
 
+ITEM_SKIP_AT = 0.60        # 小问得分率 ≥ 60% → 不讲
+ITEM_BRIEF_BELOW = 0.55    # 55–60% → 略讲，<55% → 精讲；无得分率按略讲
+
+
+def item_tier(rate):
+    if rate is None:
+        return "略讲"
+    if rate >= ITEM_SKIP_AT:
+        return "不讲"
+    if rate >= ITEM_BRIEF_BELOW:
+        return "略讲"
+    return "精讲"
+
 
 def _samples(sids, records, label_of, limit=6):
     """lost>0 且有原卷截图的作答样本；教师确认优先，再按得分高者优先。"""
@@ -39,12 +52,17 @@ def _card(card_id, *, source, predicted, title, category="", count=None,
 
 
 def _cause_transcript(cause):
+    """Representative transcript: the evidence group with most students
+    (teacher-confirmed breaks ties), not the first/teacher entry."""
     entries = [e for e in cause.get("evidence") or ()
                if str(e.get("student_answer") or "").strip()]
     if not entries:
-        return ""
-    picked = next((e for e in entries if e.get("teacher_confirmed")), entries[0])
-    return _report_inline_math(str(picked.get("student_answer") or ""))
+        return "", set()
+    entries.sort(key=lambda e: (-len(e.get("student_ids") or []),
+                                0 if e.get("teacher_confirmed") else 1))
+    picked = entries[0]
+    return (_report_inline_math(str(picked.get("student_answer") or "")),
+            set(picked.get("student_ids") or ()))
 
 
 def attach_error_cards(item, ctx):
@@ -81,15 +99,20 @@ def attach_error_cards(item, ctx):
         step = by_step.get(str(target)) if target is not None else None
         # 落在步骤上的卡不显示订正——该步随后的讲解承担订正；整题层面卡的订正为完整答案。
         fix = "" if step is not None else item["answer_html"]
+        transcript_html, picked_sids = _cause_transcript(cause)
         card = _card(
             f"{item['id']}::{target or 'unplaced'}::cause{index}",
             source=CAUSE_SOURCE.get(kind, "整理错因"), predicted=False,
             title=str(cause.get("reason") or "未命名错因"),
             category=str(cause.get("category") or ""),
             count=cause.get("count"), denominator=denominator,
-            details=details, transcript_html=_cause_transcript(cause),
+            details=details, transcript_html=transcript_html,
             fix_html=fix,
             samples=_samples(sorted(sids), records, ctx["label_of"]))
+        if picked_sids:
+            # 代表错答组的学生样本排前，教师确认顺序在其后保持不变。
+            labels = {ctx["label_of"](s) for s in picked_sids}
+            card["samples"].sort(key=lambda s: 0 if s.get("label") in labels else 1)
         if step is not None:
             step["errors"].append(card)
             placed_steps.add(step["id"])
@@ -192,20 +215,26 @@ def attach_error_cards(item, ctx):
                                                -float(r["score"] or 0)))]
     item["blank_line"] = blank_line
 
-    # 6) 默认选中：有真实卡按人数取前 3；否则每步第一张预测卡至多 3 张。
-    if real_cards:
-        for card in sorted(real_cards, key=lambda c: -(c["count"] or 0))[:3]:
-            card["included"] = True
-    else:
-        chosen = 0
-        for step in steps:
-            card = next((c for c in step["errors"] if c["predicted"]), None)
-            if card is not None and chosen < 3:
-                card["included"] = True
-                chosen += 1
-        for card in item["errors_unplaced"]:
-            if chosen >= 3:
-                break
-            if card["predicted"]:
-                card["included"] = True
-                chosen += 1
+    # 6) 默认选中按小问分档：精讲取真实卡前 2（第二张需够人数）否则 1 张预测卡；
+    #    略讲取真实卡前 1；不讲不选。
+    tier = item_tier(item.get("rate"))
+    all_errs = [e for p in item["parts"] for s in p["steps"] for e in s["errors"]] \
+        + list(item["errors_unplaced"])
+    real = sorted((e for e in all_errs if not e.get("predicted")),
+                  key=lambda e: -(e.get("count") if e.get("count") is not None else -1))
+    chosen = []
+    if tier == "精讲":
+        if real:
+            chosen.append(real[0])
+            if len(real) > 1 and real[1].get("count") is not None and \
+                    real[1]["count"] >= max(3, (item.get("lost") or 0) / 3):
+                chosen.append(real[1])
+        else:
+            pred = next((e for e in all_errs if e.get("predicted")), None)
+            if pred is not None:
+                chosen.append(pred)
+    elif tier == "略讲" and real:
+        chosen.append(real[0])
+    keep = {e["id"] for e in chosen}
+    for e in all_errs:
+        e["included"] = e["id"] in keep

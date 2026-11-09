@@ -1,7 +1,22 @@
-/* Classroom player controller for the read-only lesson deck prototype. */
+/* Classroom player controller for the read-only lesson deck. */
 (function () {
   "use strict";
   var DOM = window.LessonPlayerDOM;
+
+  /* Bank answer HTML carries full-width punctuation inside data-latex
+     (e.g. (\frac{48}{5}，−\frac{42}{5})); KaTeX rejects it and leaves the
+     raw source visible. Normalize to ASCII/LaTeX-safe forms before render. */
+  function cleanLatex(src) {
+    return String(src || "")
+      .replace(/，/g, ",").replace(/；/g, ";").replace(/：/g, ":")
+      .replace(/（/g, "(").replace(/）/g, ")")
+      .replace(/、/g, ",").replace(/。/g, ".")
+      .replace(/−/g, "-").replace(/﹣/g, "-").replace(/－/g, "-")
+      .replace(/＝/g, "=").replace(/％/g, "\\%").replace(/　/g, " ")
+      .replace(/[０-９]/g, function (d) {
+        return String(d.charCodeAt(0) - 0xFF10);
+      });
+  }
 
   function renderMath(root) {
     if (!window.katex) return;
@@ -10,12 +25,37 @@
       var display = el.classList.contains("qm--display") ||
         el.classList.contains("qm-display") || el.dataset.display === "true";
       try {
-        window.katex.render(el.dataset.latex, el, {
+        window.katex.render(cleanLatex(el.dataset.latex), el, {
           throwOnError: false, displayMode: display,
         });
       } catch (e) { /* keep source text */ }
       el._katexDone = true;
     });
+  }
+
+  /* Bank images arrive as <img data-lesson-asset="bank:.."> without src;
+     resolve them from the card's own assets first, then deck-wide assets. */
+  function resolveAssets(rootEl, card, deckAssets) {
+    rootEl.querySelectorAll("img[data-lesson-asset]").forEach(function (img) {
+      if (img.src) return;
+      var key = img.getAttribute("data-lesson-asset");
+      var uri = (card && card.assets && card.assets[key]) ||
+        (deckAssets && deckAssets[key]) || "";
+      if (uri) img.src = uri;
+    });
+  }
+
+  /* Editable capture: keep .qm spans (with data-latex) and asset <img> tags
+     re-renderable — store the latex source inside the span and drop src. */
+  function cleanEditHtml(node) {
+    var clone = node.cloneNode(true);
+    clone.querySelectorAll(".qm[data-latex]").forEach(function (sp) {
+      sp.textContent = sp.getAttribute("data-latex") || "";
+    });
+    clone.querySelectorAll("img[data-lesson-asset]").forEach(function (im) {
+      im.removeAttribute("src");
+    });
+    return clone.innerHTML;
   }
 
   function mount(root, deck, opts) {
@@ -106,14 +146,18 @@
       stage.textContent = "";
       if (!screen) return;
       if (screen.type === "block") {
-        state.screenEl = DOM.buildBlockScreen(screen.entry, deck);
+        state.screenEl = DOM.buildBlockScreen(screen.entry, deck, opts.mode);
       } else {
-        var built = DOM.buildCardScreen(screen.card, screen.unarranged);
+        state.stages = DOM.cardStages(screen.card, opts.mode);
+        var built = DOM.buildCardScreen(screen.card, screen.unarranged,
+                                       state.stages.length);
         state.screenEl = built.el;
-        state.stages = DOM.cardStages(screen.card);
         state.stages.forEach(function (s) { built.reveal.appendChild(s.el); });
       }
       stage.appendChild(state.screenEl);
+      if (screen.type === "card") {
+        resolveAssets(stage, screen.card, deck.assets);
+      }
       renderMath(stage);
       applyEditable();
       drawFoot();
@@ -249,7 +293,7 @@
       var t = e.target.closest && e.target.closest("[data-edit]");
       if (t && t._edit) {
         t._edit.obj[t._edit.key] = t.hasAttribute("data-edit-text")
-          ? t.textContent : t.innerHTML;
+          ? t.textContent : cleanEditHtml(t);
         if (opts.onEdit) opts.onEdit();
       }
     });

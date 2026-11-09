@@ -191,6 +191,27 @@
 .lp-compact .lp-prompt-body { font-size: 17px; }
 .lp-compact .lp-result-body { font-size: 18px; }
 
+/* ---------- v3 classroom additions ---------- */
+.lp-fig { max-height: 38vh; object-fit: contain; width: auto; max-width: 100%; }
+.lp-thumb { display: block; width: 100%; max-width: 100%; max-height: 45vh;
+  object-fit: contain; border: 1px solid var(--border); border-radius: 8px;
+  background: #fff; cursor: zoom-in; margin-top: 8px; }
+.lp-explain .lp-body, .lp-answer .lp-body, .lp-summary .lp-body,
+.lp-error-pred .lp-body, .lp-result-body .lp-body { font-size: 21px; line-height: 1.55; }
+.lp-answer .pb, .lp-summary .pb, .lp-result .pb, .lp-hint .pb { margin: 6px 0; }
+.lp-sub { font-size: 18px; font-weight: 600; color: var(--ink-3); margin: 10px 0 2px; }
+.lp-error-pred .lp-stage-title { color: var(--warn); }
+.lp-block-steps { font-size: 18px; color: var(--ink-2); min-width: 90px; }
+.lp-block-total { margin-top: 18px; font-size: 20px; color: var(--ink-2); }
+.lp-strip-skip { font-size: 15px; color: var(--ink-3); }
+.lp-count { font-size: 16px; color: var(--ink-3); font-weight: 400; }
+.lp-dist-other .lp-dist-track i { background: var(--ink-3); opacity: .55; }
+.lp-dist-blank .lp-dist-track i { background: var(--warn); }
+.lp-wrong { font-size: 20px; }
+.lp-asset, .qimg { display: block; max-width: 100%; max-height: 30vh;
+  object-fit: contain; margin: 6px auto; }
+.lp-compact .lp-asset, .lp-compact .qimg { max-height: 20vh; }
+
 @media (prefers-reduced-motion: reduce) {
   .lp-stage { transition: none; transform: none; }
   .lp-block-track i, .lp-dist-track i, .lp-zoom-img { transition: none; }

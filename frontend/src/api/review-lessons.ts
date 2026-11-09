@@ -12,6 +12,7 @@ export interface LessonErrorCard {
 export interface LessonStep {
   id: string; evidence_point_ids: string[]; part_no: number
   prompt_html: string; task_html: string; hint_html: string; results_html: string[]
+  title?: string
   counts: Record<string, number> | null; keys: { key: string; name: string }[]
   errors: LessonErrorCard[]
 }
@@ -34,6 +35,7 @@ export interface LessonCard {
   type_key: string; type_display: string; key_steps: string[]
   key_names: Record<string, string>; kind: string; links: string[]
   figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]
+  assets?: Record<string, string>; has_solution?: boolean; solution_html?: string
 }
 export interface LessonBlock { id: string; volume: string; title: string; cards: string[]; rate: number | null; kind: string }
 export interface LessonDeck {
@@ -50,7 +52,7 @@ export interface LessonDraft {
 }
 export interface LessonState { draft: LessonDraft | null; deck: LessonDeck | null; source_changed: boolean; can_restore_refresh: boolean; legacy_draft: boolean }
 export interface LessonRefresh { unchanged?: boolean; source_id: string; cards_before: number; cards_after: number; errors_to_review: number }
-export interface LessonCardContent { figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[] }
+export interface LessonCardContent { figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]; assets?: Record<string, string> }
 
 /* ---------- plan ---------- */
 
@@ -120,6 +122,8 @@ function decodeRefresh(value: unknown): LessonRefresh {
 }
 function decodeContent(value: unknown): LessonCardContent {
   if (!isRecord(value) || !Array.isArray(value.figures_q) || !Array.isArray(value.figures_a)) throw new Error('Invalid card content')
+  if (value.assets !== undefined && (!isRecord(value.assets)
+    || !Object.values(value.assets).every(v => typeof v === 'string'))) throw new Error('Invalid card content')
   return value as unknown as LessonCardContent
 }
 function root(sid: number, cls: string, suffix = '') {

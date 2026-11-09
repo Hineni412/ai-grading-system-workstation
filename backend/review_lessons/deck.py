@@ -8,6 +8,7 @@ import base64
 import html
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -32,16 +33,17 @@ from question_bank.current_knowledge import (
     CurrentKnowledgeResolver, CurrentKnowledgeUnavailable,
 )
 from question_bank.question_types import is_type_key
+from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 from backend.question_id_contract import question_id_coordinates
 
-from .errors import attach_error_cards
+from . import solution
+from .errors import attach_error_cards, item_tier
 from .store import LessonError
 
 CHOICE_KINDS = {"choice", "single_choice", "multi_choice", "multiple_choice"}
 FILL_KINDS = {"fill_blank", "direct_answer", "judgement", "true_false"}
 UNLINKED_BLOCK = "未关联题型"
-SKIP_AT = 0.70          # 得分率 ≥ 70% → 不讲
-DETAIL_BELOW = 0.55     # 得分率 < 55% → 精讲，其间为略讲
+TIER_RANK = {"不讲": 0, "略讲": 1, "精讲": 2}
 
 esc = lambda v: html.escape(str(v or ""), quote=True)
 
@@ -92,21 +94,22 @@ def _count_payload(entry):
 
 
 def _steps_for_item(info, ref, rubric_item):
-    """Deck steps; prompt stays neutral so no answer leaks before the result stage."""
+    """Deck steps; prompt stays neutral so no answer leaks before the result
+    stage. hint stays empty here — bank 分析 fills it for objective items."""
+    is_obj = info.question_type in CHOICE_KINDS | FILL_KINDS
     steps = []
-    if info.question_type in CHOICE_KINDS | FILL_KINDS:
+    if is_obj:
         ref_step = (ref.steps or [{}])[0] if ref else {}
         eps = [str(p) for p in ref_step.get("evidence_point_ids") or ()]
-        first = ref.evidence_points.get(eps[0]) if ref and eps else None
-        hint = str((first or {}).get("justification") or "")
         targets = "；".join(str(ref.evidence_points[p].get("target") or "")
                           for p in eps if ref and p in ref.evidence_points)
         steps.append({"id": str(ref_step.get("step_id") or "step-1"),
                       "evidence_point_ids": eps, "part_no": 1,
-                      "prompt_html": "先说出答案，再说理由。",
+                      "prompt_html": "", "title": "",
                       "task_html": _report_inline_math(targets) if targets else "",
-                      "hint_html": _report_inline_math(hint) if hint else "",
+                      "hint_html": "",
                       "results_html": [_display_math(info.canonical_answer)] if info.canonical_answer else []})
+        steps[0]["prompt_html"] = "先说出答案，再说理由。"
         return steps
     if ref and ref.steps:
         for st in ref.steps:
@@ -114,14 +117,12 @@ def _steps_for_item(info, ref, rubric_item):
             m = re.match(r"part-(\d+)-", eps[0]) if eps else None
             targets = "；".join(str(ref.evidence_points[p].get("target") or "")
                               for p in eps if p in ref.evidence_points)
-            justs = "；".join(str(ref.evidence_points[p].get("justification") or "")
-                             for p in eps if p in ref.evidence_points)
             steps.append({"id": str(st.get("step_id") or ""),
                           "evidence_point_ids": eps,
                           "part_no": int(m.group(1)) if m else 1,
-                          "prompt_html": "",
+                          "prompt_html": "", "title": "",
                           "task_html": _report_inline_math(targets) if targets else "",
-                          "hint_html": _report_inline_math(justs) if justs else "",
+                          "hint_html": "",
                           "results_html": [_display_math(ref.evidence_points[p].get("answer_anchor"))
                                            for p in eps if p in ref.evidence_points
                                            and str(ref.evidence_points[p].get("answer_anchor") or "").strip()]})
@@ -129,15 +130,15 @@ def _steps_for_item(info, ref, rubric_item):
         for st in (rubric_item.get("steps") or []):
             steps.append({"id": str(st.get("step_id") or ""),
                           "evidence_point_ids": [], "part_no": 1,
-                          "prompt_html": "",
+                          "prompt_html": "", "title": "",
                           "task_html": _report_inline_math(
                               st.get("core_goal") or st.get("description") or st.get("evidence") or ""),
                           "hint_html": "", "results_html": []})
     seen_parts = set()
     for s in steps:
-        s["prompt_html"] = ("这一问从哪里入手？" if s["part_no"] not in seen_parts
-                            else "下一步做什么？")
-        seen_parts.add(s["part_no"])
+        if s["part_no"] not in seen_parts:
+            s["prompt_html"] = "这一问从哪里入手？"
+            seen_parts.add(s["part_no"])
     return steps
 
 
@@ -166,11 +167,31 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             bank_path, external_connection=bank_connection, data_root=data_root
         ).project_session(grading_session_id=session_id, rubric=data.rubric)
         refs = {x.item_ref: x for x in projection.items}
+        ep_map = {x.item_ref: (x.assessment or {}).get("evidence_part_id")
+                  for x in projection.items}
         diagnosis = build_session_step_diagnosis(
             db, session_id, student_ids=[s.student_id for s in data.students],
             include_patterns=False, question_bank_path=bank_path)
     else:
         projection = None
+        ep_map = {}
+
+    # Evidence-part labels from the uploaded snapshot drive bank solution
+    # slicing for multi-item cards; missing snapshot -> whole sections only.
+    try:
+        snap_qs = (load_snapshot(data_root / "config" / "uploaded",
+                                 session_id) or {}).get("questions") or {}
+    except Exception:
+        snap_qs = {}
+
+    def _labels_for(parent):
+        parts = (((snap_qs.get(parent) or {}).get("evidence") or {})
+                 .get("parts") or [])
+        return {str(p.get("part_id")): str(p.get("label") or "")
+                for p in parts if p.get("part_id") is not None}
+
+    parent_counts = Counter(parent_question_id(q.question_id)
+                            for q in data.questions)
 
     state_store = ClassAnalysisStateStore(Path(reports_dir))
     saved = state_store.load(session_id)
@@ -211,7 +232,8 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
         if bc is not None and bank_ids:
             marks = ",".join("?" for _ in bank_ids)
             bank_rows = {int(r["id"]): dict(r) for r in bc.execute(
-                f"SELECT id, reason, difficulty FROM questions WHERE id IN ({marks})", bank_ids)}
+                f"SELECT id, reason, difficulty, question_text, answer_text "
+                f"FROM questions WHERE id IN ({marks})", bank_ids)}
             for r in bc.execute(
                     "SELECT id, question_id, category, pattern, explanation, trigger_kind, "
                     "trigger_value, status, occurrences_json FROM question_error_patterns "
@@ -225,7 +247,9 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
 
     rubric_items = {qid: item for qid, _p, _q, item
                     in iter_effective_rubric_item_refs(data.rubric)}
-    cards, order, contents = {}, [], {}
+    cards, order, contents, card_bank = {}, [], {}, {}
+    bank_cache: dict = {}
+    asset_pool: dict = {}
     for info in data.questions:
         qid, parent = info.question_id, parent_question_id(info.question_id)
         ref = refs.get(qid)
@@ -255,10 +279,6 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             entry = diag_by_step.get(step["id"])
             step["counts"] = _count_payload(entry)
             step["keys"] = (entry or {}).get("key_steps") or []
-            names = "、".join(str(t.get("name") or "") for t in step["keys"] if t.get("name"))
-            if names:
-                step["hint_html"] = "关键步骤：" + esc(names) + \
-                    ("<br>" if step["hint_html"] else "") + step["hint_html"]
             step["errors"] = []
         sub = question_id_coordinates(qid)
         part_numbers = []
@@ -323,6 +343,28 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             "is_choice": info.question_type in CHOICE_KINDS,
             "has_distribution": bool(item["distribution"]),
             "option_analysis": (option_state.get(parent) or option_state.get(qid) or {}).get("analysis") or {}})
+        # 题库解析内容：分析→思路(客观题 hint)、解答→分组讲解、点评→方法要点。
+        tier_i = item_tier(item["rate"])
+        item["_tier"] = tier_i
+        bid = item.get("bank_id")
+        row = bank_rows.get(int(bid)) if bid else None
+        entry = solution.bank_entry(int(bid), row, bank_path, data_root,
+                                    cache=bank_cache) if row else None
+        res = solution.apply_item(
+            item, is_obj=item["kind"] in CHOICE_KINDS | FILL_KINDS,
+            entry=entry, labels=_labels_for(parent), ep=ep_map.get(qid),
+            item_count=parent_counts.get(parent, 1), tier=tier_i)
+        cb = card_bank.setdefault(parent, {"dp": [], "seen": set(),
+                                           "full": None, "has": False})
+        if res.get("entry") and (res["entry"].get("解答")
+                                 or res["entry"].get("分析")):
+            cb["has"] = True
+        if res["status"] == "sliced_failed" and res.get("entry") \
+                and cb["full"] is None and res["entry"].get("解答"):
+            cb["full"] = res["entry"]
+        if entry and entry.get("点评") and int(bid) not in cb["seen"]:
+            cb["seen"].add(int(bid))
+            cb["dp"].append(solution.section_html(entry, entry["点评"]))
         card = cards.get(parent)
         if card is None:
             number = _natural_number(parent)
@@ -338,6 +380,42 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             if f["src"] not in {x["src"] for x in contents[parent]["figures_q"]}:
                 contents[parent]["figures_q"].append(f)
         contents[parent]["figures_a"].extend(a_fig)
+
+    # 卡片级收尾：方法要点=题库点评、切分失败兜底完整解答、题库图片资产、答案图去重。
+    for parent in order:
+        card = cards[parent]
+        cb = card_bank.get(parent) or {}
+        card["summary_html"] = "".join(cb.get("dp") or [])
+        card["has_solution"] = bool(cb.get("has"))
+        full = cb.get("full")
+        card["solution_html"] = solution.section_html(full, full["解答"]) \
+            if full and full.get("解答") else ""
+        # 解析图片在 section_html 渲染时才注册进 entry["assets"]，
+        # 每张卡扫描前把本次构建的全部题库条目资产并入。
+        for e in bank_cache.values():
+            asset_pool.update(e.get("assets") or {})
+        keys = set()
+        for i in card["items"]:
+            for p in i["parts"]:
+                for s in p["steps"]:
+                    for h in ([s.get("prompt_html"), s.get("hint_html"),
+                               s.get("task_html")]
+                              + list(s.get("results_html") or [])):
+                        keys.update(solution.ASSET_KEY.findall(h or ""))
+        for h in (card.get("solution_html"), card.get("summary_html")):
+            keys.update(solution.ASSET_KEY.findall(h or ""))
+        assets = {}
+        for k in sorted(keys):
+            uri = asset_pool.get(k) or ""
+            if uri:
+                assets[k] = uri
+        seen_src, figs = set(), []
+        for f in contents[parent]["figures_a"]:
+            if f["src"] not in seen_src:
+                seen_src.add(f["src"])
+                figs.append(f)
+        contents[parent]["figures_a"] = figs
+        contents[parent]["assets"] = assets
 
     _finish(cards, order, bank_rows, data, diagnosis, option_state)
     deck = {"view": "chapter", "views": None, "cards": cards,
@@ -366,11 +444,27 @@ def _finish(cards, order, bank_rows, data, diagnosis, option_state):
                           if any(r.question_id in ids for r in s.records)})
         card["not_full"] = len({s.student_id for s in data.students
                                 if any(r.question_id in ids and r.lost for r in s.records)})
-        rate = card["rate"]
-        card["tier"] = ("不讲" if rate >= SKIP_AT else "略讲" if rate >= DETAIL_BELOW else "精讲") \
-            if rate is not None else "略讲"
-        card["tier_estimated"] = rate is None
+        # 分档按小问得分率：≥60% 不讲、55–60% 略讲、<55% 精讲；无得分率按略讲。
+        for i in items:
+            i["_tier"] = item_tier(i["rate"])
+        card["tier"] = max((i["_tier"] for i in items), key=lambda t: TIER_RANK[t]) \
+            if items else "略讲"
+        card["tier_estimated"] = all(i["rate"] is None for i in items)
         card["arranged"] = card["tier"] != "不讲"
+        # 默认展开：不讲小问不展开；精讲卡只展开得分率最低的两问；略讲卡展开全部非不讲问。
+        if card["tier"] == "精讲":
+            cand = [i for i in items if i["_tier"] != "不讲"]
+            cand.sort(key=lambda i: (i["rate"] is None,
+                                     i["rate"] if i["rate"] is not None else 0.0))
+            keep = {i["id"] for i in cand[:2]}
+        elif card["tier"] == "略讲":
+            keep = {i["id"] for i in items if i["_tier"] != "不讲"}
+        else:
+            keep = set()
+        for i in items:
+            inc = i["id"] in keep
+            for p in i["parts"]:
+                p["included"] = inc
         stems = []
         for i in items:
             if i["stem_html"] not in stems:
@@ -382,8 +476,6 @@ def _finish(cards, order, bank_rows, data, diagnosis, option_state):
             if multi else f'<div class="ans-line">{i["answer_html"]}</div>'
             for i in items)
         bank_id = next((i.get("bank_id") for i in items if i.get("bank_id")), None)
-        card["summary_html"] = _report_inline_math(str(bank_rows[bank_id].get("reason") or "")) \
-            if bank_id in bank_rows and bank_rows[bank_id].get("reason") else ""
         card["bank_id"] = bank_id
         typed = [i for i in items if i["type_key"]]
         main = max(typed, key=lambda i: i["max"]) if typed else None

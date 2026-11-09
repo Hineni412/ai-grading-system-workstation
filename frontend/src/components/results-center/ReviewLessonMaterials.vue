@@ -28,8 +28,8 @@ function poolPage(item: LessonItem) {
 const allSteps = (item: LessonItem) => item.parts.flatMap(p => p.steps)
 const strip = (h: string) => h.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
 const stepHead = (item: LessonItem, s: LessonItem['parts'][number]['steps'][number]) => {
-  const t = strip(s.task_html || s.hint_html || s.prompt_html || '')
-  return `第 ${allSteps(item).indexOf(s) + 1} 步` + (t ? ` · ${t.slice(0, 30)}` : '')
+  const t = s.title || strip(s.task_html || s.hint_html || s.prompt_html || '')
+  return `第 ${allSteps(item).indexOf(s) + 1} 步` + (t ? ` · ${t.slice(0, 40)}` : '')
 }
 const countText = (e: LessonErrorCard) => e.count == null ? '' : `${e.count} 人${e.denominator ? `/${e.denominator} 人失分` : ''}`
 const stepErrors = (item: LessonItem) =>

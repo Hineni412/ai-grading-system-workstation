@@ -51,6 +51,7 @@
 .rl-card-body{padding:0 6px 6px 26px}
 .rl-link{font-size:11px;color:var(--color-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rl-part{display:block;font-size:11px;color:var(--color-text-secondary);padding:2px 0}
+.rl-part-rate{margin-left:6px;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
 .rl-fold{display:block;width:100%;text-align:left;font:inherit;font-size:12px;color:var(--color-text-muted);background:none;border:0;padding:6px 8px;cursor:pointer;border-radius:6px}
 .rl-fold:hover{background:var(--color-bg-subtle)}
 .rl-fold-list{padding-left:6px}

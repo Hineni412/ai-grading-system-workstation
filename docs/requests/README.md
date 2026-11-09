@@ -13,7 +13,7 @@
 | 解答题局部失分与克制补练 | [逐点证据调查、最小方案与六人隔离实验](grading-evidence-dimensions-investigation-20261107.md) | 保存匿名实验与实现依据；影响标记、谨慎掌握度、错题本局部分流及具体任务硬门槛已接入，历史未标记记录不重写，当前行为见阅卷及知识训练产品规则 |
 | 分析入库自动补打 | [六册缺失字段补打实施方案](analysis-intake-six-volumes-20261104.md) | 教师一次确认、缺失字段跨册匹配和进入分类储备的条件，以及隔离验收场景 |
 | 学生个人知识图谱（已放弃） | 原资料见 Git 历史 `docs/requests/student-knowledge-map-prototype-20261031/` | 2026-11 评估后不做：知识点没有掌握度可着色；按失分小问追溯七年级时几乎所有学生得到同一份清单；按失分步骤追溯时 5 场考试只有 2 场有逐步结果，只找到 6 名学生、2 个七年级项目。未启用的关系批次、导入代码与原型已删除 |
-| 考后讲评 | [v3 原型](review-lesson-v3-prototype-20261109/README.md)、[重设计原型](review-lesson-redo-20261102/README.md)、[旧版原型](post-exam-review-prototype-20261031/README.md) | v3 原型验证题库解析内容、按小问分层与精简步骤（一次性、只读真实数据）；重设计（分档题卡、逐步揭示、真实与预测错因卡）已接入成绩中心，当前规则以阅卷产品文档为准；旧版按知识模块编排的原型与正式实现已被替代，仅留作对比 |
+| 考后讲评 | [v3 原型](review-lesson-v3-prototype-20261109/README.md)、[重设计原型](review-lesson-redo-20261102/README.md)、[旧版原型](post-exam-review-prototype-20261031/README.md) | v3 规则（题库解析内容、按小问分层与默认展开、精简步骤）已接入成绩中心正式实现，规则以阅卷产品文档为准；原型目录留作验证记录；重设计与旧版原型已被替代，仅留作对比 |
 | 中考题跨学期候选 | [调整前调查](entrance-cross-term-source-20261027.md)、[当前规则](../product/KNOWLEDGE_AND_TRAINING.md#深圳中考参照) | 调查中的参照硬门槛已改为排序与提示；实际选题仍受资料、已学范围、目标、难度和原题排除限制 |
 | 题型与知识标准 | [其他册题型来源与草稿](other-volume-question-types-20261020/README.md)、[九年级目录核查](g9-bnu2024-source-check-20261015.md)、[标签与自动题型方案](question-bank-labels-and-auto-types-plan-20261008.md) | 来源与候选保留；已实现部分以产品文档为准，标准发布与真实重打另行授权 |
 | 关键步骤词表 | [词表与修订资料](key-step-vocabulary-20261020/README.md)、[八下候选](g8-lower-key-step-seed-research-20261011.md)、[八上审查](g8-upper-key-step-audit-20261011.md) | 保留定义、来源和教师审阅依据；历史版本号不表示当前活动标准 |
