@@ -1611,6 +1611,23 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
         and "teacher_review" not in final.metadata
     )
 
+    # 非过程作答的评分单元不保留教师提交的失分影响。
+    rubric_path = seed.data_root / "rubric.json"
+    non_process = json.loads(rubric_path.read_text(encoding="utf-8"))
+    non_process["questions"][0]["parts"][0]["response_mode"] = "exact_objective"
+    rubric_path.write_text(json.dumps(non_process), encoding="utf-8")
+    impact = replace(
+        review_step_confirmation_confirmation(seed, expected_revision=2),
+        result_id=final.result_id,
+        detail_id=final.detail_id,
+    )
+    impact.step_scores[1]["learning_impact"] = "local"
+    service.confirm(seed.session_id, session, "Q1", [impact], manual_context=context)
+    (saved,) = service.list_items(seed.session_id, session, manual_context=context)
+    saved_steps = saved.metadata["teacher_review"]["steps"]
+    assert saved_steps[1]["score_awarded"] == 2
+    assert "learning_impact" not in saved_steps[1]
+
 
 def test_teacher_steps_survive_full_ai_regrade_and_missing_ai_metadata(tmp_path):
     from backend.domain_models import GradingResult, QuestionGradingDetail

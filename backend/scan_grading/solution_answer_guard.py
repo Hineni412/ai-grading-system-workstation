@@ -172,6 +172,16 @@ def response_mode_requires_process(response_mode: str | None) -> bool:
     return str(response_mode or "").strip().lower() not in NON_PROCESS_RESPONSE_MODES
 
 
+_OBJECTIVE_TYPES = {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}
+
+
+def part_requires_process(rubric: dict[str, Any], part_id: str) -> bool:
+    qtype = rubric_question_meta(rubric, part_id)[0].strip().lower()
+    return qtype not in _OBJECTIVE_TYPES and response_mode_requires_process(
+        rubric_response_mode(rubric, part_id)
+    )
+
+
 def _meta_from_question_node(question: dict[str, Any], qtype: str) -> tuple[str, float, int]:
     try:
         max_score = float(question.get("max_score") or 0)
@@ -332,6 +342,7 @@ def validate_step_assessments(
     }
     seen: set[tuple[str, str]] = set()
     normalized: list[dict[str, Any]] = []
+    process_targets: list[str] = []
     total = 0
     for item in value:
         if not isinstance(item, dict):
@@ -390,6 +401,9 @@ def validate_step_assessments(
                 **({"evidence_box": raw_box} if raw_box is not None else {}),
             }
         )
+        process_targets.append(
+            str(step.get("part_id") or part_id or "").strip() or question_id
+        )
         total += awarded
     missing = [identity for identity in step_by_id if identity not in seen]
     if missing:
@@ -435,8 +449,10 @@ def validate_step_assessments(
         ):
             continue
         record["carried_error_from"] = carried
-    for item, record in zip(value, normalized):
+    for item, record, process_target in zip(value, normalized, process_targets):
         if record["achievement"] != "none" or record.get("carried_error_from") or "learning_impact" not in item:
+            continue
+        if not part_requires_process(rubric, process_target):
             continue
         impact = item.get("learning_impact")
         if impact not in {"local", "method", "unknown"}:

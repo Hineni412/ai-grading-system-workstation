@@ -590,7 +590,7 @@ onBeforeUnmount(() => {
                     </div>
                   </details>
                 </div>
-                <ReviewStepRecord v-if="currentDraft.stepScores && stepDraft(point.part_id, point.step_id)" :item="item" :draft="currentDraft" :index="pointIndex" :disabled="submitting" />
+                <ReviewStepRecord v-if="currentDraft.stepScores && stepDraft(point.part_id, point.step_id)" :item="item" :draft="currentDraft" :index="pointIndex" :disabled="submitting" :process-required="point.process_required === true" />
               </article>
             </div>
             <p v-else class="review-scoring-section__muted">评分配置只提供了本题满分，暂无更细步骤。</p>

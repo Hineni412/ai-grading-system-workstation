@@ -129,6 +129,7 @@ export interface ReviewRubricPoint {
   step_id: string
   core_goal: string
   answer_kind?: 'fixed' | 'conditions'
+  process_required?: boolean
   score: number
   standard_answer: string
   accepted_answers: string[]
@@ -316,12 +317,17 @@ function isNullableNonnegativeNumber(value: unknown): value is number | null {
 
 function isReviewRubricPoint(value: unknown): value is ReviewRubricPoint {
   return isRecord(value)
-    && hasExactKeys(value, [...RUBRIC_POINT_KEYS, ...('answer_kind' in value ? ['answer_kind'] : [])])
+    && hasExactKeys(value, [
+      ...RUBRIC_POINT_KEYS,
+      ...('answer_kind' in value ? ['answer_kind'] : []),
+      ...('process_required' in value ? ['process_required'] : []),
+    ])
     && isNonblankString(value.part_id)
     && isNonblankString(value.part_label)
     && isNonblankString(value.step_id)
     && typeof value.core_goal === 'string'
     && (value.answer_kind === undefined || value.answer_kind === 'fixed' || value.answer_kind === 'conditions')
+    && (value.process_required === undefined || typeof value.process_required === 'boolean')
     && isFiniteNumber(value.score) && value.score >= 0
     && typeof value.standard_answer === 'string'
     && isStringArray(value.accepted_answers)

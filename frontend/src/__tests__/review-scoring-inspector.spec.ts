@@ -71,6 +71,7 @@ const rubricSection: ReviewRubricSection = {
     answer_only_max_score: 1,
     require_final_answer: true,
     final_answer_rule: '必须写出最终解析式',
+    process_required: true,
   }],
 }
 
@@ -138,6 +139,7 @@ const panelRubric: ReviewRubricSection = {
     answer_only_max_score: null,
     require_final_answer: null,
     final_answer_rule: '',
+    process_required: true,
   })),
 }
 

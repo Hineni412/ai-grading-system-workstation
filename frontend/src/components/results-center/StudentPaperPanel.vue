@@ -719,7 +719,8 @@ watch(markByItem, () => {
                     class="paper-list__warning paper-rubric-point__recheck"
                   >{{ pointStep(entry.point)!.recheck }}</p>
                   <ReviewStepRecord v-if="currentDraft?.stepScores && reviewContext.item && pointStep(entry.point)"
-                    :item="reviewContext.item" :draft="currentDraft" :index="entry.index" :disabled="submitting" impact-only />
+                    :item="reviewContext.item" :draft="currentDraft" :index="entry.index" :disabled="submitting" impact-only
+                    :process-required="entry.point.process_required === true" />
                   <details
                     v-if="entry.point.required_elements.length || entry.point.deduction_rules.length"
                     class="paper-rubric-details"

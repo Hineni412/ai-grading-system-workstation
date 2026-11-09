@@ -6,7 +6,7 @@ import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
 
-const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean }>()
+const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean; processRequired: boolean }>()
 const store = useReviewDraftStore()
 const step = computed(() => props.draft.stepScores![props.index]!)
 const ai = computed(() => aiStepFor(props.item, step.value))
@@ -54,7 +54,7 @@ function toggleCarry(checked: boolean): void {
       </TSelect>
     </div>
     </template>
-    <label v-if="independentLoss" class="review-step-record__note">
+    <label v-if="independentLoss && processRequired" class="review-step-record__note">
       <span>失分影响：</span>
       <TSelect class="app-select" :value="step.learningImpact" :disabled="disabled" placeholder="未分类" aria-label="本步失分影响"
         @change="store.updateStep(draft.key, index, { learningImpact: $event as 'local' | 'method' | 'unknown', impactExplicit: true })">
@@ -63,7 +63,7 @@ function toggleCarry(checked: boolean): void {
         <TOption value="unknown" label="暂不能确定" />
       </TSelect>
     </label>
-    <p v-if="independentLoss && step.learningImpact === 'local'" class="review-step-record__text">
+    <p v-if="independentLoss && processRequired && step.learningImpact === 'local'" class="review-step-record__text">
       保留本步扣分和卡点；不单凭这处失误判题型薄弱或安排整题重做。
     </p>
   </div>

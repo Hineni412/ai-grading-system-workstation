@@ -196,7 +196,7 @@ watch(
             :aria-invalid="scoreIssue(step.scoreText, step.maxScore) !== null" :data-score-position="position"
             :data-review-red="stepNeedsReview(item, step).red" :class="{ 'review-score-red': stepNeedsReview(item, step).red }"
             @input="draftStore.updateStep(draft.key, index, { scoreText: ($event.target as HTMLInputElement).value })" @focus="selectScore" @keydown="onScoreKeydown">
-          <ReviewStepRecord :item="item" :draft="draft" :index="index" :disabled="reviewItem.teacher_locked || submitting" />
+          <ReviewStepRecord :item="item" :draft="draft" :index="index" :disabled="reviewItem.teacher_locked || submitting" :process-required="rubric?.points[index]?.process_required === true" />
         </div>
       </div>
       <div v-else class="review-answer-sheet__total-input">

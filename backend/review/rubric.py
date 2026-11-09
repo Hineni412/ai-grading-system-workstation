@@ -12,6 +12,7 @@ from backend.question_id_contract import (
     QuestionIdContractError,
     canonicalize_grading_config_payload,
 )
+from backend.scan_grading.solution_answer_guard import part_requires_process
 
 
 class ReviewRubricQuestionConflictError(ValueError):
@@ -38,6 +39,7 @@ class ReviewRubricPoint:
     require_final_answer: bool | None
     final_answer_rule: str
     answer_kind: Literal["fixed", "conditions"] = "fixed"
+    process_required: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +178,10 @@ def load_review_rubric_section(
                 require_final_answer=row.require_final_answer,
                 final_answer_rule=row.final_answer_rule,
                 answer_kind=row.answer_kind,
+                process_required=part_requires_process(
+                    normalized_rubric,
+                    row.part_id if parts else row.question_id,
+                ),
             )
             for row in rows
         ),

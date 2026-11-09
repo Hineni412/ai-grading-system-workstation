@@ -1029,3 +1029,22 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     with pytest.raises(QuestionIdContractError, match="同一题号 Q31"):
         run_ai_batch_grading(**batch_args)
     assert calls == [2, 2, 2]
+
+    # 非过程作答的评分单元不保留模型上报的失分影响。
+    from backend.scan_grading.solution_answer_guard import validate_step_assessments
+    non_process_rubric = {"question_id": "Q33", "question_type": "proof", "parts": [
+        {"part_id": "Q33(P1)", "part_score": 3, "response_mode": "short_answer_points", "steps": premise_steps}]}
+    normalized_steps, steps_error = validate_step_assessments(
+        [
+            {"step_id": "S1", "achievement": "none", "score_awarded": 0,
+             "student_evidence": "5²+12²=169", "missing_or_error": "未重述直角条件",
+             "reason": "仅套用定理算式不能代替重述前提", "learning_impact": "local"},
+            {"step_id": "S2", "achievement": "full", "score_awarded": 2,
+             "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确"},
+        ],
+        rubric=non_process_rubric, question_id="Q33(P1)", score_awarded=2,
+    )
+    assert steps_error is None and normalized_steps is not None
+    assert normalized_steps[0]["achievement"] == "none"
+    assert "learning_impact" not in normalized_steps[0]
+    assert "learning_impact" not in normalized_steps[1]

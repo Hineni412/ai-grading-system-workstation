@@ -22,6 +22,7 @@ class ReviewRubricPointResponse(BaseModel):
     require_final_answer: bool | None
     final_answer_rule: str
     answer_kind: Literal["fixed", "conditions"] = "fixed"
+    process_required: bool
 
 
 class ReviewRubricSectionResponse(BaseModel):
