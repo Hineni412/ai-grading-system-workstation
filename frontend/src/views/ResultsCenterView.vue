@@ -1229,6 +1229,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                 {{ formatScore(selectedStudent.current_score) }}
                 <small>/ {{ formatScore(selectedStudent.max_score) }}</small>
               </strong>
+              <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
               <em>{{ studentIssueText(selectedStudent) }}</em>
             </div>
             <div v-if="!isImportSession" class="personal-report-drawer">

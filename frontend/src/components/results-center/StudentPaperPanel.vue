@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/errors'
 import { importCards, type ImportCardPage } from '../../api/score-import'
 import type {
@@ -31,7 +31,7 @@ import AppButton from '../design-system/AppButton.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import ReviewStepRecord from '../review/ReviewStepRecord.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
-import StepMarksLayer from './StepMarksLayer.vue'
+import PaperQuestionFocus from './PaperQuestionFocus.vue'
 import {
   buildStepMarks,
   hasStepMarks,
@@ -73,6 +73,7 @@ const draftStore = useReviewDraftStore()
 
 const page = ref<PageRole>('front')
 const scale = ref(1)
+const view = ref<'question' | 'page'>('question')
 const selectedItemKey = ref<string | null>(null)
 const paperList = ref<HTMLOListElement | null>(null)
 
@@ -205,12 +206,6 @@ const panelStepMarks = computed<StepMark[]>(() => {
   if (!it) return []
   return buildStepMarks(it, stepRubric.value, teacherStepsFor(it))
 })
-const panelPageStepMarks = computed(() =>
-  panelStepMarks.value.filter((m) => m.box?.page === page.value),
-)
-const panelMissing = computed(() =>
-  panelStepMarks.value.filter((m) => m.box === null),
-)
 
 const selectedMark = computed(() => (
   selectedItemKey.value === null
@@ -278,6 +273,33 @@ const reviewContext = ref<{
   rubricFailed: boolean
 }>({ key: null, state: 'idle', item: null, rubric: null, rubricFailed: false })
 let reviewContextRequest = 0
+
+// 左侧「本题」视图：选中题有裁剪图时默认展示；整页视图由「看整页」显式进入。
+const focusCropUrl = computed(() => reviewContext.value.item?.media.crop_url ?? null)
+const hasFocusCrop = computed(() => (
+  reviewContext.value.state === 'ready' && focusCropUrl.value !== null
+))
+const showQuestionView = computed(() => (
+  view.value === 'question'
+  && selectedItem.value !== null
+  && (reviewContext.value.state === 'loading' || hasFocusCrop.value)
+))
+
+const selectedIndex = computed(() => {
+  const key = selectedItemKey.value
+  if (key === null) return -1
+  return props.items.findIndex((entry) => entry.review_item_id === key)
+})
+const hasPrevItem = computed(() => selectedIndex.value > 0)
+const hasNextItem = computed(() => (
+  selectedIndex.value >= 0 && selectedIndex.value < props.items.length - 1
+))
+const focusScoreText = computed(() => {
+  const item = selectedItem.value
+  if (item === null) return ''
+  const score = resolvedItemScore(item)
+  return score === null ? '未出分' : `得分 ${formatScore(score)}/${formatScore(item.max_score)}`
+})
 
 const rubricParts = computed(() => {
   const parts = new Map<string, {
@@ -493,6 +515,44 @@ function selectItem(item: ResultsCenterItem): void {
   })
 }
 
+// 用户主动选中某题时回到「本题」视图；markByItem 等程序化重定位不切视图。
+function selectItemFocused(item: ResultsCenterItem): void {
+  selectItem(item)
+  view.value = 'question'
+}
+
+function stepSelectedItem(delta: 1 | -1): void {
+  const next = props.items[selectedIndex.value + delta]
+  if (next) selectItemFocused(next)
+}
+
+// 题目切换快捷键：↑/↓ 与 PageUp/PageDown；输入框、下拉浮层内不响应。
+function questionKeyEditable(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement
+    && target.closest(
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"]),'
+      + ' [role="combobox"], .t-popup',
+    ) !== null
+}
+
+function onQuestionKeydown(event: KeyboardEvent): void {
+  if (
+    event.key !== 'ArrowUp' && event.key !== 'ArrowDown'
+    && event.key !== 'PageUp' && event.key !== 'PageDown'
+  ) return
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  if (questionKeyEditable(event.target)) return
+  const next = props.items[selectedIndex.value + (
+    event.key === 'ArrowUp' || event.key === 'PageUp' ? -1 : 1
+  )]
+  if (!next) return
+  event.preventDefault()
+  selectItemFocused(next)
+}
+
+onMounted(() => window.addEventListener('keydown', onQuestionKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onQuestionKeydown))
+
 watch(
   [() => props.results, selectedItemKey],
   ([, key]) => {
@@ -517,7 +577,10 @@ watch(() => props.student.student_id, () => {
   if (props.imported) loadWorkspace()
   page.value = 'front'
   scale.value = 1
-  selectedItemKey.value = null
+  view.value = 'question'
+  const first = props.items[0]
+  if (first) selectItem(first)
+  else selectedItemKey.value = null
   deduction.value = { key: null, state: 'idle', text: null }
   submitFailed.value = ''
   imageFailed.value = { front: false, back: false }
@@ -525,7 +588,11 @@ watch(() => props.student.student_id, () => {
 
 watch(() => props.initialItemKey, (key) => {
   const item = props.items.find((entry) => entry.review_item_id === key)
-  if (item) selectItem(item)
+  if (item) {
+    selectItemFocused(item)
+  } else if (key == null && props.items.length > 0) {
+    selectItemFocused(props.items[0]!)
+  }
 }, { immediate: true, flush: 'post' })
 
 // 题框异步读回后，再定位到目标题所在的正面或反面。
@@ -539,20 +606,46 @@ watch(markByItem, () => {
   <div class="paper-panel">
     <div class="paper-viewer">
       <div class="paper-viewer__toolbar">
-        <div class="paper-viewer__pages" role="group" aria-label="卷面">
+        <div
+          v-if="showQuestionView"
+          class="paper-viewer__nav"
+          role="group"
+          aria-label="题目切换"
+        >
           <button
             type="button"
-            :class="{ 'is-active': page === 'front' }"
-            :aria-pressed="page === 'front'"
-            @click="page = 'front'"
-          >{{ pageLabel('front', '正面') }}</button>
+            :disabled="!hasPrevItem"
+            @click="stepSelectedItem(-1)"
+          >← 上一题</button>
+          <span class="paper-viewer__pos">
+            {{ selectedItem ? `${selectedItem.question_id} ${focusScoreText}` : '' }}
+          </span>
           <button
             type="button"
-            :class="{ 'is-active': page === 'back' }"
-            :aria-pressed="page === 'back'"
-            @click="page = 'back'"
-          >{{ pageLabel('back', '反面') }}</button>
+            :disabled="!hasNextItem"
+            @click="stepSelectedItem(1)"
+          >下一题 →</button>
+          <button type="button" @click="view = 'page'">看整页</button>
         </div>
+        <template v-else>
+          <div v-if="hasFocusCrop" class="paper-viewer__pages" role="group" aria-label="返回本题">
+            <button type="button" @click="view = 'question'">回到本题</button>
+          </div>
+          <div class="paper-viewer__pages" role="group" aria-label="卷面">
+            <button
+              type="button"
+              :class="{ 'is-active': page === 'front' }"
+              :aria-pressed="page === 'front'"
+              @click="page = 'front'"
+            >{{ pageLabel('front', '正面') }}</button>
+            <button
+              type="button"
+              :class="{ 'is-active': page === 'back' }"
+              :aria-pressed="page === 'back'"
+              @click="page = 'back'"
+            >{{ pageLabel('back', '反面') }}</button>
+          </div>
+        </template>
         <div class="paper-viewer__zoom" role="group" aria-label="缩放">
           <button type="button" @click="scale = 1">适应宽度</button>
           <button
@@ -567,7 +660,8 @@ watch(markByItem, () => {
           >放大</button>
           <output>{{ Math.round(scale * 100) }}%</output>
         </div>
-        <p class="paper-viewer__legend">
+        <p v-if="showQuestionView" class="paper-viewer__hint">↑/↓ 切换题目</p>
+        <p v-else class="paper-viewer__legend">
           <i class="is-full"></i>满分
           <i class="is-partial"></i>部分得分
           <i class="is-zero"></i>0 分
@@ -576,35 +670,40 @@ watch(markByItem, () => {
         </p>
       </div>
       <div class="paper-viewer__scroll">
-        <div
-          v-if="imageAvailable"
-          class="paper-viewer__image"
-          :style="{ width: `${scale * 100}%` }"
-        >
-          <img
-            :src="pageUrl!"
-            :alt="`原卷${page === 'front' ? '正面' : '反面'}`"
-            @load="scrollToSelectedMark"
-            @error="imageFailed[page] = true"
+        <template v-if="showQuestionView">
+          <PaperQuestionFocus
+            v-if="reviewContext.item"
+            :item="reviewContext.item"
+            :step-marks="panelStepMarks"
+            :scale="scale"
+          />
+          <p v-else class="paper-panel__note">正在读取本题…</p>
+        </template>
+        <template v-else>
+          <div
+            v-if="imageAvailable"
+            class="paper-viewer__image"
+            :style="{ width: `${scale * 100}%` }"
           >
-          <PaperMarksLayer
-            :marks="marksOnPage"
-            :selected-item-key="selectedItemKey"
-            @select-item="selectItem"
-          />
-          <StepMarksLayer
-            v-if="panelPageStepMarks.length"
-            :marks="panelPageStepMarks"
-            :missing="panelMissing"
-            :interactive="false"
-          />
-        </div>
-        <p v-else class="paper-panel__note">
-          {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
-        </p>
-        <p v-if="workspaceState === 'error'" class="paper-panel__note">
-          题框读取失败，仅显示原卷
-        </p>
+            <img
+              :src="pageUrl!"
+              :alt="`原卷${page === 'front' ? '正面' : '反面'}`"
+              @load="scrollToSelectedMark"
+              @error="imageFailed[page] = true"
+            >
+            <PaperMarksLayer
+              :marks="marksOnPage"
+              :selected-item-key="selectedItemKey"
+              @select-item="selectItemFocused"
+            />
+          </div>
+          <p v-else class="paper-panel__note">
+            {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
+          </p>
+          <p v-if="workspaceState === 'error'" class="paper-panel__note">
+            题框读取失败，仅显示原卷
+          </p>
+        </template>
       </div>
     </div>
     <ol ref="paperList" class="paper-list">
@@ -615,7 +714,7 @@ watch(markByItem, () => {
           :class="{ 'is-selected': highlightedItemKeys.has(item.review_item_id) }"
           :aria-expanded="selectedItemKey === item.review_item_id"
           :data-status="item.score_status"
-          @click="selectItem(item)"
+          @click="selectItemFocused(item)"
         >
           <span class="paper-list__qid">{{ item.question_id }}</span>
           <span class="paper-list__score">
@@ -846,7 +945,8 @@ watch(markByItem, () => {
 }
 
 .paper-viewer__pages,
-.paper-viewer__zoom {
+.paper-viewer__zoom,
+.paper-viewer__nav {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -857,7 +957,8 @@ watch(markByItem, () => {
 }
 
 .paper-viewer__pages button,
-.paper-viewer__zoom button {
+.paper-viewer__zoom button,
+.paper-viewer__nav button {
   min-height: var(--control-height-small);
   padding: 0 var(--space-2);
   border: 0;
@@ -874,9 +975,24 @@ watch(markByItem, () => {
   box-shadow: var(--shadow-subtle);
 }
 
-.paper-viewer__zoom button:disabled {
+.paper-viewer__zoom button:disabled,
+.paper-viewer__nav button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.paper-viewer__nav .paper-viewer__pos {
+  padding: 0 var(--space-2);
+  color: var(--foreground);
+  font-size: var(--font-size-dense);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.paper-viewer__hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-size-caption);
 }
 
 .paper-viewer__zoom output {
