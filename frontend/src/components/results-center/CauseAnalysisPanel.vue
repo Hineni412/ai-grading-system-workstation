@@ -3,6 +3,8 @@ import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import TSelect from '../design-system/AppSelect.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
+import { formatClassName as classLabel } from '../../utils/class-label'
 import {
   getCauseOverview,
   setCauseTheme,
@@ -104,9 +106,6 @@ function showDetail(target: CauseDetailTarget, event: Event): void {
 function restoreDetailFocus(): void {
   detailOrigin?.focus({ preventScroll: true })
 }
-function classLabel(name: string): string {
-  return /^\d+$/.test(name) ? `${name} 班` : name
-}
 function openThemeEdit(reason: string, category: string): void {
   themeEdit.value = { reason, category, theme: '' }
   themeEditError.value = ''
@@ -133,9 +132,9 @@ async function saveThemeEdit(): Promise<void> {
 <template>
   <div class="cause-overview">
     <div class="cause-overview__toolbar">
-      <div class="cause-overview__scope"><label>查看范围
-        <TSelect v-select-input class="app-select" v-model="scope" :options="[{ value: '', label: '全部班级' }, ...(overview?.class_names ?? []).map(c => ({ value: c, label: classLabel(c) }))]" />
-        </label>
+      <div class="cause-overview__scope">
+        <AppClassFilter :model-value="scope" :classes="overview?.class_names ?? []" all-value=""
+          aria-label="错因分析班级" @update:model-value="scope = $event ?? ''" />
         <AppHelpTooltip label="错因人数与反复统计口径">
           <p>人数为去重学生数。同一学生同一主题在本场至少 2 题出现，或本学期以前考试也错过，计为反复。两项可重叠。</p>
           <p>只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>

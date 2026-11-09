@@ -2,8 +2,6 @@
 .review-lesson h2{font-size:var(--font-size-h2,20px);margin:0}
 .review-lesson__toolbar,.review-lesson__row,.review-lesson__scope-summary,.review-lesson__export-status{display:flex;align-items:center;gap:var(--space-2,8px);min-width:0}
 .review-lesson__toolbar{padding-bottom:var(--space-3,12px);border-bottom:1px solid var(--lesson-border);flex-wrap:wrap}
-.review-lesson__scope{display:flex;align-items:center;gap:8px;font-size:var(--font-size-caption,13px)}
-.review-lesson__scope .t-select__wrap{width:160px}
 .review-lesson__spacer{flex:1}
 .review-lesson__save{font-size:var(--font-size-caption,13px);color:var(--color-text-muted)}
 .review-lesson__save.has-error{color:var(--color-danger)}

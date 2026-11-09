@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { formatClassName as classLabel } from '../../utils/class-label'
 import TSelect from '../design-system/AppSelect.vue'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
@@ -32,6 +33,8 @@ const relativeQuestions=ref<AssemblyQuestion[]>([]), relativeLimit=ref(12), rela
 const basketOpen=assemblyBasketOpen
 const rules=computed(()=>typeof assembly.draft.practice_rules==='object' && assembly.draft.practice_rules?assembly.draft.practice_rules:defaultPaperRules())
 const selectedClasses=computed(()=>assistant.filters.class_ids??[]), exams=computed(()=>assistant.examResult?.exams??[])
+const allClassesSelected=computed(()=>classes.value.length>0&&classes.value.every(name=>selectedClasses.value.includes(name)))
+const someClassesSelected=computed(()=>!allClassesSelected.value&&classes.value.some(name=>selectedClasses.value.includes(name)))
 const examQs=computed(()=>exams.value.flatMap(e=>e.questions).filter(q=>q.class_rate!==null))
 const failingQs=computed(()=>examQs.value.filter(q=>assistant.threshold===100||q.class_rate!*100<assistant.threshold))
 interface SkillItem{key:string;name:string;section:string;chapter:string;related:AssemblyExamQuestion[];minRate:number|null;weak:number|null;strong:number|null;evidence:number|null;causes:{category:string;count:number}[]|null;reasonCounts:ReasonCount[];covered:number;outOfVolume?:boolean;extra?:boolean}
@@ -122,7 +125,6 @@ async function selectItem(item:NeedItem){relative.value='';originalExpanded.valu
  if(item.item.outOfVolume){outOpen.value=true;selectedOutSkillKey.value=item.item.key;return}
  selectedOutSkillKey.value='';await assistant.selectSkill(item.item.key)}
 function selectRelated(q:AssemblyExamQuestion){activeOriginalKey.value=q.key;originalExpanded.value=false}
-function classLabel(name:string){return /班$/.test(name)?name:name+'班'}
 function questionLabel(id:string){return id.replace(/^Q/,'').replace(/\(P(\d+)\)/g,'($1)')}
 function examShortTitle(id:number){return examTitle(id).replace(/学情反馈$/,'')}
 function targetTitle(item:SkillItem){return `${item.name}\n${item.section} · ${item.evidence===null?'—':item.evidence} 人有证据`}
@@ -213,6 +215,7 @@ function needRatio(item:SkillItem){const evidence=item.evidence??0
  return{red:strong/den*100,amber:(weak-strong)/den*100,title:`明显薄弱 ${strong} 人 · 还不稳 ${weak-strong} 人 · 有证据 ${evidence} 人`}}
 async function changeClasses(ids:string[]){if(!ids.length)return;assistant.changeScope({class_ids:ids});scopeMessage.value='试卷保留；覆盖情况按新依据重算';await assistant.loadExams()}
 function toggleClass(n:string){void changeClasses(selectedClasses.value.includes(n)?selectedClasses.value.filter(v=>v!==n):[...selectedClasses.value,n])}
+function selectAllClasses(checked:boolean){void changeClasses(checked?[...classes.value]:selectedClasses.value.slice(0,1))}
 async function chooseFirst(){const first=needFlat.value[0];if(first)await selectItem(first);else if(assistant.canSearch)await assistant.search()}
 watch(()=>assistant.examState,s=>{if(s==='ready'&&!assistant.result)void chooseFirst()})
 watch([needFlat,()=>assistant.result],()=>{if(!assistant.result||!needFlat.value.length||assistant.state==='loading')return;const ids=needFlat.value.map(itemId);if(!ids.includes(selectedId.value)){void selectItem(needFlat.value[0]!);return}const sel=needFlat.value.find(i=>itemId(i)===selectedId.value);if(sel?.kind==='skill'&&!activeOriginalKey.value)activeOriginalKey.value=sel.item.related[0]?.key??''},{immediate:true})
@@ -268,7 +271,19 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
 <template>
 <section class="class-assembly" aria-label="班级组卷">
  <div class="ca-scope ca-panel">
-  <div class="ca-scope-row"><span class="ca-label">班级</span><button class="ca-chip" :class="{selected:selectedClasses.length===classes.length}" :disabled="!rosterReady" @click="changeClasses([...classes])">全选</button><button v-for="name in classes" :key="name" class="ca-chip" :class="{selected:selectedClasses.includes(name)}" :aria-pressed="selectedClasses.includes(name)" @click="toggleClass(name)">{{classLabel(name)}}</button><span class="ca-muted">合计 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span><span class="ca-scope-basis ca-muted">{{curriculum.selectedVolume?.label??'本学期'}} · 全部考试<template v-if="assistant.examState==='ready'">（{{exams.length}} 场）</template>与已发布训练<span v-if="assistant.examState==='loading'" role="status"> · 正在读取…</span><AppButton v-else-if="assistant.examState==='error'" variant="ghost" size="small" @click="assistant.loadExams()">重试读取依据</AppButton></span><span v-if="assistant.refreshing||assistant.refreshMessage" class="ca-refresh-pill" role="status">{{assistant.refreshing?(exams.length?'后台更新中…（先显示上次结果）':'后台更新中…（准备考试依据）'):assistant.refreshMessage}}</span></div>
+  <div class="ca-scope-row">
+    <div class="app-class-checkboxes" role="group" aria-label="组卷班级（可多选）">
+      <span class="app-class-checkboxes__label">班级（可多选）</span>
+      <TCheckbox :checked="allClassesSelected" :indeterminate="someClassesSelected"
+        :disabled="!rosterReady || classes.length < 2" title="至少保留一个班级；取消全选后保留当前第一个班级"
+        @change="selectAllClasses">全选</TCheckbox>
+      <TCheckbox v-for="name in classes" :key="name" :checked="selectedClasses.includes(name)"
+        :disabled="!rosterReady || (selectedClasses.length === 1 && selectedClasses.includes(name))"
+        :title="selectedClasses.length === 1 && selectedClasses.includes(name) ? '至少保留一个班级' : undefined"
+        @change="toggleClass(name)">{{ classLabel(name) }}</TCheckbox>
+    </div>
+    <span class="ca-muted">合计 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span><span class="ca-scope-basis ca-muted">{{curriculum.selectedVolume?.label??'本学期'}} · 全部考试<template v-if="assistant.examState==='ready'">（{{exams.length}} 场）</template>与已发布训练<span v-if="assistant.examState==='loading'" role="status"> · 正在读取…</span><AppButton v-else-if="assistant.examState==='error'" variant="ghost" size="small" @click="assistant.loadExams()">重试读取依据</AppButton></span><span v-if="assistant.refreshing||assistant.refreshMessage" class="ca-refresh-pill" role="status">{{assistant.refreshing?(exams.length?'后台更新中…（先显示上次结果）':'后台更新中…（准备考试依据）'):assistant.refreshMessage}}</span>
+  </div>
  </div>
  <p v-if="scopeMessage" class="ca-scope-note" role="status">{{scopeMessage}}</p>
  <div class="ca-columns">

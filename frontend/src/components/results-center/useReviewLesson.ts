@@ -35,7 +35,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const entries = computed(() => deck.value?.views[deck.value.view] ?? [])
   const cardCount = computed(() => Object.keys(deck.value?.cards ?? {}).length)
   const arrangedCount = computed(() => Object.values(deck.value?.cards ?? {}).filter(c => c.arranged).length)
-  const classOptions = computed(() => [{ value: '', label: '全部班级' }, ...(draft.value?.class_names ?? props.classNames ?? []).map(c => ({ value: c, label: c }))])
+  const classNames = computed(() => draft.value?.class_names ?? props.classNames ?? [])
   const saveStatus = computed(() => saveError.value ? '保存失败，当前编辑已保留' : saving.value ? '保存中…' : dirty.value ? '有修改待保存' : draft.value ? '已保存' : '')
   const exportState = computed(() => exportJob.value ? jobs.jobs[exportJob.value] : null)
   const tierCounts = computed(() => {
@@ -287,7 +287,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   watch(() => [props.sessionId, props.className] as const, ([n, c]) => { void load(n, c) }, { immediate: true })
   onBeforeUnmount(() => { loadController?.abort(); if (saveTimer) clearTimeout(saveTimer); window.removeEventListener('beforeunload', unload) })
   return reactive({ draft, deck, loading, creating, error, saving, saveError, dirty, sourceChanged, legacyDraft,
-    entries, cardCount, arrangedCount, classOptions, saveStatus, tierCounts, selected, structureVersion, editText,
+    entries, cardCount, arrangedCount, classNames, saveStatus, tierCounts, selected, structureVersion, editText,
     refresh, refreshing, restoreAvailable, pendingExport, exportJob, exportState, notice, previewOpen, sid, cls,
     card, itemErrorCards, cycleTier, setArranged, batchTier, moveCard, setPartIncluded, setErrorIncluded,
     setDefaultSample, setFocus, addPoolCard, removeAdded, loadContent, ensureContents,

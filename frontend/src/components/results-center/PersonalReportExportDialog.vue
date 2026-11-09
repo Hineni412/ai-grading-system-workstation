@@ -4,6 +4,7 @@ import { Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { formatClassName, sortClassNames } from '../../utils/class-label'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import type { SessionSummary } from '../../api/sessions'
 import { matchesReportStudent, personalReportsApi, type PersonalReportState } from '../../api/personal-reports'
@@ -22,7 +23,9 @@ const loading = ref(true)
 const submitting = ref(false)
 const error = ref('')
 const controller = new AbortController()
-const classNames = computed(() => [...new Set(props.students.map(s => s.class_name || '未分班'))])
+const classNames = computed(() => sortClassNames(props.students.map(s => s.class_name || '未分班')))
+const allClassesSelected = computed(() => classNames.value.length > 0 && classNames.value.every(name => classes.value.includes(name)))
+const someClassesSelected = computed(() => !allClassesSelected.value && classNames.value.some(name => classes.value.includes(name)))
 const selected = computed(() => props.students.filter(s => mode.value === 'all' ||
   (mode.value === 'class' ? classes.value.includes(s.class_name || '未分班') : picked.value.includes(s.student_id))))
 const groups = computed(() => classNames.value.map(name => ({ name,
@@ -79,11 +82,18 @@ onBeforeUnmount(() => {
         <TRadio :checked="mode === 'all'" @change="mode = 'all'" value="all"> 全部学生（{{ students.length }} 人）</TRadio>
         <TRadio :checked="mode === 'class'" @change="mode = 'class'" value="class"> 按班级</TRadio>
         <TRadio :checked="mode === 'pick'" @change="mode = 'pick'" value="pick"> 指定学生</TRadio>
-        <div v-if="mode === 'class'" class="pe-classes"><TCheckbox v-for="name in classNames" :key="name" :checked="classes.includes(name)" @change="checked => classes = checked ? [...classes, name] : classes.filter(value => value !== name)" :value="name"> {{ name }}</TCheckbox></div>
+        <div v-if="mode === 'class'" class="pe-classes app-class-checkboxes" role="group" aria-label="导出班级（可多选）">
+          <span class="app-class-checkboxes__label">班级（可多选）</span>
+          <TCheckbox :checked="allClassesSelected" :indeterminate="someClassesSelected" :disabled="!classNames.length"
+            @change="checked => classes = checked ? [...classNames] : []">全选</TCheckbox>
+          <TCheckbox v-for="name in classNames" :key="name" :checked="classes.includes(name)"
+            @change="checked => classes = checked ? [...classes, name] : classes.filter(value => value !== name)"
+            :value="name">{{ formatClassName(name) }}</TCheckbox>
+        </div>
         <div v-if="mode === 'pick'" class="pe-pick">
           <input v-model="query" class="app-input" aria-label="搜索学生" placeholder="姓名、学号、班级或拼音首字母">
           <div class="pe-chips"><button v-for="s in students.filter(s => picked.includes(s.student_id))" :key="s.student_id" type="button" @click="picked = picked.filter(id => id !== s.student_id)">{{ s.student_name }} <X :size="14" aria-hidden="true" /></button></div>
-          <div class="pe-list"><div v-for="group in groups" :key="group.name"><div class="pe-group"><b>{{ group.name }}（{{ group.students.length }} 人）</b><AppButton type="button" variant="ghost" size="small" @click="toggleClass(group)">全选 / 取消本班</AppButton></div>
+          <div class="pe-list"><div v-for="group in groups" :key="group.name"><div class="pe-group"><b>{{ formatClassName(group.name) }}（{{ group.students.length }} 人）</b><AppButton type="button" variant="ghost" size="small" @click="toggleClass(group)">全选 / 取消本班</AppButton></div>
             <TCheckbox v-for="s in group.students" :key="s.student_id" :checked="picked.includes(s.student_id)" @change="checked => picked = checked ? [...picked, s.student_id] : picked.filter(value => value !== s.student_id)" :value="s.student_id"> {{ s.student_name }} <span>{{ s.student_code }}</span></TCheckbox>
           </div></div>
         </div>

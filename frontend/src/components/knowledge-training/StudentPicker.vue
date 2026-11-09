@@ -7,6 +7,8 @@ import { computed, ref, watch } from 'vue'
 import { Info } from '@lucide/vue'
 import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
 import AppButton from '../design-system/AppButton.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
+import { formatClassName as classLabel } from '../../utils/class-label'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 const props = withDefaults(defineProps<{ diagnosis: TrainingReadDiagnosis | null; classes?: string[]; selectedClass?: string;
@@ -66,7 +68,6 @@ const rosterGroups = computed(() => {
   }
   return [...groups.entries()].map(([cls, list]) => ({ cls, showClass: false, list }))
 })
-const classLabel = (name: string) => (/^\d+$/.test(name) ? `${name}班` : name)
 function groupSelected(group: { cls: string; list: TrainingReadStudent[] }) { return group.list.filter(student => selected.value.includes(student.student_id)).length }
 function toggleClass(group: { cls: string; list: TrainingReadStudent[] }) {
   const ids = new Set(group.list.map(student => student.student_id))
@@ -120,8 +121,8 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
     <slot name="mode" />
       <div class="picker-filter">
         <input v-model="search" class="app-input picker-search" aria-label="检索姓名或学号" placeholder="检索姓名／学号">
-        <button type="button" class="picker-chip" :aria-pressed="!selectedClass" :class="{ 'is-on': !selectedClass }" @click="emit('select-class', '')">全部</button>
-        <button v-for="name in classes" :key="name" type="button" class="picker-chip" :aria-pressed="selectedClass === name" :class="{ 'is-on': selectedClass === name }" @click="emit('select-class', name)">{{ classLabel(name) }}</button>
+        <AppClassFilter :model-value="selectedClass" :classes="classes" all-value="" aria-label="训练名单班级"
+          @change="emit('select-class', $event ?? '')" />
       </div>
       <div class="picker-filter picker-filter-score">
         <span class="picker-filter-label">得分率</span>

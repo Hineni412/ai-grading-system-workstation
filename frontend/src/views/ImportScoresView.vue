@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../lib/utils'
+import { formatClassName as classChoiceLabel } from '../utils/class-label'
 import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -341,10 +342,6 @@ function setIncluded(uploadId: string, checked: boolean): void {
   if (checked) next.add(uploadId)
   else next.delete(uploadId)
   includedUploadIds.value = next
-}
-
-function classChoiceLabel(name: string): string {
-  return name.endsWith('班') ? name : name + ' 班'
 }
 
 function sheetClassValue(uploadId: string, sheetName: string): string {

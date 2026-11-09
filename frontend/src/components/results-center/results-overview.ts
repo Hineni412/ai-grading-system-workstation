@@ -4,6 +4,7 @@ import type {
 } from '../../api/results-center'
 import type { SessionSummary } from '../../api/sessions'
 import { formatScore } from '../../lib/format'
+import { formatClassName } from '../../utils/class-label'
 
 export type OverviewBandId = 'excellent' | 'good' | 'pass' | 'watch' | 'low'
 
@@ -137,11 +138,7 @@ export function bandOfRate(rate: number): OverviewBandId {
   return 'low'
 }
 
-export function classDisplayLabel(className: string | null | undefined): string {
-  const raw = (className ?? '').trim()
-  if (!raw) return '未填写班级'
-  return /^\d+$/.test(raw) ? `${raw}班` : raw
-}
+export const classDisplayLabel = formatClassName
 
 export function classKeysOf(students: readonly ResultsCenterStudent[]): string[] {
   return [...new Set(students.map((student) => student.class_name ?? ''))]

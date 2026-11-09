@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { computed, onMounted, watch } from 'vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -20,10 +21,8 @@ watch([() => curriculum.loadState, () => curriculum.selectedVolumeId], () => {
   <div class="knowledge-overview-scope-bar" role="group" aria-label="学生范围">
     <strong>{{ curriculum.selectedVolume?.label || '教学学期' }}</strong>
     <span>本学期 {{ store.overview?.exam_scope.sessions.length ?? '—' }} 场考试 + 已发布训练</span>
-    <button type="button" :class="{ 'is-active': store.scopeSelection === 'all' }" :aria-pressed="store.scopeSelection === 'all'"
-      @click="store.selectScope('all', curriculum.selectedVolumeId)">全部学生</button>
-    <button v-for="name in classes" :key="name" type="button" :class="{ 'is-active': store.scopeSelection === name }"
-      :aria-pressed="store.scopeSelection === name" @click="store.selectScope(name, curriculum.selectedVolumeId)">{{ /^\d+$/.test(name) ? `${name} 班` : name }}</button>
+    <AppClassFilter :model-value="store.scopeSelection" :classes="classes" all-value="all"
+      aria-label="学情班级" @change="store.selectScope($event ?? 'all', curriculum.selectedVolumeId)" />
     <slot />
     <AppHelpTooltip class="overview-scope-definition" label="口径说明">
       <div>

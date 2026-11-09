@@ -1,7 +1,5 @@
 .cause-overview__toolbar { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
 .cause-overview__scope { display: flex; align-items: center; gap: 8px; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
-.cause-overview__scope .t-select { width: 190px; }
-.cause-overview__scope > label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .cause-overview__warn { margin-left: auto; color: var(--color-warning); font-size: var(--font-size-caption); }
 .cause-overview__caption, .cause-overview__note { margin: 8px 0; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.65; }
 .cause-overview__banner { padding: 8px 12px; border-radius: var(--radius-panel); background: var(--color-warning-subtle); color: var(--color-warning); font-size: var(--font-size-caption); }

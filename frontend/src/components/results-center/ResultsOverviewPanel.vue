@@ -9,6 +9,7 @@ const reviewNotesCache = new Map<number, AnalysisReviewNoteItem[]>()
 import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -963,22 +964,7 @@ onMounted(() => {
 <template>
   <div class="overview" data-testid="results-overview">
     <div class="overview__controls">
-      <div class="overview__scope" role="group" aria-label="统计范围">
-        <button
-          type="button"
-          :class="{ 'is-active': scope === null }"
-          :aria-pressed="scope === null"
-          @click="scope = null"
-        >全部</button>
-        <button
-          v-for="key in classKeys"
-          :key="key"
-          type="button"
-          :class="{ 'is-active': scope === key }"
-          :aria-pressed="scope === key"
-          @click="scope = key"
-        >{{ classDisplayLabel(key) }}</button>
-      </div>
+      <AppClassFilter v-model="scope" :classes="classKeys" aria-label="统计范围" />
       <label v-if="comparisonOptions.length" class="overview__compare">
         <span>对比：</span>
         <TSelect v-select-input class="app-select" :value="comparisonId ?? undefined" aria-label="对比考试" :popup-props="{ overlayClassName: 'overview-compare-popup' }" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />

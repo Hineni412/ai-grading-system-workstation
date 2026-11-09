@@ -4,14 +4,13 @@ import { ArrowLeft, Download, Eye, RefreshCw } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import TSelect from '../design-system/AppSelect.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
 import ReviewLessonOutline from './ReviewLessonOutline.vue'
 import ReviewLessonPlayer from './ReviewLessonPlayer.vue'
 import ReviewLessonMaterials from './ReviewLessonMaterials.vue'
 import ReviewLessonFocusDialog from './ReviewLessonFocusDialog.vue'
 import { useReviewLesson, type ReviewLessonProps } from './useReviewLesson'
 import { exportsApi } from '../../api/exports'
-import { vSelectInput } from '../../lib/utils'
 import '../../styles/review-lessons.css'
 
 const props = defineProps<ReviewLessonProps>()
@@ -84,7 +83,8 @@ const focusRect = computed(() => {
     <header class="review-lesson__toolbar">
       <AppButton size="small" @click="close"><ArrowLeft :size="15" />返回试题诊断</AppButton>
       <h2>编排讲评</h2>
-      <label class="review-lesson__scope">班级<TSelect v-select-input :model-value="vm.cls" aria-label="讲评班级范围" :options="vm.classOptions" :disabled="vm.loading || vm.creating || vm.saving" @change="changeClass(String($event ?? ''))" /></label>
+      <AppClassFilter :model-value="vm.cls" :classes="vm.classNames" all-value="" aria-label="讲评班级范围"
+        :disabled="vm.loading || vm.creating || vm.saving" @change="changeClass($event ?? '')" />
       <div v-if="vm.deck" class="app-segmented" role="group" aria-label="编排视图">
         <button type="button" :aria-pressed="vm.deck.view === 'chapter'" @click="vm.deck.view = 'chapter'; vm.structureVersion++">按章</button>
         <button type="button" :aria-pressed="vm.deck.view === 'paper'" @click="vm.deck.view = 'paper'; vm.structureVersion++">卷面顺序</button>

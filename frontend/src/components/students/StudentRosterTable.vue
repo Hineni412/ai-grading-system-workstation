@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
+import { formatClassName as classLabel } from '../../utils/class-label'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useStudentRosterStore } from '../../stores/students'
 import type { StudentSummary } from '../../api/students'
@@ -13,13 +15,6 @@ watch(() => roster.search, () => { clearTimeout(timer); timer = setTimeout(apply
 watch(() => roster.className, () => { clearTimeout(timer); applyFilters() })
 onBeforeUnmount(() => clearTimeout(timer))
 function clearFilters() { roster.search = ''; roster.className = ''; clearTimeout(timer); applyFilters() }
-
-const classNames = computed(() => [...(roster.workspace?.class_names ?? [])]
-  .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true })))
-function classLabel(name: string): string {
-  if (!name) return '未分班'
-  return name.endsWith('班') ? name : `${name} 班`
-}
 
 interface StudentGroup { name: string; label: string; students: StudentSummary[] }
 const groups = computed<StudentGroup[]>(() => {
@@ -65,10 +60,8 @@ function highlightParts(text: string): Array<{ value: string; hit: boolean }> {
   <section class="settings-panel student-ledger" aria-label="当前学生">
     <div class="student-ledger__toolbar">
       <input v-model="roster.search" class="app-input" type="search" aria-label="搜索学生" placeholder="搜索学号、姓名或班级">
-      <div class="app-segmented" role="group" aria-label="筛选班级">
-        <button type="button" class="app-segmented__button" :class="{ 'is-active': roster.className === '' }" :aria-pressed="roster.className === ''" @click="roster.className = ''">全部</button>
-        <button v-for="name in classNames" :key="name" type="button" class="app-segmented__button" :class="{ 'is-active': roster.className === name }" :aria-pressed="roster.className === name" @click="roster.className = name">{{ classLabel(name) }}</button>
-      </div>
+      <AppClassFilter :model-value="roster.className" :classes="roster.workspace?.class_names ?? []"
+        all-value="" aria-label="筛选班级" @update:model-value="roster.className = $event ?? ''" />
       <span class="settings-note">共 {{ roster.workspace?.total ?? 0 }} 名</span>
       <StudentImportDesk />
     </div>

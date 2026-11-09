@@ -18,9 +18,8 @@
 .paper-review .pr-card > header { display:flex; align-items:baseline; flex-wrap:wrap; gap:var(--space-3); padding:var(--space-4) var(--space-5); border-bottom:1px solid var(--pr-border); }
 .paper-review .pr-card > header .pr-hint { margin-left:auto; }
 .paper-review .pr-card > header h3 { margin:0; }
-.paper-review .pr-seg { display:inline-flex; gap:2px; padding:2px; border-radius:8px; background:var(--pr-subtle); }
-.paper-review .pr-seg button, .paper-review .pr-filters button { border:0; background:none; padding:4px 12px; border-radius:6px; color:var(--color-text-secondary); }
-.paper-review .pr-seg .on, .paper-review .pr-filters .on { background:var(--color-bg-surface); color:var(--pr-accent); font-weight:var(--font-weight-semibold); box-shadow:var(--shadow-raised); }
+.paper-review .pr-filters button { border:0; background:none; padding:4px 12px; border-radius:6px; color:var(--color-text-secondary); }
+.paper-review .pr-filters .on { background:var(--color-bg-surface); color:var(--pr-accent); font-weight:var(--font-weight-semibold); box-shadow:var(--shadow-raised); }
 .paper-review .pr-hero { display:flex; align-items:center; gap:var(--space-6); padding:var(--space-4) var(--space-5); }
 .paper-review .pr-overview { flex:1.1; display:grid; grid-template-columns:minmax(240px,280px) minmax(0,1fr); align-items:center; gap:var(--space-4); min-width:0; }
 .paper-review .pr-radar { margin:0; min-width:0; }

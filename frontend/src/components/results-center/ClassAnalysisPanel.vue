@@ -2,6 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
+import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppDialog from '../design-system/AppDialog.vue'
 
@@ -670,10 +671,8 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
       <template v-else>
         <div v-if="analysis" class="class-analysis__toolbar">
           <div class="class-analysis__scope-row">
-          <label class="class-analysis__toggle">
-            <span>查看范围</span>
-            <TSelect v-select-input class="app-select" v-model="selectedClass" aria-label="查看班级" :options="[{ value: '', label: '全部班级（合并）' }, ...(analysis.class_names ?? []).map(name => ({ value: name, label: name }))]" @change="load" />
-          </label>
+          <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
+            aria-label="查看班级" @update:model-value="selectedClass = $event ?? ''" @change="load" />
           <p v-if="data" class="class-analysis__exam-meta">
             满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
               v-if="data.roster_absent.length"

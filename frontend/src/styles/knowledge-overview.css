@@ -14,39 +14,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-3);
   padding: var(--space-1);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
 }
 
 .knowledge-overview-scope-bar > span {
   padding-inline: var(--space-2);
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
-}
-
-.knowledge-overview-scope-bar > button {
-  min-height: var(--control-height-default);
-  padding-inline: var(--space-3);
-  border: 0;
-  border-radius: calc(var(--radius) - 2px);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
-  cursor: pointer;
-}
-
-.knowledge-overview-scope-bar > button.is-active {
-  background: var(--color-accent-subtle);
-  color: var(--color-accent-active);
-  font-weight: var(--font-weight-semibold);
-}
-
-.knowledge-overview-scope-bar > button:focus-visible {
-  outline: var(--border-width) solid var(--color-accent);
-  outline-offset: var(--focus-offset);
 }
 
 .overview-card {

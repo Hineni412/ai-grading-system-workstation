@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { vSelectInput } from '../lib/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import TSelect from '../components/design-system/AppSelect.vue'
+import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Download, Layers, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
@@ -1041,13 +1040,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             </div>
 
             <div class="results-filter-bar" aria-label="学生成绩筛选">
-              <TSelect v-select-input
-                :value="selectedClass ?? false"
-                class="app-select results-filter-bar__select"
-                aria-label="成绩明细班级"
-                :options="[{ value: false, label: '全部班级' }, ...classOptions.map(className => ({ value: className, label: className || '未填写班级' }))]"
-                @change="value => selectedClass = typeof value === 'string' ? value : null"
-              />
+              <AppClassFilter v-model="selectedClass" :classes="classOptions" aria-label="成绩明细班级" />
               <Input
                 v-model="searchQuery"
                 type="search"

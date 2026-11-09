@@ -249,6 +249,27 @@ summary.app-icon-button { list-style: none; }
   cursor: default;
 }
 
+.app-class-checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  font-size: var(--font-size-dense);
+}
+
+.app-class-checkboxes__label {
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.app-class-checkboxes .t-checkbox {
+  min-height: var(--control-height-small);
+  margin: 0;
+  padding-block: var(--space-1);
+  font-size: var(--font-size-dense);
+}
+
 .app-button.app-button.app-button:focus-visible,
 .app-icon-button.app-icon-button.app-icon-button:focus-visible {
   outline: 2px solid var(--color-accent);
