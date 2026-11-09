@@ -89,7 +89,7 @@ const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
     if (rows.some(row => row.score !== null && (row.score < 0 || !Number.isInteger(row.score)))) {
       warn(`manual_step_score:${id}`, `${id} 含小数或负数分值，超出自动配分的非负整数规则`, rows[0]!.row_id)
     }
-    if (isObjective(rows[0]!)) {
+    if (objectiveQuestionTypes.has(rows[0]!.question_type)) {
       const type = rows[0]!.question_type
       const scores = objectiveScores.get(type) ?? new Set<number>()
       scores.add(score)
@@ -135,12 +135,13 @@ const scoringGroups = computed(() => {
   const groups = new Map<string, { key: string; title: string; reference: ConfigEditorRow; rows: ConfigEditorRow[]; objective: boolean }>()
   for (const row of props.rows) {
     const objective = isObjective(row)
-    const key = objective ? `objective:${row.question_type}` : `${row.question_id}:${row.part_id}`
+    const wholeQuestionGroup = objectiveQuestionTypes.has(row.question_type)
+    const key = wholeQuestionGroup ? `objective:${row.question_type}` : `${row.question_id}:${row.part_id}`
     let group = groups.get(key)
     if (!group) {
       group = {
         key, objective, reference: row,
-        title: objective ? (row.question_type === 'choice' ? '选择题' : row.question_type === 'fill_blank' ? '填空题' : '客观题')
+        title: wholeQuestionGroup ? (row.question_type === 'choice' ? '选择题' : row.question_type === 'fill_blank' ? '填空题' : '客观题')
           : partTitle(row),
         rows: [],
       }
@@ -152,6 +153,10 @@ const scoringGroups = computed(() => {
 })
 
 function partTitle(row: ConfigEditorRow): string {
+  const label = row.part_label.trim()
+  if (label && !/^(?:第\s*[（(]?P?\d+[)）]?\s*问|P\d+|Q\d+(?:\(P?\d+\))?|整题)$/i.test(label)) {
+    return `${row.question_id} ${label}`
+  }
   if (row.part_id === row.question_id || row.part_id === '整题') return row.question_id
   const number = row.part_id.match(/(?:^P|\(P?)(\d+)\)?$/)?.[1]
   return `${row.question_id} ${number ? `第${number}问` : row.part_label}`
@@ -206,9 +211,11 @@ function groupTotal(group: { rows: ConfigEditorRow[]; objective?: boolean }): nu
 }
 
 function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] }): string {
-  const count = group.objective
-    ? `${group.rows.length} 题`
-    : props.originalScores ? `${group.rows.length} 个判定点` : `${group.rows.length} 个评分点`
+  const wholeQuestionGroup = group.rows.some(row => objectiveQuestionTypes.has(row.question_type))
+  const count = wholeQuestionGroup
+    ? `${new Set(group.rows.map(row => row.question_id)).size} 题`
+    : group.objective ? `${group.rows.length} 个答案项`
+      : props.originalScores ? `${group.rows.length} 个判定点` : `${group.rows.length} 个评分点`
   const total = groupTotal(group)
   const score = total === null ? '满分待确定' : `共 ${total} 分`
   return `${count} · ${score}`

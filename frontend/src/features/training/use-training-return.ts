@@ -201,7 +201,8 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   }
   async function lockPoint(s: TrainingSubmission, q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint, final: TrainingPointState) {
     const r = records.value[submissionKey(s)]
-    if (!r?.assessment || r.busy || r.waiting || r.loading || r.assessment.status === 'running' || (p.state === final && !(!p.teacher_locked && ['uncertain', 'unreadable'].includes(final)))) return
+    const saved = q.review_points.find(point => point.point_id === p.point_id)
+    if (!r?.assessment || r.busy || r.waiting || r.loading || r.assessment.status === 'running' || (p.state === final && saved?.learning_impact === p.learning_impact && !(!p.teacher_locked && ['uncertain', 'unreadable'].includes(final)))) return
     const v = version, key = pointKey(s, q, p)
     const body = reviewBody(q, p, final, notes.value[key] ?? '')
     r.busy = key; r.error = ''

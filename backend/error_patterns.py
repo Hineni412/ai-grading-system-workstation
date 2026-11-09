@@ -639,6 +639,7 @@ def additions_from_v3_result(
     evidence_by_id = {
         str(item.get("id") or ""): item
         for item in source.get("evidence") or []
+        if not (item.get("teacher_confirmed") and item.get("teacher_comment"))
     }
     canonical = normalize_wrong_answer(canonical_answer)
     additions: dict[str, dict[str, Any]] = {}

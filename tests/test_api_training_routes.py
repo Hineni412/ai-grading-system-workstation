@@ -1,19 +1,8 @@
 from __future__ import annotations
-import json
-import hashlib
-import pickle
-import re
-import subprocess
-import sys
-from types import SimpleNamespace
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
-from backend.repositories.db_manager import DBManager
-from integration.diagnosis_profile_service import DiagnosisProfileService
-from integration.semester_mastery_store import SemesterMasteryStore
 from question_bank.database.schema import connect, initialize_database
-from question_bank.services.source_question_link_service import SourceQuestionLinkService
 
 
 import fitz
@@ -32,7 +21,9 @@ from backend.api.dependencies import get_data_root, get_job_manager, get_questio
 from backend.jobs.manager import JobManager
 from backend.jobs.store import JobStore
 
-from question_bank.training_criteria import TrainingCriterionModule
+from question_bank.models.tag_schema import TaggingContext
+from question_bank.training_criteria import (ApprovedCriterionMissing, CriterionReviewCommand,
+    QuestionAnalysisInput, TrainingCriteriaDraft, TrainingCriterionModule)
 
 
 from dataclasses import replace
@@ -47,550 +38,16 @@ from question_bank.personalized_papers import FreezePaperCommand
 from question_bank.training_submissions import CreateScanBatchCommand, IngestUploadCommand, TrainingSubmissionModule
 
 
-@pytest.fixture
-def training_services(tmp_path: Path) -> DiagnosisProfileService:
-    from backend.api.app import create_app  # Initialize routers before direct imports.
-    # db 必须放在名为 "databases" 的目录下,生产代码据此把 tmp_path 推断为
-    # data root(受控根),否则 resolve_stored_file_path 会拒绝 tmp_path 下的
-    # rubric.json 等存储路径。
-    db_dir = tmp_path / "databases"
-    db_dir.mkdir()
-    grading_db_path = db_dir / "grading.db"
-    question_bank_db_path = db_dir / "question_bank.db"
-    grading_db = DBManager(grading_db_path)
-    grading_db.initialize()
-    initialize_database(question_bank_db_path)
-
-    rubric_path = tmp_path / "rubric.json"
-    rubric_path.write_text(
-        json.dumps(
-            {
-                "questions": [
-                    {"question_id": "Q1", "max_score": 10},
-                    {"question_id": "Q2", "max_score": 5},
-                    {"question_id": "Q3", "max_score": 5},
-                ]
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    with grading_db._connect() as conn:
-        conn.executemany(
-            "INSERT INTO students (id, student_code, name, class_name) VALUES (?, ?, ?, ?)",
-            [
-                (12, "S12", "学生甲", "八年级1班"),
-                (15, "S15", "学生乙", "八年级1班"),
-            ],
-        )
-        conn.execute(
-            """
-            INSERT INTO grading_sessions (
-                id, session_name, rubric_path, answer_key_path, status, is_deleted
-            ) VALUES (14, '当前考试', ?, '', 'completed', 0)
-            """,
-            (str(rubric_path),),
-        )
-        conn.execute(
-            """
-            INSERT INTO exam_papers (
-                id, session_id, front_image, back_image, student_id,
-                match_status, processing_status
-            ) VALUES (1401, 14, '', '', 12, 'matched', 'graded')
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO session_results (
-                id, session_id, student_id, paper_id, total_score, student_score,
-                needs_human_review, raw_json
-            ) VALUES (14001, 14, 12, 1401, 20, 11, 0, '{}')
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO session_attendance (
-                session_id, student_id, attendance_status, source_reason
-            ) VALUES (14, 15, 'absent', 'test')
-            """
-        )
-        conn.executemany(
-            """
-            INSERT INTO session_details (
-                result_id, question_id, score_awarded, deduction_reason,
-                knowledge_ids, error_category, error_summary,
-                secondary_errors_json
-            ) VALUES (14001, ?, ?, ?, '["UNKNOWN"]', ?, ?, ?)
-            """,
-            [
-                (
-                    "Q1",
-                    6,
-                    "缺少辅助线",
-                    "逻辑断裂",
-                    "辅助线思路缺失",
-                    json.dumps(
-                        [{"category": "审题错误", "summary": "条件识别不完整"}],
-                        ensure_ascii=False,
-                    ),
-                ),
-                ("Q2", 5, "", None, None, "[]"),
-            ],
-        )
-
-    with connect(question_bank_db_path) as conn:
-        conn.executemany(
-            """
-            INSERT INTO papers (id, title, source_file, import_status)
-            VALUES (?, ?, ?, 'success')
-            """,
-            [(1, "合成考试", "C:/private/source.docx")]
-            + [
-                (question_id, f"合成练习 {question_id}", f"practice-{question_id}.docx")
-                for question_id in range(201, 209)
-            ],
-        )
-        conn.executemany(
-            """
-            INSERT INTO questions (
-                id, paper_id, question_number, question_type, question_text, difficulty
-            ) VALUES (?, ?, ?, '解答题', ?, '5')
-            """,
-            [
-                (101, 1, "1", "当前考试原题"),
-                (102, 1, "2", "已掌握的题"),
-                (201, 201, "11", "利用边角关系证明两个三角形全等"),
-                (202, 202, "12", "根据中点条件构造全等三角形"),
-                (203, 203, "13", "在折叠图形中寻找对应边并完成证明"),
-                (204, 204, "14", "结合平行线性质判定三角形全等"),
-                (205, 205, "15", "运用角平分线条件求未知线段长度"),
-                (206, 206, "16", "从旋转图形中识别全等关系"),
-                (207, 207, "17", "添加辅助线后证明两条线段相等"),
-                (208, 208, "18", "在复杂几何图中选择合适的全等判定"),
-            ],
-        )
-        conn.executemany(
-            "INSERT INTO question_tags (question_id, tag_type, tag_value) VALUES (?, ?, ?)",
-            [
-                (question_id, "knowledge_point", "三角形全等")
-                for question_id in [101, 102, *range(201, 209)]
-            ]
-            + [(101, "method", "构造辅助线")],
-        )
-
-    links = SourceQuestionLinkService(question_bank_db_path)
-    links.confirm_link(
-        grading_session_id=14,
-        source_question_id="Q1",
-        bank_question_id=101,
-        link_method="paper_question_number",
-    )
-    links.confirm_link(
-        grading_session_id=14,
-        source_question_id="Q2",
-        bank_question_id=102,
-        link_method="paper_question_number",
-    )
-
-    return DiagnosisProfileService(grading_db_path, question_bank_db_path)
 
 
-@pytest.fixture
-def training_client(training_services) -> TestClient:
-    from backend.api.app import create_app
-    from backend.api.dependencies import get_diagnosis_profile_service, get_request_diagnosis_profile_service
-
-    diagnosis = training_services
-    app = create_app()
-    app.dependency_overrides[get_diagnosis_profile_service] = lambda: diagnosis
-    app.dependency_overrides[get_request_diagnosis_profile_service] = lambda: diagnosis
-    return TestClient(app)
 
 
-def _expand_shared_display(payload):
-    catalog = payload['weak_point_catalog']
-    def expand(point):
-        index, mastery, tier, observations, evidence, references = point
-        metadata = catalog[index]
-        return {'knowledge_key': metadata['knowledge_key'], 'knowledge_point': metadata['knowledge_point'],
-                **({'mastery': mastery} if mastery is not None else {}), 'tier': tier,
-                'observation_count': observations, 'evidence_count': evidence,
-                **({'parent_knowledge_key': metadata['parent_knowledge_key']}
-                   if 'parent_knowledge_key' in metadata else {}),
-                'source_reference_count': references}
-    return {**{key: value for key, value in payload.items() if key != 'weak_point_catalog'},
-            'response_mode': 'display',
-            'students': [{**student, 'weak_points': [expand(point) for point in student['weak_points']]}
-                         for student in payload['students']],
-            'group_weak_points': [expand(point) for point in payload['group_weak_points']]}
 
 
-def test_training_diagnosis_uses_question_tag_identity(
-    training_client: TestClient,
-    training_services, monkeypatch,
-) -> None:
-    response = training_client.post(
-        "/api/training/diagnosis",
-        json={
-            "scope": {"mode": "student", "student_ids": ["12"]},
-            "exam_scope": {"mode": "current", "session_ids": [14]},
-        },
-    )
-
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert not any(key.startswith("_") for key in payload)
-    assert payload["diagnosis_identity"] == "question_tag"
-    assert payload["scope"]["mode"] == "student"
-    assert payload["scope"]["student_ids"] == ["12"]
-    assert payload["scope"]["matched_student_count"] == 1
-    assert payload["scope"]["scope_revision"]
-    assert (
-        payload["scope"]["student_score_profiles"]["12"]["score_rate_source"]
-        == "current_exam"
-    )
-    assert payload["exam_scope"]["session_ids"] == [14]
-    weak = payload["students"][0]["weak_points"][0]
-    assert weak["knowledge_point"] == "三角形全等"
-    assert weak["mastery"] == pytest.approx(11 / 15, abs=0.0001)
-    assert weak["tag_context"]["method"] == ["构造辅助线"]
-    assert payload["coverage"] == {
-        "covered_items": 2,
-        "total_items": 3,
-        "missing_items": {"Q3": "missing_link"},
-    }
-    assert "C:/private" not in response.text
-
-    # 位次百分位与出勤状态：参加考试的学生记录位次，缺考与无成绩不计入。
-    from integration.evidence_scope import EvidenceScopeResolver
-    from integration.mastery_overview import compute_exam_standings
-
-    resolved = EvidenceScopeResolver(training_services.db).resolve(
-        scope={"mode": "all"},
-        exam_scope={"mode": "current", "session_ids": [14]},
-    )
-    [pos12] = resolved.exam_positions["12"]
-    assert (pos12["status"], pos12["score"], pos12["full_score"],
-            pos12["percentile"], pos12["rank"], pos12["participant_count"]) == (
-            "taken", 11.0, 20.0, 0.5, 1, 1)
-    [pos15] = resolved.exam_positions["15"]
-    assert pos15["status"] == "absent"
-    assert pos15["percentile"] is None
-    # 位次只依赖整场参考人群，不受页面学生范围影响。
-    scoped = EvidenceScopeResolver(training_services.db).resolve(
-        scope={"mode": "student", "student_ids": ["12"]},
-        exam_scope={"mode": "current", "session_ids": [14]},
-    )
-    assert set(scoped.exam_positions) == {"12", "15"}
-
-    # 综合档次：并列名次同档；窗口取最后 3 场；少于 2 场不评级。
-    standings = compute_exam_standings({
-        "s1": [{"status": "taken", "percentile": 0.9}] * 3,
-        "s2": [{"status": "taken", "percentile": 0.6}] * 3,
-        "s3": [{"status": "taken", "percentile": 0.5},
-               {"status": "taken", "percentile": 0.5},
-               {"status": "taken", "percentile": 0.5}],
-        "s4": [{"status": "taken", "percentile": 0.5}] * 3,
-        "s5": [{"status": "taken", "percentile": 0.1},
-               {"status": "taken", "percentile": 0.2},
-               {"status": "taken", "percentile": 0.3}],
-        "s6": [{"status": "taken", "percentile": 0.8},
-               {"status": "taken", "percentile": 0.8},
-               {"status": "absent", "percentile": None},
-               {"status": "missing", "percentile": None}],
-        "s8": [{"status": "taken", "percentile": 0.45}] * 3,
-        "s7": [{"status": "taken", "percentile": 0.9},
-               {"status": "absent", "percentile": None}],
-    })
-    sem = {sid: row["semester"] for sid, row in standings.items()}
-    # 平均位次 0.9/0.8/0.6/0.5/0.5/0.45/0.2，7 人定档。
-    assert [(sem[s]["tier"], sem[s]["rank"]) for s in ("s1", "s6", "s2", "s3", "s4", "s8", "s5")] == [
-        ("top", 1), ("top", 2), ("upper", 3), ("upper", 4), ("upper", 4), ("lower", 6), ("support", 7)]
-    assert sem["s6"]["exam_count"] == 2
-    assert sem["s7"]["tier"] is None and sem["s7"]["exam_count"] == 1
-    assert sem["s1"]["ranked_count"] == 7
-    rec = {sid: row["recent"] for sid, row in standings.items()}
-    assert rec["s6"]["exam_count"] == 1  # 最近 3 场窗口内只算实考场次
-    assert rec["s7"]["exam_count"] == 1
-
-    from backend.api.routers.training import _grouping_module
-    from datetime import datetime, UTC
-    asset = training_services.data_root / 'question_bank/rich_content/TEST-input.json'
-    def chapter_groups(**kwargs):
-        warnings = [f"TEST-count-{kwargs['config'].question_count}"]
-        if asset.is_file():
-            warnings.append(json.loads(asset.read_text(encoding='utf-8'))['revision'])
-        return {'groups': [], 'selection': None, 'unassigned': [],
-                'warnings': warnings}
-    grouping = SimpleNamespace(db_path=training_services.question_bank_db_path,
-        current_knowledge=SimpleNamespace(release_id='TEST-release'), clock=lambda: datetime(2026, 10, 3, tzinfo=UTC),
-        chapter_groups=chapter_groups)
-    from backend.api.routers import training as router_module
-    monkeypatch.setattr(router_module, 'datetime', SimpleNamespace(now=lambda _tz: grouping.clock()))
-    training_client.app.dependency_overrides[_grouping_module] = lambda: grouping
-    grouped_body = {'scope': {'mode': 'student', 'student_ids': ['12']},
-        'exam_scope': {'mode': 'current', 'session_ids': [14]},
-        'grouping': {'scope_keys': ['kp_test_scope'], 'member_ids': ['12'], 'curriculum_volume_id': 'bnu24-math-g8-upper',
-                     'question_count': 10, 'difficulty_max': 8, 'exclude_current_exam_originals': True}}
-    grouped = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert grouped.status_code == 200, grouped.text
-    assert grouped.json()['grouping']['warnings'] == ['TEST-count-10']
-    from backend.api.routers.training import _public_training_mapping
-    from backend.api.schemas.training import TrainingDiagnosisResponse
-    original = training_services.build_profiles(scope=grouped_body['scope'], exam_scope=grouped_body['exam_scope'])
-    original['grouping'] = grouped.json()['grouping']
-    expected = TrainingDiagnosisResponse.model_validate(_public_training_mapping(
-        {k: v for k, v in original.items() if not k.startswith('_')})).model_dump(mode='json', exclude_none=True)
-    assert grouped.content == json.dumps(expected, ensure_ascii=False, allow_nan=False,
-                                       separators=(',', ':')).encode('utf-8')
-    summary_fields = {'target_kind', 'knowledge_key', 'knowledge_point', 'mastery', 'tier',
-        'observation_count', 'full_correct_count', 'score_sum', 'full_score_sum',
-        'deduction_count', 'evidence_count', 'effective_weight', 'exam_count',
-        'source_question_refs', 'parent_knowledge_key', 'direct_evidence_count',
-        'child_evidence_count', 'precise_training_evidence_count'}
-    for request_body, full_response in [
-        ({'scope': {'mode': 'student', 'student_ids': ['12']},
-          'exam_scope': {'mode': 'current', 'session_ids': [14]}}, response),
-        (grouped_body, grouped),
-    ]:
-        compact_body = {**request_body, 'include_student_detail': False}
-        compact = training_client.post('/api/training/diagnosis', json=compact_body)
-        assert compact.status_code == 200
-        full_payload, compact_payload = full_response.json(), compact.json()
-        assert compact_payload['include_student_detail'] is False
-        for field in full_payload.keys() - {'students', 'group_weak_points'}:
-            assert compact_payload[field] == full_payload[field]
-        assert len(compact_payload['students']) == len(full_payload['students'])
-        pairs = [(compact_payload['group_weak_points'], full_payload['group_weak_points'])]
-        for compact_student, full_student in zip(compact_payload['students'], full_payload['students']):
-            assert {k: v for k, v in compact_student.items() if k != 'weak_points'} == {
-                k: v for k, v in full_student.items() if k != 'weak_points'}
-            pairs.append((compact_student['weak_points'], full_student['weak_points']))
-        for compact_points, full_points in pairs:
-            assert compact_points == [{k: v for k, v in point.items() if k in summary_fields}
-                                      for point in full_points]
-        assert len(compact.content) < len(full_response.content)
-        display_body = {**request_body, 'response_mode': 'display'}
-        display = training_client.post('/api/training/diagnosis', json=display_body)
-        assert display.status_code == 200
-        displayed = display.json()
-        assert displayed['response_mode'] == 'display'
-        assert 'include_student_detail' not in displayed
-        for field in full_payload.keys() - {'students', 'group_weak_points', 'knowledge_catalog', 'knowledge_associations'}:
-            assert displayed[field] == full_payload[field]
-        display_fields = {'knowledge_key', 'knowledge_point', 'mastery', 'tier',
-                          'observation_count', 'evidence_count', 'parent_knowledge_key'}
-        display_pairs = [(displayed['group_weak_points'], full_payload['group_weak_points'])]
-        assert len(displayed['students']) == len(full_payload['students'])
-        for display_student, full_student in zip(displayed['students'], full_payload['students']):
-            assert {k: v for k, v in display_student.items() if k != 'weak_points'} == {
-                k: v for k, v in full_student.items() if k != 'weak_points'}
-            display_pairs.append((display_student['weak_points'], full_student['weak_points']))
-        for display_points, full_points in display_pairs:
-            assert display_points == [{**{k: v for k, v in point.items() if k in display_fields},
-                                       'source_reference_count': len(point['source_question_refs'])}
-                                      for point in full_points]
-        assert displayed['knowledge_catalog'] == [{k: v for k, v in node.items()
-            if k in {'knowledge_key', 'knowledge_point', 'parent_knowledge_key', 'node_kind'}}
-            for node in full_payload['knowledge_catalog']]
-        assert len(display.content) < len(compact.content)
-        shared_body = {**request_body, 'response_mode': 'display_shared'}
-        shared = training_client.post('/api/training/diagnosis', json=shared_body)
-        assert shared.status_code == 200, shared.text
-        assert _expand_shared_display(shared.json()) == displayed
-        assert training_client.post('/api/training/diagnosis', json={
-            **shared_body, 'include_student_detail': False}).content == shared.content
-        assert training_client.post('/api/training/diagnosis', json={**display_body,
-            'response_mode': 'unsupported'}).status_code == 422
-    from copy import deepcopy
-    from backend.api.routers.training import _validated_diagnosis_json
-    # Direct serialization must preserve finite values and reject invalid
-    # numbers, including numeric strings coerced by the response model.
-    for value in [float('nan'), float('inf'), 'NaN', 'Infinity']:
-        invalid = deepcopy(expected)
-        invalid['students'][0]['weak_points'][0]['score_sum'] = value
-        with pytest.raises(ValueError):
-            _validated_diagnosis_json(_public_training_mapping(invalid, reject_nonfinite=True))
-    invalid = deepcopy(expected)
-    invalid['grouping']['TEST-value'] = float('inf')
-    with pytest.raises(ValueError):
-        _public_training_mapping(invalid, reject_nonfinite=True)
-    assert training_client.post('/api/training/diagnosis', json=grouped_body).content == grouped.content
-    grouped_body['grouping']['question_count'] = 8
-    changed = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert changed.status_code == 200
-    assert changed.json()['grouping']['warnings'] == ['TEST-count-8']
-    asset.parent.mkdir(parents=True, exist_ok=True)
-    asset.write_text(json.dumps({'revision': 'TEST-source-updated'}), encoding='utf-8')
-    # The source write publishes the same per-question material revision as
-    # the application. Verify the new result rather than cache call counts.
-    with connect(training_services.question_bank_db_path, data_root=training_services.data_root) as connection:
-        connection.execute("UPDATE questions SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') "
-                           'WHERE id=(SELECT MIN(id) FROM questions)')
-    refreshing = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert refreshing.status_code == 200
-    assert refreshing.json()['grouping']['warnings'] == ['TEST-count-8', 'TEST-source-updated']
-    fresh = training_client.post('/api/training/diagnosis', json=grouped_body)
-    assert fresh.content == refreshing.content
-    assert fresh.headers.get('X-Data-Refreshing') != '1'
 
 
-def part_assessment_mastery__insert_feature_rows(conn, question_id, parts, *, fingerprint=None):
-    """Write active formula difficulty rows: [(part_id, difficulty), ...]."""
-    from question_bank.services.standard_difficulty import _legacy_question_content_fingerprint
-
-    if fingerprint is None:
-        row = conn.execute(
-            "SELECT * FROM questions WHERE id=?", (int(question_id),)
-        ).fetchone()
-        fingerprint = _legacy_question_content_fingerprint(dict(row))
-    for part_id, difficulty in parts:
-        conn.execute(
-            """INSERT INTO question_part_difficulty_features
-               (question_id, part_id, features_json, formula_difficulty,
-                formula_version, source_content_hash, is_active)
-               VALUES (?,?,?,?,?,?,1)""",
-            (
-                int(question_id),
-                str(part_id),
-                json.dumps({"evidence": "合成难度依据"}),
-                float(difficulty),
-                "std-difficulty-v1",
-                fingerprint,
-            ),
-        )
 
 
-@pytest.fixture()
-def part_assessment_mastery_refined_training_source(tmp_path):
-    from copy import deepcopy
-    from question_bank.database.schema import initialize_database, connect
-    from question_bank.solution_evidence.contracts import CoreResolution, QuestionSolutionEvidence
-    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
-    from question_bank.solution_evidence.part_assessments import load_profiles
-    from question_bank.training_criteria import QuestionAnalysisInputLoader, TrainingCriterionModule
-    from question_bank.training_criteria.analysis import solution_evidence_source_content_hash, training_criteria_from_solution_evidence
-    from tests.training.test_personalized_recommendation import _install_release_with_skills as _install_release_with_skills
-    from tests.test_api_training_routes import solution_evidence_semantics__evidence_payload as _evidence_payload
-
-    root = tmp_path / "data"
-    path = root / "databases" / "question_bank.db"
-    initialize_database(path)
-    _install_release_with_skills(
-        path,
-        revision=3,
-        skill_parents={
-            "sk_alg_linear_equation": "kp_bnu24_math_g7_upper_5_2_1",
-            "sk_geo_triangle_congruence": "kp_bnu24_math_g7_lower_4_3_9",
-            "sk_geo_construction": "kp_bnu24_math_g7_lower_4_3_4",
-            "sk_fun_linear": "kp_bnu24_math_g8_upper_4_2_2",
-        },
-    )
-    with connect(path) as conn:
-        conn.execute(
-            "INSERT INTO papers(id,title,import_status) VALUES(1,'合成试卷','ready')"
-        )
-        conn.execute(
-            "INSERT INTO questions(id,paper_id,question_number,question_type,question_text,answer_text,difficulty) VALUES(1,1,'1','解答题','合成第一问及第二问','合成答案',2)"
-        )
-        conn.execute(
-            "INSERT INTO question_tags(question_id,tag_type,tag_value,source) VALUES(1,'knowledge_point','kp_geo_construction','synthetic')"
-        )
-        conn.execute(
-            "INSERT INTO grading_question_links(grading_session_id,source_question_id,bank_question_id,link_method,status) VALUES('1','Q1',1,'manual','confirmed')"
-        )
-    from question_bank.services.rich_content_service import (
-        load_question_rich_content,
-        save_question_rich_content,
-    )
-
-    rich_dir = root / "question_bank" / "rich_content"
-    rich_dir.mkdir(parents=True, exist_ok=True)
-    (rich_dir / "question_1.json").write_text(
-        json.dumps(
-            {
-                "version": 3,
-                "question_id": 1,
-                "question_blocks": [{"text": "旧格式富文本"}],
-                "answer_blocks": [],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    assert load_question_rich_content(1, rich_dir)["question_blocks"][0][
-        "text"
-    ] == "旧格式富文本"
-    saved_sidecar = save_question_rich_content(
-        1,
-        root=rich_dir,
-        question_blocks=[{"type": "text", "text": "合成题目的完整排版正文"}],
-    )
-    assert saved_sidecar.name == "question_1.json.gz"
-    assert saved_sidecar.is_file()
-    assert not (rich_dir / "question_1.json").exists()
-    assert load_question_rich_content(1, rich_dir)["question_blocks"][0][
-        "text"
-    ] == "合成题目的完整排版正文"
-    question = QuestionAnalysisInputLoader(db_path=path, data_root=root).load((1,))[0]
-
-    class Resolver:
-        def resolve(self, key):
-            return CoreResolution(
-                status="resolved", stable_keys=(key,), reason="synthetic"
-            )
-
-    raw = _evidence_payload(1)
-    raw["parts"][0]["evidence_points"][0]["fine_term_links"] = [
-        {
-            "fine_term_id": "sk_alg_linear_equation",
-            "fine_term_name": "一元一次方程",
-            "role": "direct",
-        }
-    ]
-    second = deepcopy(raw["parts"][0])
-    second.update(part_id="part-2", label="第2问", full_answer="证明三角形全等")
-    second["evidence_points"][0].update(
-        evidence_point_id="step-2",
-        target="证明全等",
-        observable_evidence="列出全等条件",
-        fine_term_links=[
-            {
-                "fine_term_id": "sk_geo_triangle_congruence",
-                "fine_term_name": "三角形全等",
-                "role": "direct",
-            }
-        ],
-    )
-    raw["parts"].append(second)
-    old = deepcopy(raw)
-    old["parts"][1]["evidence_points"][0]["target"] = "旧的判定目标"
-    make = lambda payload: QuestionSolutionEvidence.from_model_dict(
-        payload,
-        question_id=1,
-        source_content_hash=solution_evidence_source_content_hash(question),
-        resolver=Resolver(),
-    )
-    criteria = TrainingCriterionModule(path)
-    criteria.propose(
-        question=question,
-        draft=training_criteria_from_solution_evidence(make(old), question=question),
-        source_kind="backfill",
-        source_reference="synthetic-old",
-        actor_ref="test",
-        reason="synthetic",
-    )
-    old_version = criteria.read(question)["current_version"]["version_id"]
-    evidence = make(raw)
-    version = SolutionEvidenceRepository(path).save(
-        evidence,
-        source_kind="backfill",
-        source_reference="synthetic-refined",
-        created_by="test",
-    )
-    with connect(path) as conn:
-        part_assessment_mastery__insert_feature_rows(conn, 1, [("part-1", 2), ("part-2", 8)])
-    return path, root, question, evidence, load_profiles(path, [1])[1], old_version
 
 
 def personalized_papers__diagnosis(**kwargs):
@@ -1294,329 +751,6 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         ).fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("semester_scope", [False, True])
-def test_refined_scanned_paper_updates_each_part_and_survives_reopen(
-    part_assessment_mastery_refined_training_source, semester_scope
-):
-    from backend.training_assessment import EvidenceSyncCommand, FakeTrainingAssessmentGateway, TrainingAssessmentModule
-    from question_bank.mastery.current import CurrentMasteryCalculator
-    from question_bank.current_knowledge import CurrentKnowledgeResolver
-
-    from backend.repositories.db_manager import DBManager
-    from integration.diagnosis_profile_service import DiagnosisProfileService
-    from question_bank.training_criteria.analysis import grading_config_skeleton_from_solution_evidence
-    import backend.api.app
-    from backend.api.routers.training import create_personalized_recommendation_draft
-    from backend.api.schemas.training import PersonalizedRecommendationCreateRequest
-    import json
-
-    db_path, data_root, question, evidence, _, _ = part_assessment_mastery_refined_training_source
-    grading_path = data_root / "databases" / "grading.db"
-    grading = DBManager(grading_path)
-    grading.initialize()
-    rubric = grading_config_skeleton_from_solution_evidence(
-        evidence, question_ref="Q1"
-    )["rubric_question"]
-    for index, part in enumerate(rubric["parts"], 1):
-        part.update(part_id=f"Q1(P{index})", part_score=5)
-    rubric_path = data_root / "synthetic-rubric.json"
-    rubric_path.write_text(json.dumps({"questions": [rubric]}), encoding="utf-8")
-    # 设计 E §7.4：旧会话先迁移出冻结证据快照，投影按 evidence_point_ids 归因。
-    from question_bank.solution_evidence.evidence_snapshot import freeze_session_evidence_snapshot
-
-    freeze_session_evidence_snapshot(
-        db_path,
-        grading_session_id=1,
-        upload_config_dir=data_root / "config" / "uploaded",
-        data_root=data_root,
-    )
-    with grading._connect() as conn:
-        conn.execute(
-            "INSERT INTO grading_sessions(id,session_name,rubric_path,answer_key_path,status,is_deleted) VALUES(1,'合成考试',?,'','completed',0)",
-            (str(rubric_path),),
-        )
-        conn.execute(
-            "UPDATE grading_sessions SET curriculum_volume_id='bnu24-math-g8-upper' WHERE id=1"
-        )
-        conn.execute(
-            "INSERT INTO students(id,student_code,name,class_name) VALUES(1,'SYN-S01','合成学生','合成班')"
-        )
-        conn.execute(
-            "INSERT INTO exam_papers(id,session_id,front_image,back_image,student_id,match_status,processing_status) VALUES(1,1,'','',1,'matched','graded')"
-        )
-        conn.execute(
-            "INSERT INTO session_results(id,session_id,student_id,paper_id,total_score,student_score,needs_human_review,raw_json) VALUES(1,1,1,1,10,5,0,'{}')"
-        )
-        for part, score in (("Q1(P1)", 0), ("Q1(P2)", 5)):
-            conn.execute(
-                "INSERT INTO session_details(result_id,question_id,score_awarded,deduction_reason,knowledge_ids) VALUES(1,?,?,'',?)",
-                (part, score, json.dumps(["UNKNOWN"])),
-            )
-        conn.execute("INSERT INTO students(id,student_code,name,class_name) VALUES(2,'SYN-S02','合成学生二','合成班')")
-        conn.execute("INSERT INTO exam_papers(id,session_id,front_image,back_image,student_id,match_status,processing_status) VALUES(2,1,'','',2,'matched','graded')")
-        conn.execute("INSERT INTO session_results(id,session_id,student_id,paper_id,total_score,student_score,needs_human_review,raw_json) VALUES(2,1,2,2,10,5,0,'{}')")
-        for part, score in (("Q1(P1)", 5), ("Q1(P2)", 0)):
-            conn.execute("INSERT INTO session_details(result_id,question_id,score_awarded,deduction_reason,knowledge_ids) VALUES(2,?,?,'',?)",
-                         (part, score, json.dumps(["UNKNOWN"])))
-    diagnosis_service = DiagnosisProfileService(
-        grading_path, db_path, data_root=data_root
-    )
-    scope = {"mode": "selected", "student_ids": ["1"]}
-    exam_scope = {"mode": "current", "session_ids": [1]}
-    if semester_scope:
-        exam_scope = {"mode": "semester", "curriculum_volume_id": "bnu24-math-g8-upper"}
-    # Warm the real diagnosis cache before publishing training evidence.
-    profile = diagnosis_service.build_profiles(scope=scope, exam_scope=exam_scope)
-    # Teacher-visible keys plus the documented internal exam-source contract.
-    assert {key for key in profile if str(key).startswith("_")} == {"_exam_source_metadata"}
-    # A selected student and the whole population share the same fitted result.
-    full_profile = diagnosis_service.build_profiles(scope={"mode": "all"}, exam_scope=exam_scope)
-    full_student = next(student for student in full_profile["students"] if str(student["student_id"]) == "1")
-    assert full_student["weak_points"] == profile["students"][0]["weak_points"]
-    group_profile = diagnosis_service.build_profiles(scope={"mode": "class", "class_id": "合成班"}, exam_scope=exam_scope)
-    assert next(student for student in group_profile["students"] if str(student["student_id"]) == "1")["weak_points"] == full_student["weak_points"]
-    before = {
-        point["knowledge_key"]: point["mastery"]
-        for point in profile["students"][0]["weak_points"]
-    }
-    before_counts = {
-        point["knowledge_key"]: point["evidence_count"]
-        for point in profile["students"][0]["weak_points"]
-    }
-    frozen_profile = _diagnosis(student_ids=("SYN-S01",))
-    frozen_profile["exam_scope"] = profile["exam_scope"]
-    frozen_profile["students"][0]["student_id"] = "1"
-    # The source exam is older than the three latest graded activities.
-    graded_activities = [
-        {"student_id": "1", "session_id": i, "occurred_at": f"2026-09-0{i}"}
-        for i in (2, 3, 4)
-    ]
-    frozen_profile["students"][0]["weak_points"][0]["source_question_refs"][0][
-        "question_difficulty"
-    ] = 8
-    # Strong-but-imperfect source: still a loss, but the readiness plan can
-    # reach the difficulty-8 candidate instead of capping at foundation.
-    frozen_profile["students"][0]["weak_points"][0]["source_question_refs"][0][
-        "score_awarded"
-    ] = 8
-    recommendation = PersonalizedRecommendationModule(
-        db_path=db_path, data_root=data_root, clock=lambda: NOW,
-        semester_mastery=diagnosis_service.semester_mastery,
-    )
-    draft = recommendation.create(
-        request_token="1" * 32,
-        diagnosis=frozen_profile,
-        graded_activities=graded_activities,
-        config=PersonalizedRecommendationConfig(
-            question_count=8, difficulty_max=8, exclude_current_exam_originals=False
-        ),
-        actor_ref="synthetic",
-    )
-    assert len(draft["students"][0]["items"]) == 1
-    paper = PersonalizedPaperModule(
-        db_path=db_path,
-        data_root=data_root,
-        pdf_converter=personalized_papers_SyntheticPdfConverter(),
-        clock=lambda: NOW,
-    )
-    frozen = training_submissions__freeze(paper, draft, token="a")
-    path, _ = paper.artifact_path(frozen["paper_instance_id"], "frozen-pdf")
-    scans = TrainingSubmissionModule(db_path=db_path, data_root=data_root)
-    batch = scans.create_batch(
-        CreateScanBatchCommand(
-            operation_token="c" * 32,
-            paper_instance_ids=(frozen["paper_instance_id"],),
-            actor_ref="synthetic",
-        )
-    )
-    for index, content in enumerate(training_submissions__pdf_pages(path), 1):
-        batch = scans.ingest(
-            batch["batch_id"],
-            training_submissions__upload(token=str(index), revision=batch["revision"]),
-            BytesIO(content),
-        )
-    submission_id = batch["submissions"][0]["submission_id"]
-    scans.finalize_submission(submission_id)
-    first_points = {
-        point.evidence_point_id for point in evidence.parts[0].evidence_points
-    }
-    gateway = FakeTrainingAssessmentGateway(
-        lambda request: {
-            "results": [
-                {
-                    "task_item_code": item.task_item_code,
-                    "point_id": point["point_id"],
-                    "state": "met" if point["point_id"] in first_points else "not_met",
-                    "evidence": "合成第一问正确、第二问未达成",
-                }
-                for item in request.items
-                for point in item.points
-            ]
-        }
-    )
-    module = TrainingAssessmentModule(
-        db_path=db_path, data_root=data_root, gateway=gateway, clock=lambda: NOW,
-        semester_mastery=diagnosis_service.semester_mastery,
-    )
-    outcome = module.assess(submission_id, 1)
-    feedback = module.sync_evidence(
-        submission_id,
-        1,
-        EvidenceSyncCommand(
-            operation_token="d" * 32,
-            expected_review_revision=outcome.review_revision,
-            action="publish",
-            actor_ref="synthetic",
-            reason="确认逐小问结果",
-        ),
-    )
-    assert feedback["summary"]["published_question_count"] == 1
-    resolver = CurrentKnowledgeResolver.from_active_database(db_path)
-    current = CurrentMasteryCalculator(
-        db_path, resolver, data_root=data_root, clock=lambda: NOW,
-        semester_mastery=diagnosis_service.semester_mastery,
-    ).calculate(profile)
-    first = current[("1", "sk_alg_linear_equation")]
-    second = current[("1", "sk_geo_triangle_congruence")]
-    assert first.training_evidence_count == second.training_evidence_count == 1
-    # This fixture has one student and two differently difficult items. Global
-    # item/source calibration also changes, so a fixed per-node direction is
-    # not an independent expected result for the hierarchical model.
-    assert first.full_correct_count == 1
-    assert second.full_correct_count == 1
-    for item in (first, second):
-        assert item.observation_count == before_counts[item.stable_key] + 1
-        assert item.interval_low <= item.value <= item.interval_high
-        from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
-        assert item.parameter_version == CURRENT_MASTERY_PARAMETERS.version
-        change = next(change for change in feedback["mastery_changes"] if change["stable_key"] == item.stable_key)
-        assert change["mastery_before"]["value"] == before[item.stable_key]
-        assert change["mastery_after"] == item.to_dict()
-    reopened = TrainingAssessmentModule(
-        db_path=db_path, data_root=data_root, gateway=gateway, clock=lambda: NOW,
-        semester_mastery=diagnosis_service.semester_mastery,
-    )
-    assert reopened.get_feedback(submission_id, 1) == feedback
-    assert (
-        CurrentMasteryCalculator(
-            db_path, resolver, data_root=data_root, clock=lambda: NOW,
-            semester_mastery=diagnosis_service.semester_mastery,
-        ).calculate(profile)
-        == current
-    )
-    # A separate new-training request must refresh the cached diagnosis, while
-    # the completed paper and its saved feedback remain unchanged.
-    fresh = create_personalized_recommendation_draft(
-        PersonalizedRecommendationCreateRequest(
-            scope=scope,
-            exam_scope=exam_scope,
-            question_count=8,
-            difficulty_max=8,
-            exclude_current_exam_originals=False,
-        ),
-        diagnosis_service=diagnosis_service,
-        module=recommendation,
-    ).model_dump()
-    target = next(
-        item
-        for item in fresh["students"][0]["targets"]
-        if item["stable_key"] == "sk_alg_linear_equation"
-    )
-    assert target["value"] == first.value
-    assert target["tier"] == first.tier
-    assert target["evidence_count"] == before_counts["sk_alg_linear_equation"] + 1
-    assert recommendation.get(draft["draft_id"]) == draft
-    assert reopened.get_feedback(submission_id, 1) == feedback
-    assert paper.get(frozen["paper_instance_id"]) == frozen
-    if semester_scope:
-        volume = "bnu24-math-g8-upper"
-        values = dict(current)
-        alias = ("1", "TEST-alias")
-        values[alias] = next(iter(current.values()))
-        observed = {key: value for key, value in values.items() if value.observation_count > 0}
-        view = profile
-        original_mode = diagnosis_service.materialized_mastery
-        original_stale = diagnosis_service.stale_semester_publication
-        baseline = diagnosis_service.assembly_exam_questions(class_ids=["合成班"], volume_id=volume)
-        assembly = (
-            diagnosis_service._compute_assembly_cause_availability_index([1]),
-            diagnosis_service._error_cause_index([1]),
-        )
-        try:
-            diagnosis_service.materialized_mastery = True
-            waiting = diagnosis_service.assembly_exam_questions(class_ids=["合成班"], volume_id=volume)
-            assert waiting["exams"] == []
-            assert waiting["student_count"] == baseline["student_count"]
-            assert diagnosis_service.stale_semester_publication
-            store = SemesterMasteryStore(db_path)
-            store.request([volume], "TEST-compact", NOW)
-            assert store.publish(
-                volume, "TEST-compact", NOW, values, profile=view, overview=view,
-                assembly_data=assembly, mastery_inputs=("TEST-input",),
-            )
-            reopened_store = SemesterMasteryStore(db_path)
-            assert reopened_store.read(volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS) == (values, False)
-            assert reopened_store.read(
-                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
-                student_ids=["1"], target_keys=[alias[1]],
-            ) == ({alias: values[alias]}, False)
-            assert reopened_store.read(
-                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
-                include_unobserved=False,
-            ) == (observed, False)
-            assert reopened_store.read_profile(
-                volume, "TEST-compact", NOW,
-                lambda metadata: [row["id"] for row in metadata.pop("_student_index")],
-                view_kind="diagnosis",
-            ) == ((view, observed), False)
-            assert reopened_store.reusable_fit(volume, ("TEST-input",))[0] == values
-            with connect(db_path) as connection:
-                connection.execute(
-                    "UPDATE semester_mastery_values SET result_blob=? "
-                    "WHERE volume_id=? AND student_id=? AND stable_key=?",
-                    (pickle.dumps(values[alias], pickle.HIGHEST_PROTOCOL), volume, *alias),
-                )
-            assert SemesterMasteryStore(db_path).read(
-                volume, "TEST-compact", NOW, CURRENT_MASTERY_PARAMETERS,
-                student_ids=["1"], target_keys=[alias[1]],
-            ) == ({alias: values[alias]}, False)
-            assert diagnosis_service.assembly_exam_questions(
-                class_ids=["合成班"], volume_id=volume,
-            ) == baseline
-        finally:
-            diagnosis_service.materialized_mastery = original_mode
-            diagnosis_service.stale_semester_publication = original_stale
-    if semester_scope:
-        other = diagnosis_service.build_profiles(
-            scope=scope,
-            exam_scope={
-                "mode": "semester",
-                "curriculum_volume_id": "bnu24-math-g7-lower",
-            },
-        )
-        assert not other["exam_scope"]["session_ids"]
-        assert not any(
-            point["evidence_count"] for point in other["students"][0]["weak_points"]
-        )
-        # A current-term training result remains available with no exam attached.
-        with grading._connect() as conn:
-            conn.execute(
-                "UPDATE grading_sessions SET curriculum_volume_id='bnu24-math-g7-lower' WHERE id=1"
-            )
-        training_only = diagnosis_service.build_profiles(
-            scope=scope, exam_scope=exam_scope
-        )
-        assert training_only["students"][0]["score_rate"] is None
-        assert not training_only["exam_scope"]["session_ids"]
-        point = next(
-            point
-            for point in training_only["students"][0]["weak_points"]
-            if point["knowledge_key"] == "sk_alg_linear_equation"
-        )
-        assert point["evidence_count"] == 1
-        assert point["mastery"] is not None
-        assert paper.get(frozen["paper_instance_id"]) == frozen
-        assert reopened.get_feedback(submission_id, 1) == feedback
 
 
 def training_submissions__freeze(paper, draft, *, token: str):
@@ -1680,3 +814,233 @@ def training_submissions__rotate_png(content: bytes) -> bytes:
     success, encoded = cv2.imencode(".png", rotated)
     assert success
     return bytes(encoded)
+
+
+def _seed(database: Path, count: int = 8) -> None:
+    initialize_database(database)
+    with connect(database) as connection:
+        paper_id = connection.execute(
+            """
+            INSERT INTO papers (title, import_status)
+            VALUES ('P4-10 合成试卷', 'completed')
+            """
+        ).lastrowid
+        (
+            connection.executemany(
+                """
+            INSERT INTO questions (
+                id, paper_id, question_number, question_type,
+                question_text, answer_text
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+                (
+                    (
+                        index,
+                        paper_id,
+                        str(index),
+                        "计算题",
+                        f"合成题目 {index}",
+                        f"合成答案 {index}",
+                    )
+                    for index in range(1, count + 1)
+                ),
+            ),
+        )
+
+
+def _question(
+    question_id: int,
+    *,
+    question_type: str = "计算题",
+    text: str = "解方程 x+1=2。",
+    answer: str = "x=1",
+    has_images: bool = False,
+) -> QuestionAnalysisInput:
+    return QuestionAnalysisInput(
+        question_id=question_id,
+        tagging_context=TaggingContext(
+            question_text=text,
+            answer_text=answer,
+            question_type=question_type,
+            question_number=str(question_id),
+            has_images=has_images,
+        ),
+    )
+
+
+def _draft(
+    question: QuestionAnalysisInput,
+    *,
+    points: list[dict[str, object]] | None = None,
+) -> TrainingCriteriaDraft:
+    return TrainingCriteriaDraft.from_model_dict(
+        {
+            "schema_version": "training-criteria-draft-v1",
+            "question_id": question.question_id,
+            "points": points
+            or [
+                {
+                    "point_id": "p-relation",
+                    "target": "建立等量关系",
+                    "observable_evidence": "列出正确方程",
+                    "equivalent_rules": [],
+                    "counterexamples": [],
+                },
+                {
+                    "point_id": "p-answer",
+                    "target": "得到结论",
+                    "observable_evidence": "写出 x=1",
+                    "equivalent_rules": ["1=x"],
+                    "counterexamples": [],
+                },
+            ],
+            "auxiliary_rules": ["书写清楚但不计入分母"],
+            "rationale": "P4-10 合成判定点",
+            "confidence": 0.9,
+        },
+        question=question,
+    )
+
+
+def _propose(
+    module: TrainingCriterionModule,
+    question: QuestionAnalysisInput,
+    *,
+    reference: str = "analysis:synthetic:1",
+    expected_revision: int | None = None,
+) -> dict[str, object]:
+    return module.propose(
+        question=question,
+        draft=_draft(question),
+        source_kind="backfill",
+        source_reference=reference,
+        actor_ref="synthetic-job",
+        reason="合成回填",
+        expected_revision=expected_revision,
+    )
+
+
+def test_content_change_blocks_freeze_without_stale_marking_on_read(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "question-bank.db"
+    _seed(database)
+    module = TrainingCriterionModule(database)
+    original = _question(1)
+    proposed = _propose(module, original)
+    version_id = proposed["current_version"]["version_id"]
+    module.review(
+        CriterionReviewCommand(
+            1,
+            version_id,
+            proposed["revision"],
+            "approve",
+            "local_teacher",
+            "通过",
+        ),
+        question=original,
+    )
+
+    changed = _question(1, text="题干已经改变：解方程 x+2=3。")
+    workspace = module.read(changed)
+
+    assert workspace["available"] is True
+    assert workspace["current_version"]["status"] == "approved"
+    assert module.get_version(version_id)["status"] == "approved"
+    confirmed = module.get_version(version_id)
+    with pytest.raises(ApprovedCriterionMissing) as exc:
+        module.freeze((changed,))
+    assert exc.value.question_ids == (1,)
+
+    module.propose(
+        question=changed,
+        draft=_draft(changed),
+        source_kind="backfill",
+        source_reference="analysis:synthetic:2",
+        actor_ref="synthetic-job",
+        reason="内容变化后重新生成",
+    )
+    assert module.get_version(version_id) == confirmed
+    assert module.read(changed)["approved_version"] == confirmed
+    assert module.freeze((changed,))[0]["version_id"] != version_id
+
+
+def _current_evidence(database: Path):
+    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
+    from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from tests.test_api_training_routes import solution_evidence_semantics__evidence_payload as _evidence_payload, solution_evidence_semantics_Resolver as Resolver
+
+    question = QuestionAnalysisInputLoader(db_path=database, data_root=database.parent).load((1,))[0]
+    evidence = QuestionSolutionEvidence.from_model_dict(
+        _evidence_payload(1), question_id=1,
+        source_content_hash=question.criterion_source_content_hash, resolver=Resolver(),
+    )
+    identifier = SolutionEvidenceRepository(database).save(
+        evidence, source_kind="combined_model", source_reference="TEST-current-evidence", created_by="TEST-model",
+    )
+    return question, evidence, identifier
+
+
+def test_teacher_can_confirm_current_evidence_and_later_models_preserve_decision(tmp_path):
+    from dataclasses import replace
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+
+    database = tmp_path / "TEST-teacher.db"
+    _seed(database, 1)
+    question, evidence, identifier = _current_evidence(database)
+    module = TrainingCriterionModule(database)
+    current = module.read(question)
+    frozen = module.freeze((question,))[0]
+    approved = module.review(
+        CriterionReviewCommand(1, identifier, current["revision"], "approve", "TEST-teacher", "TEST-confirm"),
+        question=question,
+    )
+    assert approved["approved_version"]["version_id"] == identifier
+    first = evidence.parts[0]
+    changed = replace(evidence, parts=(replace(first, evidence_points=(
+        replace(first.evidence_points[0], target="模型后续建议"),)),))
+    SolutionEvidenceRepository(database).save(
+        changed, source_kind="combined_model", source_reference="TEST-later-model", created_by="TEST-model",
+    )
+    assert module.freeze((question,))[0]["criteria"]["points"][0]["target"] == "正确移项"
+    assert frozen["criteria"]["points"][0]["target"] == "正确移项"
+
+
+def _next_model_evidence(evidence, label):
+    from dataclasses import replace
+    part = evidence.parts[0]
+    return replace(evidence, parts=(replace(part, evidence_points=(replace(part.evidence_points[0], target=label),)),))
+
+
+def test_unadopted_model_evidence_is_one_current_result_and_save_failure_rolls_back(tmp_path, monkeypatch):
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from question_bank.solution_evidence import knowledge_links
+    path = tmp_path / "TEST-one-model-evidence.db"; _seed(path, 1)
+    from tests.current_knowledge_support import install_current_knowledge
+    source_release = install_current_knowledge(path)
+    _question_input, original, identifier = _current_evidence(path)
+    # A storage-only publication source is not adoption or frozen history.
+    with connect(path) as connection:
+        connection.execute("INSERT INTO knowledge_graph_releases(release_id,schema_version,taxonomy_revision,content_hash,payload_json,source_reference,created_by) "
+            "VALUES('kgr_TEST-shared','knowledge-graph-release-v1',3,?,'{}','TEST-share','test')", ('f' * 64,))
+        connection.execute("INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,effective_only) "
+            "VALUES(?,1,'kgr_TEST-shared',?,0)", (identifier, source_release))
+    repository = SolutionEvidenceRepository(path, data_root=tmp_path)
+    second = _next_model_evidence(original, "TEST-second-model-result")
+    updated_id = repository.save(second, source_kind="combined_model", source_reference="TEST-second-model", created_by="TEST-model")
+    assert updated_id == second.version_id
+    assert updated_id != identifier
+    with connect(path) as connection:
+        before = [dict(row) for row in connection.execute("SELECT * FROM question_solution_evidence_versions")]
+        assert len(before) == 1
+        assert before[0]["evidence_version_id"] == updated_id
+        assert connection.execute("SELECT COUNT(*) FROM evidence_link_release_sources").fetchone()[0] == 0
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    monkeypatch.setattr(knowledge_links, "project_embedded_links", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("TEST-projection-failure")))
+    with pytest.raises(OSError, match="TEST-projection-failure"):
+        repository.save(_next_model_evidence(original, "TEST-failed-third"), source_kind="combined_model",
+            source_reference="TEST-failed-model-save", created_by="TEST-model")
+    with connect(path) as connection:
+        assert [dict(row) for row in connection.execute("SELECT * FROM question_solution_evidence_versions")] == before
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []

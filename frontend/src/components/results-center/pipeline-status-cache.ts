@@ -15,6 +15,7 @@ export function requestPipelineStatus(sessionId: number): Promise<ReportPipeline
   if (!request) {
     request = reportPipelineApi.getStatus(sessionId)
       .then(value => {
+        if (requests.get(sessionId) !== request) return value
         if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value!)
         cache.set(sessionId, value)
         return value
@@ -30,7 +31,9 @@ export function requestPipelineStatus(sessionId: number): Promise<ReportPipeline
 export function invalidatePipelineStatus(sessionId?: number): void {
   if (sessionId === undefined) {
     cache.clear()
+    requests.clear()
     return
   }
   cache.delete(sessionId)
+  requests.delete(sessionId)
 }

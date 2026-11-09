@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from shutil import copy2
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +16,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image
 
-from backend.domain_models import GradingResult, QuestionGradingDetail
+from backend.api.app import create_app
 from backend.api.dependencies import (
     get_backups_dir,
     get_data_root,
@@ -34,46 +33,31 @@ from backend.api.dependencies import (
 from backend.files.service import JobFileService
 from backend.jobs.config_generation import run_config_generation_job
 from backend.jobs.default_handlers import register_default_job_handlers
-from backend.jobs.grading_run import run_grading_job
 from backend.jobs.manager import JobManager
 from backend.jobs.scan_analysis import run_scan_analysis
 from backend.jobs.store import JobStore
 from backend.reporting.report import ReportGenerator
-from backend.scan_grading.scanner import ExamPaperGroup, ScanAnalysis
 from backend.repositories.grading_database import open_grading_repositories
 
 
 @dataclass
 class E2EControls:
     scan_failures_remaining: int = 0
-    grading_runs: int = 0
-    scan_runner_calls: int = 0
-    scanner_analyze_calls: int = 0
     fake_llm_calls: list[str] = field(default_factory=list)
-    grading_qbank_paths: list[Path | None] = field(default_factory=list)
-    uploaded_scan_paths: dict[str, Path] = field(default_factory=dict)
+    failed_grading_students: set[tuple[int, int]] = field(default_factory=set)
+    grading_gates: dict[int, threading.Event] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record_fake_llm_call(self, call: str) -> None:
         with self._lock:
             self.fake_llm_calls.append(call)
 
-    def record_scan_runner_call(self) -> None:
-        with self._lock:
-            self.scan_runner_calls += 1
-
     def begin_scanner_analysis(self) -> bool:
         with self._lock:
-            self.scanner_analyze_calls += 1
             if self.scan_failures_remaining <= 0:
                 return False
             self.scan_failures_remaining -= 1
             return True
-
-    def record_grading_qbank_path(self, path: Path | None) -> None:
-        with self._lock:
-            self.grading_qbank_paths.append(path)
-
 
 @dataclass(frozen=True)
 class E2EPaths:
@@ -91,6 +75,7 @@ class E2EPaths:
     bootstrap_answer: Path
     template_front: Path
     template_back: Path
+    scan_pdf: Path
 
 
 class FakeLLM:
@@ -167,6 +152,58 @@ class FakeLLM:
         **kwargs: Any,
     ) -> dict[str, Any]:
         return self.json_from_text(prompt, model=model, **kwargs)
+
+    def json_from_images_once(self, prompt: str, images: list[bytes], **kwargs: Any) -> dict:
+        """Replace only the remote reply; request building and scoring stay real."""
+        if "QUESTION_PAYLOAD_JSON:\n" not in prompt:
+            return self.json_from_images(prompt, images, **kwargs)
+        payload = json.loads(prompt.split("QUESTION_PAYLOAD_JSON:\n", 1)[1])
+        manifest = json.JSONDecoder().raw_decode(
+            kwargs["dynamic_prompt"].split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n", 1)[1]
+        )[0]
+        session_id = int(manifest["session_id"])
+        entry = manifest["items"][0]
+        student_id = int(entry["student_id"])
+        question_id = payload["question_id"]
+        self.controls.record_fake_llm_call(f"grading:{session_id}:{student_id}:{question_id}")
+        gate = self.controls.grading_gates.get(session_id)
+        if gate is not None and not gate.wait(30):
+            raise TimeoutError("TEST model reply was not released")
+        if (session_id, student_id) in self.controls.failed_grading_students:
+            raise OSError("TEST model transport failure")
+        scores = (12, 17, 17, 16, 16, 7) if student_id == 1 else (10, 12, 12, 12, 11, 13)
+        score = scores[int(question_id[1:]) - 1]
+        return {"question_id": question_id, "items": [{
+            "paper_key": entry["paper_key"], "student_id": student_id,
+            "grading_details": [{"question_id": entry["target_detail_question_ids"][0], "score_awarded": score,
+                "observed_answer": "TEST visible working and answer",
+                "deduction_reason": "TEST teacher review" if student_id == 1 and question_id == "Q1" else "TEST grading",
+                "confidence_score": 50 if student_id == 1 and question_id == "Q1" else 100}],
+        }]}
+
+
+class SyntheticOCR:
+    """Fixed recognizer output for synthetic grey pages; matching stays real."""
+
+    def __call__(self, image):
+        return [], 0.0
+
+    def character_columns(self, characters):
+        self.characters = list(characters)
+        return {character: index for index, character in enumerate(self.characters)}
+
+    def line_probabilities(self, image, columns, *, detect=True):
+        import numpy as np
+
+        if list(columns) == [0]:
+            return [("", 0.0, np.ones((1, 1)))]
+        name = "Synthetic Student A" if np.median(image) < 216 else "Synthetic Student B"
+        probabilities = np.full((len(name) * 2 + 1, len(self.characters)), 1e-8)
+        probabilities[:, 0] = 0.99
+        for index, character in enumerate(name):
+            probabilities[index * 2 + 1, 0] = 1e-8
+            probabilities[index * 2 + 1, self.characters.index(character)] = 0.99
+        return [(name, 0.99, probabilities), ("", 0.0, probabilities)]
 
 
 def _fake_single_question_payload(question_id: str) -> dict[str, Any]:
@@ -247,225 +284,12 @@ def _fake_score_allocation() -> dict[str, Any]:
     return {"question_scores": question_scores}
 
 
-class SyntheticScanner:
-    def __init__(
-        self,
-        paths: E2EPaths,
-        controls: E2EControls,
-        scanner_kwargs: dict[str, Any],
-    ) -> None:
-        self.paths = paths
-        self.controls = controls
-        self.scanner_kwargs = dict(scanner_kwargs)
-
-    def analyze(self, students: list[dict[str, Any]]) -> ScanAnalysis:
-        if self.controls.begin_scanner_analysis():
-            raise RuntimeError("synthetic scan failure")
-        students_by_code = {
-            str(student.get("student_code") or ""): student
-            for student in students
-        }
-        groups: list[ExamPaperGroup] = []
-        for student_code in ("SYN-001", "SYN-002"):
-            student = students_by_code[student_code]
-            groups.append(
-                ExamPaperGroup(
-                    front_image=self.controls.uploaded_scan_paths.get(
-                        f"{student_code}_front.png", self.paths.exams_dir / f"{student_code}_front.png",
-                    ),
-                    back_image=self.controls.uploaded_scan_paths.get(
-                        f"{student_code}_back.png", self.paths.exams_dir / f"{student_code}_back.png",
-                    ),
-                    student_name=str(student["name"]),
-                    student_id=int(student["id"]),
-                    detected_name=str(student["name"]),
-                    source_label=f"{student_code} synthetic scan",
-                    match_method="exact",
-                    match_score=1.0,
-                )
-            )
-        return ScanAnalysis(groups=groups, total_pages=4)
-
-
-class SyntheticGradingService:
-    def __init__(
-        self,
-        db_manager: Any,
-        llm_client: Any,
-        *,
-        controls: E2EControls,
-        question_bank_db_path: Path | None = None,
-    ) -> None:
-        self.db = db_manager
-        self.llm_client = llm_client
-        self.controls = controls
-        self.question_bank_db_path = question_bank_db_path
-        self.controls.record_grading_qbank_path(question_bank_db_path)
-
-    def run_session_grading(
-        self,
-        *,
-        session_id: int,
-        scan_analysis: dict[str, Any] | None,
-        failed_only: bool,
-        **_kwargs: Any,
-    ) -> Iterator[dict[str, Any]]:
-        self.controls.grading_runs += 1
-        self.db.sessions.try_start_session_run(session_id)
-        if failed_only:
-            failed_papers = self.db.papers.list_failed_papers_detailed(session_id)
-            total = len(failed_papers)
-            for current, paper in enumerate(failed_papers, start=1):
-                student_id = int(paper["student_id"])
-                student = self._student_by_id(student_id)
-                result_id = self.db.results.save_session_result(
-                    session_id,
-                    student_id,
-                    int(paper["paper_id"]),
-                    _synthetic_grading_result(
-                        student_name=str(student["name"]),
-                        scores=[10, 12, 12, 12, 11, 13],
-                        needs_human_review=False,
-                    ),
-                )
-                self.db.papers.update_exam_paper_status(int(paper["paper_id"]), "graded")
-                yield {
-                    "event": "graded",
-                    "student_name": str(student["name"]),
-                    "result_id": result_id,
-                    "score": 70.0,
-                    "total_score": 100.0,
-                    "current": current,
-                    "total": total,
-                }
-        else:
-            groups = list((scan_analysis or {}).get("groups") or [])
-            total = len(groups)
-            for current, group in enumerate(groups, start=1):
-                student_id = int(group["student_id"])
-                student = self._student_by_id(student_id)
-                student_code = str(student["student_code"])
-                paper_id = self.db.papers.create_exam_paper(
-                    session_id=session_id,
-                    front_image=str(group["front_image"]),
-                    back_image=str(group["back_image"]),
-                    ocr_name=str(group.get("detected_name") or group["student_name"]),
-                    student_id=student_id,
-                    match_status="matched",
-                    processing_status="grading",
-                )
-                if student_code == "SYN-001":
-                    result_id = self.db.results.save_session_result(
-                        session_id,
-                        student_id,
-                        paper_id,
-                        _synthetic_grading_result(
-                            student_name=str(student["name"]),
-                            scores=[12, 17, 17, 17, 17, 5],
-                            needs_human_review=True,
-                        ),
-                    )
-                    self.db.papers.update_exam_paper_status(paper_id, "graded")
-                    yield {
-                        "event": "graded",
-                        "student_name": str(student["name"]),
-                        "result_id": result_id,
-                        "score": 85.0,
-                        "total_score": 100.0,
-                        "current": current,
-                        "total": total,
-                    }
-                else:
-                    self.db.papers.update_exam_paper_status(
-                        paper_id,
-                        "failed",
-                        "synthetic grading failure",
-                    )
-                    yield {
-                        "event": "grading_failed",
-                        "student_name": str(student["name"]),
-                        "current": current,
-                        "total": total,
-                    }
-
-        self.db.sessions.finish_session_run(session_id, "completed")
-        yield {
-            "event": "session_completed",
-            "progress": self.db.papers.get_session_progress(session_id),
-        }
-
-    def _student_by_id(self, student_id: int) -> dict[str, Any]:
-        return next(
-            student
-            for student in self.db.students.list_students()
-            if int(student["id"]) == int(student_id)
-        )
-
-
-def _synthetic_grading_result(
-    *,
-    student_name: str,
-    scores: list[float],
-    needs_human_review: bool,
-) -> GradingResult:
-    details = [
-        QuestionGradingDetail(
-            question_id=f"Q{index}",
-            score_awarded=float(score),
-            deduction_reason=(
-                "synthetic review required"
-                if needs_human_review and index == 1
-                else "synthetic grading"
-            ),
-            knowledge_id=f"SYN-K{index}",
-            confidence_score=50.0 if needs_human_review and index == 1 else 100.0,
-            knowledge_ids=[f"SYN-K{index}"],
-        )
-        for index, score in enumerate(scores, start=1)
-    ]
-    return GradingResult(
-        student_name=student_name,
-        total_score=100.0,
-        student_score=float(sum(scores)),
-        needs_human_review=needs_human_review,
-        grading_details=details,
-        raw_json={
-            "source": "synthetic_api_e2e",
-            "grading_completeness": {"status": "complete"},
-        },
-    )
-
-
-def make_scan_runner(paths: E2EPaths, controls: E2EControls):
+def make_scan_runner(controls: E2EControls):
     def scan_runner(**kwargs: Any) -> dict[str, object]:
-        controls.record_scan_runner_call()
-        return run_scan_analysis(
-            **kwargs,
-            scanner_factory=lambda **scanner_kwargs: SyntheticScanner(
-                paths,
-                controls,
-                scanner_kwargs,
-            ),
-        )
-
+        if controls.begin_scanner_analysis():
+            raise RuntimeError("synthetic scan failure")
+        return run_scan_analysis(**kwargs)
     return scan_runner
-
-
-def make_grading_runner(controls: E2EControls):
-    def grading_runner(**kwargs: Any) -> dict[str, object]:
-        return run_grading_job(
-            **kwargs,
-            service_factory=lambda db_manager, llm_client, question_bank_db_path=None: (
-                SyntheticGradingService(
-                    db_manager,
-                    llm_client,
-                    controls=controls,
-                    question_bank_db_path=question_bank_db_path,
-                )
-            ),
-        )
-
-    return grading_runner
 
 
 def _iter_strings(value: Any) -> Iterator[str]:
@@ -514,21 +338,21 @@ class ApiE2EHarness:
                     "job response exposed an API key field or value"
                 )
             if last["status"] in self.TERMINAL:
-                assert last["status"] == expected_status
+                assert last["status"] == expected_status, last
                 return last
             time.sleep(0.01)
         raise AssertionError(f"job {job_id} did not reach a terminal state: {last}")
 
-    def create_configured_session(self) -> int:
+    def create_configured_session(self, *, upload: bool = True, name: str = "Synthetic E2E Exam") -> int:
         created = self.client.post(
             "/api/sessions",
             json={
-                "name": "Synthetic E2E Exam",
+                "name": name,
                 "rubric_path": str(self.paths.bootstrap_rubric),
                 "answer_key_path": str(self.paths.bootstrap_answer),
             },
         )
-        assert created.status_code == 201
+        assert created.status_code == 201, created.text
         session_id = int(created.json()["id"])
 
         configured = self.client.put(
@@ -553,19 +377,24 @@ class ApiE2EHarness:
             "committed": True,
             "snapshot_pending": False,
             "issues": [],
-            "region_count": 1,
+            "region_count": 6,
             "error": None,
         }
 
-        upload_dir = (
-            self.paths.exams_dir
-            / f"session_{session_id}"
-            / "uploaded_scans"
-        )
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        for source in sorted(self.paths.exams_dir.glob("SYN-*.png")):
-            copy2(source, upload_dir / source.name)
+        if upload:
+            self.upload_scans(session_id)
         return session_id
+
+    def upload_scans(self, session_id: int) -> dict:
+        content = self.paths.scan_pdf.read_bytes()
+        response = self.client.post(f"/api/sessions/{session_id}/scan-uploads", content=content,
+            headers={"content-type": "application/pdf", "x-upload-filename": "TEST-class-scans.pdf"})
+        assert response.status_code == 201, response.text
+        batch = self.client.get(f"/api/sessions/{session_id}/grading-workspace").json()["upload_batch"]
+        frozen = self.client.post(f"/api/sessions/{session_id}/scan-uploads/freeze",
+            json={"expected_revision": batch["revision"]})
+        assert frozen.status_code == 200, frozen.text
+        return frozen.json()
 
     def scan(self, session_id: int) -> dict[str, Any]:
         submitted = self.client.post(
@@ -581,16 +410,17 @@ class ApiE2EHarness:
         *,
         failed_only: bool = False,
     ) -> dict[str, Any]:
-        submitted = self.client.post(
-            f"/api/sessions/{session_id}/grading/run",
-            json={
-                "grading_mode": "ai",
-                "failed_only": failed_only,
-                "enhance_images": False,
-            },
-        )
-        assert submitted.status_code == 202
-        return self.poll_job(submitted.json()["id"], "succeeded")
+        base = f"/api/sessions/{session_id}"
+        workspace = self.client.get(base + "/grading-workspace").json()
+        if failed_only:
+            submitted = self.client.post(base + f"/grading/runs/{workspace['grading_run']['run_id']}/retry-failed")
+        else:
+            preflight = self.client.get(base + "/scan/preflight").json()
+            submitted = self.client.post(base + "/grading/run", json={"grading_mode": "ai",
+                "upload_revision": workspace["upload_batch"]["revision"],
+                "decision_revision": preflight["revision"], "confirm_pending_issues": False})
+        assert submitted.status_code == 202, submitted.text
+        return self.poll_job(submitted.json()["id"], "succeeded", timeout=15)
 
     @staticmethod
     def xlsx_score(content: bytes, student_code: str) -> float:
@@ -651,27 +481,27 @@ class ApiE2EHarness:
             },
         )
         assert bound.status_code == 200
-        region = {
-            "region_uuid": "q1-region",
-            "page": "front",
-            "region_order": 1,
+        regions = [{
+            "region_uuid": f"session-{session_id}-q{index}-region",
+            "page": "front" if index <= 3 else "back",
+            "region_order": index,
             "x": 10,
-            "y": 10,
+            "y": 10 + ((index - 1) % 3) * 45,
             "w": 80,
-            "h": 60,
-            "mapped_question_id": "Q1",
+            "h": 40,
+            "mapped_question_id": f"Q{index}",
             "mapping_status": "manual",
             "is_confirmed": True,
-        }
+        } for index in range(1, 7)]
         draft = self.client.put(
             f"/api/sessions/{session_id}/regions/draft",
-            json={"revision": 1, "regions": [region]},
+            json={"revision": 1, "regions": regions},
         )
         assert draft.status_code == 200
         committed = self.client.post(
             f"/api/sessions/{session_id}/regions/commit",
             json={
-                "regions": [region],
+                "regions": regions,
                 "image_sizes": {"front": [120, 160], "back": [120, 160]},
                 "template_matches": True,
                 "expected_template_fingerprint": draft.json()[
@@ -788,8 +618,19 @@ def build_paths(tmp_path: Path) -> E2EPaths:
         (exams_dir / "SYN-002_front.png", "gainsboro"),
         (exams_dir / "SYN-002_back.png", "gainsboro"),
     )
-    for path, color in image_assets:
-        Image.new("RGB", (120, 160), color=color).save(path, format="PNG")
+    for index, (path, color) in enumerate(image_assets):
+        image = Image.new("RGB", (120, 160), color=color)
+        image.putpixel((0, 0), (index, index, index))
+        image.save(path, format="PNG")
+
+    import fitz
+    scan_pdf = exams_dir / "TEST-class-scans.pdf"
+    with fitz.open() as document:
+        for code in ("SYN-001", "SYN-002"):
+            for side in ("front", "back"):
+                page = document.new_page(width=120, height=160)
+                page.insert_image(page.rect, filename=str(exams_dir / f"{code}_{side}.png"))
+        document.save(scan_pdf)
 
     return E2EPaths(
         data_root=data_root,
@@ -806,6 +647,7 @@ def build_paths(tmp_path: Path) -> E2EPaths:
         bootstrap_answer=bootstrap_answer,
         template_front=template_front,
         template_back=template_back,
+        scan_pdf=scan_pdf,
     )
 
 
@@ -822,8 +664,7 @@ def build_job_manager(paths: E2EPaths, *, controls: E2EControls) -> JobManager:
             question_bank_db_path=paths.qb_db_path,
             upload_config_dir=paths.upload_config_dir,
             report_generator_factory=ReportGenerator,
-            scan_runner=make_scan_runner(paths, controls),
-            grading_runner=make_grading_runner(controls),
+            scan_runner=make_scan_runner(controls),
             config_generation_runner=run_config_generation_job,
             llm_client_factory=lambda: FakeLLM(controls),
         )
@@ -864,30 +705,28 @@ def install_dependency_overrides(
 
 
 def serve_browser_review() -> None:
-    """Serve the existing synthetic API harness for the focused browser check."""
+    """Serve real application paths with only recognizer/model replies replaced."""
     import argparse
-    import hashlib
     import os
+    from unittest.mock import patch
 
     import path_manager
     import uvicorn
-    from backend.api.app import create_app
-    from backend.repositories.students import StudentRecord
-    from backend.scan_grading.workspace import ScanGradingWorkspace
-    from question_bank.database.schema import initialize_database
+    from tests.question_bank_support import _seed_question_bank, _seed_skill_browsing
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
-    # The suite supplies a fresh sandbox and removes real model configuration.
     sandbox = Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"])
     paths = build_paths(sandbox)
     application_paths = path_manager.get_path_manager()
+    application_paths._project_root = sandbox
     application_paths._data_root = paths.data_root
     application_paths._logs_root = sandbox / "logs"
+    _seed_question_bank(paths)
+    _seed_skill_browsing(paths)
     db = open_grading_repositories(paths.db_path)
-    db.initialize()
-    initialize_database(paths.qb_db_path)
+    from backend.repositories.students import StudentRecord
     db.students.upsert_students([
         StudentRecord("SYN-001", "Synthetic Student A", "Synthetic Class"),
         StudentRecord("SYN-002", "Synthetic Student B", "Synthetic Class"),
@@ -895,65 +734,46 @@ def serve_browser_review() -> None:
     controls = E2EControls()
     manager = build_job_manager(paths, controls=controls)
     try:
-        app = create_app(path_manager=application_paths)
+        app = create_app(path_manager=paths)
         install_dependency_overrides(app, db=db, manager=manager, paths=paths)
-        with TestClient(app) as client:
+        with patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR), TestClient(app) as client:
             harness = ApiE2EHarness(client, db, manager, paths, controls)
             session_id = harness.create_configured_session()
-            # Use the current frozen upload batch, not the legacy no-batch API path.
-            workspace = ScanGradingWorkspace(
-                exams_root=paths.exams_dir, templates_root=paths.templates_dir,
-                grading_db_path=paths.db_path,
-            )
-            uploaded: dict[str, str] = {}
-            for index, source in enumerate(sorted(paths.exams_dir.glob("SYN-*.png"))):
-                with Image.open(source) as scan:
-                    scan.putpixel((0, 0), (index, 0, 0))
-                    scan.save(source)
-                content = source.read_bytes()
-                digest = hashlib.sha256(content).hexdigest()
-                response = client.post(
-                    f"/api/sessions/{session_id}/scan-uploads", content=content,
-                    headers={"content-type": "image/png", "x-upload-filename": source.name})
-                assert response.status_code == 201, response.text
-                uploaded[source.name] = digest
-            frozen = client.post(
-                f"/api/sessions/{session_id}/scan-uploads/freeze",
-                json={"expected_revision": len(uploaded)},
-            )
-            assert frozen.status_code == 200, frozen.text
-            scan_dir = workspace.frozen_scan_dir(session_id)
-            controls.uploaded_scan_paths = {
-                name: scan_dir / f"{digest}.png" for name, digest in uploaded.items()
-            }
             harness.scan(session_id)
-            preflight = client.get(f"/api/sessions/{session_id}/scan/preflight")
-            assert preflight.status_code == 200, preflight.text
-            # Seed known AI results; this acceptance starts at teacher review.
-            # All saves under test subsequently go through the real browser/API.
-            db.sessions.try_start_session_run(session_id)
-            for student, scores in zip(db.students.list_students(), (
-                [12, 17, 17, 16, 16, 7], [10, 12, 12, 12, 11, 13],
-            ), strict=True):
-                code = student["student_code"]
-                paper_id = db.papers.create_exam_paper(
-                    session_id=session_id,
-                    front_image=str(controls.uploaded_scan_paths[f"{code}_front.png"]),
-                    back_image=str(controls.uploaded_scan_paths[f"{code}_back.png"]),
-                    ocr_name=student["name"], student_id=student["id"],
-                    match_status="matched", processing_status="graded",
-                )
-                db.results.save_session_result(
-                    session_id, student["id"], paper_id,
-                    _synthetic_grading_result(
-                        student_name=student["name"], scores=scores,
-                        needs_human_review=code == "SYN-001",
-                    ),
-                    scan_batch_id=frozen.json()["batch_id"],
-                )
-            db.sessions.finish_session_run(session_id, "completed")
-        uvicorn.run(app, host="127.0.0.1", port=args.port)
+            harness.grade(session_id)
+
+            # These controls exist only on this isolated test server. Browser
+            # requests under /api still use production routes and persistence.
+            @app.post("/__test__/grading-scenarios")
+            def create_scenario(body: dict) -> dict:
+                from uuid import uuid4
+                sid = harness.create_configured_session(upload=False, name=f"TEST-browser-{uuid4().hex}")
+                if body.get("fail_second_student"):
+                    controls.failed_grading_students.add((sid, 2))
+                if body.get("hold"):
+                    controls.grading_gates[sid] = threading.Event()
+                return {"session_id": sid, "scan_file": str(paths.scan_pdf)}
+
+            @app.get("/__test__/grading-scenarios/{sid}/calls")
+            def model_calls(sid: int) -> dict:
+                with db._connect() as connection:
+                    failures = [dict(row) for row in connection.execute(
+                        "SELECT student_id,error_message FROM exam_papers WHERE session_id=? AND processing_status='failed'", (sid,))]
+                return {"calls": [call for call in controls.fake_llm_calls if call.startswith(f"grading:{sid}:")],
+                    "failures": failures}
+
+            @app.post("/__test__/grading-scenarios/{sid}/release")
+            def release_model(sid: int) -> dict:
+                controls.failed_grading_students.discard((sid, 2))
+                gate = controls.grading_gates.get(sid)
+                if gate is not None:
+                    gate.set()
+                return {"released": True}
+
+            uvicorn.run(app, host="127.0.0.1", port=args.port)
     finally:
+        for gate in controls.grading_gates.values():
+            gate.set()
         manager.shutdown()
 
 

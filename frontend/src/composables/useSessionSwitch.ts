@@ -1,10 +1,14 @@
+import { useRouter } from 'vue-router'
+import type { SessionKind } from '../api/sessions'
+import { sessionRouteDefinition } from '../navigation'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useSessionStore } from '../stores/session'
 import { useConfirm } from './useConfirm'
 
-/* 顶栏「当前考试」与命令面板共用的受守卫切换：
+/* 考试选择与新建入口共用的受守卫切换：
    有待核对提交或未保存修改时阻止/确认；成功才切换两侧状态，考试配置页按需加载工作区。 */
 export function useSessionSwitch() {
+  const router = useRouter()
   const sessionStore = useSessionStore()
   const configStore = useConfigWorkspaceStore()
   const { confirm, alert } = useConfirm()
@@ -37,5 +41,11 @@ export function useSessionSwitch() {
     }
   }
 
-  return { switchSession }
+  async function startNewSession(kind: SessionKind = 'scan'): Promise<boolean> {
+    if (!await switchSession(null)) return false
+    await router.push({ path: sessionRouteDefinition.path, query: { kind } })
+    return true
+  }
+
+  return { switchSession, startNewSession }
 }

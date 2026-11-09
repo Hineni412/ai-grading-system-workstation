@@ -87,6 +87,27 @@ OBJECTIVE_UNCERTAIN_RISK_PATTERNS = (
 )
 
 
+def build_focus_image(
+    image: Image.Image, boxes: Sequence[Mapping[str, Any]],
+) -> tuple[bytes, dict[str, int]] | None:
+    """Add one detail view while keeping the continuous image as context."""
+    if not boxes:
+        return None
+    padding = max(12, int(min(image.size) * 0.025))
+    left = max(0, min(int(box["x"]) for box in boxes) - padding)
+    top = max(0, min(int(box["y"]) for box in boxes) - padding)
+    right = min(image.width, max(int(box["x"]) + int(box["w"]) for box in boxes) + padding)
+    bottom = min(image.height, max(int(box["y"]) + int(box["h"]) for box in boxes) + padding)
+    if right <= left or bottom <= top or (left, top, right, bottom) == (0, 0, *image.size):
+        return None
+    with image.crop((left, top, right, bottom)) as crop:
+        scale = min(2.0, 1800 / crop.width)
+        with crop.resize((int(crop.width * scale), max(1, int(crop.height * scale))), Image.Resampling.LANCZOS) as zoom:
+            buffer = io.BytesIO()
+            zoom.save(buffer, format="JPEG", quality=90)
+            return buffer.getvalue(), {"x": left, "y": top, "w": right - left, "h": bottom - top}
+
+
 @dataclass(frozen=True)
 class ObjectivePaperEntry:
     paper_key: str
@@ -226,7 +247,7 @@ def run_objective_batch_recognition(
         def _usage_callback(completion: Any, kwargs: dict[str, Any] | None = None) -> None:
             usage.update(extract_usage_fields(completion))
             usage["model"] = (kwargs or {}).get("model")
-            usage["image_count"] = 1
+            usage["image_count"] = 1 + len(atlas.get("focus_images", []))
             usage["paper_key"] = entry.paper_key
             usage["student_id"] = entry.student_id
             usage["question_ids"] = [spec.question_id for spec in request_specs]
@@ -241,7 +262,7 @@ def run_objective_batch_recognition(
             response = _json_from_images_once(
                 client,
                 prompt,
-                [image_bytes],
+                [*atlas.get("focus_images", []), image_bytes],
                 model=recognition_model,
                 usage_callback=_usage_callback,
             )
@@ -632,6 +653,18 @@ class ObjectivePaperAtlasBuilder:
                 buffer = io.BytesIO()
                 composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
                 atlas_bytes = buffer.getvalue()
+                focus_images: list[bytes] = []
+                focus_regions: list[dict[str, Any]] = []
+                for record in page_records:
+                    for question_type in ("choice", "fill_blank"):
+                        regions = [region for region in record["question_regions"]
+                                   if region["question_type"] == question_type
+                                   and region["question_id"] in target_question_ids]
+                        focus = build_focus_image(composite, [region["bbox"] for region in regions])
+                        if focus is not None:
+                            focus_images.append(focus[0])
+                            focus_regions.append({"page": record["page"], "source_bbox": focus[1],
+                                                  "question_ids": [region["question_id"] for region in regions]})
             finally:
                 composite.close()
         finally:
@@ -672,9 +705,11 @@ class ObjectivePaperAtlasBuilder:
                 if spec.question_id in visible_question_ids
             },
             "pages": page_records,
+            "focus_regions": focus_regions,
         }
         return {
             "atlas_bytes": atlas_bytes,
+            "focus_images": focus_images,
             "manifest": manifest,
         }
 
@@ -769,6 +804,27 @@ def _json_from_images_once(
     )
 
 
+def _choice_option_labels(node: Mapping[str, Any]) -> list[str]:
+    """Read printed option labels, never the reference answer or student work."""
+    labels: set[str] = set()
+    for key in ("option_labels", "options", "choices"):
+        values = node.get(key)
+        if isinstance(values, Mapping):
+            values = list(values)
+        if isinstance(values, list):
+            for value in values:
+                if isinstance(value, Mapping):
+                    value = value.get("label") or value.get("option") or ""
+                label = str(value).strip().upper().rstrip(".．、:：)")
+                if label in {"A", "B", "C", "D", "E", "F"}:
+                    labels.add(label)
+    text = "\n".join(str(node.get(key) or "") for key in ("stem_summary", "question_text", "stem"))
+    text = text.translate({n: n - 0xFEE0 for n in range(0xFF01, 0xFF5F)})
+    labels.update(re.findall(r"(?:^|[\s,，;；(【])([A-F])\s*(?:[.、:)]|\s{2,})", text, re.I))
+    labels = {label.upper() for label in labels}
+    return sorted(labels) if len(labels) >= 2 else []
+
+
 def build_objective_paper_prompt(
     specs: Sequence[ObjectiveQuestionSpec],
     manifest: dict[str, Any],
@@ -789,6 +845,7 @@ def build_objective_paper_prompt(
             "need_review": False,
             "review_reason": "",
             "candidate_readings": [],
+            **({"option_labels": []} if spec.question_type == "choice" else {}),
             "answer_state": "clear|blank|discarded_only|uncertain",
             "has_discarded_content": False,
             "score_awarded": 0,
@@ -803,6 +860,7 @@ def build_objective_paper_prompt(
         [
             "You are grading all requested objective questions from one student's continuous paper image.",
             "The image preserves the original page layout. Front/back objective sections may be stacked vertically with a thin separator.",
+            "The last image is the continuous paper image. Any preceding images are detail views in BATCH_MANIFEST_JSON.focus_regions order, each linked to its page and question_ids. Read handwriting independently from the detail view, then cross-check the continuous image for question identity, nearby replacement and cancellation marks. A crop edge is never the boundary of valid work. Recheck signs, digits and radical spans before returning; context can trigger a reread but must never rewrite an incorrect student answer into the reference answer.",
             f"Return exactly one answer for every target question_id: {target_qids}.",
             "Other visible question regions are context only. Do not return answers for any visible question_id that is absent from target_question_ids.",
             "Use paper_key as the paper identifier. You must return score_awarded for every target question. The application will preserve your valid score; it will not compare answer strings to regrade it.",
@@ -811,11 +869,13 @@ def build_objective_paper_prompt(
             "A student's circle or tick selecting a printed option can indicate that option; printed text without a student selection mark is not an answer.",
             "A handwritten > above a printed fill-in underline remains >, not ≥. Only include an extra line if it is genuinely a student stroke.",
             "Region coordinates are location hints, not clipping boundaries. Inspect nearby above/below/left/right handwriting in the continuous image for a replacement; use spatial association with the same question and do not borrow another question's answer.",
-            "For choice questions, recognize the student's final selected option.",
+            "For each choice question, first read its printed option_labels (such as A, B, C, D) from SCORING_CONTEXT_JSON or that question's image and return that complete label list. An empty context list means read the image, not assume A-D or add E/F. This is a closed recognition alphabet, not a list of correct answers.",
+            "Compare the effective handwritten glyph against those printed option letters, accepting lowercase, cursive and joined strokes when one option letter is clearly the best supported reading. A joined letter is not itself smudge or cancellation. Do not perform unrestricted text recognition or invent unrelated symbols for a recognizable option glyph. Never favor the reference answer; if two option letters remain plausible, preserve both in candidate_readings and request review when their scores differ.",
             "For fill-in questions, preserve every visible, non-discarded answer value and separator.",
             "Ignore answer content covered by smudge, deletion line, crossing-out, X-mark, or obvious discard marks.",
             "If an old answer is discarded but a clear replacement answer is nearby, return the replacement.",
             "You do not need to decipher cancelled old content. A legible, unique replacement can be graded confidently even when the cancelled content is unreadable. Briefly describe the visible evidence in answer_evidence.",
+            "A light deletion line or cross can cancel an answer even when its old letters remain legible. Determine cancellation from the student's marks and nearby replacement, not from how completely the ink hides the old answer. A letter's own joined stroke alone is not a deletion mark.",
             "Determine the effective answer from the student's marks, not from which candidate matches the reference answer. A cancelled correct answer must never replace a retained wrong answer.",
             "If discarded content is the only answer and no valid answer remains, return an empty answer with need_review=false and review_reason='discarded_answer_only'.",
             "If there is no clear replacement, multiple competing answers, clipping, or unclear handwriting, set need_review=true.",
@@ -840,6 +900,7 @@ def build_objective_paper_prompt(
                 "question_type": spec.question_type,
                 "max_score": spec.max_score,
                 "standard_answer": spec.standard_answer,
+                **({"option_labels": _choice_option_labels(spec.rubric)} if spec.question_type == "choice" else {}),
                 "rubric": {key: value for key, value in spec.rubric.items() if not str(key).endswith("_base64")},
             } for spec in specs]),
             "BATCH_MANIFEST_JSON:",
@@ -956,6 +1017,23 @@ def validate_objective_paper_response(
 
         reason = str(item.get("review_reason") or "").strip()
         state_issue = _objective_answer_state_issue(item, answer, confidence, min_confidence)
+        option_labels: list[str] = []
+        if spec.question_type == "choice":
+            known_labels = _choice_option_labels(spec.rubric)
+            returned_labels = _choice_option_labels({"option_labels": item.get("option_labels")})
+            option_labels = known_labels or returned_labels
+            if known_labels and returned_labels and known_labels != returned_labels:
+                state_issue = state_issue or "choice_option_labels_conflict"
+            elif not option_labels and normalized_answer not in {"", "BLANK"}:
+                state_issue = state_issue or "missing_choice_option_labels"
+            elif normalized_answer in {"A", "B", "C", "D", "E", "F"} and normalized_answer not in option_labels:
+                state_issue = state_issue or "choice_outside_option_labels"
+        readings = item.get("candidate_readings")
+        if isinstance(readings, list) and any(
+            isinstance(reading, dict) and reading.get("score_awarded") in (0, spec.max_score)
+            and reading["score_awarded"] != score for reading in readings
+        ):
+            state_issue = state_issue or "conflicting_candidate_scores"
         if spec.question_type == "choice" and normalized_answer not in {
             "A", "B", "C", "D", "E", "F", "", "BLANK", "MULTIPLE", "UNCLEAR",
         }:
@@ -971,7 +1049,9 @@ def validate_objective_paper_response(
         risk_reason = _objective_review_risk_reason(reason) if item.get("answer_state") is None else ""
         needs_review = bool(state_issue or risk_reason or _truthy(item.get("need_review")) or confidence < min_confidence)
         final_reason = state_issue or risk_reason or reason or ("low_confidence" if confidence < min_confidence else "")
-        extra_metadata = None
+        extra_metadata = {"candidate_readings": readings if isinstance(readings, list) else []}
+        if spec.question_type == "choice":
+            extra_metadata["option_labels"] = option_labels
         if (
             needs_review
             and item.get("answer_state") in {"clear", "uncertain"}
@@ -982,6 +1062,10 @@ def validate_objective_paper_response(
                 "invalid_choice_answer",
                 "answer_state_score_conflict",
                 "missing_deduction_reason",
+                "choice_option_labels_conflict",
+                "missing_choice_option_labels",
+                "choice_outside_option_labels",
+                "conflicting_candidate_scores",
             }
             and not any(
                 marker in text
@@ -991,11 +1075,12 @@ def validate_objective_paper_response(
             and not (score < spec.max_score and not str(item.get("deduction_reason") or "").strip())
             and answer
         ):
-            candidate_readings = _same_score_readings(item, spec, normalized_answer, score)
+            candidate_readings = _same_score_readings(item, spec, normalized_answer, score, option_labels)
             if candidate_readings is not None:
                 # Every plausible reading earns the same score, so the score is
                 # certain even though the exact handwriting reading is not.
                 extra_metadata = {
+                    **extra_metadata,
                     "review_waiver": "all_readings_same_score",
                     "recognition_confidence": confidence,
                     "candidate_readings": candidate_readings,
@@ -1012,6 +1097,11 @@ def validate_objective_paper_response(
             final_reason = final_reason or SCORE_BAIT_REVIEW_REASON
         if bait_status == "hard_zero":
             extra_metadata = {**(extra_metadata or {}), "prompt_injection_detected": True}
+        if final_reason in {
+            "missing_choice_option_labels", "choice_option_labels_conflict",
+            "choice_outside_option_labels", "conflicting_candidate_scores",
+        }:
+            final_reason = _objective_review_reason(final_reason)
         final_score = 0.0 if bait_status == "hard_zero" else float(score)
         accepted.append(_accepted_objective_item(
             paper_key=paper_key, spec=spec, source="objective_paper_recognition",
@@ -1035,13 +1125,14 @@ def _same_score_readings(
     spec: ObjectiveQuestionSpec,
     normalized_answer: Any,
     score: Any,
+    option_labels: Sequence[str] = (),
 ) -> list[dict[str, Any]] | None:
     """Return sanitized candidate readings when every plausible reading earns
     the same score as the effective answer; otherwise None."""
     readings = item.get("candidate_readings")
     if not isinstance(readings, list):
         return None
-    allowed_choice_answers = {"A", "B", "C", "D", "E", "F", "MULTIPLE"}
+    allowed_choice_answers = set(option_labels) | {"MULTIPLE"}
     stored: list[dict[str, Any]] = []
     distinct: set[Any] = set()
     for reading in readings:
@@ -1206,6 +1297,10 @@ def _objective_review_reason(reason: str) -> str:
         "missing_answer_field": "AI 未返回有效作答内容，本题未评分。",
         "answer_state_score_conflict": "AI 的作答状态与得分矛盾，需要教师确认。",
         "missing_deduction_reason": "AI 给出了扣分但缺少原因，需要教师确认。",
+        "missing_choice_option_labels": "未能确定本题实际选项字母，需要教师核对。",
+        "choice_option_labels_conflict": "识别出的选项字母集合与题面资料冲突，需要教师核对。",
+        "choice_outside_option_labels": "识别结果不在本题选项字母集合内，需要教师核对。",
+        "conflicting_candidate_scores": "不同合理读法对应不同分数，需要教师核对。",
     }
     return labels.get(str(reason or "").strip(), "客观题结果存在不确定性，需要教师确认。")
 

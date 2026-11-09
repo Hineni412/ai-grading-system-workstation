@@ -277,7 +277,7 @@ function selectStage(id: ScanStageId): void {
                 <small v-if="selectedRow.targetType === 'issue' && !selectedRow.item.back_media_url" class="scan-match-conflict">缺反面，不能直接归属；可标无效或稍后处理。</small>
                 <small v-if="classEvidence(selectedRow.item, selectedRow.targetType)">{{ classEvidence(selectedRow.item, selectedRow.targetType) }}</small>
                 <small v-if="conflictMessages(selectedRow.targetType, String(selectedRow.item.id))" class="scan-match-conflict">{{ conflictMessages(selectedRow.targetType, String(selectedRow.item.id)) }}</small>
-                <small v-else-if="selectedRow.targetType === 'group' && !decisionFor('group', String(selectedRow.item.id))" class="scan-decision-state">已自动匹配，可直接批改；如有误可更正。</small>
+                <small v-else-if="selectedRow.targetType === 'group' && !selectedRow.item.assignment_locked && !decisionFor('group', String(selectedRow.item.id))" class="scan-decision-state">已自动匹配，可直接批改；如有误可更正。</small>
                 <small v-if="decisionFor(selectedRow.targetType, String(selectedRow.item.id))"
                   :data-saved-decision="selectedRow.key" class="scan-decision-state">
                   {{ decisionStatus(decisionFor(selectedRow.targetType, String(selectedRow.item.id))) }}
@@ -290,7 +290,7 @@ function selectStage(id: ScanStageId): void {
                   另一份：<button type="button" class="text-button" @click="jumpToRow(`${other.targetType}:${other.targetId}`)">{{ other.label }}</button>
                 </span>
               </div>
-              <div v-if="rowSuggestions(selectedRow).length" class="scan-review-detail__suggest">
+              <div v-if="!selectedRow.item.assignment_locked && rowSuggestions(selectedRow).length" class="scan-review-detail__suggest">
                 <span>候选，需看卷确认</span>
                 <button
                   v-for="suggestion in rowSuggestions(selectedRow)" :key="suggestion.student_id"
@@ -300,7 +300,11 @@ function selectStage(id: ScanStageId): void {
                   @click="applySuggestion(selectedRow, suggestion)"
                 >{{ suggestionLabel(suggestion) }}</button>
               </div>
-              <div class="scan-review-detail__controls">
+              <p v-if="selectedRow.item.assignment_locked" class="scan-decision-state">
+                {{ selectedRow.item.unclaimed ? '这份答卷已解除学生关联，原卷和批改结果保留待认领。' : '这份答卷已有批改结果。' }}
+                <RouterLink :to="{ path: '/results', query: { session: String(store.sessionId), tab: 'details' } }">到成绩中心调整归属</RouterLink>
+              </p>
+              <div v-else class="scan-review-detail__controls">
                 <StudentMatchSelect
                   v-model="selectedStudents[String(selectedRow.item.id)]"
                   :students="store.students"
@@ -314,7 +318,7 @@ function selectStage(id: ScanStageId): void {
                 <AppButton variant="ghost" :disabled="Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'invalid')">标记无效</AppButton>
                 <AppButton variant="ghost" :disabled="Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'pending')">稍后处理</AppButton>
               </div>
-              <div v-if="otherAssignedPapers(String(selectedRow.item.id)).length" class="scan-transfer" data-transfer-panel>
+              <div v-if="!selectedRow.item.assignment_locked && otherAssignedPapers(String(selectedRow.item.id)).length" class="scan-transfer" data-transfer-panel>
                 <span>
                   {{ store.students.find((s) => s.id === selectedStudents[selectedRowId])?.name || '该学生' }}
                   已归属「{{ otherAssignedPapers(String(selectedRow.item.id)).map((p) => p.label).join('、') }}」。

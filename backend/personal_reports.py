@@ -59,7 +59,14 @@ def _cached_context(cache, key, compute):
         return result
 
 
-def _student_change_times(repositories, session_id: int) -> dict[int, str]:
+def _report_assignment_state(repositories, session_id: int) -> tuple[str, set[int]]:
+    rows = [row for row in repositories.sessions.get_session_attendance(session_id)
+            if row.get('source_reason') in {'教师解除错误答卷关联', '教师认领已批改答卷'}]
+    return (max((str(row.get('created_at') or '') for row in rows), default=''),
+            {int(row['student_id']) for row in rows if row['attendance_status'] == 'absent'})
+
+
+def _student_change_times(repositories, session_id: int, assignment_changed_at: str = '') -> dict[int, str]:
     """只读取本场评分和教师确认时间，提醒不限制旧报告使用。"""
     changed = {}
     for row in [*repositories.results.get_session_results(int(session_id), include_raw_json=False),
@@ -67,25 +74,28 @@ def _student_change_times(repositories, session_id: int) -> dict[int, str]:
         student_id = int(row.get('student_id') or 0)
         timestamp = str(row.get('updated_at') or row.get('graded_at') or '').replace('T', ' ')
         if student_id and timestamp:
-            changed[student_id] = max(changed.get(student_id, ''), timestamp)
+            changed[student_id] = max(changed.get(student_id, ''), timestamp, assignment_changed_at)
     return changed
 
 
 def personal_report_states(repositories, session_id: int, reports_dir: Path, *, data=None) -> dict:
-    """已存正文始终可读；没有正文时才按当前成绩说明能否生成。"""
+    """已存正文可读；教师解除错误归属后的原学生报告停止使用。"""
     from integration.data_generation import commit_generation, data_version_token
 
     def prepare():
+        assignment_changed_at, revoked = _report_assignment_state(repositories, session_id)
         source = assemble_session_analysis(
             repositories, int(session_id),
             data_root=infer_data_root(repositories.db_path), page_only=True,
         )
         return dict(student_ids=[student.student_id for student in source.students],
-                    skipped=source.skipped, changed_at=_student_change_times(repositories, session_id))
+                    skipped=source.skipped, revoked=revoked,
+                    changed_at=_student_change_times(repositories, session_id, assignment_changed_at))
 
     if data is not None:
+        assignment_changed_at, revoked = _report_assignment_state(repositories, session_id)
         inputs = dict(student_ids=[student.student_id for student in data.students], skipped=data.skipped,
-                      changed_at=_student_change_times(repositories, session_id))
+                      revoked=revoked, changed_at=_student_change_times(repositories, session_id, assignment_changed_at))
     else:
         key = (str(repositories.db_path), int(session_id),
                data_version_token(repositories.db_path, "results")
@@ -100,7 +110,11 @@ def personal_report_states(repositories, session_id: int, reports_dir: Path, *, 
                                      current_changed_at=inputs['changed_at'].get(student_id))
         read_error = (saved.get(student_id) or {}).get('read_error')
         reason = read_error or None
-        if state['status'] == 'missing' and student_id in skipped:
+        if student_id in inputs['revoked']:
+            state = dict(status='unavailable', generated_at=None)
+            reason = '缺考'
+            read_error = None
+        elif state['status'] == 'missing' and student_id in skipped:
             state = dict(status='unavailable', generated_at=None)
             reason = skipped[student_id]['reason']
         students.append(dict(student_id=student_id, status=state['status'],
@@ -247,6 +261,8 @@ def crop_personal_report_shot(image_path: Path, region) -> str | None:
 
 def render_personal_report(repositories, session_id: int, student_id: int, reports_dir: Path,
                            *, narrative_mode="auto", review_links=False, online=True) -> str:
+    if student_id in _report_assignment_state(repositories, session_id)[1]:
+        raise ValueError('personal_report_unavailable')
     from backend.reporting.analysis_report_exporter import (_render_personal_html, lost_question_shot_specs,
         capture_lost_question_shots)
     from backend.class_analysis import student_error_map

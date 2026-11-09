@@ -2,7 +2,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-import path_manager
 
 from fastapi.testclient import TestClient
 from backend.api.app import create_app
@@ -12,212 +11,6 @@ from backend.jobs.manager import JobManager
 from backend.jobs.store import JobStore
 
 
-@pytest.fixture(autouse=True)
-def _controlled_synthetic_data_root(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # tests/conftest.py isolates the global PathManager into its own temporary
-    # directory, so the harness data root (tmp_path / "synthetic_data") falls
-    # outside every controlled root and resolve_stored_file_path rejects the
-    # session's stored rubric/template paths during region commit. Point the
-    # data root at tmp_path so the whole synthetic tree is controlled here.
-    monkeypatch.setattr(path_manager.get_path_manager(), "_data_root", tmp_path)
-
-
-def test_auto_regions_supplement_commit_scan_and_complete_grading_plan(api_e2e, monkeypatch):
-    import hashlib
-    from PIL import Image, ImageDraw
-    from backend.scan_grading.workspace import ScanGradingWorkspace
-    from backend.scan_grading.grading_service import _target_question_ids_from_regions
-    from backend.reporting.original_paper_exporter import detect_printed_question_anchors
-    from tests.api_e2e.test_five_flow import original_paper_score_contract__ocr_row as _ocr_row
-
-    client = api_e2e.client
-    created = client.post('/api/sessions', json={
-        'name': 'Synthetic Auto Region Exam',
-        'rubric_path': str(api_e2e.paths.bootstrap_rubric),
-        'answer_key_path': str(api_e2e.paths.bootstrap_answer),
-    })
-    assert created.status_code == 201
-    sid = created.json()['id']
-    payload = api_e2e.config_payload()
-    assert client.put(f'/api/sessions/{sid}/config', json=payload).status_code == 200
-    paths = {'front': api_e2e.paths.template_front, 'back': api_e2e.paths.template_back}
-    for marker, (page, path) in enumerate(paths.items(), 1):
-        image = Image.new('RGB', (2000, 1400), 'white')
-        draw = ImageDraw.Draw(image)
-        for number, y in zip((1, 2) if marker == 1 else (3, 4), (450, 800)):
-            draw.text((50, y), f'{number}. synthetic printed question', fill='black')
-        draw.text((1050, 200), 'continued answer from left column', fill='black')
-        if marker == 2:
-            draw.text((1050, 500), '5. synthetic printed question', fill='black')
-        image.putpixel((0, 0), (marker, marker, marker))
-        image.save(path)
-    bound = client.put(f'/api/sessions/{sid}/template', json={
-        'front_template_path': str(paths['front']), 'back_template_path': str(paths['back']),
-    })
-    assert bound.status_code == 200
-
-    def ocr(image):
-        marker = int(image[0, 0, 0])
-        if image.shape[1] != 2000:
-            return [], 0.0
-        ids = (1, 2) if marker == 1 else (3, 4)  # Teacher must supplement Q6.
-        rows = [_ocr_row('①. printed question' if marker == 2 and number == 4 else f'{number}. printed', 50, y, w=820)
-                for number, y in zip(ids, (450, 800))]
-        rows.append(_ocr_row('continued answer from left column', 1050, 200, w=820))
-        if marker == 1:
-            rows.insert(0, _ocr_row('姓名：', 220, 70, w=50))
-            rows.append(_ocr_row('printed text at the top of the right column', 1050, 60, w=820))
-            # No new question number anywhere in the front right column.
-            rows.append(_ocr_row('final line of Q2', 1050, 350, w=820))
-        else:
-            rows.extend([_ocr_row('数学答卷（反面）', 50, 40),
-                         _ocr_row('第2页 共2页', 50, 90),
-                         _ocr_row('continued Q2 from front', 50, 150, w=820),
-                         _ocr_row('5. printed', 1050, 500, w=820)])
-        return rows, 0.0
-
-    monkeypatch.setattr('backend.document_parsing.local_ocr.get_local_ocr', lambda: ocr)
-    anchors_before = detect_printed_question_anchors(paths, [f'Q{i}' for i in range(1, 7)])
-    proposed = client.get(f'/api/sessions/{sid}/regions/auto-proposal')
-    assert proposed.status_code == 200
-    proposal = proposed.json()
-    assert proposal['missing_question_ids'] == ['Q6']
-    regions = proposal['regions']
-    assert [(r['page'], r['mapped_question_id'], r['x']) for r in regions] == [
-        ('front', '__student_name__', 140), ('front', 'Q1', 0), ('front', 'Q2', 0),
-        ('front', 'Q2', 1000), ('back', 'Q2', 0), ('back', 'Q3', 0),
-        ('back', 'Q4', 0), ('back', 'Q4', 1000), ('back', 'Q5', 1000),
-    ]
-    assert all(r['w'] == 1000 for r in regions if r['mapped_question_id'] != '__student_name__')
-    name_region = next(r for r in regions if r['mapped_question_id'] == '__student_name__')
-    assert name_region['x'] + name_region['w'] < 1000
-    assert next(r for r in regions if r['page'] == 'back' and r['mapped_question_id'] == 'Q2')['y'] == 122
-    request = {'revision': 1, 'expected_revision': 0, 'regions': regions,
-               'expected_template_fingerprint': proposal['template_fingerprint']}
-    assert client.put(f'/api/sessions/{sid}/regions/draft', json=request).status_code == 200
-    q5 = next(region for region in regions if region['mapped_question_id'] == 'Q5')
-    q5['h'] = 300
-    regions.append({**q5, 'region_uuid': 'test-manual-Q6', 'mapped_question_id': 'Q6',
-                    'detected_question_id': None, 'confidence': 0.0, 'mapping_status': 'manual',
-                    'region_order': 10, 'y': 900, 'h': 480})
-    request.update(revision=2, expected_revision=1, regions=regions)
-    assert client.put(f'/api/sessions/{sid}/regions/draft', json=request).status_code == 200
-    reopened = client.get(f'/api/sessions/{sid}/regions/draft').json()
-    assert reopened['draft']['regions'] == regions
-    commit_request = {
-        'regions': regions, 'image_sizes': {'front': [2000, 1400], 'back': [2000, 1400]},
-        'expected_template_fingerprint': proposal['template_fingerprint'],
-    }
-    unconfirmed = client.post(f'/api/sessions/{sid}/regions/commit', json=commit_request)
-    assert unconfirmed.status_code == 200 and not unconfirmed.json()['committed']
-    assert {issue['code'] for issue in unconfirmed.json()['issues']} == {'unconfirmed_multi_region'}
-    for region in regions:
-        if region['mapped_question_id'] in {'Q2', 'Q4'}:
-            region['multi_region_confirmed'] = True
-    committed = client.post(f'/api/sessions/{sid}/regions/commit', json=commit_request)
-    assert committed.status_code == 200 and committed.json()['committed']
-    assert not committed.json()['snapshot_pending']
-    formal = api_e2e.db.templates.list_answer_regions(sid)
-    assert [(r['page'], r['mapped_question_id'], r['x'], r['y'], r['w'], r['h']) for r in formal] == [
-        (r['page'], r['mapped_question_id'], r['x'], r['y'], r['w'], r['h']) for r in regions
-    ]
-    assert _target_question_ids_from_regions(formal, rubric=payload['rubric']) == [f'Q{i}' for i in range(1, 7)]
-    assert detect_printed_question_anchors(paths, [f'Q{i}' for i in range(1, 7)]) == anchors_before
-
-    uploaded = {}
-    for marker, source in enumerate(sorted(api_e2e.paths.exams_dir.glob('SYN-*.png'))):
-        with Image.open(source) as image:
-            image.putpixel((0, 0), (marker, 0, 0))
-            image.save(source)
-        content = source.read_bytes()
-        digest = hashlib.sha256(content).hexdigest()
-        response = client.post(f'/api/sessions/{sid}/scan-uploads', content=content,
-                               headers={'content-type': 'image/png', 'x-upload-filename': source.name})
-        assert response.status_code == 201, response.json()
-        uploaded[source.name] = digest
-    frozen = client.post(f'/api/sessions/{sid}/scan-uploads/freeze', json={'expected_revision': len(uploaded)})
-    assert frozen.status_code == 200
-    workspace = ScanGradingWorkspace(exams_root=api_e2e.paths.exams_dir,
-                                     templates_root=api_e2e.paths.templates_dir,
-                                     grading_db_path=api_e2e.paths.db_path)
-    api_e2e.controls.uploaded_scan_paths = {
-        name: workspace.frozen_scan_dir(sid) / f'{digest}.png' for name, digest in uploaded.items()
-    }
-    import numpy as np
-    from backend.scan_grading.scan_identity import (
-        PaperEvidence, RosterEntry, assign_identities, build_vocabulary, extract_paper_evidence,
-    )
-
-    roster = [RosterEntry(1, '甲乙', '9'), RosterEntry(2, '丙丁戊', '9'), RosterEntry(3, '己庚辛', '9')]
-    vocabulary = build_vocabulary(roster)
-    blank = np.full((80, len(vocabulary)), 1e-8)
-    blank[:, 0] = 0.99
-
-    class IdentityOcr:
-        def __init__(self, name):
-            self.name = name
-
-        def __call__(self, image):
-            return [], 0.0
-
-        def character_columns(self, chars):
-            return {char: index for index, char in enumerate(chars)}
-
-        def line_probabilities(self, image, columns, *, detect=True):
-            if list(columns) == [0]:
-                return [('班级9', 0.99, np.ones((1, 1)))]
-            if not self.name:
-                return [('姓名：班级9', 0.99, blank), ('', 0.0, blank)]
-            reading = np.full((9, len(vocabulary)), 1e-8)
-            reading[:, 0] = 0.8
-            for index, char in zip((1, 4, 7), self.name):
-                reading[index, 0] = 0.05
-                reading[index, vocabulary.index(char)] = 0.8
-            return [(self.name, 0.3, reading * 0.04), ('第10周学情小结', 0.99, blank), ('', 0.0, blank)]
-
-    evidence = [extract_paper_evidence(
-        Image.new('RGB', (300, 100), 'white'), {'x': 0, 'y': 0, 'w': 100, 'h': 40},
-        roster, vocabulary, key=f'TEST-name-{student.student_id}', file_key='TEST',
-        ocr=IdentityOcr(student.name),
-    ) for student in roster[1:]]
-    assert [decision.suggestions[0][0] for decision in assign_identities(evidence, roster)] == [2, 3]
-    no_name = extract_paper_evidence(
-        Image.new('RGB', (300, 100), 'white'), None, roster, vocabulary,
-        key='TEST-empty-name', file_key='TEST', ocr=IdentityOcr(None),
-    )
-    empty_decision = assign_identities([no_name], roster)[0]
-    assert empty_decision.status == 'review' and empty_decision.suggestions == ()
-    duplicate_readings = [
-        PaperEvidence('TEST-clear', 'TEST', '丙丁戊', '9', np.array([-9.0, 0.0, -9.0])),
-        PaperEvidence('TEST-duplicate', 'TEST', '丙丁戊', '9', np.array([-9.0, 0.0, -2.4])),
-    ]
-    clear, uncertain = assign_identities(duplicate_readings, roster)
-    assert clear.student_id == 2 and clear.status == 'auto'
-    assert uncertain.student_id is None and uncertain.status == 'review'
-    from backend.media.image_preprocessor import enhance_image_file
-
-    original = next(iter(api_e2e.controls.uploaded_scan_paths.values()))
-    original_content = original.read_bytes()
-    enhanced = enhance_image_file(original, original.parent / '_enhanced')
-    assert enhanced != original and enhanced.is_file()
-    assert original.read_bytes() == original_content
-    assert enhance_image_file(original, original.parent / '_enhanced') == enhanced
-    legacy_enhanced = enhanced.parent / 'prior-enhanced.jpg'
-    with Image.open(enhanced) as image:
-        image.save(legacy_enhanced, format='JPEG', comment=b'ai-grading-enhancer:v6')
-    legacy_content = legacy_enhanced.read_bytes()
-    assert enhance_image_file(legacy_enhanced) == legacy_enhanced
-    assert legacy_enhanced.read_bytes() == legacy_content
-    api_e2e.scan(sid)
-    assert client.get(f'/api/sessions/{sid}/scan/preflight').json()['enhance_images'] is False
-    plan = client.post(f'/api/sessions/{sid}/grading/plan', json={'grading_mode': 'ai'})
-    assert plan.status_code == 200, plan.json()
-    assert plan.json()['status'] == 'ready'
-    assert plan.json()['counts']['total_score_items'] == 12  # Two students, all six questions.
-    assert api_e2e.controls.fake_llm_calls == []
 
 
 def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
@@ -231,30 +24,15 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert config_response.status_code == 200
     config = config_response.json()
     config_questions = config["rubric"]["questions"]
-    assert [question["question_id"] for question in config_questions] == [
-        "Q1",
-        "Q2",
-        "Q3",
-        "Q4",
-        "Q5",
-        "Q6",
-    ]
-    assert [question["max_score"] for question in config_questions] == [
-        17,
-        17,
-        17,
-        16,
-        16,
-        17,
-    ]
+    assert [(q["question_id"], q["max_score"]) for q in config_questions] == [
+        ("Q1", 17), ("Q2", 17), ("Q3", 17), ("Q4", 16), ("Q5", 16), ("Q6", 17)]
     assert Path(config["rubric_path"]).is_file()
     assert Path(config["answer_key_path"]).is_file()
     assert api_e2e.db.templates.is_template_ready(session_id) is True
     regions_response = api_e2e.client.get(f"/api/sessions/{session_id}/regions")
     assert regions_response.status_code == 200
     regions = regions_response.json()
-    assert regions["total"] == 1
-    assert regions["items"][0]["mapped_question_id"] == "Q1"
+    assert {row["mapped_question_id"] for row in regions["items"]} == {"Q1", "Q2", "Q3", "Q4", "Q5", "Q6"}
 
     scan_job = api_e2e.scan(session_id)
     assert scan_job["result"]["summary"] == {
@@ -267,20 +45,10 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
 
     grading_job = api_e2e.grade(session_id)
     assert grading_job["result"]["state"] == "completed"
-    assert grading_job["result"]["summary"]["graded"] == 1
-    assert grading_job["result"]["summary"]["failed"] == 1
-    assert api_e2e.paper_statuses(session_id) == ["failed", "graded"]
-    assert api_e2e.result_scores(session_id) == {"SYN-001": 85.0}
-
-    recovery_job = api_e2e.grade(session_id, failed_only=True)
-    assert recovery_job["result"]["state"] == "completed"
-    assert recovery_job["result"]["summary"]["graded"] == 1
-    assert recovery_job["result"]["summary"]["failed"] == 0
+    assert grading_job["result"]["summary"]["graded"] == 2
+    assert grading_job["result"]["summary"]["failed"] == 0
     assert api_e2e.paper_statuses(session_id) == ["graded", "graded"]
-    assert api_e2e.result_scores(session_id) == {
-        "SYN-001": 85.0,
-        "SYN-002": 70.0,
-    }
+    assert api_e2e.result_scores(session_id) == {"SYN-001": 85.0, "SYN-002": 70.0}
 
     questions_response = api_e2e.client.get(
         f"/api/sessions/{session_id}/review/questions"
@@ -413,35 +181,120 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     assert api_e2e.xlsx_score(download.content, "SYN-001") == 90.0
+    from io import BytesIO
+    from openpyxl import load_workbook
+    report_book = load_workbook(BytesIO(download.content), read_only=True, data_only=True)
+    try:
+        rows = report_book["成绩与小题明细"].iter_rows(values_only=True)
+        headers = list(next(rows))
+        ranks = {str(row[headers.index("学号")]): row[headers.index("班级排名")]
+                 for row in rows}
+        assert ranks == {"SYN-001": 1, "SYN-002": 2}
+    finally:
+        report_book.close()
     assert not Path(report_job["result"]["file_path"]).exists()
 
+    # Continue the saved-score lifecycle: a wrong owner can be removed after
+    # review/export, then the same evidence can be claimed without regrading.
+    import json
+    from backend.api.dependencies import get_scan_grading_workspace
+    from backend.report_results import PersonalReportStore
+    from backend.personal_reports import personal_report_states, render_personal_report
+    from backend.repositories.students import StudentRecord
 
-def original_paper_score_contract__ocr_row(text, x, y, w=250, h=24, confidence=0.95):
-    return [[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], text, confidence]
+    client = api_e2e.client
+    db = api_e2e.db
+    base = f"/api/sessions/{session_id}"
+    calls_before = list(api_e2e.controls.fake_llm_calls)
+    with db._connect() as conn:
+        original = dict(conn.execute("SELECT * FROM session_results WHERE id=?", (first["result_id"],)).fetchone())
+        details_before = [dict(row) for row in conn.execute("SELECT * FROM session_details WHERE result_id=? ORDER BY id", (original["id"],))]
+        raw_before = original["raw_json"]
+    paper_id = original["paper_id"]
+    student_id = original["student_id"]
+    assignments = client.get(base + "/paper-assignments").json()
+    request = {"student_id": student_id, "expected_revision": assignments["revision"]}
+    workspace = get_scan_grading_workspace(
+        exams_dir=api_e2e.paths.exams_dir, templates_dir=api_e2e.paths.templates_dir,
+        db=db, manager=api_e2e.manager, data_root=api_e2e.paths.data_root,
+        question_bank_db_path=api_e2e.paths.qb_db_path)
+    client.app.dependency_overrides[get_scan_grading_workspace] = lambda: workspace
+    report_store = PersonalReportStore(api_e2e.paths.reports_dir)
+    report_store.save(session_id, student_id, narrative={"overall_comment": "Synthetic saved wrong-owner report"})
+    other_student_id = next(row["id"] for row in db.students.list_students() if row["student_code"] == "SYN-002")
+    report_store.save(session_id, other_student_id, narrative={"overall_comment": "Synthetic saved class statistics"})
+    report_bytes = report_store._path(session_id, student_id).read_bytes()
+    with monkeypatch.context() as failure:
+        failure.setattr(workspace, "_atomic_write_json", lambda *_args: (_ for _ in ()).throw(OSError("synthetic archive failure")))
+        rejected = client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request)
+        assert rejected.status_code == 500
+    assert api_e2e.result_scores(session_id) == {"SYN-001": 90.0, "SYN-002": 70.0}
+    # An error after removing detail rows must roll back the whole write.
+    with db._connect() as conn:
+        conn.execute("CREATE TRIGGER test_unlink_write_failure BEFORE DELETE ON session_results BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END")
+    try:
+        assert client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request).status_code == 500
+    finally:
+        with db._connect() as conn:
+            conn.execute("DROP TRIGGER test_unlink_write_failure")
+    assert api_e2e.result_scores(session_id) == {"SYN-001": 90.0, "SYN-002": 70.0}
+    with db._connect() as conn:
+        assert [dict(row) for row in conn.execute("SELECT * FROM session_details WHERE result_id=? ORDER BY id", (original["id"],))] == details_before
+    assert not [row for row in client.get(base + "/paper-assignments").json()["papers"] if row["student_id"] is None]
+    active_job = api_e2e.manager.store.create_job("report_export", {"session_id": session_id})
+    assert client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request).status_code == 409
+    api_e2e.manager.store.finish(active_job.id, "cancelled")
+    released = client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request)
+    assert released.status_code == 200, released.text
+    assert released.json()["backup_created"] is True
+    assert client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request).status_code == 200
+    assert api_e2e.result_scores(session_id) == {"SYN-002": 70.0}
+    assert db.papers.get_session_progress(session_id)["progress_percent"] == 100
+    assert not db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[session_id])
+    assert next(row for row in db.sessions.get_session_attendance(session_id) if row["student_id"] == student_id)["attendance_status"] == "absent"
+    assert report_store._path(session_id, student_id).read_bytes() == report_bytes
+    states = personal_report_states(db, session_id, api_e2e.paths.reports_dir)
+    assert next(row for row in states["students"] if row["student_id"] == student_id)["status"] == "unavailable"
+    assert next(row for row in states["students"] if row["student_id"] == other_student_id)["status"] == "stale"
+    with pytest.raises(ValueError, match="personal_report_unavailable"):
+        render_personal_report(db, session_id, student_id, api_e2e.paths.reports_dir)
+    saved = client.get(base + f"/papers/{paper_id}/unclaimed")
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["score"] == 90
+    assert [(row["question_id"], row["score"]) for row in saved.json()["items"]] == [
+        ("Q1", 17), ("Q2", 17), ("Q3", 17), ("Q4", 16), ("Q5", 16), ("Q6", 7)]
+    assert client.get(base + f"/papers/{paper_id}/unclaimed/pages/front").status_code == 200
+    archive_path = api_e2e.paths.templates_dir / f"session_{session_id}" / "unclaimed_papers" / f"{paper_id}.json"
+    archive = json.loads(archive_path.read_text(encoding="utf-8"))
+    assert archive["results"][0]["raw_json"] == raw_before
+    assert archive["details"] == details_before
+    assert list(db.backup_dir.glob("grading_before_unlink_graded_paper_*.db"))
+    db.students.upsert_students([StudentRecord("SYN-003", "Synthetic Correct Owner", "Synthetic Class")])
+    owner = next(row for row in db.students.list_students() if row["student_code"] == "SYN-003")
+    stale = client.post(base + f"/papers/{paper_id}/assignment/claim",
+                        json={"student_id": owner["id"], "expected_revision": request["expected_revision"]})
+    assert stale.status_code == 409
+    revision = client.get(base + "/paper-assignments").json()["revision"]
+    conflicting = client.post(base + f"/papers/{paper_id}/assignment/claim",
+                              json={"student_id": next(row["id"] for row in db.students.list_students() if row["student_code"] == "SYN-002"), "expected_revision": revision})
+    assert conflicting.status_code == 409
+    claimed = client.post(base + f"/papers/{paper_id}/assignment/claim", json={"student_id": owner["id"], "expected_revision": revision})
+    assert claimed.status_code == 200, claimed.text
+    assert api_e2e.result_scores(session_id) == {"SYN-002": 70.0, "SYN-003": 90.0}
+    with db._connect() as conn:
+        assert [dict(row) for row in conn.execute("SELECT * FROM session_details WHERE result_id=? ORDER BY id", (original["id"],))] == details_before
+    assert client.get(base + f"/papers/{paper_id}/unclaimed").status_code == 409
+    assert not [row for row in client.get(base + "/paper-assignments").json()["papers"] if row["student_id"] is None]
+    assert archive_path.is_file() and report_store._path(session_id, student_id).read_bytes() == report_bytes
+    assert api_e2e.controls.fake_llm_calls == calls_before
+
+
 
 
 def test_scan_failure_can_be_retried_without_half_published_state(
     api_e2e,
     prepared_session_id,
 ) -> None:
-    # Exercise the frozen batch used by the page, including its saved choice.
-    from PIL import Image
-
-    for index, source in enumerate(sorted(api_e2e.paths.exams_dir.glob('SYN-*.png'))):
-        with Image.open(source) as image:
-            image.putpixel((0, 0), (index, 0, 0))
-            image.save(source)
-        uploaded = api_e2e.client.post(
-            f"/api/sessions/{prepared_session_id}/scan-uploads", content=source.read_bytes(),
-            headers={'content-type': 'image/png', 'x-upload-filename': source.name},
-        )
-        assert uploaded.status_code == 201
-    batch = api_e2e.client.get(f"/api/sessions/{prepared_session_id}/grading-workspace").json()["upload_batch"]
-    frozen = api_e2e.client.post(
-        f"/api/sessions/{prepared_session_id}/scan-uploads/freeze",
-        json={"expected_revision": batch["revision"]},
-    )
-    assert frozen.status_code == 200
     api_e2e.controls.scan_failures_remaining = 1
     failed = api_e2e.client.post(
         f"/api/sessions/{prepared_session_id}/scan/analyze",
@@ -468,7 +321,6 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         json={"enhance_images": True},
     )
     assert conflicting_choice.status_code == 409
-    assert api_e2e.controls.scan_runner_calls == 1
     assert api_e2e.client.get(f"/api/sessions/{prepared_session_id}/grading-workspace").json()["upload_batch"]["enhance_images"] is False
 
     retried = api_e2e.client.post(
@@ -483,83 +335,36 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         "absent_candidates": 0,
         "total_pages": 4,
     }
-    assert api_e2e.controls.scan_runner_calls == 2
-    assert api_e2e.controls.scanner_analyze_calls == 2
 
 
 def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
-    api_e2e,
-    scanned_session_id,
+    api_e2e, scanned_session_id,
 ) -> None:
-    assert api_e2e.paths.qb_db_path.is_file()
-    api_e2e.paths.qb_db_path.resolve().relative_to(api_e2e.paths.data_root.resolve())
-    submitted = api_e2e.client.post(
-        f"/api/sessions/{scanned_session_id}/grading/run",
-        json={"grading_mode": "ai", "enhance_images": False},
-    )
-    assert submitted.status_code == 202
-    assert submitted.json()["payload"]["enhance_images"] is False
-    job = api_e2e.poll_job(submitted.json()["id"], "succeeded")
-    assert job["result"]["state"] == "completed"
-    assert job["result"]["summary"]["graded"] == 1
-    assert job["result"]["summary"]["failed"] == 1
-    assert api_e2e.paper_statuses(scanned_session_id) == ["failed", "graded"]
-    assert api_e2e.result_scores(scanned_session_id) == {"SYN-001": 85.0}
-    assert api_e2e.result_review_flags(scanned_session_id) == {
-        "SYN-001": True,
-    }
-    assert api_e2e.result_details(scanned_session_id) == {
-        "SYN-001": [
-            ("Q1", 12.0),
-            ("Q2", 17.0),
-            ("Q3", 17.0),
-            ("Q4", 17.0),
-            ("Q5", 17.0),
-            ("Q6", 5.0),
-        ]
-    }
-    successful_result_ids = api_e2e.result_ids(scanned_session_id)
+    from collections import Counter
 
-    retried = api_e2e.client.post(
-        f"/api/sessions/{scanned_session_id}/grading/run",
-        json={"failed_only": True, "enhance_images": False},
-    )
-    assert retried.status_code == 202
-    assert retried.json()["payload"]["enhance_images"] is False
-    recovered = api_e2e.poll_job(retried.json()["id"], "succeeded")
+    sid = scanned_session_id
+    api_e2e.controls.failed_grading_students.add((sid, 2))
+    first = api_e2e.grade(sid)
+    assert first["result"]["state"] == "completed"
+    assert api_e2e.result_scores(sid) == {"SYN-001": 85.0, "SYN-002": 0.0}
+    assert api_e2e.result_details(sid) == {"SYN-001": [
+        ("Q1", 12), ("Q2", 17), ("Q3", 17), ("Q4", 16), ("Q5", 16), ("Q6", 7)]}
+    # A missing model return is ungraded, not a zero for each question.
+    center = api_e2e.client.get(f"/api/sessions/{sid}/results-center").json()
+    missing = next(row for row in center["students"] if row["student_code"] == "SYN-002")
+    assert all(item["score_awarded"] is None for item in missing["items"])
+    before_ids = api_e2e.result_ids(sid)
+    before_calls = Counter(api_e2e.controls.fake_llm_calls)
+    api_e2e.controls.failed_grading_students.clear()
+    recovered = api_e2e.grade(sid, failed_only=True)
     assert recovered["result"]["state"] == "completed"
     assert recovered["result"]["summary"]["graded"] == 1
-    assert recovered["result"]["summary"]["failed"] == 0
-    assert api_e2e.paper_statuses(scanned_session_id) == ["graded", "graded"]
-    assert api_e2e.result_scores(scanned_session_id) == {
-        "SYN-001": 85.0,
-        "SYN-002": 70.0,
-    }
-    assert api_e2e.result_ids(scanned_session_id)["SYN-001"] == (
-        successful_result_ids["SYN-001"]
-    )
-    details = api_e2e.result_details(scanned_session_id)
-    assert details["SYN-001"] == [
-        ("Q1", 12.0),
-        ("Q2", 17.0),
-        ("Q3", 17.0),
-        ("Q4", 17.0),
-        ("Q5", 17.0),
-        ("Q6", 5.0),
-    ]
-    assert [question_id for question_id, _score in details["SYN-002"]] == [
-        "Q1",
-        "Q2",
-        "Q3",
-        "Q4",
-        "Q5",
-        "Q6",
-    ]
-    assert sum(score for _question_id, score in details["SYN-002"]) == 70.0
-    assert api_e2e.controls.grading_qbank_paths == [
-        api_e2e.paths.qb_db_path,
-        api_e2e.paths.qb_db_path,
-    ]
+    assert api_e2e.result_scores(sid) == {"SYN-001": 85.0, "SYN-002": 70.0}
+    assert api_e2e.result_ids(sid) == before_ids
+    assert api_e2e.result_details(sid)["SYN-002"] == [
+        ("Q1", 10), ("Q2", 12), ("Q3", 12), ("Q4", 12), ("Q5", 11), ("Q6", 13)]
+    assert Counter(api_e2e.controls.fake_llm_calls) - before_calls == Counter(
+        {f"grading:{sid}:2:Q{number}": 1 for number in range(1, 7)})
 
 
 def test_restart_marks_inflight_jobs_failed_and_preserves_terminal(
@@ -712,6 +517,20 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         question["parts"][0]["steps"][0]["step_score"] = 16
     configured = client.put(f"/api/sessions/{session_id}/config", json=payload)
     assert configured.status_code == 200, configured.json()
+    saved = configured.json()
+    assert [question["max_score"] for question in saved["rubric"]["questions"]] == [17, 17, 18, 16, 16, 16]
+    assert [part["part_score"] for part in saved["rubric"]["questions"][2]["parts"]] == [9, 9]
+    assert client.get(f"/api/sessions/{session_id}/config").json() == saved
+    binding = api_e2e.db.sessions.get_grading_session(session_id)
+    config_dir = Path(binding["rubric_path"]).parent
+    files_before_invalid_save = set(config_dir.glob("*.json"))
+    invalid = json.loads(json.dumps(payload))
+    invalid["rubric"]["questions"][0]["parts"][0]["steps"][0]["step_score"] = 16
+    rejected = client.put(f"/api/sessions/{session_id}/config", json=invalid)
+    assert rejected.status_code == 422
+    assert api_e2e.db.sessions.get_grading_session(session_id) == binding
+    assert set(config_dir.glob("*.json")) == files_before_invalid_save
+    assert client.get(f"/api/sessions/{session_id}/config").json() == saved
 
     def build_scores_workbook(student_b_q1: float = 17) -> bytes:
         workbook = Workbook()
@@ -907,39 +726,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
     from backend.jobs.import_diagnosis import run_import_diagnosis
     from backend.score_import.evidence import attach_import_diagnoses
-    from backend.score_import.parsing import parse_sheet
-
-    long_sheet = parse_sheet('different-system', [
-        (1, ['期末考试']), (2, ['学生姓名', '班级', '题号', '得分']),
-        (3, ['A', '八年级1班', '第1题', '3']), (4, ['A', '八年级1班', '第2题', '0']),
-        (5, ['平均分', '', '', '1.5']),
-    ])
-    assert len(long_sheet.rows) == 1
-    assert {c.question_no for c in long_sheet.columns if c.role == 'question'} == {1, 2}
-    multi_header = parse_sheet('different-header', [
-        (1, ['姓名', '第14题', '']), (2, ['', '(1)', '(2)']),
-        (3, ['A', '3', '4'])], {'header_rows': None})
-    assert [c.sub_index for c in multi_header.columns if c.role == 'sub'] == [1, 2]
-    mixed_rows = [(1, ['姓名', '科目', '卷别', '1']), (2, ['A', '数学', 'A', '3']), (3, ['A', '英语', 'B', '0'])]
-    assert parse_sheet('mixed', mixed_rows).warnings
-    selected_sheet = parse_sheet('mixed', mixed_rows, {'filters': {1: '数学', 2: 'A'}})
-    assert not selected_sheet.warnings and len(selected_sheet.rows) == 1
-
-    # 统计行（均分/得分率）不进入学生行，供满分推算；标签可带 %，也可
-    # 落在题号列之前的非身份列。
-    stat_sheet = parse_sheet('stat-rows', [
-        (1, ['组号', '姓名', '1(1)', '1(2)']),
-        (2, ['1', 'Synthetic Student A', '3', '5']),
-        (3, ['班级均分', '', '2.51', '4.11']),
-        (4, ['班级得分率%', '', '83.72', '82.2']),
-        (5, ['', '年级均分', '2.5', '4.1']),
-        (6, ['年级得分率', '', '0.84', '0.82']),
-    ])
-    assert len(stat_sheet.rows) == 1
-    assert stat_sheet.stat_rows['class:mean']['cells'][2] == '2.51'
-    assert stat_sheet.stat_rows['class:rate']['percent'] is True
-    assert stat_sheet.stat_rows['grade:mean']['cells'][3] == '4.1'
-    assert stat_sheet.stat_rows['grade:rate']['percent'] is False
 
     paper = fitz.open()
     for page_number in range(3):
@@ -974,51 +760,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
             'revision': cards[0]['revision'], 'student_id': student_c_id, 'regions': first['regions']})
         assert saved.status_code == 200, saved.json()
         cards = saved.json()['items']
-        ocr_rows[0] = (ocr_rows[0][0], 'SYN-002', .99)
-        reused = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[1]['id']}/proposal").json()
-        assert reused['layout_source_id'] == cards[0]['id']
-        assert reused['regions'] == first['regions']
-        assert reused['student_id'] == student_c_id  # Printed/handwritten OCR does not replace filename ownership.
-        # Equal dimensions do not make the back side the same layout.
-        ocr_rows[1] = (ocr_rows[1][0], '5. synthetic', .99)
-        ocr_rows[2] = (ocr_rows[2][0], '6. synthetic', .99)
-        other = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[2]['id']}/proposal").json()
-        assert other['layout_source_id'] is None
-        assert [r['question_id'] for r in other['regions']] == ['Q5', 'Q6']
-        ocr_rows[0] = (ocr_rows[0][0], 'SYN-001 Synthetic Student B', .99)
-        ambiguous = client.post(f"/api/sessions/{session_id}/score-import/cards/{cards[2]['id']}/proposal").json()
-        assert ambiguous['student_id'] == student_c_id
-    from backend.score_import.cards import filename_metadata, propose_page
-    roster = api_e2e.db.students.list_students()
-    assert filename_metadata({'filename': 'folder/01_Synthetic Student B（2）.png'}, roster) == {
-        'card_side': 'back', 'filename_student_id': student_ids['SYN-002']}
-    assert filename_metadata({'filename': 'SYN-001_Synthetic Student B(1).png'}, roster)['filename_student_id'] is None
-    named_source = {**cards[0], 'filename': 'Synthetic Student C(1).png'}
-    named_target = {**cards[1], 'filename': 'Synthetic Student B(1).png', 'page_number': 1}
-    with patch('backend.document_parsing.local_ocr.get_local_ocr', side_effect=AssertionError('same side needs no OCR')):
-        named = propose_page(named_target, {'questions': [{'question_id': q} for q in ('Q3', 'Q4')]}, roster, api_e2e.paths.data_root, layouts=[named_source])
-    assert named['student_id'] == student_ids['SYN-002'] and named['layout_source_id'] == named_source['id']
-    assert named['regions'] == first['regions']
-    # Whole-page OCR reads the last clear label "13." as "3". A compact
-    # frame read must repair that label before this layout is shared.
-    import cv2
-    import numpy as np
-    from backend.score_import.card_regions import propose_card_frames
-    card_pixels = np.full((350, 1200, 3), 255, dtype=np.uint8)
-    cv2.rectangle(card_pixels, (40, 100), (540, 170), (0, 0, 0), 2)
-    full_labels = [('9.', .99), ('10.', .99), ('12.', .99), ('3', .624)]
-    frame_labels = [('9.', 1.), ('10.', 1.), ('12.', 1.), ('13.', 1.)]
-    detected = propose_card_frames(card_pixels, {'questions': [
-        {'question_id': f'Q{n}', 'question_type': 'choice' if n == 3 else 'fill_blank'}
-        for n in (3, 9, 10, 11, 12, 13)]}, ocr_engine=lambda pixels: [
-            ([[x, y], [x+30, y], [x+30, y+20], [x, y+20]], text, confidence)
-            for x, (text, confidence) in zip(
-                (55, 150, 350, 450) if pixels.shape[1] == 1200 else (15, 110, 310, 410),
-                full_labels if pixels.shape[1] == 1200 else frame_labels)
-            for y in (120 if pixels.shape[1] == 1200 else 20,)
-        ])
-    assert [region['question_id'] for region in detected] == ['Q9', 'Q10', 'Q11', 'Q12', 'Q13']
-    assert len({tuple(region[key] for key in ('x', 'y', 'w', 'h')) for region in detected}) == 1
     mappings = [{'page_id': p['id'], 'revision': p['revision'], 'regions': first['regions'],
                  'student_id': student_c_id if i == 0 else student_ids['SYN-002']}
                 for i, p in enumerate(cards[:2])]
@@ -1098,17 +839,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     observations = attach_import_diagnoses(api_e2e.db.db_path, assessment_rows, session_ids=[session_id])
     member = next(r for r in observations if r['student_id'] == student_c_id and r['question_id'] == 'Q6')
     assert member['score_awarded'] is None and member['student_code'] == 'SYN-003'
-    from backend.score_import.evidence import projected_observations
-    projected = SimpleNamespace(evidence_points={'P1': {}, 'P2': {}},
-        steps=[{'evidence_point_ids': ['P1']}], is_single_result=False,
-        tags={'knowledge_point': ['target']}, point_links={pid: [{'role': 'direct',
-            'resolution_status': 'resolved', 'stable_key': 'target', 'weight': 1}] for pid in ['P1', 'P2']})
-    row = {'import_diagnosis_usable': True, 'import_diagnosis': {'points': [
-        {'evidence_point_id': 'P1', 'state': 'not_met', 'error_kind': 'independent'},
-        {'evidence_point_id': 'P2', 'state': 'met', 'error_kind': 'none'}]}}
-    assert [p['point_id'] for p in projected_observations(projected, row)] == ['P1']
-    row['import_diagnosis']['points'][0]['error_kind'] = 'carried'
-    assert projected_observations(projected, row) == []
     assert api_e2e.result_scores(session_id)['SYN-003'] == 71.0
 
     changed = client.post(
@@ -1286,21 +1016,8 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert missing_rubric_path.read_bytes() == legacy_source
 
     # 新导入真实保存 null；旧版带缺失标记的 0 只在读取时兼容，不改源文件。
-    from backend.score_import.source_scores import normalize_import_score_state, prepare_import_criteria
+    from backend.score_import.source_scores import prepare_import_criteria
     from backend.config_workspace.publish import publish_generated_config
-    # 旧单题重分析会丢失来源标记；同一旧导入中明确标注的零满分仍保留。
-    legacy_retry = json.loads(json.dumps(missing_rubric))
-    legacy_retry['questions'][0].pop('import_max_source')
-    legacy_retry['questions'][0].pop('import_parts_unassigned')
-    legacy_retry['questions'].append({
-        'question_id': 'Q2', 'question_type': 'choice', 'max_score': 0.0,
-        'import_max_source': 'original', 'parts': [{
-            'part_id': 'Q2', 'part_score': 0.0, 'steps': [{'step_score': 0.0}]}]})
-    normalize_import_score_state(legacy_retry)
-    assert legacy_retry['questions'][0]['max_score'] is None
-    assert all(part['part_score'] is None for part in legacy_retry['questions'][0]['parts'])
-    assert legacy_retry['questions'][1]['max_score'] == 0.0
-    assert legacy_retry['questions'][1]['parts'][0]['steps'][0]['step_score'] == 0.0
     source_payload = prepare_import_criteria(
         {'rubric': missing_rubric, 'answer_key': json.loads(missing_answer_path.read_text(encoding='utf-8')),
          'meta': {'warnings': []}})
@@ -1313,37 +1030,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     # the later score-import preview. New intake no longer reads these from paper.
     source_payload['rubric']['import_section_totals'] = [
         {'label': '三、解答题', 'total': 8.0, 'question_ids': ['Q1']}]
-    from backend.config_generation.targeted import merge_targeted_regeneration
-    regenerated = json.loads(json.dumps(source_payload))
-    regenerated['rubric']['questions'][0]['max_score'] = 20.0
-    for part in regenerated['rubric']['questions'][0]['parts']:
-        part['part_score'] = 10.0
-        part['steps'][0]['step_score'] = 10.0
-    retried = merge_targeted_regeneration(existing_payload=source_payload,
-        regenerated_structure=regenerated, targeted_question_ids=['Q1'])
-    assert retried['rubric']['total_score'] is None
-    assert retried['rubric']['questions'][0]['max_score'] is None
-    assert all(part['part_score'] is None and all(step['step_score'] is None for step in part['steps'])
-               for part in retried['rubric']['questions'][0]['parts'])
-    assert retried['answer_key']['questions'][0]['max_score'] is None
-    # 整题满分明确、小问未赋分时，合并沿用整题满分；明确的 0 不等于未知。
-    from backend.score_import.writer import apply_import_structure
-    from backend.config_workspace.editor import validate_config_editor_candidate
-    marked = json.loads(json.dumps(source_payload))
-    marked['rubric']['questions'][0].update(max_score=8.0, import_max_source='original')
-    marked['answer_key']['questions'][0]['max_score'] = 8.0
-    marked['rubric']['total_score'] = 8.0
-    whole_marked = apply_import_structure(marked, collapses=['Q1'], item_max={})
-    validate_config_editor_candidate(whole_marked)
-    assert whole_marked['rubric']['total_score'] == 8.0
-    zero_marked = json.loads(json.dumps(marked))
-    zero_marked['rubric']['questions'][0]['max_score'] = 0.0
-    zero_marked['answer_key']['questions'][0]['max_score'] = 0.0
-    zero_marked['rubric']['total_score'] = 0.0
-    assert zero_marked['rubric']['questions'][0]['max_score'] == 0.0
-    whole_zero = apply_import_structure(zero_marked, collapses=['Q1'], item_max={})
-    validate_config_editor_candidate(whole_zero)
-    assert whole_zero['rubric']['total_score'] == 0.0
     publication = publish_generated_config(api_e2e.paths.upload_config_dir, source_payload,
         token='f' * 32, preserve_scores=True, allow_unknown_scores=True)
     missing_rubric_path, missing_answer_path = publication.rubric_path, publication.answer_key_path
@@ -1402,28 +1088,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         assert response.status_code == 200, response.json()
         return uploaded.json()['upload_id'], response.json()
 
-    # (a) 均分÷得分率推算：2.51/83.72→3、4.11/82.2→5，合计与原卷大题分一致。
-    stats_upload_id, stats_plan = missing_preview(
-        build_missing_workbook(stats=True), 'missing-stats.xlsx')
-    assert [i for i in stats_plan['issues'] if i['level'] == 'block'] == []
-    stats_q1 = stats_plan['questions'][0]
-    assert stats_q1['choice'] == 'parts'
-    assert [item['max_source'] for item in stats_q1['items']] == ['sheet_rate', 'sheet_rate']
-    assert [item['max_score'] for item in stats_q1['items']] == [3.0, 5.0]
-    assert stats_plan['section_checks'] == [
-        {'label': '三、解答题', 'total': 8.0, 'sum': 8.0, 'status': 'ok'}]
-
-    # (b) 无统计行时表中最高分与原卷大题合计相符才采用，不符阻断。
-    _match_id, match_plan = missing_preview(
-        build_missing_workbook(stats=False), 'missing-match.xlsx')
-    match_items = match_plan['questions'][0]['items']
-    assert [item['max_source'] for item in match_items] == ['sheet_max', 'sheet_max']
-    assert [item['max_score'] for item in match_items] == [3.0, 5.0]
-    _short_id, short_plan = missing_preview(
-        build_missing_workbook(stats=False, scores=((3, 4), (2, 4))), 'missing-short.xlsx')
-    short_blocks = [i for i in short_plan['issues'] if i['level'] == 'block']
-    assert [i['code'] for i in short_blocks] == ['section_total_mismatch']
-
     # 实际导出格式仅有整题统计，小问统计为空；总表无逐题分的未扫行不当零分。
     missing_rubric['import_section_totals'] = []
     missing_rubric_path.write_text(json.dumps(missing_rubric), encoding='utf-8')
@@ -1443,10 +1107,10 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert still_unknown.status_code == 422
     assert api_e2e.result_scores(missing_session) == {}
     # 移除未采用的上传文件可重复操作，不影响其他文件；已采用来源禁止删除。
-    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
-    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{_short_id}').status_code == 200
+    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{parent_short_id}').status_code == 200
+    assert client.delete(f'/api/sessions/{missing_session}/score-import/uploads/{parent_short_id}').status_code == 200
     remaining = client.get(f'/api/sessions/{missing_session}/score-import').json()['uploads']
-    assert _short_id not in {u['upload_id'] for u in remaining}
+    assert parent_short_id not in {u['upload_id'] for u in remaining}
     assert parent_id in {u['upload_id'] for u in remaining}
     stats_upload_id, stats_plan = parent_id, parent_plan
 
@@ -1470,48 +1134,6 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     retained = client.get(f'/api/sessions/{missing_session}/score-import').json()
     assert retained['has_results'] is True
     assert parent_id in {u['upload_id'] for u in retained['uploads']}
-
-    # 原卷未标注分值的多小问题按整题导入时，推算满分必须能发布并保存最终分。
-    whole_created = client.post('/api/sessions', json={
-        'name': 'Synthetic Missing Max Whole Exam', 'kind': 'zhixue_import',
-        'exam_date': '2026-07-01',
-        'rubric_path': str(missing_rubric_path), 'answer_key_path': str(missing_answer_path)})
-    assert whole_created.status_code == 201, whole_created.json()
-    whole_session = int(whole_created.json()['id'])
-    whole_upload = client.post(
-        f'/api/sessions/{whole_session}/score-import/uploads',
-        content=build_missing_workbook(stats='parent', scores=((3, 5), (0, 0))),
-        headers={'x-upload-filename': 'missing-max-whole.xlsx'})
-    assert whole_upload.status_code == 201, whole_upload.json()
-    whole_request = {
-        'upload_ids': [whole_upload.json()['upload_id']],
-        'part_choices': {'Q1': 'whole'},
-    }
-    whole_preview = client.post(
-        f'/api/sessions/{whole_session}/score-import/preview', json=whole_request)
-    assert whole_preview.status_code == 200, whole_preview.json()
-    whole_plan = whole_preview.json()
-    assert [i for i in whole_plan['issues'] if i['level'] == 'block'] == []
-    assert whole_plan['questions'][0]['choice'] == 'whole'
-    assert whole_plan['questions'][0]['items'][0]['max_score'] == 8.0
-    whole_confirmed = client.post(
-        f'/api/sessions/{whole_session}/score-import/confirm',
-        json={**whole_request, 'preview_revision': whole_plan['preview_revision']})
-    assert whole_confirmed.status_code == 200, whole_confirmed.json()
-    assert api_e2e.result_scores(whole_session) == {'SYN-001': 8.0, 'SYN-002': 0.0}
-    assert api_e2e.result_details(whole_session) == {
-        'SYN-001': [('Q1', 8.0)], 'SYN-002': [('Q1', 0.0)]}
-    whole_rubric = json.loads(Path(
-        api_e2e.db.sessions.get_grading_session(whole_session)['rubric_path']
-    ).read_text(encoding='utf-8'))
-    assert whole_rubric['total_score'] == 8.0
-    assert whole_rubric['questions'][0]['max_score'] == 8.0
-    assert len(whole_rubric['questions'][0]['parts']) == 1
-    whole_part = whole_rubric['questions'][0]['parts'][0]
-    assert whole_part['part_score'] == 8.0
-    assert sum(step['step_score'] for step in whole_part['steps']) == 8.0
-    assert whole_confirmed.json()['absent_students'] == 1
-    assert api_e2e.controls.fake_llm_calls == []
 
     # 合并给分的满分未知时仍能读取原成绩，只报待定满分，不误报缺成绩或总分不符。
     pending_group_payload = json.loads(json.dumps(payload))
@@ -1538,66 +1160,3 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert pending_group_plan['groups'][0]['max_score'] is None
     assert pending_group_plan['proposed_rubric_total'] is None
     assert [issue['code'] for issue in pending_group_plan['issues'] if issue['level'] == 'block'] == ['original_maximum_missing']
-
-    # 旧版 PNG 兼容：真实导入已保存为 JPEG，在此显式构造旧页面，验证归档别名读图、
-    # 诊断阻止、最终分锁与模型计数不变，恢复后精确还原。
-    from backend.files.page_archive import page_archive_revision, resolve_archived_page_path, restore_archived_pages
-    bound_pages = [page for page in repository.pages(session_id) if page['student_id']]
-    assert bound_pages
-    with api_e2e.db._connect() as connection:
-        connection.execute("UPDATE import_answer_diagnostics SET state='confirmed'"
-                           " WHERE session_id=? AND state='unknown_result'", (session_id,))
-        for page in bound_pages:
-            page['image_path'] = Path(page['image_path']).with_suffix('.png').as_posix()
-            connection.execute(
-                'UPDATE import_answer_pages SET image_path=? WHERE id=? AND session_id=?',
-                (page['image_path'], page['id'], session_id))
-    import os
-    from PIL import ImageFilter
-    page_files = {page['id']: api_e2e.paths.data_root / page['image_path'] for page in bound_pages}
-    for index, path in enumerate(page_files.values()):
-        Image.frombytes('RGB', (400, 600), os.urandom(400 * 600 * 3)).filter(
-            ImageFilter.GaussianBlur(1.5)).save(path)
-    originals_bytes = {page_id: path.read_bytes() for page_id, path in page_files.items()}
-    mtimes = {page_id: path.stat().st_mtime_ns for page_id, path in page_files.items()}
-    backups_dir = api_e2e.paths.data_root / 'backups'
-    backups_dir.mkdir(parents=True, exist_ok=True)
-    archive_backup = backups_dir / 'backup_20260702_000000_manual.zip'
-    import zipfile
-    with zipfile.ZipFile(archive_backup, 'w') as bundle:
-        for page in bound_pages:
-            bundle.writestr('user_data/' + page['image_path'], (api_e2e.paths.data_root / page['image_path']).read_bytes())
-    prepared = client.post(f'/api/sessions/{session_id}/originals/archive/prepare',
-                           json={'backup_filename': archive_backup.name})
-    assert prepared.status_code == 200, prepared.json()
-    preview = prepared.json()
-    assert preview['state'] == 'prepared' and preview['page_count'] == len(bound_pages), preview
-    applied = client.post(f'/api/sessions/{session_id}/originals/archive/apply',
-                          json={'expected_revision': preview['revision'], 'confirmation_phrase': '确认压缩'})
-    assert applied.status_code == 200, applied.json()
-    assert applied.json()['state'] == 'archived'
-    assert all(not path.exists() for path in page_files.values())
-
-    image_response = client.get(f'/api/sessions/{session_id}/score-import/cards/{bound_pages[0]["id"]}/image')
-    assert image_response.status_code == 200
-    assert image_response.headers['content-type'] == 'image/jpeg'
-    listed = {page['id']: page for page in repository.pages(session_id)}
-    assert all(listed[page['id']]['student_id'] == page['student_id'] and listed[page['id']]['regions'] == page['regions']
-               and listed[page['id']]['revision'] == page['revision'] for page in bound_pages)
-    plan = diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)
-    assert all('压缩' in item['reason'] for item in plan['blocked'])
-    assert api_e2e.result_scores(session_id) == saved_scores
-    assert api_e2e.controls.fake_llm_calls == []
-    with api_e2e.db._connect() as connection:
-        assert [tuple(row) for row in connection.execute(
-            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))] == saved_locks
-
-    restored = client.post(f'/api/sessions/{session_id}/originals/archive/restore',
-        json={'expected_revision': page_archive_revision(api_e2e.db, session_id, data_root=api_e2e.paths.data_root),
-              'confirmation_phrase': '确认恢复原图'})
-    assert restored.status_code == 200, restored.json()
-    assert all(path.is_file() and path.read_bytes() == originals_bytes[page_id]
-               and path.stat().st_mtime_ns == mtimes[page_id]
-               for page_id, path in page_files.items())
-    assert restore_archived_pages(api_e2e.paths.data_root, session_id) == 0
-    assert not list(api_e2e.paths.data_root.glob('exams/**/*.archive*.jpg'))

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from shutil import copy2
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +11,7 @@ from question_bank.database.schema import initialize_database
 from tests.api_e2e.harness import (
     ApiE2EHarness,
     E2EControls,
+    SyntheticOCR,
     build_job_manager,
     build_paths,
     install_dependency_overrides,
@@ -20,8 +20,13 @@ from backend.repositories.grading_database import open_grading_repositories
 
 
 @pytest.fixture
-def api_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    paths = build_paths(tmp_path)
+def api_e2e(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    import path_manager
+    # Keep tmp_path's connection teardown; PDF page paths need a short root on Windows.
+    test_root = tmp_path_factory.mktemp("api")
+    paths = build_paths(test_root)
+    monkeypatch.setattr(path_manager.get_path_manager(), "_project_root", test_root)
+    monkeypatch.setattr(path_manager.get_path_manager(), "_data_root", paths.data_root)
     db = open_grading_repositories(paths.db_path)
     db.initialize()
     initialize_database(paths.qb_db_path)
@@ -32,9 +37,10 @@ def api_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ]
     )
     controls = E2EControls()
+    monkeypatch.setattr("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR)
     manager = build_job_manager(paths, controls=controls)
     try:
-        app = create_app()
+        app = create_app(path_manager=paths)
         install_dependency_overrides(app, db=db, manager=manager, paths=paths)
         with TestClient(app) as client:
             yield ApiE2EHarness(client, db, manager, paths, controls)
@@ -44,33 +50,7 @@ def api_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def prepared_session_id(api_e2e: ApiE2EHarness) -> int:
-    created = api_e2e.client.post(
-        "/api/sessions",
-        json={
-            "name": "Synthetic E2E Exam",
-            "rubric_path": str(api_e2e.paths.bootstrap_rubric),
-            "answer_key_path": str(api_e2e.paths.bootstrap_answer),
-        },
-    )
-    assert created.status_code == 201
-    session_id = int(created.json()["id"])
-
-    configured = api_e2e.client.put(
-        f"/api/sessions/{session_id}/config",
-        json=api_e2e.config_payload(),
-    )
-    assert configured.status_code == 200, configured.json()
-    api_e2e.bind_and_commit_template(session_id)
-
-    upload_dir = (
-        api_e2e.paths.exams_dir
-        / f"session_{session_id}"
-        / "uploaded_scans"
-    )
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    for source in sorted(api_e2e.paths.exams_dir.glob("SYN-*.png")):
-        copy2(source, upload_dir / source.name)
-    return session_id
+    return api_e2e.create_configured_session()
 
 
 @pytest.fixture

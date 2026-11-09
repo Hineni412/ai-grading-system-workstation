@@ -7,6 +7,8 @@ describe a single part, but never assert which of several parts tests a topic.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from question_bank.stored_json import load_stored_json
 import sqlite3
 import threading
@@ -210,8 +212,11 @@ def _question_evidence_metadata(
                                         for field in ("target", "observable_evidence", "justification")),
                 "part_observable": "；".join(str(point.get(field) or "") for point in part.get("evidence_points", [])
                                              for field in ("target", "observable_evidence", "justification")),
-                "evidence_points": [{field: deepcopy(point.get(field)) for field in
-                                     ("evidence_point_id", "target", "observable_evidence", "justification")}
+                "evidence_points": [{**{field: deepcopy(point.get(field)) for field in
+                                     ("evidence_point_id", "target", "observable_evidence", "justification")},
+                                     "task_terms": sorted({str(value) for link in link_rows_by_point[id(point)]
+                                         if link["role"] == "direct" and link["resolved"]
+                                         for value in link["stable_keys"] if not is_type_key(str(value))})}
                                     for point in relevant_points],
                 "fine_terms": sorted({str(link["term_id"]) for point in relevant_points
                                       for link in link_rows_by_point.get(id(point), [])
@@ -220,6 +225,125 @@ def _question_evidence_metadata(
     return {"stable_keys": sorted(direct), "required_keys": sorted(required), "supporting_keys": sorted(supporting), "scope_complete": complete,
             "response_modes_by_key": {key: sorted(values) for key, values in sorted(modes.items())},
             "practice_observations_by_key": observations}
+
+
+def _task_text(value: object) -> str:
+    text = unicodedata.normalize("NFKC", str(value or "")).lower()
+    for old, new in ((r"\perp", "垂直"), (r"\angle", "∠"), (r"\sqrt", "根式"),
+                     ("直角三角形", "直角"), ("90^{\\circ}", "90°"),
+                     ("90^\\circ", "90°"), ("叙述", "说明"), ("重述", "说明")):
+        text = text.replace(old, new)
+    return re.sub(r"[\s{}$]", "", text)
+
+
+def point_task(point: Mapping[str, Any]) -> dict[str, Any]:
+    """Describe an observable mathematical task, never a student's error cause.
+
+    Only the target and observable response can require written premises.
+    Explanations supply mathematical context but cannot add that obligation.
+    Unknown tasks keep their literal target; a type tag alone never matches.
+    """
+    target = _task_text(point.get("target"))
+    observable = _task_text(point.get("observable_evidence"))
+    demand = target + "；" + observable
+    context = demand + "；" + _task_text(point.get("justification"))
+    condition = next((name for name, words in (
+        ("right_angle", ("直角", "垂直", "90°", "90度", "⊥")),
+        ("nonzero", ("不为0", "不等于0", "≠0", "非零")),
+        ("nonnegative", ("非负", "不小于0", "≥0")),
+        ("domain", ("取值范围", "定义域", "适用范围")),
+    ) if any(word in demand for word in words)), None)
+    action, family = "", ""
+    if condition and any(word in target for word in ("构造", "作垂线", "作高")):
+        action, family = "construct", condition
+    elif condition and any(word in target for word in ("证明", "判定", "验证")):
+        action, family = "prove", condition
+    elif condition and any(word in observable for word in ("直角", "垂直", "90", "⊥", "非零", "≠0", "不为0", "不等于0", "非负", "≥0", "取值", "定义域")) and (any(word in target for word in ("条件", "前提", "依据", "说明", "写出", "指出", "识别", "明确", "陈述", "确认"))
+                        or re.search(r"∠[^；=]{0,20}=90", observable)):
+        action, family = "state_condition", condition
+        # Every permitted alternative must still demonstrate the premise.
+        alternatives = re.split(r"或者|或", observable)
+        condition_words = {"right_angle": ("直角", "垂直", "90", "⊥"),
+                           "nonzero": ("非零", "不为0", "不等于0", "≠0"),
+                           "nonnegative": ("非负", "不小于0", "≥0"),
+                           "domain": ("取值", "范围", "定义域")}[condition]
+        if len(alternatives) > 1 and any(arm and not any(w in arm for w in condition_words) for arm in alternatives):
+            action = "alternative_response"
+    else:
+        if any(word in demand for word in ("化简", "合并同类", "去括号")):
+            action = "simplify"
+        elif any(word in target for word in ("列", "建立", "构建", "表示", "表达式", "关系式", "数量关系", "费用关系", "付款关系", "解析式", "推出")) or re.search(r"[y费价]=.*[x量]", target):
+            action = "form_relation"
+        elif any(word in target for word in ("解方程", "求解方程", "求根")):
+            action = "solve"
+        elif any(word in target for word in ("比较", "判断", "选择", "方案", "大小")):
+            action = "decide"
+        elif any(word in target for word in ("求", "计算", "算出", "结果", "得到", "给出", "解得")):
+            action = "compute"
+        elif any(word in target for word in ("证明", "推导", "论证")):
+            action = "prove"
+        family = _task_family(context, target, observable) or _task_family(_task_text(point.get("task_context")), target, observable)
+        if family == "quantity_change" and any(w in target for w in ("不变", "守恒", "推出")):
+            action = "form_relation"
+        if not action and target.startswith("作答"):
+            # Objective result points can require a formula/quantity through
+            # the printed task. They never establish written premise evidence.
+            task_context = _task_text(point.get("task_context"))
+            if any(w in task_context for w in ("表达式", "关系式", "解析式", "函数关系", "函数表达")):
+                action = "form_relation"
+            elif any(w in task_context for w in ("多少", "求", "计算")):
+                action = "compute"
+    operations = [name for name, words in (
+        ("rationalize", ("有理化",)), ("combine_terms", ("合并同类", "同类根式")),
+        ("square_difference", ("平方差",)), ("perfect_square", ("完全平方",)),
+        ("factor", ("因式分解",)), ("common_denominator", ("通分",)),
+        ("quadratic", ("一元二次",)), ("linear_system", ("方程组",)),
+    ) if any(word in demand for word in words)]
+    return {"action": action, "family": family, "operations": operations, "target": target, "observable": observable,
+            "task_terms": list(point.get("task_terms") or [])}
+
+
+def _task_family(context: str, target: str, observable: str) -> str:
+    if any(w in context for w in ("分档", "分段", "阶梯", "累计", "前两档", "第二档", "各档", "超过", "超出")) and any(
+            w in context for w in ("费用", "电费", "水费", "单价", "价格", "收费", "总价", "金额")):
+        return "cumulative_price"
+    if any(w in context for w in ("绳", "缆", "路程", "行程", "距离", "长度", "线段")) and any(
+            w in context for w in ("变化", "增加", "减少", "缩短", "伸长", "运动", "移动", "拉动", "守恒", "不变", "上升", "下降")):
+        return "quantity_change"
+    if any(w in context for w in ("勾股", "斜边", "直角边")):
+        if any(w in target for w in ("斜边", "两点距离", "两端距离")) or re.search(r"(?:根式|√|=).*2\+.*2", observable):
+            return "pythagoras_hypotenuse"
+        if any(w in target for w in ("直角边", "高", "底边")) or re.search(r"(?:根式|√|=).*2[-−].*2", observable):
+            return "pythagoras_leg"
+        return "pythagoras_relation"
+    return next((name for name, words in (
+        ("radical", ("根式", "平方根", "√")), ("fraction", ("分式", "分母", "通分")),
+        ("equation", ("方程", "等式")), ("polynomial", ("多项式", "单项式", "整式")),
+        ("probability", ("概率",)), ("statistics", ("平均数", "方差", "中位数")),
+    ) if any(word in context for word in words)), "")
+
+
+def point_task_matches(goal: Mapping[str, Any], candidate: Mapping[str, Any], mode: str) -> bool:
+    """A positive result means this criterion requires the requested response."""
+    actual = point_task(candidate)
+    if goal.get("action") == "state_condition" and mode not in {"process_required", "short_answer_points"}:
+        return False
+    if goal.get("action") in {"prove", "construct"} and mode != "process_required":
+        return False
+    if goal.get("action") and goal.get("family"):
+        if goal["action"] != actual["action"] or goal["family"] != actual["family"]:
+            return False
+        if not set(goal.get("operations", [])).issubset(actual["operations"]):
+            return False
+        if goal["family"] in {"radical", "fraction", "equation", "polynomial", "probability", "statistics"}:
+            skills = {key for key in goal.get("task_terms", []) if key.startswith("sk_")}
+            if not skills.intersection(actual.get("task_terms", [])):
+                return bool(goal.get("target") == actual["target"] and goal.get("observable") == actual["observable"])
+        return True
+    # Literal unknown obligations remain usable only when both descriptions
+    # agree. Fine-term/type overlap cannot replace observable task evidence.
+    return bool(goal.get("target") and goal.get("observable")
+                and goal["target"] == actual["target"] and goal["observable"] == actual["observable"])
 
 
 def match_target(target_key: str, source_parts: Sequence[Mapping[str, Any]],

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
+from typing import Literal
 from tempfile import SpooledTemporaryFile
 from urllib.parse import unquote
 
@@ -28,6 +30,7 @@ from backend.api.schemas.scan import (
     ScanUploadBatchResponse,
     ScanUploadFreezeRequest,
     ScanUploadResponse,
+    PaperAssignmentRequest,
 )
 from backend.config_workspace.publish import load_editor_config
 from backend.jobs.manager import ActiveJobExistsError, UnsupportedJobTypeError
@@ -56,6 +59,56 @@ from backend.exam_intake.template_upload_service import TemplateUploadError, Tem
 from backend.files.session_originals import ScanSourcesReleased
 
 router = APIRouter(prefix="/api", tags=["scan"])
+
+
+@router.get("/sessions/{session_id}/paper-assignments")
+def get_paper_assignments(session_id: int, db: GradingRepositoryAccess = Depends(get_grading_db),
+                          workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace)):
+    from backend.scan_grading.paper_assignment import PaperAssignmentService
+    _require_session(db.sessions, session_id)
+    return PaperAssignmentService(db, workspace).list(session_id)
+
+
+@router.post("/sessions/{session_id}/papers/{paper_id}/assignment/{action}")
+def change_graded_paper_assignment(session_id: int, paper_id: int, action: Literal["unlink", "claim"],
+                                  request: PaperAssignmentRequest,
+                                  db: GradingRepositoryAccess = Depends(get_grading_db),
+                                  workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace)):
+    from backend.scan_grading.paper_assignment import PaperAssignmentService, PaperAssignmentError
+    _require_session(db.sessions, session_id)
+    reject_if_import_session(workspace.templates_root, session_id)
+    service = PaperAssignmentService(db, workspace)
+    try:
+        operation = service.unlink if action == "unlink" else service.claim
+        return operation(session_id, paper_id, request.student_id, request.expected_revision)
+    except PaperAssignmentError as exc:
+        raise ApiError(409, "paper_assignment_changed", str(exc)) from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise ApiError(500, "paper_assignment_save_failed", "保存或备份失败，原有归属未更改，请刷新核对。") from exc
+
+
+@router.get("/sessions/{session_id}/papers/{paper_id}/unclaimed")
+def get_unclaimed_paper(session_id: int, paper_id: int, db: GradingRepositoryAccess = Depends(get_grading_db),
+                        workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace)):
+    from backend.scan_grading.paper_assignment import PaperAssignmentService, PaperAssignmentError
+    _require_session(db.sessions, session_id)
+    try:
+        return PaperAssignmentService(db, workspace).detail(session_id, paper_id)
+    except PaperAssignmentError as exc:
+        raise ApiError(409, "unclaimed_paper_unavailable", str(exc)) from exc
+
+
+@router.get("/sessions/{session_id}/papers/{paper_id}/unclaimed/pages/{side}")
+def get_unclaimed_paper_page(session_id: int, paper_id: int, side: Literal["front", "back"],
+                             db: GradingRepositoryAccess = Depends(get_grading_db),
+                             workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace)):
+    from backend.scan_grading.paper_assignment import PaperAssignmentService, PaperAssignmentError
+    _require_session(db.sessions, session_id)
+    try:
+        path = PaperAssignmentService(db, workspace).page(session_id, paper_id, side)
+    except (PaperAssignmentError, FileNotFoundError) as exc:
+        raise ApiError(404, "unclaimed_page_unavailable", str(exc)) from exc
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
 
 
 @router.get(

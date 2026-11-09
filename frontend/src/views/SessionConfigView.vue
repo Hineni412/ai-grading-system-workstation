@@ -3,6 +3,7 @@ import { vSelectInput } from '../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
 
 import ConfigStageRail from '../components/config/ConfigStageRail.vue'
@@ -65,6 +66,7 @@ const props = withDefaults(defineProps<{
 })
 
 const sessionStore = useSessionStore()
+const route = useRoute()
 const curriculumScope = useCurriculumScopeStore()
 const { requestQuestionFocus } = useConfigQuestionFocus()
 const configStore = useConfigWorkspaceStore()
@@ -98,7 +100,10 @@ const templateReady = ref(false)
 const importDone = ref(false)
 let templateLoadGeneration = 0
 
-const draftKind = ref<SessionKind>(new URLSearchParams(window.location.search).get('kind') === 'zhixue_import' ? 'zhixue_import' : 'scan')
+const draftKind = ref<SessionKind>('scan')
+watch([() => route.query.kind, () => sessionStore.selectedSessionId], ([kind, sessionId]) => {
+  if (sessionId === null) draftKind.value = kind === 'zhixue_import' ? 'zhixue_import' : 'scan'
+}, { immediate: true })
 const isImportSession = computed(
   () => (sessionStore.currentSession?.kind ?? draftKind.value) === 'zhixue_import',
 )
@@ -177,6 +182,10 @@ const activeScoringQuestion = computed(() => {
 })
 const activeScoringRows = computed(() => configStore.effectiveEditorRows.filter(
   (row) => row.question_id === activeScoringQuestion.value,
+))
+const activeScoringCommand = computed(() => configStore.editorCommands.find(
+  (command): command is Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }> =>
+    command.kind === 'replace_question_structure' && command.question_id === activeScoringQuestion.value,
 ))
 watch(scoringQuestions, (questionIds) => {
   if (!questionIds.includes(selectedScoringQuestion.value)) {
@@ -324,7 +333,23 @@ function editorReflectsRequest(
   if (request.edits.length === 0 && request.commands.length === 0) {
     return true
   }
-  if (response.revision === request.revision || request.commands.length > 0) return false
+  if (response.revision === request.revision) return false
+  if (request.commands.length > 0) {
+    return request.commands.every(command => {
+      if (command.kind !== 'replace_question_structure' || !command.sync_evidence) return false
+      const rows = response.rows.filter(row => row.question_id === command.question_id)
+      const wanted = command.parts.flatMap(part => part.steps.map(step => ({ part_id: part.part_id, ...step })))
+      return rows.length === wanted.length && wanted.every(step => rows.some(row =>
+        row.part_id === step.part_id && row.step_id === step.step_id && row.score === step.score
+        && row.core_goal === step.core_goal && row.evidence?.operation_id === command.sync_evidence?.operation_id))
+    }) && request.edits.every(edit => {
+      const row = response.rows.find(item => item.row_id === edit.row_id)
+      if (!row) return request.commands.some(command => command.question_id
+        === configStore.editor?.rows.find(item => item.row_id === edit.row_id)?.question_id)
+      return Object.entries(edit).every(([field, value]) => field === 'row_id'
+        || sameValue(row[field as keyof typeof row], value))
+    })
+  }
   const rows = new Map(response.rows.map((row) => [row.row_id, row]))
   return request.edits.every((edit) => {
     const row = rows.get(edit.row_id)
@@ -846,6 +871,7 @@ watch(
               v-if="activeScoringQuestion"
               :question-id="activeScoringQuestion"
               :rows="activeScoringRows"
+              :command="activeScoringCommand"
               :score-review-required="pendingScoreReviewQuestions.has(activeScoringQuestion)"
               :disabled="saving || configJobActive || submissionPending"
               @command="queueCommand"

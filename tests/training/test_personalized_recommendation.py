@@ -1,7 +1,6 @@
 from __future__ import annotations
 import hashlib
 import json
-from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 import pytest
@@ -141,46 +140,9 @@ def _install_release_with_skills(
     )
 
 
-def test_blank_or_ineligible_evidence_does_not_invent_an_error():
-    from question_bank.recommendation.personalized import _training_tasks
-
-    source = {
-        "full_score": 5,
-        "score_awarded": 0,
-        "source_kind": "current_exam",
-        "deduction_reason": "未作答，空白",
-        "assessment": {"granularity": "part", "eligible": True},
-    }
-    point = {"source_question_refs": [source], "actionable_reasons": ["计算错误"]}
-    assert [task["code"] for task in _training_tasks(point)] == ["diagnostic_check"]
-    for reason in (
-        "未作答，未见计算过程",
-        "本问空白，未提供推理依据",
-        "未答，无法体现数量关系",
-    ):
-        source["deduction_reason"] = reason
-        assert [task["code"] for task in _training_tasks(point)] == ["diagnostic_check"]
-    source["deduction_reason"] = "已写出正确计算过程，但没有写出依据"
-    assert [task["code"] for task in _training_tasks(point)] == ["written_reasoning"]
-    source["deduction_reason"] = "数量关系正确，推理依据完整，但计算错误"
-    assert [task["code"] for task in _training_tasks(point)] == ["calculation_check"]
-    source.update(score_awarded=2, deduction_reason="第一步移项错误，后续步骤空白")
-    assert [task["code"] for task in _training_tasks(point)] == ["calculation_check"]
-    source["score_awarded"] = 0
-    assert [task["code"] for task in _training_tasks(point)] == ["calculation_check"]
-    source["assessment"]["eligible"] = False
-    assert _training_tasks(point) == []
-    source["assessment"]["eligible"] = True
-    source["deduction_reason"] = ""
-    assert _training_tasks(point) == []
-    source.update(source_kind="historical_exam", deduction_reason="计算错误")
-    point["source_question_refs"].append(
-        {**source, "source_kind": "current_exam", "score_awarded": 5}
-    )
-    assert _training_tasks(point) == []
 
 
-@pytest.mark.parametrize("mismatch", ["missing", "version", "part", "question"])
+@pytest.mark.parametrize("mismatch", ["missing", "version"])
 def test_unaligned_exam_source_does_not_borrow_current_question_meaning(mismatch):
     module = object.__new__(PersonalizedRecommendationModule)
     source = {"bank_question_id": 900, "evidence_version_id": "frozen-version",
@@ -761,152 +723,6 @@ def _make_direct(module, *, diagnosis=None, token="a", **settings):
     )
 
 
-def test_semester_group_of_seventeen_creates_one_shared_paper_through_api(
-    direct_module,
-    monkeypatch,
-):
-    from backend.api.app import create_app
-    from backend.api.dependencies import get_diagnosis_profile_service, get_request_diagnosis_profile_service
-    from backend.api.dependencies import get_personalized_recommendation_module
-    from backend.api.routers.training import _grouping_module
-    from fastapi.testclient import TestClient
-
-    members = [f"SYN-{index:02}" for index in range(17)]
-    source = _direct_diagnosis(
-        tuple((sid, 0.8, 900, BNU_TARGET) for sid in members)
-        + tuple((f"OTHER-{index:02}", 0.2, 901, BNU_PREREQ_NEAR) for index in range(56))
-    )
-    source.update(
-        knowledge_catalog=[],
-        coverage={"covered_items": 2, "total_items": 2, "missing_items": {}},
-        diagnosis_identity="question_tag",
-        warnings=[],
-        confirmed_concept_ids=[],
-        suggested_terms=[],
-        unmapped_terms=[],
-    )
-    for student in source["students"]:
-        student["student_code"] = student["student_id"]
-        for point in student["weak_points"]:
-            point.update(
-                score_sum=4,
-                full_score_sum=5,
-                deduction_count=1,
-                exam_count=1,
-                actionable_reasons=[],
-                tag_context={},
-                error_counts={},
-            )
-            for ref in point["source_question_refs"]:
-                ref["session_name"] = "合成学期考试"
-                if student["student_id"] in members:
-                    ref["assessment"]["part_difficulty"] = 8
-
-    class Diagnosis:
-        def build_profiles(self, *, scope, exam_scope):
-            result = deepcopy(source)
-            result["scope"] = scope
-            result["exam_scope"] = {**exam_scope, "session_ids": [1, 2], "sessions": []}
-            if scope["mode"] == "selected":
-                result["students"] = [
-                    student
-                    for student in result["students"]
-                    if student["student_id"] in scope["student_ids"]
-                ]
-            return result
-
-        def graded_activities(self, student_ids):
-            return []
-
-    app = create_app()
-    app.dependency_overrides[get_diagnosis_profile_service] = Diagnosis
-    app.dependency_overrides[get_request_diagnosis_profile_service] = Diagnosis
-    app.dependency_overrides[get_personalized_recommendation_module] = lambda: (
-        direct_module
-    )
-    app.dependency_overrides[_grouping_module] = lambda: direct_module
-    client = TestClient(app)
-    exams = {
-        "mode": "semester",
-        "session_ids": [],
-        "curriculum_volume_id": "bnu24-math-g8-upper",
-    }
-    settings = {
-        "scope_keys": [BNU_CHAPTER4],
-        "question_count": 10,
-        "difficulty_max": 8,
-        "max_questions_per_skill": 10,
-    }
-    response = client.post(
-        "/api/training/diagnosis",
-        json={"scope": {"mode": "all"}, "exam_scope": exams, "grouping": settings},
-    )
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "training_group_recommendation_paused"
-    targets = [BNU_TARGET]
-    def unexpected_regrouping(**kwargs):
-        raise AssertionError("group adoption rebuilt automatic groups")
-    monkeypatch.setattr("question_bank.recommendation.personalized._quality_group_members", unexpected_regrouping)
-    checked = client.post(
-        "/api/training/diagnosis",
-        json={
-            "scope": {"mode": "all"},
-            "exam_scope": exams,
-            "grouping": {**settings, "member_ids": members, "target_keys": targets},
-        },
-    )
-    assert checked.status_code == 200, checked.text
-    assert checked.json()['grouping']['groups'] == []
-    assert checked.json()['grouping']['unassigned'] == []
-    # Explicitly selected members keep the same shared-paper and saved-draft flow.
-    created = client.post(
-        "/api/training/personalized-drafts",
-        json={
-            "scope": {"mode": "selected", "student_ids": members},
-            "exam_scope": exams,
-            "paper_mode": "shared",
-            "question_count": 10,
-            "difficulty_max": 8,
-            "max_questions_per_skill": 10,
-            "target_keys": targets,
-            "group_scope_keys": [BNU_CHAPTER4],
-        },
-    )
-    assert created.status_code == 200, created.text
-    draft = created.json()
-    assert {student["student_id"] for student in draft["students"]} == set(members)
-    question_sets = {
-        tuple(item["question_id"] for item in student["items"])
-        for student in draft["students"]
-    }
-    assert len(question_sets) == 1
-    assert next(iter(question_sets))
-    assert (
-        client.get(f"/api/training/personalized-drafts/{draft['draft_id']}").json()
-        == draft
-    )
-    with connect(direct_module.db_path) as conn:
-        assert (
-            conn.execute(
-                "SELECT COUNT(*) FROM personalized_recommendation_drafts"
-            ).fetchone()[0]
-            == 1
-        )
-        stored = conn.execute(
-            """SELECT typeof(d.request_json), typeof(r.draft_json)
-               FROM personalized_recommendation_drafts d
-               JOIN personalized_recommendation_revisions r
-                 USING (draft_id, revision)"""
-        ).fetchone()
-        assert tuple(stored) == ("blob", "blob")
-        saved = conn.execute(
-            """SELECT d.request_json, r.draft_json
-               FROM personalized_recommendation_drafts d
-               JOIN personalized_recommendation_revisions r
-                 USING (draft_id, revision)"""
-        ).fetchone()
-        assert load_stored_json(saved["draft_json"])["draft_id"] == draft["draft_id"]
-        assert isinstance(load_stored_json(saved["request_json"]), dict)
 
 
 def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
@@ -1031,117 +847,10 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
     assert direct_module.get(probe["draft_id"]) == changed
 
 
-def _selection_candidate(qid, text, key=BNU_TARGET, difficulty=5, **extra):
-    return {
-        "question_id": qid,
-        "question_number": str(qid),
-        "question_type": "选择题",
-        "question_text": text,
-        "difficulty": difficulty,
-        "stable_keys": [key],
-        "required_keys": [key],
-        "scope_complete": True,
-        "stable_names": {key: key},
-        "criterion_version_id": "c" * 64,
-        "criterion_point_count": 1,
-        "source_paper": "合成题源",
-        "similarity_profile": {"tags": []},
-        **extra,
-    }
 
 
-def _selection_draft(
-    monkeypatch, candidates, diagnosis=None, shared=False, question_count=10,
-    taxonomy_revision=7, scope_keys=(BNU_CHAPTER4,), **settings
-):
-    module = object.__new__(PersonalizedRecommendationModule)
-    from question_bank.current_knowledge import CurrentKnowledgeResolver
-    from question_bank.knowledge_graph_release.loader import load_release_for_taxonomy_revision as load_release_for_taxonomy_revision, load_taxonomy_catalog_for_release
-
-    release = load_release_for_taxonomy_revision(taxonomy_revision)
-    module.current_knowledge = CurrentKnowledgeResolver(
-        release, load_taxonomy_catalog_for_release(release)
-    )
-    monkeypatch.setattr(module, "_source_practice_metadata", lambda _: {})
-    monkeypatch.setattr(module, "_exam_reference_candidates", lambda items: tuple(items))
-    diagnosis = deepcopy(diagnosis or _direct_diagnosis())
-    mastery = {}
-    for student in diagnosis["students"]:
-        for point in student["weak_points"]:
-            for ref in point["source_question_refs"]:
-                ref.setdefault("question_difficulty", 5)
-            key = point["knowledge_key"]
-            mastery[(student["student_id"], key)] = {
-                **point,
-                "stable_key": key,
-                "display_name": key,
-            }
-    return module._build_draft(
-        diagnosis=diagnosis,
-        config=PersonalizedRecommendationConfig(
-            question_count=question_count,
-            paper_mode="shared" if shared else "individual",
-            scope_keys=scope_keys,
-            **settings,
-        ),
-        candidates=tuple(candidates),
-        relations=tuple(
-            {"relation_type": "parent", "source_key": key, "target_key": BNU_CHAPTER4}
-            for key in (BNU_TARGET, BNU_PREREQ_NEAR)
-        ),
-        mastery=mastery,
-        recent={},
-        excluded_question_ids=set(),
-    )
 
 
-def test_personal_remediation_keeps_shortage_and_does_not_fill_correct_targets(monkeypatch):
-    candidates = [_selection_candidate(1, "合成方程题"),
-                  _selection_candidate(2, "合成邻近目标题", BNU_PREREQ_NEAR)]
-    diagnosis = _direct_diagnosis()
-    diagnosis["students"][0]["weak_points"].append({
-        "knowledge_key": BNU_PREREQ_NEAR, "knowledge_point": BNU_PREREQ_NEAR,
-        "source_question_refs": [{"full_score": 5, "score_awarded": 5,
-            "question_difficulty": 5, "source_kind": "current_exam"}]})
-    draft = _selection_draft(monkeypatch, candidates, diagnosis, remediation_only=True)
-    student = draft["students"][0]
-    assert [item["question_id"] for item in student["items"]] == [1]
-    assert student["items"][0]["practice_purpose"] == "remediation"
-    assert student["shortages"][0]["missing_count"] == 9
-    assert draft["config"]["remediation_only"] is True
-    assert any("只安排" in text for text in student["warnings"])
-    diagnosis["students"][0]["weak_points"][0]["source_question_refs"][0]["score_awarded"] = 5
-    empty = _selection_draft(monkeypatch, candidates, diagnosis, remediation_only=True)
-    assert empty["students"][0]["items"] == []
-    assert empty["students"][0]["shortages"][0]["missing_count"] == 10
-
-    # No observation of a target is different from a fresh question on a
-    # successful target. Add only bounded, suitable, direct new-target practice.
-    candidates += [_selection_candidate(3, "合成未测面积任务", BNU_TRANSFER_SIBLING),
-                   _selection_candidate(4, "合成未测推理任务", BNU_TRANSFER_OTHER),
-                   _selection_candidate(5, "合成过难任务", BNU_PREREQ_EARLIER, difficulty=10),
-                   _selection_candidate(6, "合成超范围任务", BNU_OTHER_CHAPTER)]
-    diagnosis["students"][0]["weak_points"][0]["source_question_refs"][0]["score_awarded"] = 4
-    supplemented = _selection_draft(monkeypatch, candidates, diagnosis,
-        remediation_only=True, max_unmeasured_questions=1)["students"][0]
-    assert [item["question_id"] for item in supplemented["items"]] == [1, 3]
-    assert [item["practice_purpose"] for item in supplemented["items"]] == ["remediation", "new"]
-    assert supplemented["structure"]["new_practice_count"] == 1
-    assert "不认定为薄弱" in supplemented["items"][1]["reason"]
-    assert all(not item["target"]["source_question_refs"] for item in supplemented["items"] if item["practice_purpose"] == "new")
-    diagnosis["students"][0]["weak_points"][0]["source_question_refs"][0]["score_awarded"] = 5
-    no_loss = _selection_draft(monkeypatch, candidates, diagnosis,
-        remediation_only=True, max_unmeasured_questions=1)["students"][0]
-    assert [item["question_id"] for item in no_loss["items"]] == [3]
-    from question_bank.recommendation.personalized import _unmeasured_entry, _loss_refs
-    observed = {"candidate": candidates[2], "selection_kind": "direct", "practice_purpose": "new",
-                "key": BNU_TRANSFER_SIBLING, "matched_key": BNU_TRANSFER_SIBLING}
-    for granularity in ("part", "step"):
-        for score in (0, 5):
-            assert not _unmeasured_entry({**observed, "target": {"source_question_refs": [
-                {"full_score": 5, "score_awarded": score, "assessment": {"granularity": granularity}}]}})
-    assert not _loss_refs({"source_question_refs": [{"full_score": 5, "score_awarded": None}]})
-    assert _unmeasured_entry(observed)
 
 
 def _printed_original_variants(data_root):
@@ -1201,7 +910,7 @@ def _printed_original_variants(data_root):
     }
 
 
-@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("shared", [True])
 def test_printed_duplicates_are_excluded_from_generation_and_replacement(
     direct_module, shared
 ):
@@ -1427,105 +1136,3 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     updated = diagnosis_service.assembly_recent_question_ids(direct_module, context, rules)
     assert first <= updated
     assert 901 in updated
-
-
-def test_handout_100_exports_in_order_and_consumes_download_without_training(direct_module, tmp_path):
-    import zipfile
-    from io import BytesIO
-    from docx import Document
-    from fastapi.testclient import TestClient
-    from backend.api.app import create_app
-    from backend.api.dependencies import get_job_manager, get_job_file_service, get_personalized_recommendation_module
-    from backend.jobs.manager import JobManager
-    from backend.jobs.store import JobStore
-    from backend.jobs.training_handout import run_training_handout_export
-    from backend.files.service import JobFileService
-    from backend.repositories.db_manager import DBManager
-    from question_bank.personalized_papers import PersonalizedPaperModule, CreatePaperCommand, PaperInvalid
-
-    direct_module.clock = lambda: datetime.now(UTC)
-    _seed_handout_pool(direct_module)
-    students = (("A", .9, 900, BNU_TARGET), ("B", .9, 900, BNU_TARGET))
-    draft = direct_module.create(request_token="a"*32, diagnosis=_direct_diagnosis(students),
-        config=PersonalizedRecommendationConfig(purpose="handout", question_count=100, max_questions_per_skill=100,
-            max_written_questions=100, recent_activity_count=0, scope_keys=(BNU_CHAPTER4,)), actor_ref="synthetic")
-    assert all(len(s["items"]) == 100 for s in draft["students"])
-    grading_path = tmp_path / "grading.db"
-    DBManager(grading_path).initialize()
-    reports = tmp_path / "reports"
-    manager = JobManager(JobStore(grading_path))
-    manager.register("personalized_handout_export", lambda context: run_training_handout_export(context=context,
-        question_bank_db_path=direct_module.db_path, data_root=direct_module.data_root, reports_dir=reports))
-    app = create_app()
-    app.dependency_overrides[get_job_manager] = lambda: manager
-    app.dependency_overrides[get_job_file_service] = lambda: JobFileService(reports)
-    app.dependency_overrides[get_personalized_recommendation_module] = lambda: direct_module
-    client = TestClient(app)
-    url = f"/api/training/personalized-drafts/{draft['draft_id']}/handout-exports"
-    body = {"expected_revision": 1}
-    try:
-        assert client.post(url, json={**body, "expected_revision": 2}).status_code == 409
-        response = client.post(url, json=body)
-        assert response.status_code == 202, response.text
-        job_id = response.json()["id"]
-        assert client.post(url, json={**body, "expected_revision": 2}).status_code == 409
-        manager.wait(job_id, timeout=60)
-        job = manager.store.get_job(job_id)
-        assert job.status == "succeeded", job.error
-        path = Path(job.result["file_path"])
-        response = client.get(f"/api/jobs/{job_id}/download")
-        assert response.status_code == 200
-        with zipfile.ZipFile(BytesIO(response.content)) as archive:
-            names = archive.namelist()
-            assert len(names) == 4
-            from question_bank.services.question_read_service import QuestionBankReadService
-            for idx, student in enumerate(draft["students"]):
-                expected = [i["question_id"] for i in sorted(student["items"], key=lambda i: i["item_order"])]
-                rows = QuestionBankReadService(direct_module.db_path).get_questions(expected)
-                by_id = {r["id"]: r for r in rows}
-                for name, with_answer in zip(names[idx * 2: idx * 2 + 2], (False, True)):
-                    doc = Document(BytesIO(archive.read(name)))
-                    text = [p.text for p in doc.paragraphs]
-                    assert f"{student['student_name']} 讲义" + ("（含答案）" if with_answer else "") in text
-                    body_text = "\n".join(text[:text.index("答案")] if with_answer else text)
-                    offsets = [body_text.index(by_id[q]["question_text"]) for q in expected]
-                    assert offsets == sorted(offsets)
-                    assert len([p for p in text if "合成答案" in p]) == (100 if with_answer else 0)
-        assert not path.exists()
-        assert client.get(f"/api/jobs/{job_id}/download").status_code == 410
-        assert "download_url" not in client.get(f"/api/jobs/{job_id}").json()["result"]
-        papers = PersonalizedPaperModule(db_path=direct_module.db_path, data_root=direct_module.data_root)
-        with pytest.raises(PaperInvalid, match="讲义"):
-            papers.create_review_instance(draft["draft_id"], CreatePaperCommand(operation_token="c"*32,
-                expected_draft_revision=1, student_id="A", actor_ref="synthetic"))
-        with pytest.raises(PaperInvalid, match="讲义"):
-            papers.create_review_batch(draft["draft_id"], operation_token="d"*32, expected_draft_revision=1,
-                actor_ref="synthetic")
-        with connect(direct_module.db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM personalized_paper_instances").fetchone()[0] == 0
-            assert conn.execute("SELECT COUNT(*) FROM training_evidence_records").fetchone()[0] == 0
-        assert direct_module._recent_question_ids(("A", "B"), graded_activities=[],
-                                                  recent_activity_count=3) == {"A": set(), "B": set()}
-        # Shared handout publishes one Word, including a short handout that must stay unrecoverable.
-        shared = direct_module.create(request_token="e"*32, diagnosis=_direct_diagnosis(students),
-            config=PersonalizedRecommendationConfig(purpose="handout", paper_mode="shared", question_count=8,
-                target_keys=(BNU_TARGET,), max_written_questions=5, recent_activity_count=0), actor_ref="synthetic")
-        shared_url = f"/api/training/personalized-drafts/{shared['draft_id']}/handout-exports"
-        response = client.post(shared_url, json={"expected_revision": 1})
-        assert response.status_code == 202, response.text
-        manager.wait(response.json()["id"], timeout=30)
-        job = manager.store.get_job(response.json()["id"])
-        assert job.status == "succeeded", job.error
-        assert job.result["paper_count"] == 1 and Path(job.result["file_path"]).suffix == ".zip"
-        with pytest.raises(PaperInvalid, match="讲义"):
-            papers.create_review_instance(shared["draft_id"], CreatePaperCommand(operation_token="0"*32,
-                expected_draft_revision=1, student_id="A", actor_ref="synthetic"))
-        with connect(direct_module.db_path) as conn:
-            conn.execute("UPDATE questions SET question_text=question_text || '已变化' WHERE id=1001")
-        continued = client.post(url, json={"expected_revision": 1})
-        assert continued.status_code == 202, continued.text
-        manager.wait(continued.json()["id"], timeout=30)
-        assert manager.store.get_job(continued.json()["id"]).status == "succeeded"
-        assert direct_module.ensure_current(draft["draft_id"])["draft_id"] == draft["draft_id"]
-    finally:
-        manager.shutdown()

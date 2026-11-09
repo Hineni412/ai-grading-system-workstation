@@ -87,6 +87,7 @@ class ModelPointResult:
     point_id: str
     state: str
     evidence: str
+    learning_impact: str | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any]) -> ModelPointResult:
@@ -95,6 +96,8 @@ class ModelPointResult:
             point_id=str(payload.get("point_id") or "").strip(),
             state=str(payload.get("state") or "").strip().casefold(),
             evidence=str(payload.get("evidence") or "").strip(),
+            learning_impact=(str(payload.get("learning_impact") or "unknown")
+                             if payload.get("state") == "not_met" else None),
         )
 
 
@@ -161,6 +164,7 @@ class ReviewPointCommand:
     teacher_evidence: str
     teacher_reason: str
     actor_ref: str
+    learning_impact: str | None = None
 
     def __post_init__(self) -> None:
         token = _operation_token(self.operation_token)
@@ -191,6 +195,8 @@ class ReviewPointCommand:
         object.__setattr__(self, "teacher_evidence", evidence)
         object.__setattr__(self, "teacher_reason", reason)
         object.__setattr__(self, "actor_ref", actor_ref)
+        impact = self.learning_impact if self.learning_impact in {"local", "method", "unknown"} else "unknown"
+        object.__setattr__(self, "learning_impact", impact if state == "not_met" else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +307,7 @@ def assessment_response_format() -> dict[str, Any]:
                             "point_id",
                             "state",
                             "evidence",
+                            "learning_impact",
                         ],
                         "properties": {
                             "task_item_code": {"type": "string"},
@@ -312,6 +319,10 @@ def assessment_response_format() -> dict[str, Any]:
                             "evidence": {
                                 "type": "string",
                                 "maxLength": 500,
+                            },
+                            "learning_impact": {
+                                "type": ["string", "null"],
+                                "enum": ["local", "method", "unknown", None],
                             },
                         },
                     },

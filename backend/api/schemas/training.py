@@ -435,6 +435,7 @@ class TrainingAssessmentReviewRequest(_TrainingModel):
     final_state: Literal["met", "not_met", "uncertain", "unreadable"]
     teacher_evidence: str = Field(min_length=1, max_length=500)
     teacher_reason: str = Field(min_length=1, max_length=500)
+    learning_impact: Literal["local", "method", "unknown"] | None = None
 
 
 class TrainingAssessmentActionRequest(_TrainingModel):

@@ -1439,6 +1439,8 @@ class ScanGradingWorkspace:
                     open_grading_repositories,
                 )
                 students = open_grading_repositories(self.grading_db_path).students.list_students()
+            from backend.scan_grading.paper_assignment import overlay_graded_assignments
+            overlay_graded_assignments(self, session_id, analysis, payload)
             status = preflight_match_status(payload, students)
             payload["summary"].update(status["summary"])
             payload["match_conflicts"] = status["conflicts"]
@@ -1481,6 +1483,14 @@ class ScanGradingWorkspace:
                 if isinstance(item, dict)
             }
             issue_ids = set(issue_by_id)
+            frozen = self.get_preflight(session_id, read_only=True)
+            locked = {(kind, row["id"]) for kind, rows in (("group", frozen["groups"]), ("issue", frozen["issues"]))
+                      for row in rows if row.get("assignment_locked")}
+            frozen_decisions = {(d["target_type"], d["target_id"]): d for d in frozen["decisions"]}
+            requested = {(d.get("target_type"), d.get("target_id")): d for d in decisions}
+            if any(requested.get(key, {}).get(field) != frozen_decisions[key].get(field)
+                   for key in locked for field in ("action", "student_id")):
+                raise ScanGradingWorkspaceError("已批改答卷请到成绩中心解除关联或认领，不能仅修改预检对应。")
             public_decisions: list[dict[str, Any]] = []
             internal_decisions: list[dict[str, Any]] = []
             seen: set[tuple[str, str]] = set()

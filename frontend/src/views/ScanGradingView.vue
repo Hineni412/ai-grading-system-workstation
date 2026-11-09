@@ -78,7 +78,8 @@ const defaultStage = computed<ScanStageId>(() => {
 })
 watch(defaultStage, (next, previous) => {
   // 核对完最后一份异常时留在预检页，由教师点“下一步”进入批改。
-  if (previous === 'prepare' && next === 'grade' && activeStage.value === 'prepare') return
+  if (previous === 'prepare' && next === 'grade' && activeStage.value === 'prepare'
+    && !store.gradingRun && !gradingStarting.value) return
   stageTransition.value = SCAN_STAGE_ORDER.indexOf(next) >= SCAN_STAGE_ORDER.indexOf(activeStage.value)
     ? 'fx-stage-forward' : 'fx-stage-back'
   activeStage.value = next

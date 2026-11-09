@@ -507,6 +507,62 @@ class SolutionEvidenceRepository:
             refresh_question_scope_summary(connection, evidence.question_id)
         return storage_version_id
 
+    def adopt_editor_revision(
+        self, evidence: QuestionSolutionEvidence, *, source_reference: str,
+        graph_release_id: str | None, connection: Any,
+    ) -> str:
+        """Adopt teacher-confirmed detailed evidence and its score-free projection."""
+        version = self.save(
+            evidence, source_kind="teacher_manual", source_reference=source_reference,
+            created_by="teacher", graph_release_id=graph_release_id, connection=connection,
+        )
+        head = connection.execute(
+            "SELECT current_version_id,approved_version_id,revision FROM training_criterion_heads WHERE question_id=?",
+            (evidence.question_id,),
+        ).fetchone()
+        if head and str(head["current_version_id"]) == version and str(head["approved_version_id"]) == version:
+            return version
+        connection.execute(
+            "UPDATE question_solution_evidence_versions SET status='approved',decision_by='teacher',"
+            "decision_note='考试评分步骤中人工确认',decided_at=datetime('now','localtime'),"
+            "updated_at=datetime('now','localtime') WHERE evidence_version_id=?", (version,),
+        )
+        from question_bank.solution_evidence.part_assessments import current_inputs
+        from question_bank.training_criteria.versioning import (
+            _event, _store_projection_for_decision, _version_from_profile,
+        )
+        question = current_inputs(
+            self.db_path, [evidence.question_id], connection, data_root=self.data_root,
+        ).get(evidence.question_id)
+        if question is None:
+            raise ValueError("题库原题无法读取，不能保存判定资料。")
+        projection = _version_from_profile(question, {
+            "evidence_version_id": version, "evidence": evidence.to_dict(),
+            "evidence_source_hash": evidence.source_content_hash, "evidence_status": "approved",
+            "source_kind": "teacher_manual", "source_reference": source_reference, "created_by": "teacher",
+        }, verify_source=False)
+        if projection["quality_status"] != "passed":
+            raise ValueError("训练判定资料无效：" + "、".join(projection["quality_codes"]))
+        _store_projection_for_decision(connection, projection)
+        connection.execute(
+            "UPDATE training_criterion_versions SET status='approved',decision_by='teacher',"
+            "decision_note='考试评分步骤中人工确认',decided_at=datetime('now','localtime'),"
+            "updated_at=datetime('now','localtime') WHERE version_id=?", (version,),
+        )
+        revision = int(head["revision"]) + 1 if head else 1
+        connection.execute(
+            "INSERT INTO training_criterion_heads "
+            "(question_id,current_version_id,approved_version_id,current_source_hash,revision) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(question_id) DO UPDATE SET current_version_id=excluded.current_version_id,"
+            "approved_version_id=excluded.approved_version_id,current_source_hash=excluded.current_source_hash,"
+            "revision=excluded.revision,updated_at=datetime('now','localtime')",
+            (evidence.question_id, version, version, evidence.source_content_hash, revision),
+        )
+        _event(connection, question_id=evidence.question_id, version_id=version,
+               event_type="approved", actor_ref="teacher", reason="考试评分步骤中人工确认",
+               from_status="proposed", to_status="approved", revision=revision)
+        return version
+
     def has_current(self, question_id: int, source_content_hash: str) -> bool:
         with connect(self.db_path) as connection:
             row = connection.execute(
@@ -669,6 +725,7 @@ class SolutionEvidenceProjectionWriter:
             ),
             objective_response_shape=response_shape,
             expected_answer=question.tagging_context.answer_text,
+            expected_tasks=question.source_tasks,
         )
         normalized_payload: Mapping[str, Any] = normalization.payload
         additional_allowed: Sequence[str] = ()

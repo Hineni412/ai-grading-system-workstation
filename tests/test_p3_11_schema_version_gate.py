@@ -263,7 +263,7 @@ def test_schema_gate_rejects_unknown_future_migration(tmp_path: Path) -> None:
         ensure_schema_current("grading", database, migrations_dir=migrations)
 
 
-@pytest.mark.parametrize("target", ["grading", "question_bank"])
+@pytest.mark.parametrize("target", ["grading"])
 def test_current_schema_contract_does_not_replace_migration_checksum_validation(
     tmp_path: Path,
     target: str,

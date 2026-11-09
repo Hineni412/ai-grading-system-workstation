@@ -2324,6 +2324,7 @@ def review_training_assessment_point(
                 final_state=body.final_state,
                 teacher_evidence=body.teacher_evidence,
                 teacher_reason=body.teacher_reason,
+                learning_impact=body.learning_impact,
                 actor_ref="local_teacher",
             ),
         )

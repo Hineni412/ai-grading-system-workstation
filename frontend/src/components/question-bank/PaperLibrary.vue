@@ -7,7 +7,6 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
-  onMounted,
   onScopeDispose,
   ref,
   watch,
@@ -18,6 +17,7 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
+import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 
 import type {
   QuestionBankPaper,
@@ -26,7 +26,7 @@ import type {
 } from '../../api/question-bank'
 import { questionBankApi, chapterTypeCostNote, analysisIntakeCostNote, analysisRequestPlan, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
-import { Star, Upload, Ellipsis } from '@lucide/vue'
+import { Star, Upload, Pencil, Trash2, ChevronDown, X } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { useJobStore } from '../../stores/jobs'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -75,16 +75,6 @@ const curriculumScope = useCurriculumScopeStore()
 const keyword = ref('')
 const category = ref<PaperKindKey | ''>('')
 const onlyIssues = ref(false)
-async function continuePaper(paper: QuestionBankPaper) {
-  const previous = selectedPaperIds.value
-  selectedPaperIds.value = new Set([paper.id])
-  try { await fillSelectedPapers() } finally { selectedPaperIds.value = previous }
-}
-async function answerPaper(paper: QuestionBankPaper) {
-  const previous = selectedPaperIds.value
-  selectedPaperIds.value = new Set([paper.id])
-  try { await requestAnswerDraft() } finally { selectedPaperIds.value = previous }
-}
 // 搜索输入防抖：逐键全量筛选 + 分组重算在试卷多时明显卡顿。
 const debouncedKeyword = ref('')
 const flushDebouncedKeyword = useDebounceFn((value: string) => {
@@ -102,10 +92,11 @@ let editorReturnTarget: HTMLElement | null = null
 function returnEditorFocus(event: Event) { event.preventDefault(); editorReturnTarget?.focus({ preventScroll: true }) }
 const pendingDeletePapers = ref<QuestionBankPaper[]>([])
 const selectedPaperIds = ref(new Set<number>())
-const openMenuPaperId = ref<number | null>(null)
+const batchMenuOpen = ref(false)
 const permanentDeleteImpact = ref<QuestionBankPaperPermanentDeleteImpact | null>(null)
 const permanentDeleteState = ref<'idle' | 'loading' | 'working' | 'error'>('idle')
 const permanentDeleteMessage = ref('')
+let permanentDeleteController: AbortController | null = null
 const formError = ref('')
 const referenceBusy = ref<number | null>(null)
 const referenceError = ref('')
@@ -123,11 +114,8 @@ async function toggleReference(paper: QuestionBankPaper) {
   }
   finally { referenceBusy.value = null }
 }
-const retagBusyPaperId = ref<number | null>(null)
-const retagAllBusy = ref(false)
-defineExpose({ editPaper, retagPaper, continuePaper, answerPaper })
-const taggingMode = ref<'fill' | 'retag' | null>(null)
-const retagMessage = ref('')
+const analysisBusy = ref(false)
+const analysisMessage = ref('')
 const answerDraftBusy = ref(false)
 const pendingAnswerDraft = ref<{ paperCount: number; questionIds: number[] } | null>(null)
 const deleteNotice = ref('')
@@ -161,6 +149,7 @@ const years = computed(() => uniqueValues(store.papers.map(paperExamYear)))
 const canConfirmPermanentDelete = computed(() => (
   permanentDeleteImpact.value !== null
   && pendingDeletePapers.value.length > 0
+  && permanentDeleteState.value !== 'loading'
   && permanentDeleteState.value !== 'working'
 ))
 
@@ -169,7 +158,10 @@ const filteredPapers = computed(() => {
   return [...store.papers]
     .filter((paper) => {
       if (category.value && paperKind(paper)?.key !== category.value) return false
-      if (onlyIssues.value && !paper.criteria_needs_review_count && !paper.skill_unlinked_question_count && paper.complete_analysis_count >= paper.question_count) return false
+      if (onlyIssues.value && !paper.criteria_needs_review_count
+        && !(paper.skill_unlinked_question_count && !paper.is_entrance_exam)
+        && paper.complete_analysis_count >= paper.question_count) return false
+      if (progressStatus.value === 'unlinked' && !paper.skill_unlinked_question_count) return false
       if (year.value && paperExamYear(paper) !== year.value) return false
       if (sourceType.value && paper.source_type !== sourceType.value) return false
       if (
@@ -334,12 +326,11 @@ const allFilteredSelected = computed(() => (
 const someFilteredSelected = computed(() => (
   filteredPaperIds.value.some((id) => selectedPaperIds.value.has(id))
 ))
-const batchActionsDisabled = computed(() => (
-  selectedCount.value === 0
-  || retagAllBusy.value
-  || retagBusyPaperId.value !== null
+const paperActionsBusy = computed(() => (
+  analysisBusy.value
   || answerDraftBusy.value
 ))
+const batchActionsDisabled = computed(() => selectedCount.value === 0 || paperActionsBusy.value)
 
 // Papers disappear from the store after deletion or external refresh; prune the
 // selection so the batch bar never acts on stale ids. Filter/search changes keep
@@ -385,20 +376,12 @@ function onFolderSelectChange(folder: PaperFolder, checked: boolean): void {
 }
 
 function clearPaperSelection(): void {
+  batchMenuOpen.value = false
   selectedPaperIds.value = new Set()
 }
 
-function togglePaperMenu(paperId: number): void {
-  openMenuPaperId.value = openMenuPaperId.value === paperId ? null : paperId
-}
-
-function closePaperMenu(): void {
-  openMenuPaperId.value = null
-}
-
-onMounted(() => document.addEventListener('click', closePaperMenu))
 onBeforeUnmount(() => {
-  document.removeEventListener('click', closePaperMenu)
+  permanentDeleteController?.abort()
   if (papersRefreshTimer !== null) clearTimeout(papersRefreshTimer)
 })
 
@@ -646,24 +629,6 @@ function newestYearValue(folder: PaperFolder): number {
   )
 }
 
-function sourceLabel(source: QuestionBankPaper['source_type']): string {
-  if (source === 'docx') return 'Word'
-  if (source === 'pdf') return 'PDF'
-  return '文件'
-}
-
-const paperDateFormatter = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-})
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '日期未知'
-  return paperDateFormatter.format(date)
-}
-
 function resetFilters(): void {
   keyword.value = ''
   year.value = ''
@@ -707,7 +672,7 @@ function requestTokenFor(storageKey: string): string {
 
 async function submitTaggingBatches(
   questionIds: number[],
-  options: { forceRetag: boolean; scope: string; volumeId: string; paperId?: number; preview?: ChapterTypePlan },
+  options: { scope: string; volumeId: string; paperId?: number; preview?: ChapterTypePlan },
 ): Promise<number> {
   let jobs = 0
   for (let index = 0; index < questionIds.length; index += 500) {
@@ -718,7 +683,7 @@ async function submitTaggingBatches(
     const preview = index + 500 >= questionIds.length ? options.preview : undefined
     const authorization: ChapterTypeAuthorization | undefined = preview?.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined
     const job = await questionBankApi.submitTagging(
-      batch, options.volumeId, undefined, undefined, options.forceRetag, requestToken, authorization,
+      batch, options.volumeId, undefined, undefined, false, requestToken, authorization,
       { question_count: batch.length, request_limit: 2 * Math.ceil(batch.length / 8),
         completion_version: 1, classification_request_limit: batch.length, confirmed: true },
     )
@@ -748,14 +713,12 @@ function taggingCostNote(plans: PaperTaggingPlan[]): string {
 
 async function submitTaggingPlans(
   plans: PaperTaggingPlan[],
-  forceRetag: boolean,
 ): Promise<number> {
   let jobs = 0
   for (const { paper, ids, preview } of plans) {
     if (!paper.curriculum_volume_id) continue
     jobs += await submitTaggingBatches(ids, {
-      forceRetag,
-      scope: `paper-${paper.id}-${forceRetag ? 'retag' : 'fill'}`,
+      scope: `paper-${paper.id}-fill`,
       volumeId: paper.curriculum_volume_id,
       paperId: paper.id,
       preview,
@@ -805,18 +768,16 @@ function skippedVolumeNote(skippedWithoutVolume: number): string {
     : ''
 }
 
-async function fillSelectedPapers(): Promise<void> {
-  const papers = selectedPapers.value
-  if (papers.length === 0 || retagBusyPaperId.value !== null || retagAllBusy.value) return
-  retagMessage.value = ''
-  retagAllBusy.value = true
-  taggingMode.value = 'fill'
+async function fillSelectedPapers(papers = selectedPapers.value): Promise<void> {
+  if (papers.length === 0 || analysisBusy.value) return
+  analysisMessage.value = ''
+  analysisBusy.value = true
   try {
     const { plans, skippedWithoutVolume } = await collectTaggingPlans(papers)
     const total = plans.reduce((sum, plan) => sum + plan.ids.length, 0)
     if (total === 0) {
-      retagMessage.value = skippedWithoutVolume > 0
-        ? '选中的试卷还没有可补齐的题目；部分试卷请先在“编辑资料”中补全年级、学期和教材版本。'
+      analysisMessage.value = skippedWithoutVolume > 0
+        ? '选中的试卷还没有可补齐的题目；部分试卷请先在“编辑信息”中补全年级、学期和教材版本。'
         : '选中的试卷没有可补齐的题目。'
       return
     }
@@ -832,66 +793,33 @@ async function fillSelectedPapers(): Promise<void> {
       0,
     )
     if (!await confirm({
-      title: '补齐所选试卷的标签？',
-      message: `选中的 ${plans.length} 份试卷还有 ${incomplete} 道题未打全标签。将把共 ${total} 道题提交后端逐题核对：只补齐缺失、失败或已过期的标签和判定点，真正完整的题和人工修改不会重做。需要补齐时可能产生模型费用。${taggingCostNote(plans)}${skippedVolumeNote(skippedWithoutVolume)}`,
-      confirmLabel: '继续',
+      title: '补齐缺失分析？',
+      message: `范围为 ${plans.length} 份试卷、共 ${total} 道题，其中 ${incomplete} 道题基础分析未完成。系统会逐题检查，只补缺失、失败或过期的分析资料与关联；已有完整结果和人工修改会保留。基础分析完整的题也可能缺少关联。需要补齐时可能产生模型费用。${taggingCostNote(plans)}${skippedVolumeNote(skippedWithoutVolume)}`,
+      confirmLabel: '确认补齐',
     })) return
-    const count = await submitTaggingPlans(plans, false)
-    retagMessage.value = `已提交 ${plans.length} 份试卷等待后端核对（其中 ${incomplete} 道题未打全标签），共 ${count} 个任务；只会补齐缺失、失败或已过期的内容。${skippedVolumeNote(skippedWithoutVolume)}`
+    const count = await submitTaggingPlans(plans)
+    analysisMessage.value = `已提交 ${plans.length} 份试卷等待核对（其中 ${incomplete} 道题基础分析未完成），共 ${count} 个任务；只补缺失、失败或过期的分析资料与关联。${skippedVolumeNote(skippedWithoutVolume)}`
   } catch {
-    retagMessage.value = '补齐标签任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
+    analysisMessage.value = '补齐分析任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
   } finally {
-    retagAllBusy.value = false
-    taggingMode.value = null
-  }
-}
-
-async function retagSelectedPapers(): Promise<void> {
-  const papers = selectedPapers.value
-  if (papers.length === 0 || retagBusyPaperId.value !== null || retagAllBusy.value) return
-  retagMessage.value = ''
-  retagAllBusy.value = true
-  taggingMode.value = 'retag'
-  try {
-    const { plans, skippedWithoutVolume } = await collectTaggingPlans(papers)
-    const total = plans.reduce((sum, plan) => sum + plan.ids.length, 0)
-    if (total === 0) {
-      retagMessage.value = skippedWithoutVolume > 0
-        ? '选中的试卷还没有可重新标注的题目；部分试卷请先在“编辑资料”中补全年级、学期和教材版本。'
-        : '选中的试卷没有可重新标注的题目。'
-      return
-    }
-    if (!await confirm({
-      title: '重新标注所选试卷？',
-      message: `将重新分析选中的 ${plans.length} 份试卷共 ${total} 道题，可能产生模型费用；人工修改的标签会保留。${taggingCostNote(plans)}${skippedVolumeNote(skippedWithoutVolume)}`,
-      confirmLabel: '继续',
-    })) return
-    const count = await submitTaggingPlans(plans, true)
-    retagMessage.value = `已提交 ${total} 道题，共 ${count} 个重新标注任务。${skippedVolumeNote(skippedWithoutVolume)}`
-  } catch {
-    retagMessage.value = '重新标注任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
-  } finally {
-    retagAllBusy.value = false
-    taggingMode.value = null
+    analysisBusy.value = false
   }
 }
 
 // AI 补答案与彻底删除一样用弹层确认：先读出选中试卷的题数，
 // 教师确认会产生模型调用费用、结果标记为待复核后才提交任务。
-async function requestAnswerDraft(): Promise<void> {
-  const papers = selectedPapers.value
+async function requestAnswerDraft(papers = selectedPapers.value): Promise<void> {
   if (
     papers.length === 0
-    || retagBusyPaperId.value !== null
-    || retagAllBusy.value
+    || analysisBusy.value
     || answerDraftBusy.value
   ) return
-  retagMessage.value = ''
+  analysisMessage.value = ''
   answerDraftBusy.value = true
   try {
     const questionIds = await loadQuestionIds(papers.map((paper) => paper.id))
     if (questionIds.length === 0) {
-      retagMessage.value = '选中的试卷没有题目。'
+      analysisMessage.value = '选中的试卷没有题目。'
       return
     }
     pendingAnswerDraft.value = {
@@ -899,7 +827,7 @@ async function requestAnswerDraft(): Promise<void> {
       questionIds,
     }
   } catch {
-    retagMessage.value = '题目列表读取失败，请刷新试卷库后重试。'
+    analysisMessage.value = '题目列表读取失败，请刷新试卷库后重试。'
   } finally {
     answerDraftBusy.value = false
   }
@@ -914,7 +842,7 @@ async function confirmAnswerDraft(): Promise<void> {
   const pending = pendingAnswerDraft.value
   if (!pending || answerDraftBusy.value) return
   answerDraftBusy.value = true
-  retagMessage.value = ''
+  analysisMessage.value = ''
   try {
     let count = 0
     for (let index = 0; index < pending.questionIds.length; index += 500) {
@@ -925,49 +853,17 @@ async function confirmAnswerDraft(): Promise<void> {
       count += 1
     }
     pendingAnswerDraft.value = null
-    retagMessage.value = `已提交 ${pending.questionIds.length} 道题的 AI 补答案任务（共 ${count} 个任务）；只处理还没有答案的题，生成结果会标记为待复核。`
+    analysisMessage.value = `已提交 ${pending.questionIds.length} 道题的 AI 补答案任务（共 ${count} 个任务）；只处理还没有答案的题，生成结果会标记为待复核。`
   } catch {
-    retagMessage.value = 'AI 补答案任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
+    analysisMessage.value = 'AI 补答案任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
   } finally {
     answerDraftBusy.value = false
   }
 }
 
-async function retagPaper(paper: QuestionBankPaper): Promise<void> {
-  if (retagBusyPaperId.value !== null || retagAllBusy.value) return
-  retagMessage.value = ''
-  retagBusyPaperId.value = paper.id
-  taggingMode.value = 'retag'
-  try {
-    if (!paper.curriculum_volume_id) {
-      retagMessage.value = '请先在“编辑资料”中补全年级、学期和教材版本。'
-      return
-    }
-    const ids = await loadQuestionIds([paper.id])
-    if (ids.length === 0) {
-      retagMessage.value = '这份试卷没有可重新标注的题目。'
-      return
-    }
-    const plans: PaperTaggingPlan[] = [{ paper, ids }]
-    await attachChapterTypePreviews(plans)
-    if (!await confirm({
-      title: '重新标注这份试卷？',
-      message: `将重新分析“${paper.title || `试卷 #${paper.id}`}”的 ${ids.length} 道题，可能产生模型费用；人工修改的标签会保留。${taggingCostNote(plans)}`,
-      confirmLabel: '继续',
-    })) return
-    const count = await submitTaggingPlans(plans, true)
-    retagMessage.value = `已提交 ${ids.length} 道题，共 ${count} 个重新标注任务。`
-  } catch {
-    retagMessage.value = '重新标注任务没有完整提交；已提交的任务会保留，请先查看任务记录。'
-  } finally {
-    retagBusyPaperId.value = null
-    taggingMode.value = null
-  }
-}
-
 function editPaper(paper: QuestionBankPaper): void {
   const active = document.activeElement as HTMLElement | null
-  editorReturnTarget = active?.closest('.paper-card')?.querySelector<HTMLElement>('.paper-card__more-toggle') || active?.closest('details')?.querySelector<HTMLElement>('summary') || active
+  editorReturnTarget = active?.closest('.paper-card')?.querySelector<HTMLElement>('.paper-card__edit') || active
   editingPaperId.value = paper.id
   paperDraft.value = {
     title: paper.title ?? '',
@@ -1030,28 +926,40 @@ async function requestPermanentDelete(
   const papers = (Array.isArray(target) ? target : [target])
     .filter((paper, index, all) => all.findIndex((item) => item.id === paper.id) === index)
   if (papers.length === 0) return
+  permanentDeleteController?.abort()
+  const controller = new AbortController()
+  permanentDeleteController = controller
   pendingDeletePapers.value = papers
+  permanentDeleteImpact.value = null
   permanentDeleteState.value = 'loading'
   permanentDeleteMessage.value = ''
   deleteNotice.value = ''
   try {
-    permanentDeleteImpact.value = await questionBankApi.previewPaperPermanentDelete(
+    const impact = await questionBankApi.previewPaperPermanentDelete(
       papers.map((paper) => ({
         id: paper.id,
         expected_updated_at: paper.updated_at,
       })),
+      controller.signal,
     )
+    if (controller.signal.aborted) return
+    permanentDeleteImpact.value = impact
     permanentDeleteState.value = 'idle'
   } catch (error) {
+    if (controller.signal.aborted) return
     permanentDeleteState.value = 'error'
-    deleteNotice.value = error instanceof ApiError
+    permanentDeleteMessage.value = error instanceof ApiError
       ? `${error.message}（请求编号：${error.requestId}）`
       : '删除影响读取失败，没有删除任何内容。请刷新试卷库后重试。'
+  } finally {
+    if (permanentDeleteController === controller) permanentDeleteController = null
   }
 }
 
 function cancelPermanentDelete(): void {
   if (permanentDeleteState.value === 'working') return
+  permanentDeleteController?.abort()
+  permanentDeleteController = null
   pendingDeletePapers.value = []
   permanentDeleteImpact.value = null
   permanentDeleteMessage.value = ''
@@ -1076,7 +984,9 @@ async function confirmPermanentDelete(): Promise<void> {
     pendingDeletePapers.value = []
     permanentDeleteImpact.value = null
     permanentDeleteState.value = 'idle'
-    deleteNotice.value = `已删除 ${result.deleted_paper_ids.length} 份试卷、${result.deleted_question_count} 道题、${result.deleted_tag_count} 个标签和 ${result.deleted_analysis_record_count} 条分析记录。`
+    const updates = result.post_delete_updates_pending ? '后续更新未完成，相关统计暂不可用。' : ''
+    const cleanup = result.storage_cleanup_pending ? '本地暂存文件仍待清理。' : ''
+    deleteNotice.value = `已删除 ${result.deleted_paper_ids.length} 份试卷、${result.deleted_question_count} 道独有题。${updates}${cleanup}`
   } catch (error) {
     await store.loadPapers()
     const refreshConfirmedDeletion = (
@@ -1087,7 +997,7 @@ async function confirmPermanentDelete(): Promise<void> {
       pendingDeletePapers.value = []
       permanentDeleteImpact.value = null
       permanentDeleteState.value = 'idle'
-      deleteNotice.value = '服务器响应中断，但刷新后已确认试卷删除成功。'
+      deleteNotice.value = '刷新后已确认试卷删除成功；后续更新状态尚未确认，请核对题库处理结果。'
       return
     }
     permanentDeleteState.value = 'error'
@@ -1135,13 +1045,13 @@ async function confirmPermanentDelete(): Promise<void> {
       </div>
     </header>
 
-    <FeedbackBanner v-if="retagMessage" role="status" tone="info" :description="retagMessage" />
+    <FeedbackBanner v-if="analysisMessage" role="status" tone="info" :description="analysisMessage" />
     <FeedbackBanner v-if="deleteNotice" role="status" tone="info" :description="deleteNotice" />
 
     <div class="paper-library__tools">
       <label class="paper-search"><span class="sr-only">搜索试卷</span><input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材"></label>
       <div class="paper-category-chips"><button v-for="item in kindChips" :key="item.key" class="qb-filter-chip" :class="{ 'is-active': category === item.key }" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button></div>
-      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues">只看有问题</TCheckbox><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
         <TSelect v-select-input class="app-select" v-model="year">
@@ -1159,51 +1069,49 @@ async function confirmPermanentDelete(): Promise<void> {
         </TSelect>
       </label>
       <label>
-        <span>标注</span>
+        <span>分析情况</span>
         <TSelect v-select-input class="app-select" v-model="progressStatus">
           <TOption value="" label="全部进度" />
-          <TOption value="complete" label="已完成" />
-          <TOption value="pending" label="待完善" />
+          <TOption value="complete" label="基础分析完整" />
+          <TOption value="pending" label="基础分析未完成" />
           <TOption value="review" label="判定点待审核" />
+          <TOption value="unlinked" label="关键步骤未直接关联（含中考选填）" />
         </TSelect>
       </label>
       <AppButton variant="ghost" @click="resetFilters">清除</AppButton>
     </div></details></div></div>
 
     <div class="paper-batch-bar" :class="{ 'is-active': selectedCount > 0 }">
-      <TCheckbox class="paper-batch-bar__select-all" :checked="allFilteredSelected" :indeterminate="someFilteredSelected && !allFilteredSelected" :disabled="filteredPaperIds.length === 0" @change="checked => onSelectAllChange(checked)">
-
-        <span title="包含其他页中符合当前筛选条件的试卷">全选筛选结果</span>
+      <TCheckbox class="paper-batch-bar__select-all" aria-label="全选筛选结果" title="全选所有符合筛选条件的试卷，包含其他页" :checked="allFilteredSelected" :indeterminate="someFilteredSelected && !allFilteredSelected" :disabled="filteredPaperIds.length === 0" @change="checked => onSelectAllChange(checked)">
+        全选
       </TCheckbox>
-      <span class="paper-batch-bar__info">
-        {{ selectedCount > 0 ? `已选 ${selectedCount} 份试卷` : '未选中试卷' }}
+      <span class="paper-batch-bar__info" role="status">
+        {{ selectedCount > 0 ? `已选 ${selectedCount} 份` : '未选择' }}
       </span>
       <span class="paper-batch-bar__spacer" />
-      <template v-if="selectedCount"><AppButton
-        variant="primary"
-        :disabled="batchActionsDisabled"
-        @click="fillSelectedPapers"
-      >{{ retagAllBusy && taggingMode === 'fill' ? '正在检查未完成题…' : '继续完成未完成题目' }}</AppButton>
-      <AppButton
-        variant="secondary"
-        :disabled="batchActionsDisabled"
-        @click="retagSelectedPapers"
-      >{{ retagAllBusy && taggingMode === 'retag' ? '正在准备…' : '重新打标签' }}</AppButton>
-      <AppButton
-        variant="secondary"
-        :disabled="batchActionsDisabled"
-        @click="requestAnswerDraft"
-      >{{ answerDraftBusy ? '正在处理…' : 'AI 补答案' }}</AppButton>
-      <AppButton
-        variant="danger"
-        :disabled="batchActionsDisabled || permanentDeleteState === 'loading' || permanentDeleteState === 'working'"
-        @click="requestPermanentDelete(selectedPapers)"
-      >删除</AppButton>
-      <AppButton
-        variant="secondary"
-        :disabled="selectedCount === 0"
-        @click="clearPaperSelection"
-      >取消选择</AppButton></template>
+      <PopoverRoot v-model:open="batchMenuOpen">
+        <PopoverTrigger as-child>
+          <AppButton variant="secondary" size="small" :disabled="batchActionsDisabled" aria-label="批量操作">
+            {{ paperActionsBusy ? '准备中…' : '批量操作' }} <ChevronDown :size="13" aria-hidden="true" />
+          </AppButton>
+        </PopoverTrigger>
+        <PopoverPortal>
+          <PopoverContent class="qb-paper-actions" align="end" :side-offset="6" :collision-padding="10" aria-label="所选试卷的批量操作">
+            <p class="qb-paper-actions__scope">所选 {{ selectedCount }} 份试卷</p>
+            <button type="button" :disabled="batchActionsDisabled" @click="batchMenuOpen = false; fillSelectedPapers()">
+              <span>补齐缺失分析</span><small>补缺失或过期项，保留完整结果和人工修改</small>
+            </button>
+            <button type="button" :disabled="batchActionsDisabled" @click="batchMenuOpen = false; requestAnswerDraft()">
+              <span>仅生成缺失答案</span><small>只补没有答案的题，生成结果待复核</small>
+            </button>
+            <hr>
+            <button type="button" class="is-danger" :disabled="batchActionsDisabled || permanentDeleteState === 'loading' || permanentDeleteState === 'working'" @click="batchMenuOpen = false; requestPermanentDelete(selectedPapers)">
+              <span>删除所选试卷…</span><small>先核对删除范围，再确认</small>
+            </button>
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
+      <AppIconButton size="compact" label="取消选择" :disabled="selectedCount === 0" @click="clearPaperSelection"><X :size="14" aria-hidden="true" /></AppIconButton>
     </div>
 
     <StatePanel v-if="store.papersState === 'loading'" kind="loading" title="正在读取试卷库…" />
@@ -1270,56 +1178,22 @@ async function confirmPermanentDelete(): Promise<void> {
             <TCheckbox class="paper-card__check" @click.stop :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="checked => onPaperSelectChange(paper.id, checked)"></TCheckbox>
             <div class="paper-card__text"><h2 class="paper-card__name"><AppIconButton size="compact" v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></AppIconButton><button type="button" class="paper-card__title" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
               <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
+              <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
+              <div v-else class="paper-card__statuses">
+                <StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 题判定点待审`" />
+                <span v-if="paper.skill_unlinked_question_count && paper.is_entrance_exam" class="paper-card__optional" :title="`${paper.skill_unlinked_question_count} 道题有过程判定点，但整题尚无直接关键步骤关联。此数只统计直接关联。中考关键步骤为选填，不计入需处理；步骤诊断仍优先使用直接关联，缺少时使用前置关联。`">{{ paper.skill_unlinked_question_count }} 题无直接关联 · 选填</span>
+                <StatusBadge v-else-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 题无直接关键步骤`" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。" />
+                <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span>
+                <StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题'" />
+              </div>
             </div>
-            <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
-            <div v-else class="paper-card__statuses"><StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 判定点待审`" /><StatusBadge v-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 关键步骤未关联`" /><span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span><StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 基础未完成` : '暂无题'" /></div>
+            <footer class="paper-card__actions" aria-label="试卷资料操作">
+              <AppIconButton size="compact" class="paper-card__edit" :label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" title="编辑信息" @click="editPaper(paper)"><Pencil :size="15" aria-hidden="true" /></AppIconButton>
+              <AppIconButton size="compact" class="paper-card__delete" :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'" :label="`永久删除${paper.title || `试卷 ${paper.id}`}`" title="删除试卷" @click="requestPermanentDelete(paper)"><Trash2 :size="15" aria-hidden="true" /></AppIconButton>
+            </footer>
           </div>
           <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
           <ul v-if="paper.analysis_loaded !== false && paperStatusLines.get(paper.id)?.leftovers.length" class="paper-card__leftovers"><li v-for="line in paperStatusLines.get(paper.id)?.leftovers" :key="line">{{ line }}</li></ul>
-          <footer>
-            <div class="paper-card__more">
-              <AppIconButton size="small"
-                type="button"
-                class="paper-card__more-toggle"
-                :aria-expanded="openMenuPaperId === paper.id"
-                :label="`${paper.title || `试卷 ${paper.id}`} 的更多操作`"
-                @click.stop="togglePaperMenu(paper.id)"
-              ><Ellipsis :size="16" aria-hidden="true" /></AppIconButton>
-              <div
-                v-if="openMenuPaperId === paper.id"
-                class="paper-card__more-menu"
-                role="menu"
-              >
-                <AppButton
-                  type="button"
-                  role="menuitem"
-                  variant="ghost" size="small" @click="closePaperMenu(); editPaper(paper)"
-                >编辑资料</AppButton>
-                <details class="paper-card__metadata"><summary>来源与分析资料</summary><p>{{ [paper.province, paper.city, paper.district, paper.grade, paper.semester, paper.textbook_version].filter(Boolean).join(' · ') || '来源信息待补充' }}</p><p>更新于 {{ formatDate(paper.updated_at) }} · {{ sourceLabel(paper.source_type) }}</p><p v-if="paper.analysis_loaded !== false">标签 {{ paper.tagged_question_count }}/{{ paper.question_count }} · 判定点 {{ paper.criteria_question_count }}/{{ paper.question_count }} · 基础完整 {{ paper.complete_analysis_count }}/{{ paper.question_count }}；训练归类、步骤诊断和无匹配结论见待处理清单。</p><p v-else>正在读取分析进度。</p></details>
-
-                <button role="menuitem" :disabled="batchActionsDisabled && retagAllBusy" @click="closePaperMenu(); continuePaper(paper)">继续分析</button>
-                <button role="menuitem" :disabled="answerDraftBusy" @click="closePaperMenu(); answerPaper(paper)">生成答案草稿</button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  :disabled="retagBusyPaperId !== null || retagAllBusy"
-                  @click="closePaperMenu(); retagPaper(paper)"
-                >{{
-                  retagBusyPaperId === paper.id && taggingMode === 'retag'
-                    ? '准备中…'
-                    : '重新打标签'
-                }}</button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="is-danger"
-                  :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'"
-                  :aria-label="`永久删除${paper.title || `试卷 ${paper.id}`}`"
-                  @click="closePaperMenu(); requestPermanentDelete(paper)"
-                >删除</button>
-              </div>
-            </div>
-          </footer>
         </div>
           </article>
         </div>
@@ -1455,8 +1329,8 @@ async function confirmPermanentDelete(): Promise<void> {
           </form>
       </SheetContent>
     </Sheet>
-    <AppDialog :open="Boolean(permanentDeleteImpact)" title="确认彻底删除？" class="paper-trash-confirm" @update:open="(value: boolean) => { if (!value) cancelPermanentDelete() }">
-        <template v-if="permanentDeleteImpact">
+    <AppDialog :open="pendingDeletePapers.length > 0" title="确认彻底删除？" class="paper-trash-confirm" @update:open="(value: boolean) => { if (!value) cancelPermanentDelete() }">
+        <template v-if="pendingDeletePapers.length > 0">
           <strong v-if="pendingDeletePapers.length <= 1">
             {{ pendingDeletePapers[0]?.title || `未命名试卷 #${pendingDeletePapers[0]?.id}` }}
           </strong>
@@ -1468,24 +1342,18 @@ async function confirmPermanentDelete(): Promise<void> {
               </li>
             </ul>
           </template>
-          <p class="paper-permanent-impact">
+          <p v-if="permanentDeleteState === 'loading'" role="status" aria-live="polite">正在核对删除影响…</p>
+          <p v-else-if="permanentDeleteImpact" class="paper-permanent-impact">
             <span><b>{{ permanentDeleteImpact.paper_count }}</b> 份试卷</span>
-            <span><b>{{ permanentDeleteImpact.question_count }}</b> 道题</span>
-            <span><b>{{ permanentDeleteImpact.tag_count }}</b> 个标签</span>
-            <span><b>{{ permanentDeleteImpact.analysis_record_count }}</b> 条分析记录</span>
-            <span><b>{{ permanentDeleteImpact.owned_file_count }}</b> 个本地文件</span>
-            <span><b>{{ permanentDeleteImpact.training_link_count }}</b> 条训练关联</span>
-            <span><b>{{ permanentDeleteImpact.knowledge_graph_link_count }}</b> 条知识图谱计数来源</span>
-            <span v-if="permanentDeleteImpact.taxonomy_proposal_count">
-              将清除 <b>{{ permanentDeleteImpact.taxonomy_proposal_count }}</b> 条待审新词
+            <span>删除 <b>{{ permanentDeleteImpact.question_count }}</b> 道独有题</span>
+            <span v-if="permanentDeleteImpact.retained_shared_question_count">
+              保留 <b>{{ permanentDeleteImpact.retained_shared_question_count }}</b> 道共用题
             </span>
           </p>
           <p>
-            本地 Word/PDF、题目和标签会删除；训练材料快照保留，但不再计入这些题；
+            独有题及不再共用的原件、图片和分析资料会删除；共用题及相关资料保留。
+            训练材料快照保留，但不再计入已删除题；
             已完成考试的答卷与成绩不受影响。
-            <template v-if="permanentDeleteImpact.shared_file_count">
-              另有 {{ permanentDeleteImpact.shared_file_count }} 个共享文件仍被其他试卷使用，将保留。
-            </template>
           </p>
           <FeedbackBanner v-if="permanentDeleteMessage" role="alert" tone="error" :description="permanentDeleteMessage" />
           <footer>
@@ -1924,51 +1792,6 @@ async function confirmPermanentDelete(): Promise<void> {
 
 .paper-card__open:hover {
   text-decoration: underline;
-}
-
-.paper-card__more {
-  flex: 0 0 auto;
-  position: relative;
-}
-
-.paper-card__more-menu {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text-primary) 12%, transparent);
-  min-width: 150px;
-  padding: 6px;
-  position: absolute;
-  right: 0;
-  top: 36px;
-  z-index: 30;
-}
-
-.paper-card__more-menu button {
-  background: none;
-  border: none;
-  border-radius: 6px;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  display: block;
-  font: inherit;
-  font-size: var(--font-size-dense);
-  padding: 9px 12px;
-  text-align: left;
-  width: 100%;
-}
-
-.paper-card__more-menu button:hover:not(:disabled) {
-  background: var(--secondary);
-}
-
-.paper-card__more-menu button.is-danger {
-  color: var(--color-danger);
-}
-
-.paper-card__more-menu button:disabled {
-  cursor: not-allowed;
-  opacity: .55;
 }
 
 .paper-batch-bar {
@@ -2516,10 +2339,12 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-library__tool-line > label { display: inline-flex; align-items: center; gap: 6px; }
 .paper-library__extra-filters { position: relative; }
 .paper-library__extra-filters summary { cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.paper-library__filters { position: absolute; z-index: 10; top: 24px; right: 0; display: grid; gap: 8px; width: 250px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-overlay); }
+.paper-library__filters { position: absolute; z-index: 30; top: 24px; right: 0; display: grid; gap: 8px; width: 250px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-overlay); }
 .paper-library__filters label { min-width: 0; }
-.paper-batch-bar { flex-wrap: wrap; gap: 6px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--color-border-subtle); border-radius: 0; box-shadow: none; min-height: 0; position: static; font-size: var(--font-size-caption); }
+.paper-batch-bar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--color-border-subtle); border-radius: 0; box-shadow: none; min-height: 44px; position: static; font-size: var(--font-size-caption); }
 .paper-batch-bar__info, .paper-batch-bar__select-all { font-size: var(--font-size-caption); }
+.paper-batch-bar__info, .paper-batch-bar__select-all, .paper-batch-bar .app-button { white-space: nowrap; flex: none; }
+.paper-batch-bar__spacer { min-width: 0; }
 .paper-batch-bar.is-active { box-shadow: none; }
 .paper-folders { display: block; gap: 0; flex: 1; min-height: 0; overflow-y: auto; }
 .paper-folder { display: block; gap: 0; }
@@ -2536,7 +2361,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card.is-selected { border-left-color: var(--color-accent); box-shadow: none; }
 .paper-card:hover { background: var(--color-bg-subtle); transform: none; box-shadow: none; }
 .paper-card__body { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: 4px; padding: 0; }
-.paper-card__row { display: flex; min-width: 0; gap: 7px; align-items: flex-start; padding-right: 20px; }
+.paper-card__row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; min-width: 0; gap: 8px; align-items: start; }
 .paper-card__check { padding: 4px 0 0; }
 .paper-card__check input, .paper-folder__check input { width: 12px; height: 12px; }
 .paper-card__text { flex: 1; min-width: 0; }
@@ -2548,14 +2373,12 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card h2.paper-card__name .paper-card__title { flex: 1; min-width: 0; text-align: left; }
 .paper-card__star { flex: none; }
 .paper-card__star.is-on { --color-text-secondary: var(--color-warning); }
-.paper-card__statuses { flex: none; display: grid; gap: 3px; justify-items: end; }
+.paper-card__statuses { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: center; margin-top: 4px; }
 .paper-card__statuses :deep([data-slot='badge']) { font-size: var(--font-size-caption); padding: 1px 5px; }
+.paper-card__optional { color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .paper-card__complete { color: var(--color-success); font-size: var(--font-size-caption); }
-.paper-card footer { position: absolute; right: 6px; top: 10px; display: flex; padding: 0; margin: 0; border: 0; }
-.paper-card__more-menu { min-width: 210px; }
-.paper-card__metadata { padding: 7px 10px; font-size: var(--font-size-caption); }
-.paper-card__metadata summary { cursor: pointer; }
-.paper-card__metadata p { margin: 6px 0; }
+.paper-card footer { display: flex; gap: 2px; padding: 0; margin: 0; border: 0; }
+.paper-card__delete { color: var(--color-danger); }
 .paper-library__filters { grid-template-columns: minmax(0,1fr); }
 .paper-library__tools { --app-control-height: var(--control-height-small); }
 .paper-card__compact-meta { gap: 5px; font-size: var(--font-size-caption); }

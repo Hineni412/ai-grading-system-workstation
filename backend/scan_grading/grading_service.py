@@ -192,6 +192,10 @@ class GradingService:
                 "旧批改方式已停用，请用 AI 批改重新开始未完成的部分"
             )
         resolved_grading_mode = "ai"
+        from backend.scan_grading.paper_assignment import graded_paper_assignments, corrected_scan_decisions
+        saved_assignments = graded_paper_assignments(self.db, session_id)
+        if not failed_only and not supplement_only and any(row["student_id"] is None for row in saved_assignments):
+            raise ValueError("本场有保留批改结果的待认领答卷，请先认领或使用补批，不能清空重批。")
         teacher_locks = (
             self.db.reviews.list_teacher_score_locks(
                 session_id,
@@ -450,7 +454,8 @@ class GradingService:
             else:
                 _clear_enhanced_paths(analysis)
 
-            scanned_groups = _apply_manual_decisions(analysis, manual_decisions or [], students)
+            current_decisions = corrected_scan_decisions(analysis.to_dict(), manual_decisions or [], saved_assignments)
+            scanned_groups = _apply_manual_decisions(analysis, current_decisions, students)
             self._record_attendance(session_id, students, scanned_groups, analysis.issues)
 
             for issue in analysis.issues:
@@ -1283,6 +1288,8 @@ class GradingService:
     ) -> None:
         matched_ids = {int(group.student_id) for group in scanned_groups if group.student_id is not None}
         has_scan_issues = bool(issues)
+        released = {int(row["student_id"]) for row in self.db.sessions.get_session_attendance(session_id)
+                    if row.get("source_reason") == "教师解除错误答卷关联" and row["attendance_status"] == "absent"}
         rows: list[dict] = []
         for student in students:
             student_id = int(student["id"])
@@ -1299,7 +1306,8 @@ class GradingService:
                     {
                         "student_id": student_id,
                         "attendance_status": "absent",
-                        "source_reason": "未检测到有效答卷；请结合扫描异常确认" if has_scan_issues else "未检测到有效答卷",
+                        "source_reason": ("教师解除错误答卷关联" if student_id in released else
+                                          "未检测到有效答卷；请结合扫描异常确认" if has_scan_issues else "未检测到有效答卷"),
                     }
                 )
         self.db.sessions.replace_session_attendance(session_id, rows)

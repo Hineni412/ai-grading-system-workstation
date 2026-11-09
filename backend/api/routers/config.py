@@ -4,9 +4,9 @@ import hashlib
 import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -41,21 +41,24 @@ from backend.config_workspace.editor import (
     ConfigEditorEdit,
     ConfigEditorValidationError,
     ManualPartInput,
+    ManualEvidenceInput,
+    ManualEvidenceLink,
     ManualQuestionPartInput,
     ManualStepInput,
     ReplaceQuestionStructureCommand,
     ReplaceScoringUnitsCommand,
     SplitScoringUnitCommand,
+    SyncEvidenceInput,
 )
 from backend.config_workspace.locks import session_config_lock
 from backend.config_workspace.publish import (
     ConfigRevisionConflict,
     editor_response,
     load_editor_config,
+    publish_generated_config,
     refresh_template_mapping_from_session,
     remove_published_config,
     save_editor_config_and_refresh_mapping,
-    save_generated_config,
 )
 from backend.config_workspace.sources import (
     AmbiguousAssetDecision,
@@ -453,31 +456,29 @@ def save_session_config(
     _require_active_session(db, session_id)
     require_import_config_editable(db, templates_dir, session_id)
     payload = request.model_dump()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     try:
         manager.store.assert_config_session_idle(session_id)
         with session_config_lock(upload_config_dir, session_id):
-            rubric_path, answer_key_path = save_generated_config(
-                upload_config_dir,
-                payload,
-                timestamp,
+            publication = publish_generated_config(
+                upload_config_dir, payload, token=uuid4().hex,
+                preserve_scores=True,
             )
             try:
                 updated = manager.store.update_session_config_if_idle(
                     session_id,
-                    rubric_path=str(rubric_path),
-                    answer_key_path=str(answer_key_path),
+                    rubric_path=str(publication.rubric_path),
+                    answer_key_path=str(publication.answer_key_path),
                 )
             except BaseException:
                 remove_published_config(
                     upload_config_dir,
-                    (Path(rubric_path), Path(answer_key_path)),
+                    publication.created_paths,
                 )
                 raise
             if not updated:
                 remove_published_config(
                     upload_config_dir,
-                    (Path(rubric_path), Path(answer_key_path)),
+                    publication.created_paths,
                 )
                 raise ApiError(404, "session_not_found", "Session not found")
     except ConfigSessionBusyError as exc:
@@ -510,11 +511,23 @@ def _editor_commands(values: list[Any]) -> tuple[Any, ...]:
                 ReplaceQuestionStructureCommand(
                     kind="replace_question_structure",
                     question_id=value.question_id,
+                    sync_evidence=SyncEvidenceInput(**value.sync_evidence.model_dump())
+                    if value.sync_evidence is not None else None,
                     parts=tuple(
                         ManualQuestionPartInput(
                             part_id=part.part_id,
                             steps=tuple(
-                                ManualStepInput(**step.model_dump())
+                                ManualStepInput(
+                                    step_id=step.step_id, score=step.score, core_goal=step.core_goal,
+                                    source_step_ids=tuple(step.source_step_ids)
+                                    if step.source_step_ids is not None else None,
+                                    evidence=ManualEvidenceInput(
+                                        **{key: tuple(item) if isinstance(item, list) else item
+                                           for key, item in step.evidence.model_dump(exclude={"links"}).items()},
+                                        links=tuple(ManualEvidenceLink(**link.model_dump())
+                                                    for link in step.evidence.links),
+                                    ) if step.evidence is not None else None,
+                                )
                                 for step in part.steps
                             ),
                         )
@@ -569,10 +582,13 @@ def _editor_api_error(exc: Exception) -> ApiError:
 def get_config_editor(
     session_id: int,
     db: GradingRepositoryAccess = Depends(get_grading_db),
+    upload_config_dir: Path = Depends(get_upload_config_dir),
+    bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> dict[str, Any]:
     _require_active_session(db, session_id)
     try:
-        return editor_response(load_editor_config(db, session_id))
+        return editor_response(load_editor_config(db, session_id),
+                               upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
     except (OSError, ValueError, json.JSONDecodeError):
         raise ApiError(
             500,
@@ -593,6 +609,7 @@ def save_config_editor(
     manager: JobManager = Depends(get_job_manager),
     upload_config_dir: Path = Depends(get_upload_config_dir),
     templates_dir: Path = Depends(get_config_mapping_output_dir),
+    bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> dict[str, Any]:
     _require_active_session(db, session_id)
     require_import_config_editable(db, templates_dir, session_id)
@@ -606,6 +623,7 @@ def save_config_editor(
             commands=_editor_commands(request.commands),
             job_store=manager.store,
             mapping_output_dir=templates_dir,
+            bank_db_path=bank_db_path,
             mapping_refresher=lambda: refresh_template_mapping_from_session(
                 db, session_id, output_root=templates_dir
             ),
@@ -620,7 +638,7 @@ def save_config_editor(
             "config_save_failed",
             "Configuration could not be saved",
         ) from None
-    body = editor_response(current)
+    body = editor_response(current, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
     body["save_result"] = {
         "config_saved": saved,
         "mapping_status": mapping_result.mapping_status,

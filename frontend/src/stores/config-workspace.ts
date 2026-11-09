@@ -291,8 +291,16 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const effectiveTotalScore = computed(() => {
     const questions = new Map<string, ConfigEditorRow[]>()
     for (const row of effectiveEditorRows.value) questions.set(row.question_id, [...(questions.get(row.question_id) ?? []), row])
-    const maxima = [...questions.values()].map(rows => rows.some(row => row.score === null)
-      ? rows[0]?.question_max_score ?? null : rows.reduce((sum, row) => sum + (row.score ?? 0), 0))
+    const maxima = [...questions.entries()].map(([questionId, rows]) => {
+      const command = editorCommands.value.find(item => item.kind === 'replace_question_structure'
+        && item.question_id === questionId)
+      if (command?.kind === 'replace_question_structure') {
+        return command.parts.reduce((total, part) => total
+          + part.steps.reduce((subtotal, step) => subtotal + step.score, 0), 0)
+      }
+      return rows.some(row => row.score === null)
+        ? rows[0]?.question_max_score ?? null : rows.reduce((sum, row) => sum + (row.score ?? 0), 0)
+    })
     return maxima.some(value => value === null) ? null : maxima.reduce<number>((sum, value) => sum + (value ?? 0), 0)
   })
   const canGenerate = computed(() => {
@@ -986,6 +994,10 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   }
 
   function addEditorCommand(command: ConfigEditorCommand): void {
+    if (command.kind === 'replace_question_structure') {
+      editorCommands.value = editorCommands.value.filter(item => item.kind !== command.kind
+        || item.question_id !== command.question_id)
+    }
     editorCommands.value.push(command)
     editorContextGeneration += 1
     serverIssues.value = []
@@ -1057,7 +1069,15 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
             ...command,
             parts: command.parts.map((part) => ({
               ...part,
-              steps: part.steps.map((step) => ({ ...step })),
+              steps: part.steps.map((step) => ({ ...step,
+                ...(step.source_step_ids ? { source_step_ids: [...step.source_step_ids] } : {}),
+                ...(step.evidence ? { evidence: {
+                  ...step.evidence, depends_on: [...step.evidence.depends_on],
+                  equivalent_rules: [...step.evidence.equivalent_rules],
+                  counterexamples: [...step.evidence.counterexamples],
+                  links: step.evidence.links.map(link => ({ ...link })),
+                } } : {}),
+              })),
             })),
           }
         }

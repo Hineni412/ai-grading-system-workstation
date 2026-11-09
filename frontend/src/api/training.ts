@@ -370,6 +370,7 @@ export interface TrainingAssessmentPoint {
   content: string
   state?: TrainingPointState | null
   evidence?: string | null
+  learning_impact?: 'local' | 'method' | 'unknown' | null
   teacher_locked: boolean
   teacher_reason?: string | null
   actor_ref?: string | null
@@ -2457,6 +2458,7 @@ export const trainingApi = {
       final_state: TrainingPointState
       teacher_evidence: string
       teacher_reason: string
+      learning_impact?: 'local' | 'method' | 'unknown' | null
     },
   ): Promise<TrainingAssessmentOutcome> {
     return apiClient.request(

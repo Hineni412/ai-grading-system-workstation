@@ -147,7 +147,7 @@ class PaperRepository:
                 COUNT(*) AS total,
                 SUM(CASE WHEN match_status = 'matched' THEN 1 ELSE 0 END) AS matched,
                 SUM(CASE WHEN match_status <> 'matched' THEN 1 ELSE 0 END) AS unmatched,
-                SUM(CASE WHEN processing_status = 'graded' THEN 1 ELSE 0 END) AS graded,
+                SUM(CASE WHEN processing_status = 'graded' AND match_status = 'matched' THEN 1 ELSE 0 END) AS graded,
                 SUM(CASE WHEN processing_status = 'failed' THEN 1 ELSE 0 END) AS failed,
                 SUM(CASE WHEN processing_status = 'grading' THEN 1 ELSE 0 END) AS in_progress
             FROM exam_papers

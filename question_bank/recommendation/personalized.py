@@ -40,6 +40,8 @@ from question_bank.recommendation.target_matching import (
     _question_evidence_metadata,
     match_target,
     part_facets,
+    point_task,
+    point_task_matches,
     target_index,
     topic_keys,
 )
@@ -348,7 +350,8 @@ def _loss_practice_parts(ref: Mapping[str, Any], key: str) -> list[dict[str, Any
         if not known:
             result.append(part)
             continue
-        failed = [p for p in known if float(observed[str(p["evidence_point_id"])].get("achieved", 1)) < 1]
+        failed = [p for p in known if float(observed[str(p["evidence_point_id"])].get("achieved", 1)) < 1
+                  and observed[str(p["evidence_point_id"])].get("learning_impact") != "local"]
         unknown = [p for p in original if str(p.get("evidence_point_id") or "") not in observed]
         relevant = failed or unknown
         if not relevant:
@@ -370,6 +373,48 @@ def _task_evidence_level(parts: Sequence[Mapping[str, Any]]) -> str:
     return "target_only"
 
 
+def _repeated_local_tasks(target: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Allow one short practice only for repeated, attributable local tasks."""
+    key = str(target.get("stable_key") or target.get("knowledge_key") or "")
+    failures, successes = {}, {}
+    for ref in _effective_target_refs(target):
+        if not ref.get("task_evidence_version_matches"):
+            continue
+        try:
+            when = datetime.fromisoformat(str(ref["occurred_at"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError, KeyError):
+            continue
+        assessment = ref.get("assessment") or {}
+        observed = {str(p.get("point_id")): p for p in assessment.get("point_observations", [])}
+        identity = (ref.get("activity_id") or ref.get("session_id"), ref.get("question_id"), assessment.get("part_id"))
+        for part in ref.get("practice_observations_by_key", {}).get(key, []):
+            for point in part.get("evidence_points", []):
+                result = observed.get(str(point.get("evidence_point_id")), {})
+                goal = point_task({**point, "task_context": ref.get("question_text")})
+                skills = tuple(sorted(term for term in goal["task_terms"] if term.startswith("sk_")))
+                if not skills or not goal["action"] or not goal["family"]:
+                    continue
+                signature = (skills, goal["action"], goal["family"],
+                             "" if goal["action"] == "state_condition" else goal["target"])
+                if result.get("achieved") == 1:
+                    successes[signature] = max(successes.get(signature, float("-inf")), when)
+                elif result.get("learning_impact") == "local" and result.get("achieved") == 0:
+                    bucket = failures.setdefault(signature, {})
+                    bucket[identity] = (when, point, ref, part)
+    tasks = []
+    for signature, records in failures.items():
+        if len(records) < 2:
+            continue
+        latest = max(records.values(), key=lambda record: record[0])
+        if successes.get(signature, float("-inf")) >= latest[0]:
+            continue
+        _, point, ref, part = latest
+        tasks.append({"code": "point_task", "label": str(point.get("target") or "局部短练"),
+                    "goal": point_task({**point, "task_context": ref.get("question_text")}), "source_refs": [deepcopy(ref)],
+            "response_modes": [part.get("response_mode") or "unknown"], "basis": "repeated_local"})
+    return tasks
+
+
 def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Translate attributable losses into practice requirements, not new diagnoses."""
     references = [ref for ref in evidence.get("source_question_refs", []) if isinstance(ref, Mapping)]
@@ -378,6 +423,7 @@ def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
     for ref in current or references:
         assessment = ref.get("assessment") or {}
         if (assessment.get("eligible") is False or assessment.get("granularity") not in {"part", "step"}
+                or assessment.get("loss_scope") == "local_only"
                 or float(assessment.get("evidence_weight", 1.0)) < .999
                 or float(ref.get("full_score") or 0) <= 0
                 or float(ref.get("score_awarded") or 0) >= float(ref["full_score"])):
@@ -394,7 +440,8 @@ def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
         points = [point for part in original_parts for point in part.get("evidence_points", [])
                   if str(point.get("evidence_point_id") or "") in observed
                   and ref.get("task_evidence_version_matches", False)]
-        failed = [p for p in points if float(observed[str(p["evidence_point_id"])].get("achieved", 1)) < 1]
+        failed = [p for p in points if float(observed[str(p["evidence_point_id"])].get("achieved", 1)) < 1
+                  and observed[str(p["evidence_point_id"])].get("learning_impact") != "local"]
         reason = "；".join([str(ref.get("deduction_reason") or ""), str(ref.get("error_summary") or ""),
                            *(str(item.get("summary") or "") for item in ref.get("secondary_errors", []) if isinstance(item, Mapping))])
         if any(word in reason for word in ("待复核", "无法判断", "未独立观察", "证据不足")):
@@ -415,6 +462,22 @@ def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
             error_clauses.append(clause)
         problem = "；".join(str(p.get("target") or "") for p in failed) if points else "；".join(error_clauses)
         codes: list[tuple[str, str]] = []
+        # Localised obligations are admission requirements, not soft preferences.
+        # Keep their original point identities and observable demands together.
+        for part in source_parts:
+            for point in part.get("evidence_points", []):
+                goal = point_task({**point, "task_context": ref.get("question_text")})
+                if part.get("response_mode") == "exact_objective" and not (goal["action"] and goal["family"]):
+                    continue  # A result letter alone is not a specific task.
+                signature = _json(goal)
+                task = tasks.setdefault("point:" + signature, {
+                    "code": "point_task", "label": str(point.get("target") or "完成失分步骤"),
+                    "goal": goal, "source_refs": [], "response_modes": [],
+                    "basis": "observed_step" if part.get("loss_point_ids") else "source_part"})
+                task["response_modes"] = sorted(set(task["response_modes"]) | {str(part.get("response_mode") or "unknown")})
+                source = {field: deepcopy(ref.get(field)) for field in ("session_id", "question_id", "bank_question_id", "assessment")}
+                if source not in task["source_refs"]:
+                    task["source_refs"].append(source)
         if any(part.get("response_mode") == "process_required" for part in source_parts):
             codes.append(("process_practice", "写出原小问所需的列式或推导过程"))
         if any(word in problem for word in ("依据", "理由", "证明", "推理", "过程不完整", "跳步", "未明确", "未说明")):
@@ -447,6 +510,10 @@ def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _practice_part_fits(part: Mapping[str, Any], tasks: Sequence[Mapping[str, Any]]) -> bool:
+    goals = [task["goal"] for task in tasks if task["code"] == "point_task"]
+    if goals:
+        return any(point_task_matches(goal, {**point, "task_context": part.get("task_context")}, str(part.get("response_mode") or "unknown"))
+                   for goal in goals for point in part.get("evidence_points", []))
     requirements = [task for task in tasks if task["code"] != "diagnostic_check"]
     if not requirements:
         return True
@@ -464,7 +531,7 @@ def _practice_matches(candidate: Mapping[str, Any], key: str, tasks: Sequence[Ma
                       *, part_id: str | None = None) -> bool:
     if not any(task["code"] != "diagnostic_check" for task in tasks):
         return True
-    return any(_practice_part_fits(part, tasks)
+    return any(_practice_part_fits({**part, "task_context": candidate.get("question_text")}, tasks)
                for part in candidate.get("practice_observations_by_key", {}).get(key, [])
                if not part_id or part.get("part_id") == part_id)
 
@@ -486,6 +553,10 @@ def _full_response_supported(part: Mapping[str, Any], tasks: Sequence[Mapping[st
     observed = str(part.get("part_observable") or part.get("observable") or "") + "；" + solution
     if not source_parts or not _practice_part_fits({**part, "part_observable": observed}, tasks):
         return False
+    goals = [task["goal"] for task in tasks if task["code"] == "point_task"]
+    if goals and not all(any(point_task_matches(goal, {**point, "task_context": part.get("task_context")}, str(part.get("response_mode") or "unknown"))
+                             for point in part.get("evidence_points", [])) for goal in goals):
+        return False
     candidate_rank = _RESPONSE_MODE_RANK.get(str(part.get("response_mode") or ""))
     if candidate_rank is None:
         return False
@@ -504,7 +575,8 @@ def _loss_refs(target: Mapping[str, Any]) -> list[dict[str, Any]]:
     all_refs = [ref for ref in target.get("source_question_refs", []) if isinstance(ref, Mapping)]
     has_current = any(ref.get("source_kind") == "current_exam" for ref in all_refs)
     refs = [dict(ref) for ref in _effective_target_refs(target)
-            if float(ref["score_awarded"]) < float(ref["full_score"])]
+            if float(ref["score_awarded"]) < float(ref["full_score"])
+            and (ref.get("assessment") or {}).get("loss_scope") != "local_only"]
     current = [ref for ref in refs if ref.get("source_kind") == "current_exam"]
     return current if has_current else refs
 
@@ -748,11 +820,11 @@ def _fixed_preference(candidate_input: str, key: str, source_input: str, task_in
 def _preference_candidate_input(candidate: Mapping[str, Any]) -> str:
     """Only the fields read by the fixed scorer; full evidence stays in the snapshot."""
     fields = {field: candidate[field] for field in
-              ("stable_keys", "practice_tags", "question_type", "error_patterns", "difficulty_features")
+              ("stable_keys", "practice_tags", "question_type", "question_text", "error_patterns", "difficulty_features")
               if field in candidate}
     fields["similarity_profile"] = {"tags": (candidate.get("similarity_profile") or {}).get("tags", [])}
     fields["practice_observations_by_key"] = {
-        key: [{"response_mode": part.get("response_mode")} for part in parts]
+        key: [{"response_mode": part.get("response_mode"), "evidence_points": part.get("evidence_points", [])} for part in parts]
         for key, parts in candidate.get("practice_observations_by_key", {}).items()}
     return _json(fields)
 
@@ -1071,6 +1143,9 @@ def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
                 detail = "旧综合题只有总分，未定位具体失分环节；用可独立判定的短题确认，不认定为已知薄弱点"
         else:
             label = "补弱" if purpose == "remediation" else "巩固"
+            if entry.get("local_practice"):
+                reasons.append(f"{name}：局部短练。同一关键步骤在至少两个不同小问出现同类局部失分，且未见后续同任务达成；本题检查具体缺漏，不据此认定题型薄弱。")
+                continue
             detail = (f"{count}次有效作答中{correct}次满分、{count-correct}次失分" if count else "已有作答依据，暂无可用的难度作答统计")
             stats = entry.get("target", {}).get("need_stats") or {}
             if purpose == "remediation" and stats.get("stable"):
@@ -1215,7 +1290,7 @@ def _type_need_stats(target: Mapping[str, Any],
     """§3.6 type-level need evidence: weighted rate, class rate, stable loss."""
     refs: dict[tuple[str, str], tuple[float, float]] = {}
     for ref in _effective_target_refs(target):
-        if ref.get("source_kind") == "training":
+        if ref.get("source_kind") == "training" or (ref.get("assessment") or {}).get("loss_scope") == "local_only":
             continue
         session, question = _exam_ref_key(ref)
         if not session or not question:
@@ -1455,6 +1530,10 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
     groups = {}
     for entry in entries:
         groups.setdefault(entry["candidate"].get("duplicate_identity") or entry["candidate"]["question_id"], []).append(entry)
+    local_groups = {qid: group for qid, group in groups.items()
+                    if any(e.get("local_practice") for e in group)
+                    and not any(e.get("practice_purpose") == "remediation" for e in group)}
+    groups = {qid: group for qid, group in groups.items() if qid not in local_groups}
     personal_remediation = bool(config and config.remediation_only and config.paper_mode == "individual")
     consolidation_groups = {qid: group for qid, group in groups.items()
         if personal_remediation and config.max_consolidation_questions and config.purpose == 'handout'
@@ -1521,6 +1600,21 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
         groups.pop(best["candidate"].get("duplicate_identity") or best["candidate"]["question_id"])
     if personal_remediation:
         selected = _improve_personal_selection(all_groups, selected, question_count, config, selection_audit, task_memo, pair_memo)
+        # Method needs take priority. Local practice never increases paper size
+        # or falls back to a full solution question when no short task fits.
+        local_students = set()
+        while len(selected) < question_count:
+            printed = [entry["candidate"] for entry, _ in selected]
+            choices = [group for group in local_groups.values()
+                if not local_students.intersection(e["student_id"] for e in group if e.get("local_practice"))
+                and _paper_diversity_allowed(group[0]["candidate"], printed, config, pair_memo=pair_memo)]
+            if not choices:
+                break
+            group = min(choices, key=lambda group: (min(e["distance"] for e in group), group[0]["candidate"]["question_id"]))
+            best = min((e for e in group if e.get("local_practice")), key=lambda e: (e["distance"], e["key"]))
+            selected.append((best, group))
+            local_students.update(e["student_id"] for e in group if e.get("local_practice"))
+            local_groups.pop(best["candidate"].get("duplicate_identity") or best["candidate"]["question_id"])
         practiced = {e.get("matched_key", e["key"]) for _, group in selected for e in group}
         added = 0
         while added < config.max_unmeasured_questions and len(selected) < question_count:
@@ -2620,6 +2714,8 @@ class PersonalizedRecommendationModule:
         # Internal selectors only read nested source fields. Public callers keep
         # independent copies; draft serialization also copies at its boundary.
         clone = deepcopy if copy_fields else lambda value: value
+        if ref.get("source_kind") == "training" and ref.get("frozen_training_task"):
+            return clone(ref)
         source = metadata.get(int(ref.get("bank_question_id") or 0), {})
         assessment = ref.get("assessment") or {}
         frozen = source.get("exam_sources", {}).get(str(ref.get("session_id") or ""), {}).get(str(ref.get("question_id") or ""))
@@ -2779,9 +2875,16 @@ class PersonalizedRecommendationModule:
                 anchor_refs = losses or refs
                 task_target = enriched
             tasks = _training_tasks(task_target)
+            local_tasks = _repeated_local_tasks(enriched) if not losses else []
+            if local_tasks:
+                tasks = local_tasks
+                selected_local = True
+            else:
+                selected_local = False
             loss_parts = [(r, _loss_practice_parts(r, key)) for r in (anchor_refs if type_reference else losses)]
             source_practice_parts = [part for _, parts in loss_parts for part in parts]
-            task_level = _task_evidence_level(source_practice_parts)
+            task_level = (_task_evidence_level(source_practice_parts)
+                          if any(task["code"] == "point_task" for task in tasks) else "target_only")
             preference_refs = [(r, _training_tasks({"stable_key": key, "source_question_refs": [r]}))
                                for r in anchor_refs]
             preference_inputs = [
@@ -2791,7 +2894,7 @@ class PersonalizedRecommendationModule:
                     "causes": [{"pattern": cause.get("pattern"), "pattern_status": cause.get("pattern_status")}
                                for cause in r.get("causes", [])],
                     }) if preference_cache is not None else None,
-                 _json([{"code": task["code"], "response_modes": task.get("response_modes")}
+                 _json([{"code": task["code"], "response_modes": task.get("response_modes"), **({"goal": task["goal"]} if "goal" in task else {})}
                         for task in tasks]) if preference_cache is not None else None)
                 for r, tasks in preference_refs]
 
@@ -2935,6 +3038,8 @@ class PersonalizedRecommendationModule:
                     # Same-section-only rows belong to the teacher's assembly
                     # shortlist, never an automatically recommended paper.
                     continue
+                if selected_local and not direct:
+                    continue
                 if diagnostic:
                     # A whole multipart total does not authorise targeted
                     # remediation. Only an independent short result can probe it.
@@ -2972,10 +3077,24 @@ class PersonalizedRecommendationModule:
                 # Task expansion cannot affect difficulty or warning counts.
                 # Only accepted questions need full-response classification.
                 if direct:
-                    parts = [part for part in candidate.get("practice_observations_by_key", {}).get(key, [])
-                             if not match.get("candidate_part_id") or part.get("part_id") == match["candidate_part_id"]]
+                    all_parts = [{**part, "task_context": candidate.get("question_text")} for part in candidate.get("practice_observations_by_key", {}).get(key, [])]
+                    parts = [part for part in all_parts if not match.get("candidate_part_id") or part.get("part_id") == match["candidate_part_id"]]
+                    if any(task["code"] == "point_task" for task in tasks) and not any(_practice_part_fits(part, tasks) for part in parts):
+                        qualified = {part["part_id"] for part in all_parts if _practice_part_fits(part, tasks)}
+                        alternatives = [match_target(key, sources, [facet], index, similarity=similarity,
+                            source_secondary=source_secondary, candidate_secondary=candidate.get("secondary_type_keys", ()))
+                            for facet in candidate.get("target_facets", ()) if facet.get("part_id") in qualified]
+                        alternatives = [row for row in alternatives if row and row["match_level"] <= (3 if layered_target else 2)]
+                        if alternatives:
+                            match.update(min(alternatives, key=lambda row: (row["match_level"], row["candidate_part_id"])))
+                            parts = [part for part in all_parts if part["part_id"] == match["candidate_part_id"]]
+                    if selected_local and (candidate.get("criterion_point_count", 0) not in {1, 2}
+                                           or not any(_practice_part_fits(part, tasks) for part in parts)):
+                        continue
                     if purpose == "remediation":
-                        full_response = any(_full_response_supported(part, tasks, source_practice_parts,
+                        if any(task["code"] != "diagnostic_check" for task in tasks) and not any(_practice_part_fits(part, tasks) for part in parts):
+                            continue
+                        full_response = task_level != "target_only" and any(_full_response_supported(part, tasks, source_practice_parts,
                             solution=str(candidate.get("solution_observable") or "") if len(candidate.get("target_facets", [])) == 1 else "")
                             for part in parts)
                     else:
@@ -2995,6 +3114,7 @@ class PersonalizedRecommendationModule:
                     entry_target = {**selected_target, "target_difficulty": candidate_plan["aim"],
                                     "difficulty_plan": candidate_plan}
                 entries.append({"candidate": candidate, "key": key, **match,
+                    "local_practice": selected_local,
                     **({"reference_radius": radius, "reference_stem_similarity": similarity}
                        if direct and type_reference is not None else {}),
                     "target": entry_target,
@@ -3272,7 +3392,7 @@ class PersonalizedRecommendationModule:
             if capacity_names:
                 warnings.append(f"受本卷题量和整卷限制，以下{missing_label}这次没放进：{'、'.join(capacity_names)}（题库里有合适的题，可加大题量或下一轮再练）。")
             if no_candidate_names:
-                warnings.append(f"以下{missing_label}在题库里暂时没有符合范围、难度和近期原题排除的题：{'、'.join(no_candidate_names)}。")
+                warnings.append(f"以下{missing_label}在题库里暂时没有符合具体任务、范围、难度和近期原题排除要求的题：{'、'.join(no_candidate_names)}。")
             loss_target_count = sum(1 for target in targets_by_student[sid] if _loss_refs(target))
             coverage = {"loss_target_count": loss_target_count,
                         "covered_count": loss_target_count - len(missing_targets),
@@ -3962,16 +4082,27 @@ class PersonalizedRecommendationModule:
                 if observation.part_difficulty is None:
                     continue
                 part_id = observation.evidence_id.split(":target:")[0]
-                part = parts.setdefault(part_id, {"achieved": 0., "total": 0., "record": observation})
+                part = parts.setdefault(part_id, {"achieved": 0., "total": 0., "record": observation, "points": []})
                 part["achieved"] += observation.achieved_points
                 part["total"] += observation.total_points
+                part["points"].append({"point_id": observation.item_key[-1] if observation.item_key else observation.evidence_id,
+                    "achieved": observation.achieved_points / observation.total_points,
+                    **({"learning_impact": observation.learning_impact} if observation.learning_impact else {})})
             for part_id, part in parts.items():
                 observation = part["record"]
                 snapshot[identity]["source_question_refs"].append({
                     "source_kind": "training", "activity_id": part_id, "observation_id": part_id,
+                    "bank_question_id": observation.item_key[1] if observation.item_key else None,
+                    "frozen_training_task": bool(observation.practice_part),
+                    "task_evidence_version_matches": bool(observation.practice_part),
+                    "practice_observations_by_key": {identity[1]: [observation.practice_part]} if observation.practice_part else {},
                     "question_id": part_id, "occurred_at": observation.occurred_at.isoformat(),
                     "score_awarded": part["achieved"], "full_score": part["total"],
                     "assessment": {"eligible": True, "granularity": "part", "part_id": part_id,
+                                   "point_observations": part["points"], "point_observations_available": True,
+                                   "loss_scope": ("local_only" if any(p["achieved"] < 1 for p in part["points"])
+                                       and all(p["achieved"] >= 1 or p.get("learning_impact") == "local" for p in part["points"])
+                                       else "mixed" if any(p["achieved"] < 1 and p.get("learning_impact") == "local" for p in part["points"]) else "other"),
                                    "part_difficulty": observation.part_difficulty, "evidence_weight": 1.}})
         return snapshot
 
@@ -4214,6 +4345,8 @@ class PersonalizedRecommendationModule:
             by_id = {candidate["question_id"]: candidate for candidate in candidates}
             printed = [by_id[value["question_id"]] for value in student["items"] if value is not item]
             def allowed_purpose(entry):
+                if item.get("local_practice"):
+                    return bool(entry.get("local_practice"))
                 if not config.remediation_only or config.paper_mode == 'shared':
                     return True
                 if item.get('practice_purpose') == 'consolidation':
@@ -4687,7 +4820,7 @@ def _draft_item(
         "selection_kind": selection_kind,
         **({key: deepcopy(match_details[key]) for key in (
             "match_level", "match_label", "matched_topic_keys", "matched_skill_keys", "source_part_id", "candidate_part_id",
-            "task_evidence_level", "practice_purpose", "difficulty_basis", "evidence_confidence"
+            "task_evidence_level", "practice_purpose", "difficulty_basis", "evidence_confidence", "local_practice"
         ) if key in match_details} if match_details else {}),
         "target": {
             key: deepcopy(value)

@@ -11,7 +11,7 @@ const props = defineProps<{
   steps: StepProgressStep[]; current: string
   suggestions: TodoRow[]; reports: TodoRow | null; reportsStale: number; reportsCurrent: number
 }>()
-defineEmits<{ open: [path: string]; select: [step: string]; retry: [] }>()
+defineEmits<{ open: [path: string]; create: []; select: [step: string]; retry: [] }>()
 const allDone = computed(() => props.steps.length > 0 && props.steps.every(step => step.status === 'done'))
 const assembly = computed(() => props.suggestions.find(row => row.id === 'assembly'))
 </script>
@@ -21,7 +21,7 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
     <div v-if="state === 'loading' && !overview" class="workbench-skeleton" role="status" aria-label="正在读取当前考试" aria-busy="true"><span v-for="n in 3" :key="n" /></div>
     <div v-else-if="state === 'error'" class="workbench-quiet" role="alert"><p>考试概况暂时无法读取</p><AppButton @click="$emit('retry')">重新加载</AppButton></div>
     <div v-else-if="sessionId === null" class="workbench-quiet">
-      <p>尚未选择考试</p><AppButton variant="primary" @click="$emit('open', '/sessions')">新建考试</AppButton>
+      <p>尚未选择考试</p><AppButton variant="primary" @click="$emit('create')">新建考试</AppButton>
       <p class="workbench-meta">可在左侧“当前考试”中切换</p>
     </div>
     <template v-else-if="overview?.current_session">

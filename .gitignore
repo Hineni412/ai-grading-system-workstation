@@ -42,6 +42,7 @@ dist/
 build/
 .portable_runtime_cache/
 node_modules/
+.pnpm-store/
 frontend/dist/
 frontend/coverage/
 frontend/playwright-report/
@@ -64,6 +65,8 @@ scratch/
 analysis_outputs/
 .codex-review/
 /论文修订输出/
+# 本机教学视频工程包含真实学生素材和生成文件，保留本地。
+/designs/teaching-achievement-video-20261108/
 
 # Local agent/tool session state
 .superpowers/

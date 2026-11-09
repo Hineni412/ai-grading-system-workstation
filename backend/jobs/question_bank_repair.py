@@ -258,9 +258,10 @@ def _repair_row_tokens(conn, question_ids=None) -> dict[int, str]:
     return tokens
 
 
-def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[int] | None = None) -> Path:
+def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[int] | None = None,
+                        display_source: str | None = None) -> Path:
     """Maintain repair rows after source writes; ordinary reads never call this."""
-    from question_bank.services.question_projection import projection_path
+    from question_bank.services.question_projection import projection_path, _projection_store
     from question_bank.services.question_read_service import _taxonomy_generation_token
     db = service.db_path
     path = projection_path(db, service.data_root)
@@ -272,7 +273,7 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                 "SELECT version FROM data_versions WHERE domain='materials'").fetchone()[0]),
                 int(conn.execute("SELECT version FROM data_versions WHERE domain='materials_global'").fetchone()[0])]
         path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(path)) as store:
+        with _projection_store(path) as store:
             if store.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
                 store.execute("PRAGMA journal_mode=WAL")
             store.executescript(_REPAIR_SCHEMA)
@@ -303,6 +304,10 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                     previous = {}
             if (previous.get('rules') == REPAIR_ROW_RULES and previous.get('source') == source
                     and previous.get('taxonomy_generation') == taxonomy_generation):
+                if display_source is not None:
+                    with store:
+                        store.execute("UPDATE repair_row_basis SET basis=json_set(basis,'$.display_source',?) WHERE id=1",
+                                      (display_source,))
                 return path
             selected = (question_ids if previous.get('basis') == basis
                         and previous.get('source', [None, None, None])[2] == source[2] else None)
@@ -360,7 +365,8 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                 store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, ?)",
                               (json.dumps({'rules': REPAIR_ROW_RULES, 'basis': basis, 'source': source, 'previews': metadata,
                                            'field_catalog_fingerprints': field_catalog_fingerprints,
-                                           'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups},
+                                           'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups,
+                                           **({'display_source': display_source} if display_source is not None else {})},
                                           ensure_ascii=False),))
     return path
 
@@ -442,12 +448,12 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
             type_count = sum(1 for (key,) in conn.execute(
                 "SELECT n.stable_key FROM knowledge_graph_node_profiles n JOIN knowledge_graph_releases r "
                 "ON r.release_id=n.release_id WHERE r.status='active' AND n.status='active'") if is_type_key(key))
-        from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
-        try:
-            taxonomy_revision = CurrentKnowledgeResolver.from_connection(conn).taxonomy_revision
-        except CurrentKnowledgeUnavailable:
-            taxonomy_revision = None
         if facet_catalog is None:
+            from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+            try:
+                taxonomy_revision = CurrentKnowledgeResolver.from_connection(conn).taxonomy_revision
+            except CurrentKnowledgeUnavailable:
+                taxonomy_revision = None
             taxonomy, lookup = _governance_for(service.db_path).snapshot_and_identity_lookup(taxonomy_revision=taxonomy_revision)
     review_by_id = {row['id']: row for row in review}
     lanes = dict(previous['all']['todo_counts']) if previous is not None else dict.fromkeys(('ai', 'criteria', 'source', 'no_link', 'pool'), 0)

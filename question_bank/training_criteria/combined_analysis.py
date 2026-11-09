@@ -3380,6 +3380,7 @@ def _govern_deferred_analysis_item(
         question_type_confirmed=question.question_type_confirmed,
         objective_response_shape=effective_shape,
         expected_answer=question.tagging_context.answer_text,
+        expected_tasks=question.source_tasks,
         expected_part_count=(
             len(question.explicit_part_labels)
             if question.explicit_part_labels

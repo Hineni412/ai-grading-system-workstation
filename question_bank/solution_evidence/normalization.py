@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from question_bank.parsers.type_detector import SourceQuestionTask
 
 from question_bank.solution_evidence.contracts import _reject_score_fields
 
@@ -117,6 +120,10 @@ _AUXILIARY_PART_TOKENS = {
 }
 
 
+class SourceTaskContractError(ValueError):
+    """模型判定内容与原题作答任务冲突。"""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelEvidenceNormalization:
     payload: dict[str, Any]
@@ -132,6 +139,7 @@ def normalize_model_solution_evidence(
     taxonomy_contract: Mapping[str, Any],
     question_type_confirmed: bool = True,
     expected_part_count: int | None = None,
+    expected_tasks: Sequence[SourceQuestionTask] = (),
     objective_response_shape: str = "unknown",
     expected_answer: str = "",
 ) -> ModelEvidenceNormalization:
@@ -211,6 +219,9 @@ def normalize_model_solution_evidence(
             if isinstance(raw_part, Mapping)
         ]
 
+    if expected_tasks:
+        _validate_source_tasks(parts, expected_tasks)
+
     if response_shape == "single_choice" or (
         response_shape == "unknown" and confirmed_type == "single_choice"
     ):
@@ -284,6 +295,44 @@ def normalize_model_solution_evidence(
         notes=tuple(dict.fromkeys(notes)),
         requires_review=requires_review,
     )
+
+
+def _source_task_label(value: object) -> str:
+    label = re.sub(r"\s+", "", str(value or ""))
+    label = label.translate(str.maketrans("（）０１２３４５６７８９", "()0123456789"))
+    label = re.sub(r"第(\d+)(?:小)?问", r"\1", label)
+    return re.sub(r"\((\d+)\)", r"\1", label)
+
+
+def _validate_source_tasks(
+    parts: Sequence[Mapping[str, Any]],
+    tasks: Sequence[SourceQuestionTask],
+) -> None:
+    if len(parts) != len(tasks):
+        raise SourceTaskContractError(
+            "显式小问结构不完整："
+            f"题干包含 {len(tasks)} 个作答任务，模型返回 {len(parts)} 个。"
+        )
+    result_modes = {"exact_objective", "short_answer_points"}
+    for index, (part, task) in enumerate(zip(parts, tasks), start=1):
+        if task.label and _source_task_label(part["label"]) != _source_task_label(task.label):
+            raise SourceTaskContractError(f"第 {index} 个判定单元未对应原题作答位置 {task.label}。")
+        mode = part["response_mode"]
+        expected_modes = result_modes if task.response_mode in result_modes else {task.response_mode}
+        if task.response_mode and mode not in expected_modes:
+            raise SourceTaskContractError(f"原题 {task.label} 的作答要求与模型评分方式不一致。")
+        if mode not in result_modes:
+            continue
+        if part["proof_obligations"] or part["visual_requirements"]:
+            raise SourceTaskContractError(f"原题 {task.label} 只判答案，不能要求证明或辅助作图。")
+        points = part["evidence_points"]
+        if any(point["depends_on"] for point in points):
+            raise SourceTaskContractError(f"原题 {task.label} 的答案项必须独立判定，不能依赖过程点。")
+        if task.response_mode in result_modes and task.answer_count is not None and len(points) > task.answer_count:
+            raise SourceTaskContractError(
+                f"原题 {task.label} 只有 {task.answer_count} 个答案位置，"
+                f"模型返回了 {len(points)} 个判定点，不能把参考过程计分。"
+            )
 
 
 def _normalize_part_shape(

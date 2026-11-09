@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 
 # 题干开头的分值标记，如“（12分）”。高分值是解答题的可靠信号。
 _LEADING_SCORE_RE = re.compile(r"^\s*[（(]\s*(\d+)\s*分\s*[)）]")
@@ -79,29 +80,100 @@ def subq_mark_labels(
     return tuple(labels)
 
 
-def headed_task_labels(text: object) -> tuple[str, ...]:
-    """Preserve task-heading scopes before interpreting their local numbering."""
-    value = str(text or "")
-    headings = list(re.finditer(r"【([^】\r\n]{1,12})】", value))
-    context_titles = {"问题情境", "背景材料", "情境引入", "阅读材料", "阅读理解"}
-    tasks = [heading for heading in headings if heading.group(1).strip() not in context_titles]
-    if len(tasks) < 2 or any(not re.search(
-        r"探索|探究|迁移|拓展|延伸|应用|实践|操作|尝试|发现|解决", heading.group(1),
-    ) for heading in tasks):
-        return ()
-    labels: list[str] = []
-    for heading in tasks:
-        index = headings.index(heading)
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(value)
-        title = heading.group(1).strip()
-        children = subq_mark_labels(value[heading.end():end])
-        if children and children != tuple(str(number) for number in range(1, len(children) + 1)):
-            return ()
-        if children:
-            labels.extend(f"{title}（{child}）" for child in children)
+@dataclass(frozen=True, slots=True)
+class SourceQuestionTask:
+    label: str
+    text: str
+    response_mode: str = ""
+    answer_count: int | None = None
+
+
+_SOURCE_HEADING_RE = re.compile(r"(?:^|\n)[ \t\u3000]*【([^】\r\n]{1,12})】")
+_SOURCE_BLANK_RE = re.compile(r"_{2,}|＿{2,}|﹏{2,}|[（(][ \t\u3000]+[）)]|<u>\s*</u>")
+_SOURCE_CONTEXT_TITLES = {"问题情境", "背景材料", "情境引入", "阅读材料", "阅读理解"}
+_SOURCE_CIRCLES = "①②③④⑤⑥⑦⑧⑨⑩"
+
+
+def _source_task_mode(text: str) -> tuple[str, int | None]:
+    cleaned = re.sub(r"(?:不需要|无需|不必|不用|不要求)(?:写出)?(?:证明|过程|推导)", "", text)
+    blanks = len(_SOURCE_BLANK_RE.findall(text)) or None
+    if re.search(r"证明|求证|说明(?:理由|原因)|(?:写出|写明|给出).{0,6}(?:过程|依据)|解答过程|计算过程", cleaned):
+        return "process_required", blanks
+    if re.search(r"画出|作出|作图|请画|请作|建立.{0,8}坐标系", cleaned):
+        return "visual_construction", blanks
+    if blanks or re.search(r"直接(?:写|填)|只(?:需|写).{0,8}答案|答案即可|不要求过程|无需过程|填表|填写表格", text):
+        return "short_answer_points", blanks
+    return "", None
+
+
+def _source_numbered_spans(text: str) -> list[tuple[str, int, int]]:
+    matches = [match for match in _SUBQ_CANDIDATE_RE.finditer(text)
+               if _is_subq_marker_context(text, match.start(), match.end())]
+    if not matches or len({match.group(1) for match in matches}) != len(matches):
+        return []
+    return [(match.group(1), match.start(), match.end()) for match in matches]
+
+
+def _source_task_leaves(text: str, *, title: str = "") -> list[SourceQuestionTask]:
+    numbered = _source_numbered_spans(text)
+    parents = [(f"{title}（{label}）" if title else label,
+                text[end:numbered[index + 1][1] if index + 1 < len(numbered) else len(text)])
+               for index, (label, _, end) in enumerate(numbered)] if numbered else [(title, text)]
+    tasks: list[SourceQuestionTask] = []
+    for label, body in parents:
+        children = [match for match in re.finditer(f"[{_SOURCE_CIRCLES}]", body)
+                    if not body[body.rfind("\n", 0, match.start()) + 1:match.start()].strip()
+                    or body[:match.start()].rstrip()[-1:] in "；;。．.：:,，"]
+        if children and [match.group() for match in children] == list(_SOURCE_CIRCLES[:len(children)]):
+            prefix = body[:children[0].start()]
+            for index, child in enumerate(children):
+                child_text = prefix + body[child.end():children[index + 1].start() if index + 1 < len(children) else len(body)]
+                mode, count = _source_task_mode(child_text)
+                parent_label = f"（{label}）" if label.isdigit() else label
+                tasks.append(SourceQuestionTask(parent_label + child.group(), child_text.strip(), mode, count))
         else:
-            labels.append(title)
-    return tuple(labels) if len(set(labels)) == len(labels) else ()
+            mode, count = _source_task_mode(body)
+            tasks.append(SourceQuestionTask(label, body.strip(), mode, count))
+    return tasks
+
+
+def source_question_tasks(text: object) -> tuple[SourceQuestionTask, ...]:
+    """Read answerable source locations without using the reference solution."""
+    value = str(text or "")
+    material = _MATERIAL_START_RE.search(value)
+    task_start = _MATERIAL_TASK_RE.search(value, material.end()) if material else None
+    if task_start and not _source_numbered_spans(value[:material.start()]):
+        value = value[task_start.end():]
+    headings = list(_SOURCE_HEADING_RE.finditer(value))
+    if not headings:
+        tasks = _source_task_leaves(value) if value.strip() else []
+        if len(tasks) == 1 and not tasks[0].label and not tasks[0].response_mode:
+            return ()
+        return tuple(tasks)
+    tasks: list[SourceQuestionTask] = []
+    prefix = value[:headings[0].start()]
+    if _source_numbered_spans(prefix):
+        tasks.extend(_source_task_leaves(prefix))
+    for index, heading in enumerate(headings):
+        title = heading.group(1).strip()
+        body = value[heading.end():headings[index + 1].start() if index + 1 < len(headings) else len(value)]
+        if title in _SOURCE_CONTEXT_TITLES:
+            continue
+        request_text = re.sub(r"(?:不需要|无需|不必|不用)证明", "", body)
+        if not _source_numbered_spans(body) and not _SOURCE_BLANK_RE.search(body) and not re.search(
+            r"求|计算|证明|说明|写出|填写|画出|作出|作图|判断|回答|补全|完成|选择|找出", request_text
+        ):
+            continue
+        tasks.extend(_source_task_leaves(body, title=title))
+    labels = [task.label for task in tasks]
+    return tuple(tasks) if len(labels) == len(set(labels)) else ()
+
+
+def headed_task_labels(text: object) -> tuple[str, ...]:
+    """Return source task paths only when standalone headings introduce them."""
+    if not _SOURCE_HEADING_RE.search(str(text or "")):
+        return ()
+    return tuple(task.label for task in source_question_tasks(text))
 
 # 分值达到该阈值时，即使题干含填空信号也按解答题处理。
 _FULL_SOLUTION_SCORE_THRESHOLD = 6

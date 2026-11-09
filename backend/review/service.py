@@ -1156,6 +1156,8 @@ def _normalize_teacher_steps(
         by_identity[key] = raw
     normalized = []
     ai_assessments = item.metadata.get("step_assessments")
+    teacher_review = item.metadata.get("teacher_review") or {}
+    saved_steps = teacher_review.get("steps", []) if teacher_review.get("revision") == item.revision else []
     for step in expected:
         key = (str(step.get("part_id") or ""), str(step.get("step_id") or ""))
         raw = by_identity.get(key)
@@ -1190,6 +1192,14 @@ def _normalize_teacher_steps(
                          if entry["part_id"] == key[0] and entry["step_id"] == carried), None)
         if awarded == 0 and previous and previous["score_awarded"] < previous["max_score"]:
             record["carried_error_from"] = carried
+        saved = next((entry for entry in saved_steps if entry.get("part_id") == key[0] and entry.get("step_id") == key[1]), None)
+        inherited = (saved.get("learning_impact") if saved and saved.get("score_awarded") == awarded
+                     else ai.get("learning_impact") if saved is None and source == "ai" else None)
+        impact = raw.get("learning_impact") if "learning_impact" in raw else inherited
+        if awarded < maximum and not record.get("carried_error_from") and impact in {"local", "method", "unknown"}:
+            record["learning_impact"] = impact
+        elif awarded < maximum and not record.get("carried_error_from") and "learning_impact" in raw:
+            record["learning_impact"] = None
         normalized.append(record)
     if sum(step["max_score"] for step in normalized) != item.max_score or sum(step["score_awarded"] for step in normalized) != total:
         raise ReviewValidationError("Teacher step scores must sum to the submitted question score.")

@@ -14,6 +14,7 @@ QUICK_TEST_PATHS = (
     *REVIEW_TEST_PATHS,
     SERIAL_TEST_PATHS[0],
     Path('tests/test_api_config_editor.py'),
+    Path('tests/test_api_grading_run_control.py'),
     Path('tests/test_llm_gateway.py'),
     Path('tests/training/test_personalized_recommendation.py'),
     Path('tests/test_report_ai_teacher_comparison.py'),
@@ -29,9 +30,7 @@ DATABASE_BASELINE_TEST_PATHS = frozenset(Path(path) for path in (
     'tests/test_api_question_bank_write_routes.py',
     'tests/test_api_training_routes.py',
     'tests/test_report_ai_teacher_comparison.py',
-    'tests/test_session_question_bank_sync_job.py',
     'tests/training/test_personalized_recommendation.py',
-    'tests/training/test_training_criterion_versioning.py',
 ))
 
 

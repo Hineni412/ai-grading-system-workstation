@@ -17,6 +17,8 @@ import { useJobStore } from '../stores/jobs'
 import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import PersonalReportReader from '../components/results-center/PersonalReportReader.vue'
 import ReportPipelineButton from '../components/results-center/ReportPipelineButton.vue'
+import PaperAssignmentTools from '../components/results-center/PaperAssignmentTools.vue'
+import { invalidatePipelineStatus } from '../components/results-center/pipeline-status-cache'
 import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.vue'
 import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
@@ -57,6 +59,8 @@ const matrixScroller = ref<HTMLElement | null>(null)
 const matrixCollapsed = ref(false)
 let pendingRestoration: ResultsViewState | null = null
 const selectedStudent = ref<ResultsCenterStudent | null>(null)
+const paperAssignmentTools = ref<InstanceType<typeof PaperAssignmentTools> | null>(null)
+const assignmentRefresh = ref(0)
 const drawerItemKey = ref<string | null>(null)
 const matrixSort = ref<{
   key: MatrixSortKey
@@ -774,6 +778,16 @@ async function onPaperPanelSaved(): Promise<void> {
   void refreshPersonalStates()
 }
 
+async function onAssignmentChanged(): Promise<void> {
+  const sessionId = sessionStore.selectedSessionId
+  if (sessionId === null) return
+  closeStudentDrawer()
+  invalidatePipelineStatus(sessionId)
+  assignmentRefresh.value++
+  await resultsStore.load(sessionId)
+  void refreshPersonalStates()
+}
+
 function openStudentDrawer(
   student: ResultsCenterStudent,
   event?: MouseEvent,
@@ -870,6 +884,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       </template>
       <template #actions>
         <ReportPipelineButton
+          :key="assignmentRefresh"
           v-if="sessionStore.selectedSessionId !== null && !(activeTab === 'analysis' && route.query.lesson === '1')"
           :session-id="sessionStore.selectedSessionId"
           :active-job="pipelineJob"
@@ -904,6 +919,8 @@ function closeStudentDrawer(restoreFocus = true): void {
         </PopoverRoot>
       </template>
     </PageHeader>
+    <PaperAssignmentTools v-if="sessionStore.selectedSessionId !== null && !isImportSession"
+      ref="paperAssignmentTools" :session-id="sessionStore.selectedSessionId" @changed="onAssignmentChanged" />
 
     <ClassAnalysisPanel
       v-if="activeTab === 'analysis'"
@@ -1224,6 +1241,8 @@ function closeStudentDrawer(restoreFocus = true): void {
             <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
             </div>
           </SheetHeader>
+          <AppButton v-if="!isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
+            variant="ghost" size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
           <StudentPaperPanel
             v-if="results"
             :session-id="results.session_id"

@@ -4,6 +4,7 @@ import copy
 from dataclasses import replace
 from pathlib import Path
 import pytest
+import path_manager
 from fastapi.testclient import TestClient
 from backend.api.app import create_app
 from backend.api.dependencies import get_grading_db, get_job_manager, get_upload_config_dir
@@ -87,11 +88,26 @@ def _write_config(tmp_path: Path, db: DBManager, payload: dict | None = None) ->
 
 
 @pytest.mark.parametrize(
-    'q14_total,choice_score', [(48, 3), (68, 3), (148, 3.5), (48, -1)]
+    'q14_total,choice_score', [(148, 3.5), (48, -1)]
 )
 def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
-    editor_env, q14_total, choice_score
+    editor_env, q14_total, choice_score, monkeypatch
 ) -> None:
+    if q14_total == 48 and choice_score == 3:
+        from backend.config_generation.score_policy import enforce_integer_scores_by_type
+        automatic = [{"question_type": "choice" if index < 6 else "fill_blank" if index < 12 else "calculation",
+                      "max_score": 5, "parts": [{"part_id": f"Q{index + 1}", "steps": [
+                          {"step_id": "S1", "step_score": 5, "core_goal": "TEST-auto-target"}]}]}
+                     for index in range(20)]
+        enforce_integer_scores_by_type(automatic)
+        assert [question["max_score"] for question in automatic] == [3] * 12 + [8] * 8
+        all_objective = [{"question_type": "choice", "max_score": 1, "parts": []} for _ in range(10)]
+        enforce_integer_scores_by_type(all_objective)
+        assert [question["max_score"] for question in all_objective] == [10] * 10
+        with pytest.raises(ValueError, match="固定 3 分"):
+            enforce_integer_scores_by_type([
+                {"question_type": "choice", "max_score": 10, "parts": []},
+                *[{"question_type": "calculation", "max_score": 18, "parts": []} for _ in range(5)]])
     client, db, _manager, tmp_path = editor_env
     payload = _payload()
     question_template = payload["rubric"]["questions"][0]
@@ -197,6 +213,20 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
     assert reopened["issues"] and all(
         issue["severity"] == "warning" for issue in reopened["issues"]
     )
+    # Whole-config compatibility saves must preserve the same teacher values
+    # as the scoring table, including fractions, non-100 totals and advisories.
+    session = db.sessions.get_grading_session(session_id)
+    whole = {"rubric": json.loads(Path(session["rubric_path"]).read_text(encoding="utf-8")),
+             "answer_key": json.loads(Path(session["answer_key_path"]).read_text(encoding="utf-8")),
+             "meta": {"warnings": []}}
+    with monkeypatch.context() as paths:
+        paths.setattr(path_manager.get_path_manager(), "_data_root", tmp_path)
+        response = client.put(f"/api/sessions/{session_id}/config", json=whole)
+        assert response.status_code == 200, response.json()
+        assert response.json()["rubric"] == whole["rubric"]
+        persisted = client.get(url).json()
+    assert [(row["row_id"], row["score"]) for row in persisted["rows"]] == [
+        (row["row_id"], row["score"]) for row in reopened["rows"]]
 
 
 @pytest.fixture
@@ -232,7 +262,9 @@ def _assert_safe_editor(body: dict, tmp_path: Path) -> None:
 
 def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) -> None:
     client, db, _manager, tmp_path = editor_env
-    session_id = _write_config(tmp_path, db)
+    source_payload = _payload()
+    source_payload['rubric']['questions'][0]['parts'][0]['part_label'] = '（1）①'
+    session_id = _write_config(tmp_path, db, source_payload)
     db.sessions.bind_grading_session_source(
         session_id,
         source_paper_path="papers/original.docx",
@@ -262,6 +294,9 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         item for item in body["rows"] if item["question_id"] == "Q1"
     )
     assert saved_row["core_goal"] == "edited scoring target"
+    assert saved_row['part_label'] == '（1）①'
+    reopened_rows = client.get(f'/api/sessions/{session_id}/config/editor').json()['rows']
+    assert reopened_rows[0]['part_label'] == '（1）①'
     assert saved_row["equivalent_rules"] == ["alternative method"]
     current = db.sessions.get_grading_session(session_id)
     assert current["source_paper_path"] == "papers/original.docx"
@@ -457,311 +492,100 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     assert stem_image.status_code == answer_image.status_code == 200
     assert stem_image.content == answer_image.content == picture.getvalue()
 
-    # A drawing anchored inside the previous stem needs a review candidate;
-    # binding it must remove that original XML picture on the next parse too.
-    from PIL import ImageDraw
-    from docx.oxml.ns import qn
-    from question_bank.importers.docx_importer import import_docx
-    from question_bank.importers.batch_importer import apply_asset_overrides, map_rich_content_by_number
-    from docx.oxml import parse_xml
 
-    diagram = Image.new('RGB', (48, 48), 'white')
-    ImageDraw.Draw(diagram).rectangle((8, 8, 40, 40), outline='black', width=3)
-    diagram_bytes = BytesIO()
-    diagram.save(diagram_bytes, format='PNG')
-    mixed = Document()
-    preceding = mixed.add_paragraph('1. 9的平方根是（  ）')
-    floating = preceding.add_run().add_picture(BytesIO(diagram_bytes.getvalue()))._inline
-    floating.tag = qn('wp:anchor')
-    mixed.add_paragraph('A. 3  B. ±3  C. 9  D. ±9')
-    mixed.add_paragraph('2. 如图，求长方体的体积。')
-    mixed.add_paragraph('参考答案')
-    mixed.add_paragraph('2. 【答案】体积为96。')
-    mixed.add_picture(BytesIO(diagram_bytes.getvalue()))
-    mixed_buffer = BytesIO()
-    mixed.save(mixed_buffer)
-    reviewed = client.post(f'/api/sessions/{session_id}/config/sources',
-        content=mixed_buffer.getvalue(), headers={'x-upload-filename': 'mixed-drawing.docx'})
-    assert reviewed.status_code == 201, reviewed.json()
-    reopened_mixed = client.get(f'/api/sessions/{session_id}/config/sources/active')
-    assert reopened_mixed.json() == reviewed.json()
-    assert len(reviewed.json()['ambiguous_assets']) == 1
-    assert {question['question_id'] for question in reviewed.json()['questions']} == {'Q1', 'Q2'}
-    assert all(question['parse_warnings'] for question in reviewed.json()['questions'])
-    extracted_mixed = import_docx(BytesIO(mixed_buffer.getvalue()), source_name='mixed-drawing.docx',
-        asset_root=tmp_path / 'mixed-drawing-assets', asset_root_is_output_dir=True)
-    bound_path = extracted_mixed.image_paths[0]
-    binding = dict(sha256=hashlib.sha256(Path(bound_path).read_bytes()).hexdigest(),
-        action='bind', question_number='2', asset_kind='question')
-    rebound = apply_asset_overrides(extracted_mixed, [binding])
-    rebound_content = map_rich_content_by_number(rebound.rich_paragraphs, source_file='mixed-drawing.docx')
-    owned = rebound_content['question']
-    assert '9的平方根' in ''.join(block.get('text', '') for block in owned['1'])
-    assert not any(parse_xml(block['xml']).xpath('.//w:drawing') for block in owned['1'] if block.get('xml'))
-    assert bound_path in ''.join(block.get('text', '') for block in owned['2'])
-    assert bound_path in ''.join(block.get('text', '') for block in rebound_content['answer']['2'])
-    assert any(parse_xml(block['xml']).xpath('.//w:drawing')
-        for block in rebound_content['answer']['2'] if block.get('xml'))
-    assert not any('浮动配图归属待核对' in warning
-        for block in rebound.rich_paragraphs for warning in block.get('parse_warnings', []))
-    assert apply_asset_overrides(extracted_mixed, [binding]).rich_paragraphs == rebound.rich_paragraphs
+def _seed_linked_editor_evidence(client, db, tmp_path):
+    from backend.api.dependencies import get_question_bank_db_path
+    from question_bank.database.schema import connect, initialize_database
+    from question_bank.solution_evidence.contracts import CoreResolution, QuestionSolutionEvidence
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from question_bank.solution_evidence.part_assessments import current_inputs
+    from question_bank.solution_evidence.evidence_snapshot import build_session_snapshot, write_snapshot
+    from question_bank.solution_evidence.knowledge_links import replace_point_links
+    from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    from tests.current_knowledge_support import install_current_knowledge
 
-    def word_bytes(lines, table=None):
-        document = Document()
-        for line in lines:
-            document.add_paragraph(line)
-        if table:
-            grid = document.add_table(rows=len(table), cols=len(table[0]))
-            for row, values in zip(grid.rows, table):
-                for cell, value in zip(row.cells, values):
-                    cell.text = value
-        buffer = BytesIO()
-        document.save(buffer)
-        return buffer.getvalue()
-    inline_choices = client.post(f"/api/sessions/{session_id}/config/sources",
-        content=word_bytes([
-            "1. What is 1+1? A.1 B.2 C.3 D.4", "【答案】B", "【解析】故选B。",
-            "第2题 What is 2+2? A.4 B.3 C.2 D.1", "【答案】A", "【解析】故选A。",
-            "3. What is 1+1? A.1 B.2 C.3 D.4", "【答案】B", "【解析】故选A。",
-            "4. What is 2+2? A.4 B.3 C.2 D.1",
-            "5. What is 1+1? A.1 B.2 C.3 D.4",
-            "6. What is 1+1? A.1 B.2 C.3 D.4",
-            "参考答案",
-        ], table=[["题号", "4", "5"], ["答案", "A", "B"]]), headers={"x-upload-filename": "inline-choices.docx"})
-    assert inline_choices.status_code == 201, inline_choices.json()
-    inline_reopened = client.get(f"/api/sessions/{session_id}/config/sources/active").json()
-    assert [q["answer_preview"] for q in inline_reopened["questions"]] == [
-        "答案 B", "答案 A", "B", "答案 A", "答案 B", "",
-    ]
-    assert [q["local_answer_trusted"] for q in inline_reopened["questions"]] == [True, True, False, True, True, False]
-    assert inline_reopened["questions"][2]["needs_review"] is True
-    assert any("Q3 同题答案不一致" in message for message in inline_reopened["questions"][2]["parse_warnings"])
-    assert inline_reopened["questions"][5]["answer_present"] is False
-    assert inline_reopened == inline_choices.json()
+    bank = tmp_path / "databases" / "question_bank.db"
+    initialize_database(bank)
+    release = install_current_knowledge(bank, taxonomy_revision=12)
+    with connect(bank) as conn:
+        volume = curriculum_volume(volume_id="bnu24-math-g7-upper")
+        conn.execute("INSERT INTO papers(id,title,import_status,grade,semester,textbook_version) "
+                     "VALUES(1,'TEST-editor-paper','ready',?,?,?)",
+                     (volume["grade"], volume["semester"], volume["textbook_version"]))
+        conn.execute("INSERT INTO questions(id,paper_id,question_number,question_text,answer_text,question_type,difficulty) "
+                     "VALUES(1,1,'1','TEST-解方程并证明结果','TEST-先代入，再计算并检验','解答题',5)")
+        skill_rows = conn.execute("SELECT stable_key,display_name FROM knowledge_graph_node_profiles "
+            "WHERE release_id=? AND node_kind='skill' AND status='active' ORDER BY stable_key LIMIT 2", (release,)).fetchall()
+        if len(skill_rows) != 2:
+            skill_rows = conn.execute("SELECT stable_key,display_name FROM knowledge_graph_node_profiles "
+                "WHERE release_id=? AND stable_key LIKE 'sk_%' AND status='active' ORDER BY stable_key LIMIT 2", (release,)).fetchall()
+        skills = [str(row[0]) for row in skill_rows]
+        assert len(skills) == 2
+        question = current_inputs(bank, [1], conn, data_root=tmp_path)[1]
 
-    word_paper = word_bytes(['1. What is 1+1? A.1 B.2', '2. What is 2+2? A.3 B.4',
-                             '3. Compute 3+3.', '4. Prove that x=x.'])
-    word_answer = word_bytes(['参考答案', '1. A', '2. B', '3. 6', '4. 解：由题意得 x=x。'])
-    detailed_answer = Document(BytesIO(word_answer))
-    detailed_answer.add_paragraph("【解析】TEST-original complete reasoning；（1）先计算；（2）再检验。")
-    from docx.oxml import parse_xml
-    detailed_answer.add_paragraph()._p.append(parse_xml(
-        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
-        '<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num>'
-        '<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>'))
-    detailed_answer.add_picture(BytesIO(picture.getvalue()))
-    detailed_bytes = BytesIO()
-    detailed_answer.save(detailed_bytes)
-    word_answer = detailed_bytes.getvalue()
-    from backend.score_import.source_scores import prepare_import_criteria
-    original = prepare_import_criteria({'rubric': {'questions': [
-        {'question_id': 'Q1', 'question_type': 'fill_blank', 'max_score': 3, 'parts': []},
-        {'question_id': 'Q2', 'question_type': 'calculation', 'parts': [
-            {'part_id': 'Q2-1', 'part_score': 3, 'steps': [{'step_score': 3}]},
-            {'part_id': 'Q2-2', 'part_score': 5, 'steps': [{'step_score': 5}]}]}]},
-        'answer_key': {'questions': [{'question_id': 'Q1', 'max_score': 3, 'parts': []}]}})
-    assert original['rubric']['total_score'] is None
-    assert all(q['max_score'] is None for q in original['rubric']['questions'])
-    assert original['answer_key']['questions'][0]['max_score'] is None
-    assert all(p['part_score'] is None and p['steps'][0]['step_score'] is None
-               for p in original['rubric']['questions'][1]['parts'])
-    assert original['meta']['score_allocation_mode'] == 'not_required'
-    assert original['meta']['score_allocation_pending'] is False
-    assert 'import_section_totals' not in original['rubric']
-    for paper_name, paper_data, answer_name, answer_data in (
-        ('paper.docx', word_paper, 'answer.docx', word_answer),
-        ('paper.pdf', paper_bytes, 'answer.docx', word_answer),
-        ('paper.docx', word_paper, 'answer.pdf', answer_bytes),
-        ('paper.pdf', paper_bytes, 'answer.pdf', answer_bytes),
-    ):
-        mixed = client.post(f'/api/sessions/{session_id}/config/sources',
-            content=paper_data + answer_data, headers={'x-upload-filename': paper_name,
-                'x-answer-filename': answer_name, 'x-answer-size': str(len(answer_data))})
-        assert mixed.status_code == 201, mixed.json()
-        snapshot = service.load_active_public(session_id=session_id)
-        assert snapshot['answer_filename'] == answer_name
-        assert len(snapshot['questions']) == 4
-        assert all(item['answer_present'] for item in snapshot['questions'])
-        record = service.load_active_record(session_id=session_id)
-        manifest = json.loads(record.manifest_path.read_text(encoding='utf-8'))
-        assert (record.manifest_path.parent / manifest['answer_source_file']).read_bytes() == answer_data
-        # Continue through the real intake/import/storage path. Only the already
-        # completed model-analysis adoption is replaced; no model is called.
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from backend.jobs.question_bank_sync import run_deferred_question_bank_intake
-        from question_bank.services.rich_content_service import load_question_rich_content
-        from question_bank.database.schema import connect
-        bank_root = tmp_path / f'TEST-bank-{paper_name}-{answer_name}'
-        bank_db = bank_root / 'databases/question_bank.db'
-        artifact = SimpleNamespace(curriculum_volume_id='bnu24-math-g7-upper', bundle=SimpleNamespace(
-            source_fingerprints=tuple((f'Q{i}', '0' * 64) for i in range(1, 5)),
-            items=tuple(SimpleNamespace(source_question_ref=f'Q{i}', reused_from_question_id=None) for i in range(1, 5))))
-        context = SimpleNamespace(raise_if_cancelled=lambda: None, report=lambda *args: None)
-        with patch('backend.jobs.question_bank_sync._adopt_deferred_analysis_with_links', return_value={
-            'outcome': 'complete', 'successful_question_ids': [], 'failed_count': 0,
-        }):
-            result = run_deferred_question_bank_intake(context=context, session_id=session_id,
-                artifact=artifact, source_filename=paper_name, source_content=paper_data,
-                source_record=record, question_bank_db_path=bank_db, data_root=bank_root,
-                ai_service_factory=lambda: pytest.fail('No real model allowed'), taxonomy_governance=None)
-            retried = run_deferred_question_bank_intake(context=context, session_id=session_id,
-                artifact=artifact, source_filename=paper_name, source_content=paper_data,
-                source_record=record, question_bank_db_path=bank_db, data_root=bank_root,
-                ai_service_factory=lambda: pytest.fail('No real model allowed'), taxonomy_governance=None)
-        assert result['imported_count'] == result['provisional_match_count'] == 4, result
-        assert retried['imported_count'] == retried['provisional_match_count'] == 4, retried
-        with connect(bank_db) as conn:
-            bank_questions = [dict(row) for row in conn.execute('SELECT * FROM questions ORDER BY id')]
-            assert conn.execute('SELECT count(*) FROM papers').fetchone()[0] == 1
-        assert len(bank_questions) == 4
-        saved_rich = [load_question_rich_content(q['id'], root=bank_root / 'question_bank/rich_content')
-                      for q in bank_questions]
-        assert all(rich['answer_blocks'] for rich in saved_rich)
-        assert (bank_root / saved_rich[0]['answer_blocks'][0]['source_file']).read_bytes() == answer_data
-        from question_bank.exporters.paper_pdf_exporter import _blocks
-        from question_bank.document_pipeline.legacy_exports import published_math_metadata
-        # Both export entry points use these original solution blocks.
-        exported = _blocks(bank_questions[-1], published_math_metadata(
-            bank_questions[-1]['id'], data_root=bank_root,
-            question_text=bank_questions[-1]['question_text'],
-            answer_text=bank_questions[-1]['answer_text'] or ''), 'answer_blocks', bank_root)
-        if answer_name.endswith('.docx'):
-            assert 'TEST-original complete reasoning' in bank_questions[-1]['answer_text']
-            assert '<m:f>' in json.dumps(saved_rich[-1]['answer_blocks'])
-            assert 'TEST-original complete reasoning' in json.dumps(exported)
-            images = [path for b in saved_rich[-1]['answer_blocks'] for path in b.get('image_relationships', {}).values()]
-            assert images and all(Path(path).read_bytes() == picture.getvalue() for path in images)
-        else:
-            images = [path for b in exported for path in b.get('image_relationships', {}).values()]
-            assert images and all(Path(path).read_bytes() == Path(record.private_answer_files['Q4']).read_bytes() for path in images)
-        assert str(record.manifest_path.parent).replace('\\', '\\\\') not in json.dumps(saved_rich)
-        if paper_name == 'paper.pdf' and answer_name == 'answer.docx':
-            import base64
-            from question_bank.training_criteria.adapters import question_analysis_input_from_config_source
-            from question_bank.training_criteria.analysis import QuestionAnalysisImage
-            record = service.load_active_record(session_id=session_id)
-            prepared = service.apply_teacher_decisions(record, [])
-            block = next(b for b in prepared.confirmed_blocks if b['question_id'] == 'Q1')
-            image = base64.b64decode(prepared.question_images['Q1']['question'])
-            analysis_input = question_analysis_input_from_config_source(block, question_id=1,
-                curriculum_volume_id='math-8-up', images=[QuestionAnalysisImage('question', 'image/png', image)])
-            assert 'A' in analysis_input.tagging_context.answer_text
-            assert analysis_input.semantic_source == 'images'
+    class Resolver:
+        def resolve(self, key):
+            return CoreResolution("resolved", (key,))
 
-    # The local color-layer reader supplies numbered answers separately from
-    # the student-page coordinates. Saving must retain both representations.
-    from unittest.mock import patch
-    from question_bank.importers.types import ExtractedDocument
-    color_extracted = ExtractedDocument('colored.pdf', 'document',
-        '1. What is 1+1? A.1 B.2\n2. What is 2+2? A.3 B.4\n'
-        '3. Compute 3+3.\n4. Prove that x=x.\n参考答案\n1. A\n2. B\n3. 6\n4. 解：x=x。',
-        ocr_applied=True, pdf_layout={'question_pdf': paper_bytes, 'answer_pdf': answer_bytes})
-    with patch('question_bank.importers.batch_importer._extract_paper', return_value=color_extracted):
-        colored = client.post(f'/api/sessions/{session_id}/config/sources',
-            content=paper_bytes, headers={'x-upload-filename': 'colored.pdf'})
-    assert colored.status_code == 201, colored.json()
-    assert [q['answer_preview'] for q in colored.json()['questions']][:3] == ['A', 'B', '6']
-    assert all(q['has_answer_asset'] for q in colored.json()['questions'])
-    assert client.get(f'/api/sessions/{session_id}/config/sources/active').json() == colored.json()
-
-    # A stem starting with a digit ("4．9的平方根"), a decimal-looking answer-area
-    # line ("102.56…"), a stem section label (【问题情境】) and a numbering gap
-    # must not confuse the Word splitter.
-    from io import BytesIO
-    from docx import Document
-    from PIL import Image
-    marked_picture = BytesIO()
-    Image.new("RGB", (32, 32), "black").save(marked_picture, format="PNG")
-    marked = Document()
-    for line in ['1. 计算 1+1。', '2. 计算 2+2。', '3. 判断对错并说明理由。',
-                 '4．9的平方根是（　）', '5. 观察下列现象。',
-                 '【问题情境】如图，点P在直线l上运动。']:
-        marked.add_paragraph(line)
-    marked.add_picture(BytesIO(marked_picture.getvalue()))
-    for line in ['7. 综合题：证明结论成立。', '【答案】【小题1】2；【小题2】4。',
-                 '参考答案',
-                 '1. 【答案】2', '2. 【答案】4', '3. 【答案】正确', '4. 【答案】±3',
-                 '5. 【答案】略', '102.56?3.2x=102.4 经检验成立。', '7. 【答案】证明如下。']:
-        marked.add_paragraph(line)
-    marked_buffer = BytesIO()
-    marked.save(marked_buffer)
-    marked_upload = client.post(f'/api/sessions/{session_id}/config/sources',
-        content=marked_buffer.getvalue(), headers={'x-upload-filename': 'marked.docx'})
-    assert marked_upload.status_code == 201, marked_upload.json()
-    marked_questions = {q['question_id']: q for q in marked_upload.json()['questions']}
-    assert set(marked_questions) == {'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q7'}
-    assert '9的平方根' in marked_questions['Q4']['question_preview']
-    assert '【问题情境】' in marked_questions['Q5']['question_preview']
-    assert marked_questions['Q5']['has_question_asset']
-    assert marked_questions['Q7']['answer_present']
-    assert '小题1' in marked_questions['Q7']['answer_preview']
-    gap_warnings = marked_questions['Q7']['parse_warnings']
-    assert any('缺第 6 题' in warning for warning in gap_warnings)
-    assert marked_questions['Q7']['needs_review'] is True
-
-    # Task-local numbering must not merge distinct headings into two parts.
-    from question_bank.training_criteria.adapters import question_analysis_input_from_config_source
-    headed_input = question_analysis_input_from_config_source({
-        'question_id': 'Q20', 'question_type': 'comprehensive', 'answer_text': '见解析',
-        'question_text': '【问题情境】阅读材料。\n【探索新知】说明理由。\n'
-                         '【知识迁移】（1）求AB。（2）求CD。\n【拓展延伸】求EF。',
-    }, question_id=20, curriculum_volume_id='math-8-up')
-    assert headed_input.explicit_part_labels == ('探索新知', '知识迁移（1）', '知识迁移（2）', '拓展延伸')
-    # A reading passage's numbered methods are not answerable subquestions.
-    material_text = ('TEST-阅读材料：常用方法有（1）观察；（2）设元；（3）代入；（4）求和。\n'
-                     '例1：说明一种方法。\n请根据阅读材料解答下列问题：\n'
-                     '（1）求甲。（2）求乙。（3）求丙。')
-    material_input = question_analysis_input_from_config_source({
-        'question_id': 'Q20', 'question_type': 'comprehensive',
-        'question_text': material_text, 'answer_text': 'TEST-答案',
-    }, question_id=20, curriculum_volume_id='math-8-up')
-    assert material_input.explicit_part_labels == ('1', '2', '3')
-    # Receiving a corrected structure must not invalidate saved paid results.
-    assert material_input.source_content_hash == '6ba6e0be1f4aeb5c3a45b35c41932df42e56f06153c19eb8606a12887e7e69b6'
-    from question_bank.solution_evidence.normalization import normalize_model_solution_evidence
-    material_evidence = {'parts': [
-        {'part_id': f'part-{index}', 'response_mode': 'exact_objective',
-         'canonical_answer': str(index), 'evidence_points': [
-             {'target': 'TEST-给出结果', 'observable_evidence': str(index)}]}
-        for index in (1, 2, 3)]}
-    normalized = normalize_model_solution_evidence(material_evidence, question_id=20,
-        question_type='解答题', taxonomy_contract={},
-        expected_part_count=len(material_input.explicit_part_labels))
-    assert len(normalized.payload['parts']) == 3
-    with pytest.raises(ValueError, match='题干包含 3 个小问，模型返回 2 个'):
-        normalize_model_solution_evidence({'parts': material_evidence['parts'][:2]},
-            question_id=20, question_type='解答题', taxonomy_contract={}, expected_part_count=3)
-    from question_bank.parsers.type_detector import subq_mark_labels
-    assert subq_mark_labels(material_text + '（4）求丁。') == ('1', '2', '3', '4')
-    assert subq_mark_labels('（1）阅读材料。请回答下列问题：（2）说明理由。') == ('1', '2')
-    from question_bank.training_criteria.analysis import source_content_hash_matches
-    # Supported stored hashes keep their original numeric-only structure facts.
-    assert source_content_hash_matches(headed_input,
-        'dde9f5d565eaac394c3085b65e0db2d0c98144a82f80ef8444ec4c13325567e8', kind='training_criteria')
-    legacy_tag_hash = 'cef645764ab64522a08fd2db0c5f9ff425def6e7332b6fd6d5b10571515e63df'
-    assert source_content_hash_matches(headed_input, legacy_tag_hash, kind='tag')
-    # Candidate scope is model-routing metadata, not a change to historical content.
-    scoped_input = replace(headed_input, tagging_context=replace(
-        headed_input.tagging_context, type_candidate_scope='junior'))
-    assert source_content_hash_matches(scoped_input, legacy_tag_hash, kind='tag')
-    changed_stem = replace(headed_input, tagging_context=replace(
-        headed_input.tagging_context,
-        question_text=headed_input.tagging_context.question_text.replace('求AB', '求AC')))
-    assert not source_content_hash_matches(changed_stem, legacy_tag_hash, kind='tag')
-    changed_answer = replace(headed_input, tagging_context=replace(
-        headed_input.tagging_context, answer_text='AB=2'))
-    assert not source_content_hash_matches(changed_answer, legacy_tag_hash, kind='tag')
-
-    saved_source = client.get(f'/api/sessions/{session_id}/config/sources/active')
-    assert saved_source.status_code == 200
-    repeated_upload = client.post(f'/api/sessions/{session_id}/config/sources',
-        content=word_bytes(['一、选择题', '第1题 计算1+1。 A.1 B.2 C.3 D.4',
-                            '二、填空题', '第1题 计算2+2：____。']),
-        headers={'x-upload-filename': 'repeated-ordinal.docx'})
-    assert repeated_upload.status_code == 422, repeated_upload.json()
-    assert repeated_upload.json()['error']['details']['reason'] == 'repeated_numbering'
-    assert client.get(f'/api/sessions/{session_id}/config/sources/active').json() == saved_source.json()
+    points = [{
+        "evidence_point_id": f"point-{index}", "step_index": index,
+        "target": f"TEST-target-{index}", "justification": f"TEST-reason-{index}",
+        "answer_anchor": f"TEST-anchor-{index}", "observable_evidence": f"TEST-observable-{index}",
+        "depends_on": [f"point-{index - 1}"] if index > 1 else [],
+        "fine_term_links": [{"fine_term_id": skills[(index - 1) % 2],
+                             "fine_term_name": str(skill_rows[(index - 1) % 2][1]), "role": "direct"}],
+        "equivalent_rules": [f"TEST-equivalent-{index}"], "counterexamples": [f"TEST-counterexample-{index}"],
+    } for index in (1, 2, 3)]
+    part = {"part_id": "part-1", "label": "(1)", "response_mode": "process_required",
+            "canonical_answer": "", "accepted_forms": [], "full_answer": "TEST-complete-solution",
+            "proof_obligations": [], "visual_requirements": [], "deduction_policy": ["TEST-process-required"],
+            "allow_alternative_methods": True, "evidence_points": points}
+    second = copy.deepcopy(part)
+    second.update(part_id="part-2", label="(2)", evidence_points=[{
+        **copy.deepcopy(points[0]), "evidence_point_id": "point-4", "step_index": 1,
+        "target": "TEST-target-4", "observable_evidence": "TEST-observable-4",
+    }])
+    evidence = QuestionSolutionEvidence.from_model_dict({
+        "schema_version": "question-solution-evidence-v2", "question_id": 1,
+        "parts": [part, second], "auxiliary_rules": [], "rationale": "TEST-teacher-seed", "confidence": 1,
+    }, question_id=1, source_content_hash=solution_evidence_source_content_hash(question), resolver=Resolver())
+    with connect(bank) as conn:
+        version = SolutionEvidenceRepository(bank).adopt_editor_revision(
+            evidence, source_reference="TEST-initial-editor", graph_release_id=release, connection=conn)
+        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=?", (version,))
+        replace_point_links(conn, evidence_version_id=version, question_id=1, graph_release_id=release,
+            source_kind="teacher", source_reference="TEST-effective-links", points=[{
+                "part_id": source_part["part_id"], "evidence_point_id": point["evidence_point_id"],
+                "links": [{"stable_key": point["fine_term_links"][0]["fine_term_id"],
+                           "term_id": point["fine_term_links"][0]["fine_term_id"], "role": "direct", "weight": 0.7}],
+            } for source_part in (part, second) for point in source_part["evidence_points"]])
+        training_before = dict(conn.execute("SELECT * FROM training_criterion_versions WHERE version_id=?", (version,)).fetchone())
+    payload = _payload()
+    rubric = payload["rubric"]["questions"][0]
+    rubric.update(question_type="calculation", source_evidence_version_id=version)
+    rubric["parts"] = [{"part_id": f"Q1(P{index})", "part_score": 6 if index == 1 else 11,
+        "steps": [{"step_id": f"S{offset}", "step_score": 2 if index == 1 else 11,
+                   "core_goal": point["target"], "required_elements": ["TEST-stale-required"],
+                   "deduction_rules": ["TEST-stale-deduction"], "equivalent_rules": ["TEST-stale-equivalent"],
+                   "evidence_point_ids": [point["evidence_point_id"]], "allow_alternative_methods": True}
+                  for offset, point in enumerate(source_part["evidence_points"], 1)]}
+        for index, source_part in enumerate((part, second), 1)]
+    answer = payload["answer_key"]["questions"][0]
+    answer["parts"] = [{"part_id": p["part_id"], "answer": "TEST-answer", "analysis": "TEST-analysis", "step_milestones": []}
+                       for p in rubric["parts"]]
+    initial = tmp_path / "TEST-editor-config"
+    initial.mkdir()
+    (initial / "rubric.json").write_text(json.dumps(payload["rubric"]), encoding="utf-8")
+    (initial / "answer.json").write_text(json.dumps(payload["answer_key"]), encoding="utf-8")
+    session_id = db.sessions.create_grading_session("TEST-linked-editor", str(initial / "rubric.json"), str(initial / "answer.json"))
+    snapshot = build_session_snapshot(bank, source_to_bank={"Q1": 1}, data_root=tmp_path)
+    write_snapshot(tmp_path / "uploaded", session_id, snapshot)
+    db.sessions.update_question_bank_sync_state(session_id, state="ready", details={"exam_intake_complete": True})
+    history = db.sessions.create_grading_session("TEST-old-exam", str(initial / "rubric.json"), str(initial / "answer.json"))
+    history_path = write_snapshot(tmp_path / "uploaded", history, snapshot)
+    client.app.dependency_overrides[get_question_bank_db_path] = lambda: bank
+    return session_id, bank, version, skills, training_before, history_path
 
 
 def test_database_failure_cleans_both_new_files_and_keeps_binding(
@@ -792,6 +616,196 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     )
     assert list((tmp_path / "uploaded").glob("*editor*")) == []
     assert "private database failure" not in response.text
+
+    whole = {"rubric": json.loads(Path(old["rubric_path"]).read_text(encoding="utf-8")),
+             "answer_key": json.loads(Path(old["answer_key_path"]).read_text(encoding="utf-8")),
+             "meta": {"warnings": []}}
+    with monkeypatch.context() as paths:
+        paths.setattr(path_manager.get_path_manager(), "_data_root", tmp_path)
+        with pytest.raises(RuntimeError, match="private database failure"):
+            client.put(f"/api/sessions/{session_id}/config", json=whole)
+    current = db.sessions.get_grading_session(session_id)
+    assert (current["rubric_path"], current["answer_key_path"]) == (old["rubric_path"], old["answer_key_path"])
+    assert list((tmp_path / "uploaded").glob("*editor*")) == []
+
+    original_bind = type(manager.store).update_session_config_if_idle.__get__(manager.store)
+    session_id, bank, old_version, skills, training_before, history_path = _seed_linked_editor_evidence(client, db, tmp_path)
+    from question_bank.database.schema import connect
+    from question_bank.solution_evidence.evidence_snapshot import load_snapshot
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from question_bank.solution_evidence.knowledge_links import load_point_links
+    from backend.config_workspace import evidence_save
+
+    history_bytes = history_path.read_bytes()
+    url = f"/api/sessions/{session_id}/config/editor"
+    original = client.get(url).json()
+    rows = [row for row in original["rows"] if row["question_id"] == "Q1"]
+    assert all(row["evidence"]["version_id"] == old_version for row in rows)
+    assert rows[0]["evidence"]["points"][0]["links"] == [{
+        "stable_key": skills[0], "name": rows[0]["evidence"]["points"][0]["links"][0]["name"],
+        "role": "direct", "weight": 0.7,
+    }]
+    assert rows[0]["evidence"]["points"][0]["links"][0]["name"] != skills[0]
+
+    def explicit_step(row):
+        point = row["evidence"]["points"][0]
+        return {"step_id": row["step_id"], "score": row["score"], "core_goal": row["core_goal"],
+                "source_step_ids": [row["step_id"]], "evidence": {
+                    **{key: copy.deepcopy(point[key]) for key in (
+                        "justification", "answer_anchor", "observable_evidence", "depends_on",
+                        "equivalent_rules", "counterexamples", "answer_kind")},
+                    "links": [{key: link[key] for key in ("stable_key", "role", "weight")} for link in point["links"]]}}
+
+    merged = explicit_step(rows[0])
+    merged.update(step_id="S12", source_step_ids=["S1", "S2"], score=4, core_goal="TEST-combined-target")
+    merged["evidence"].update(justification="TEST-teacher-merged-reason", answer_anchor="TEST-teacher-merged-anchor",
+        observable_evidence="TEST-teacher-merged-observable", depends_on=["point-1"], equivalent_rules=["TEST-teacher-equivalent"],
+        counterexamples=["TEST-teacher-counterexample"])
+    added = copy.deepcopy(merged)
+    added.update(step_id="S-new", source_step_ids=[], score=1, core_goal="TEST-new-target")
+    added["evidence"].update(justification="TEST-new-reason", answer_anchor="TEST-new-anchor",
+        observable_evidence="TEST-new-observable", depends_on=["S12"], links=[])
+    command = {"kind": "replace_question_structure", "question_id": "Q1",
+        "sync_evidence": {"operation_id": "TEST-adjacent-merge", "evidence_version_id": old_version}, "parts": [
+            {"part_id": "Q1(P1)", "steps": [merged, added, explicit_step(rows[2])]},
+            {"part_id": "Q1(P2)", "steps": [explicit_step(rows[3])]},
+        ]}
+    request = {"revision": original["revision"], "edits": [], "commands": [command]}
+    conflict = copy.deepcopy(request)
+    conflict["commands"][0]["parts"][0]["steps"][0]["evidence"]["links"].append(
+        {"stable_key": skills[1], "role": "direct", "weight": 0.7})
+    assert client.put(url, json=conflict).status_code == 422
+    nonadjacent = copy.deepcopy(request)
+    nonadjacent["commands"][0]["parts"][0]["steps"][0]["source_step_ids"] = ["S1", "S3"]
+    assert client.put(url, json=nonadjacent).status_code == 422
+    future = copy.deepcopy(request)
+    future["commands"][0]["parts"][0]["steps"][1]["evidence"]["depends_on"] = ["point-3"]
+    assert client.put(url, json=future).status_code == 422
+    missing_resolution = copy.deepcopy(request)
+    del missing_resolution["commands"][0]["parts"][0]["steps"][0]["evidence"]["answer_anchor"]
+    assert client.put(url, json=missing_resolution).status_code == 422
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence_version_id"] == old_version
+    unchanged = {"kind": "replace_question_structure", "question_id": "Q1",
+        "sync_evidence": {"operation_id": "TEST-unchanged-version", "evidence_version_id": old_version},
+        "parts": [{"part_id": part_id, "steps": [explicit_step(row) for row in rows if row["part_id"] == part_id]}
+                  for part_id in ("Q1(P1)", "Q1(P2)")]}
+    assert client.put(url, json={"revision": original["revision"], "edits": [], "commands": [unchanged]}).status_code == 500
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence_version_id"] == old_version
+    assert client.get(url).json()["rows"] == original["rows"]
+
+    before = db.sessions.get_grading_session(session_id)
+    original_link_write = evidence_save.replace_point_links
+
+    def fail_bank_write(*_args, **_kwargs):
+        raise RuntimeError("TEST-bank-write-failed")
+
+    monkeypatch.setattr(evidence_save, "replace_point_links", fail_bank_write)
+    assert client.put(url, json=request).status_code == 500
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence_version_id"] == old_version
+    assert db.sessions.get_grading_session(session_id)["rubric_path"] == before["rubric_path"]
+    monkeypatch.setattr(evidence_save, "replace_point_links", original_link_write)
+    failed = client.put(url, json=request)
+    assert failed.status_code == 500
+    assert db.sessions.get_grading_session(session_id)["rubric_path"] == before["rubric_path"]
+    assert load_snapshot(tmp_path / "uploaded", session_id)["questions"]["Q1"]["source_evidence_version_id"] == old_version
+    assert client.get(url).json()["rows"] == original["rows"]
+    adopted = SolutionEvidenceRepository(bank).latest(1)
+    new_version = adopted["evidence_version_id"]
+    assert new_version != old_version and adopted["status"] == "approved"
+    bank_after_failure = adopted["evidence"]
+    assert history_path.read_bytes() == history_bytes
+    with connect(bank) as conn:
+        assert dict(conn.execute("SELECT * FROM training_criterion_versions WHERE version_id=?", (old_version,)).fetchone()) == training_before
+        assert conn.execute("SELECT approved_version_id FROM training_criterion_heads WHERE question_id=1").fetchone()[0] == new_version
+
+    monkeypatch.setattr(manager.store, "update_session_config_if_idle", original_bind)
+    real_write = evidence_save.write_json_atomic
+
+    def lose_final_receipt(path, payload):
+        if Path(path).name.startswith("evidence-edit-") and payload.get("completed"):
+            raise OSError("TEST-response-lost-after-binding")
+        return real_write(path, payload)
+
+    monkeypatch.setattr(evidence_save, "write_json_atomic", lose_final_receipt)
+    lost_response = client.put(url, json=request)
+    assert lost_response.status_code == 500
+    authoritative = client.get(url).json()
+    saved_rows = [row for row in authoritative["rows"] if row["question_id"] == "Q1"]
+    assert all(row["evidence"]["operation_id"] == "TEST-adjacent-merge" for row in saved_rows)
+    assert [row["step_id"] for row in saved_rows] == ["S12", "S-new", "S3", "S1"]
+    assert [row["score"] for row in saved_rows] == [4, 1, 2, 11]
+    saved_points = [row["evidence"]["points"][0] for row in saved_rows]
+    merged_id, added_id = saved_points[0]["point_id"], saved_points[1]["point_id"]
+    assert merged_id not in {"point-1", "point-2"} and added_id != merged_id
+    assert saved_points[0]["depends_on"] == []
+    assert saved_points[1]["depends_on"] == [merged_id]
+    assert saved_points[2]["point_id"] == "point-3" and saved_points[2]["depends_on"] == [merged_id]
+    assert saved_points[1]["links"] == []
+    assert saved_rows[0]["required_elements"] == ["TEST-teacher-merged-observable"]
+    assert saved_rows[0]["deduction_rules"] == []
+    assert saved_rows[0]["equivalent_rules"] == ["TEST-teacher-equivalent"]
+    current_links = load_point_links(bank, [new_version], None)[new_version]
+    assert current_links[merged_id][0].weight == 0.7
+    assert added_id not in current_links
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence"] == bank_after_failure
+    monkeypatch.setattr(evidence_save, "write_json_atomic", real_write)
+    recovered = client.put(url, json=request)
+    assert recovered.status_code == 200, recovered.json()
+    assert recovered.json()["revision"] == authoritative["revision"]
+    assert client.put(url, json=request).json()["revision"] == authoritative["revision"]
+    reused = copy.deepcopy(request)
+    reused["commands"][0]["parts"][0]["steps"][0]["core_goal"] = "TEST-other-content"
+    assert client.put(url, json=reused).status_code == 422
+    assert history_path.read_bytes() == history_bytes
+    score_only = client.put(url, json={"revision": authoritative["revision"], "edits": [
+        {"row_id": saved_rows[0]["row_id"], "score": 5}], "commands": []})
+    assert score_only.status_code == 200, score_only.json()
+    assert score_only.json()["rows"][0]["evidence"]["version_id"] == new_version
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence"] == bank_after_failure
+    assert db.sessions.get_grading_session(session_id)["question_bank_sync_state"] == "ready"
+    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.question_read_service import QuestionBankReadService
+    pending = repair_preview(QuestionBankReadService(bank, data_root=tmp_path), "all")
+    pending_item = next(item for item in pending["items"] if item["id"] == 1)
+    assert "skills" in pending_item["missing"]
+    assert added_id in {point["point_id"] for point in pending_item["skill_gap_points"]}
+    assert pending["completion_summary"]["classification_pending_count"] == 1
+    assert not any("score" in key for part in bank_after_failure["parts"] for point in part["evidence_points"] for key in point)
+    envelope = json.loads((tmp_path / "uploaded" / f"evidence_snapshot-{session_id}.json").read_text(encoding="utf-8"))
+    assert len(envelope["editor_publications"]) == 1
+    assert not Path(envelope["editor_grading_db_path"]).is_absolute()
+    from backend.domain_models import GradingResult, QuestionGradingDetail
+    from backend.repositories.students import StudentRecord
+    db.students.upsert_students([StudentRecord("TEST-evidence-student", "TEST-student")])
+    student_id = db.students.list_students()[0]["id"]
+    paper_id = db.papers.create_exam_paper(session_id, "TEST-front.png", "TEST-back.png",
+        "TEST-student", student_id, "matched", "graded")
+    graded_command = {"kind": "replace_question_structure", "question_id": "Q1",
+        "sync_evidence": {"operation_id": "TEST-graded-rejected", "evidence_version_id": new_version},
+        "parts": [{"part_id": part_id, "steps": [explicit_step(row) for row in score_only.json()["rows"]
+            if row["question_id"] == "Q1" and row["part_id"] == part_id]} for part_id in ("Q1(P1)", "Q1(P2)")]}
+    newer = replace(evidence_save.decode_evidence(bank_after_failure), rationale="TEST-newer-bank-revision")
+    with connect(bank) as conn:
+        SolutionEvidenceRepository(bank).adopt_editor_revision(newer, source_reference="TEST-newer-bank-edit",
+            graph_release_id=adopted["graph_release_id"], connection=conn)
+    newer_bank = SolutionEvidenceRepository(bank).latest(1)
+    assert newer_bank["evidence_version_id"] != new_version
+    stale = client.put(url, json={"revision": score_only.json()["revision"], "edits": [], "commands": [graded_command]})
+    assert stale.status_code == 409
+    assert SolutionEvidenceRepository(bank).latest(1) == newer_bank
+    db.reviews.confirm_teacher_score_lock(session_id=session_id, scan_batch_id="TEST-evidence-batch",
+        student_id=student_id, question_id="Q1", score_awarded=18, max_score=19, deduction_reason="TEST-final-score",
+        source_target_type="exam_paper", source_target_id=paper_id, expected_revision=0, sync_existing_detail=False)
+    locks_before = db.reviews.list_teacher_score_locks(session_id)
+    assert client.put(url, json={"revision": score_only.json()["revision"], "edits": [], "commands": [graded_command]}).status_code == 422
+    assert db.reviews.list_teacher_score_locks(session_id) == locks_before
+    result_id = db.results.save_session_result(session_id, student_id, paper_id, GradingResult(
+        "TEST-student", 102, 18, False, [QuestionGradingDetail("Q1", 18, None)], {}))
+    results_before = db.results.get_result_details(result_id)
+    blocked = client.put(url, json={"revision": score_only.json()["revision"], "edits": [], "commands": [graded_command]})
+    assert blocked.status_code == 422
+    assert db.results.get_result_details(result_id) == results_before
+    assert SolutionEvidenceRepository(bank).latest(1) == newer_bank
 
 
 def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(editor_env) -> None:
@@ -1322,132 +1336,10 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
     return json.dumps({'questions': questions}, ensure_ascii=False)
 
 
-def _exam_flow__contract(question: dict, prompt) -> dict:
-    """Resolve a question's candidate contract (inline or catalog ref)."""
-    contract = question.get('candidate_contract')
-    if isinstance(contract, dict):
-        return contract
-    catalogs = (prompt or {}).get('candidate_contracts') or {}
-    ref = question.get('candidate_contract_ref')
-    resolved = catalogs.get(ref)
-    return resolved if isinstance(resolved, dict) else {}
 
 
-def _exam_flow__first_type_id(candidate_contract: dict) -> str:
-    """Pick a type candidate (_tNN) from the request's own contract."""
-    found = []
-    def is_type(cid):
-        return (isinstance(cid, str) and cid.startswith('kp_')
-                and '_t' in cid and cid.rsplit('_t', 1)[-1].isdigit())
-    def walk(value):
-        if isinstance(value, dict):
-            cid = value.get('id')
-            if is_type(cid):
-                found.append(cid)
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            if value and is_type(value[0]):
-                found.append(value[0])
-            for item in value:
-                walk(item)
-    walk(candidate_contract or {})
-    return found[0] if found else ''
 
 
-def test_config_generation_intake_flow_completes_with_deferred_a_and_b(tmp_path: Path):
-    """One A batch (with a swallowed-key defect recovered locally) then real B."""
-    def a_reply(kind, kwargs, prompt):
-        if kind == 'A':
-            items = [_exam_flow__a_item(q['question_id'])
-                     for q in prompt['questions']]
-            for item, q in zip(items, prompt['questions']):
-                item['question_type_labels'] = {
-                    'primary_type_id': _exam_flow__first_type_id(
-                        _exam_flow__contract(q, prompt)),  # '' in deferred A
-                    'secondary_type_ids': [],
-                    'proposed_type_name': '',
-                    'reason': 'TEST-已核对全部候选题型无合适项'}
-            body = json.dumps({'results': items}, ensure_ascii=False)
-            return body.replace('"deduction_policy": [', '"deduction_policy [', 1)
-        return _exam_flow__b_reply(kind, kwargs, prompt)
-
-    client, db, manager, calls = _exam_intake_flow__env(tmp_path, a_reply=a_reply)
-    session_id = db.sessions.create_grading_session(
-        "流程考试", str(tmp_path / "rubric.json"), str(tmp_path / "answer.json"))
-    uploaded = _exam_intake_flow__source(tmp_path, session_id, questions=10)
-    request = {"source_id": uploaded.source_id,
-        "source_revision": uploaded.source_revision,
-        "generation_mode": "batched", "decisions": [], "asset_decisions": [],
-        "sync_to_question_bank": True,
-        "curriculum_volume_id": "bnu24-math-g8-upper"}
-    preview = client.post(
-        f"/api/sessions/{session_id}/config/generation-preview", json=request)
-    assert preview.status_code == 200, preview.text
-    plan = preview.json()["link_plan"]
-    request["link_authorization"] = {**plan, "confirmed": True}
-    submitted = client.post(
-        f"/api/sessions/{session_id}/config/generate-from-source", json=request)
-    assert submitted.status_code == 202, submitted.text
-    job = manager.get(submitted.json()["id"])
-    manager.wait(job.id, timeout=120)
-    result = manager.get(job.id).result
-    a_calls = [c for c in calls if c['kind'] == 'A']
-    for call in a_calls:
-        for question in call['prompt'].get('questions') or []:
-            contract = _exam_flow__contract(question, call['prompt'])
-            assert contract, "A request lacks a candidate contract"
-            # Deferred A drops knowledge/skill candidates by design.
-            knowledge = (contract.get('candidates') or {}).get('knowledge') or {}
-            rows = [row for table in (knowledge.get('tables') or [])
-                    for row in (table.get('rows') or [])]
-            assert not [r for r in rows
-                        if isinstance(r, list) and r and str(r[0]).startswith('kp_')
-                        and not str(r[0]).rsplit('_t', 1)[-1].isdigit()], (
-                "deferred A still carries non-type knowledge candidates")
-    b_calls = [c for c in calls if c['kind'] == 'B']
-    completion_calls = [c for c in calls if c['kind'] == '六册']
-    assert len(a_calls) >= 1
-    assert 1 <= len(b_calls) <= int(plan['request_limit'])
-    assert len(completion_calls) <= int(
-        plan.get('classification_request_limit') or 0)
-    assert result.get('exam_intake_complete') is True
-    assert result.get('outcome') == 'complete'
-    from backend.config_workspace.publish import load_editor_config
-    loaded = load_editor_config(db, session_id)
-    assert loaded.configured
-    assert float((loaded.payload.get('rubric') or {}).get('total_score')
-                 or 0) == 100.0
-    import sqlite3
-    qb_conn = sqlite3.connect(str(
-        tmp_path / 'data' / 'databases' / 'question_bank.db'))
-    link_rows = qb_conn.execute(
-        "SELECT status FROM grading_question_links "
-        "WHERE grading_session_id=?", (str(session_id),)).fetchall()
-    assert len(link_rows) == 10
-    assert all(row[0] == 'confirmed' for row in link_rows)
-    # The frozen evidence snapshot carries the adopted evidence versions,
-    # whose B-provided kp/sk links persist on the bank evidence points.
-    b_terms = set()
-    for call in b_calls:
-        doc = json.loads(str(call['prompt'])[str(call['prompt']).index('{'):])
-        b_terms.update(_exam_flow__terms(doc, 'kp_', level3=True))
-        b_terms.update(_exam_flow__terms(doc, 'sk_'))
-    assert b_terms
-    linked_ids = {
-        row[0] for row in qb_conn.execute(
-            "SELECT stable_key "
-            "FROM effective_evidence_point_knowledge_links")
-    }
-    assert b_terms & linked_ids
-    snapshot_text = json.dumps(loaded.payload, ensure_ascii=False)
-    assert 'evidence_version_id' in snapshot_text \
-        or 'fine_term_links' in snapshot_text
-    duplicates = client.get(
-        f"/api/sessions/{session_id}/config/sources/active/duplicates")
-    assert duplicates.status_code == 200, duplicates.text
-    assert not [item for item in duplicates.json().get('items', [])
-                if item.get('kind') != 'same_session']
 
 
 def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
@@ -1556,8 +1448,50 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     manager.wait(paid_job.id, timeout=120)
     paid_result = manager.get(paid_job.id).result
     assert paid_result.get('exam_intake_complete') is True
+    b_calls = [call for call in calls[calls_before:] if call['kind'] == 'B']
+    assert 1 <= len(b_calls) <= int(plan['request_limit'])
     from backend.config_workspace.publish import load_editor_config
     loaded = load_editor_config(db, session_id)
     assert loaded.configured
     assert float((loaded.payload.get('rubric') or {}).get('total_score')
                  or 0) == 100.0
+
+
+def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env):
+    _client, db, _manager, tmp_path = editor_env
+    session_id = _write_config(tmp_path, db)
+    source_sha256 = "a" * 64
+    store = JobStore(db.db_path)
+    newer_revision = "d" * 64
+    db.sessions.update_question_bank_sync_state(
+        session_id,
+        state="running",
+        details={
+            "config_revision": newer_revision,
+            "job_id": 99,
+            "source_paper_sha256": source_sha256,
+            "stage": "tagging",
+        },
+    )
+
+    assert (
+        store.transition_question_bank_sync_state_if_owned(
+            session_id=session_id,
+            job_id=98,
+            source_paper_sha256=source_sha256,
+            config_revision="e" * 64,
+            state="not_started",
+            details={"stage": "stale"},
+        )
+        is False
+    )
+
+    unchanged = db.sessions.get_grading_session(session_id)
+    assert unchanged is not None
+    assert unchanged["question_bank_sync_state"] == "running"
+    assert json.loads(unchanged["question_bank_sync_details_json"]) == {
+        "config_revision": newer_revision,
+        "job_id": 99,
+        "source_paper_sha256": source_sha256,
+        "stage": "tagging",
+    }

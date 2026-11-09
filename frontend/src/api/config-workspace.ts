@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import { isEditorEvidence, type EditorEvidence, type ScoringEvidenceInput } from './config-evidence'
 import { decodeJobResponse, type JobResponse } from './jobs'
 import { decodeChapterTypePlan, type ChapterTypePlan, type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
 import {
@@ -182,6 +183,7 @@ export interface ConfigEditorRow {
   response_mode?: string
   allow_alternative_methods?: boolean
   equivalent_rules?: string[]
+  evidence?: EditorEvidence | null
 }
 
 export interface ConfigEditorIssue {
@@ -224,12 +226,23 @@ export interface ConfigEditorEdit {
 }
 
 export interface ManualPartInput { part_id: string; score: number; core_goal: string }
-export interface ManualScoringStepInput { step_id: string; score: number; core_goal: string }
+export interface ManualScoringStepInput {
+  step_id: string
+  score: number
+  core_goal: string
+  source_step_ids?: string[]
+  evidence?: ScoringEvidenceInput
+}
 export interface ManualQuestionPartInput { part_id: string; steps: ManualScoringStepInput[] }
 export type ConfigEditorCommand =
   | { kind: 'split'; question_id: string; count: number; style: 'subquestion' | 'blank' }
   | { kind: 'replace_parts'; question_id: string; parts: ManualPartInput[] }
-  | { kind: 'replace_question_structure'; question_id: string; parts: ManualQuestionPartInput[] }
+  | {
+    kind: 'replace_question_structure'
+    question_id: string
+    parts: ManualQuestionPartInput[]
+    sync_evidence?: { operation_id: string; evidence_version_id: string }
+  }
 
 export interface ConfigEditorSaveRequest {
   revision: string
@@ -381,7 +394,7 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     'score', 'standard_answer', 'accepted_answers', 'match_rule',
     'answer_only_max_score', 'require_final_answer', 'required_elements', 'deduction_rules',
     'part_deduction_rules', 'final_answer_rule',
-    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score'].filter((key) => key in value),
+    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score', 'evidence'].filter((key) => key in value),
   ])) return false
   return ['row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type',
     'core_goal', 'standard_answer', 'match_rule', 'final_answer_rule']
@@ -398,6 +411,7 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     && (value.response_mode === undefined || typeof value.response_mode === 'string')
     && (value.allow_alternative_methods === undefined || typeof value.allow_alternative_methods === 'boolean')
     && (value.equivalent_rules === undefined || isStringArray(value.equivalent_rules))
+    && (value.evidence === undefined || value.evidence === null || isEditorEvidence(value.evidence))
 }
 
 function isEditorIssue(value: unknown): value is ConfigEditorIssue {

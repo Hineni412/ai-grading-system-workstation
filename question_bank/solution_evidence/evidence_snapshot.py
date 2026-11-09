@@ -54,7 +54,38 @@ def load_snapshot(
         return None
     if not isinstance(payload.get("questions"), dict):
         return None
-    return payload
+    return _selected_editor_snapshot(payload, grading_session_id, path.parent)
+
+
+def _selected_editor_snapshot(payload: dict[str, Any], session_id: str | int, directory: Path) -> dict[str, Any]:
+    publications = payload.get("editor_publications")
+    if not publications:
+        return payload
+    from path_manager import resolve_stored_file_path
+    from contextlib import closing
+
+    db_path = Path(payload["editor_grading_db_path"])
+    if not db_path.is_absolute():
+        db_path = (directory / db_path).resolve()
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT rubric_path FROM grading_sessions WHERE id=?", (int(session_id),)).fetchone()
+    if row is not None and row[0]:
+        data_root = db_path.parent.parent if db_path.parent.name == "databases" else None
+        rubric_path = resolve_stored_file_path(row[0], data_root=data_root)
+        rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
+        versions = {str(q.get("question_id")): q.get("source_evidence_version_id")
+                    for q in rubric.get("questions", [])}
+        operations = {str(q.get("question_id")): q.get("evidence_edit_operation_id")
+                      for q in rubric.get("questions", [])}
+        # Config binding is the commit point. Staging both snapshots before
+        # binding keeps the old exam readable even after an interrupted save.
+        for publication in reversed(publications):
+            if (all(versions.get(qid) == version for qid, version in publication["versions"].items())
+                    and all(operations.get(qid) == operation
+                            for qid, operation in publication.get("operations", {}).items())):
+                return publication["snapshot"]
+    return {key: value for key, value in payload.items()
+            if key not in {"editor_publications", "editor_grading_db_path"}}
 
 
 def has_saved_exam_reference(upload_config_dir: Path, record_ids: tuple[str, ...]) -> bool:
@@ -92,20 +123,18 @@ def build_session_snapshot(
         version_rows = (
             conn.execute(
                 f"""
+                WITH preferred AS (
+                    SELECT rowid AS chosen_rowid,
+                           ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY
+                               status='approved' DESC,created_at DESC,rowid DESC) AS position
+                    FROM question_solution_evidence_versions
+                    WHERE status IN ('proposed','approved')
+                      AND question_id IN (SELECT value FROM json_each(?))
+                )
                 SELECT v.question_id, v.evidence_version_id, v.evidence_json,
                        v.graph_release_id
                 FROM question_solution_evidence_versions v
-                JOIN (
-                    SELECT question_id, MAX(created_at) AS max_created
-                    FROM question_solution_evidence_versions
-                    WHERE status IN ('proposed', 'approved')
-                    GROUP BY question_id
-                ) m
-                  ON m.question_id = v.question_id
-                 AND m.max_created = v.created_at
-                WHERE v.status IN ('proposed', 'approved')
-                  AND v.question_id IN (
-                      SELECT value FROM json_each(?))
+                WHERE v.rowid IN (SELECT chosen_rowid FROM preferred WHERE position=1)
                 """,
                 (json.dumps(bank_ids),),
             ).fetchall()

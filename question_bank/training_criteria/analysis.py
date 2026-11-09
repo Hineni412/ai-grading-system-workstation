@@ -37,12 +37,13 @@ from question_bank.models.tag_schema import (
 from question_bank.parsers.type_detector import (
     ESSAY_SUBTYPES,
     QUESTION_TYPES,
-    headed_task_labels,
+    SourceQuestionTask,
+    source_question_tasks,
     subq_mark_labels,
 )
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
-from question_bank.solution_evidence.normalization import model_question_id
+from question_bank.solution_evidence.normalization import SourceTaskContractError, model_question_id
 from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
 
 AnalysisProjection = Literal["both", "tag", "training_criteria"]
@@ -142,7 +143,9 @@ class _ProjectionFailure:
 
 
 def _projection_failure(exc: BaseException, validation_category: str) -> _ProjectionFailure:
-    if isinstance(exc, AnalysisRecoveryError):
+    if isinstance(exc, SourceTaskContractError):
+        category = "source_task_contract"
+    elif isinstance(exc, AnalysisRecoveryError):
         category = exc.category
     elif isinstance(exc, (ValueError, TypeError)):
         category = validation_category
@@ -340,17 +343,17 @@ class QuestionAnalysisInput:
         return question_content_hash(self)
 
     @property
+    def source_tasks(self) -> tuple[SourceQuestionTask, ...]:
+        if self.semantic_source == "images":
+            return ()
+        return source_question_tasks(self.tagging_context.question_text)
+
+    @property
     def explicit_part_labels(self) -> tuple[str, ...]:
-        """Return explicit task headings or a sequential (1)(2)... structure."""
-
-        headed = headed_task_labels(self.tagging_context.question_text)
-        if headed:
-            return headed
-
-        # subq_mark_labels 与 parsers/type_detector 的排除语义一致：
-        # 公式下标 S_(1)、指数 x^(1)、分数 (1)/(2)、函数参数 f(1) 和
-        # 图(1)/式(1) 等编号引用都不算小问；真实小问标记不受影响。
-        return _numbered_part_labels(self.tagging_context.question_text, include_material=False)
+        tasks = self.source_tasks
+        if tasks and all(task.label for task in tasks):
+            return tuple(task.label for task in tasks)
+        return ()
 
     @property
     def question_type_group(self) -> str:
@@ -1665,8 +1668,10 @@ class CombinedQuestionAnalysisModule:
                             )
                             if failure:
                                 failures['training_criteria'] = failure
-                    failed_here = {part for part, failure in failures.items()
-                        if failure.category in {'tag_validation', 'evidence_validation', 'criteria_validation'}}
+                    failed_here = set()
+                    if not any(failure.category == "source_task_contract" for failure in failures.values()):
+                        failed_here = {part for part, failure in failures.items()
+                            if failure.category in {'tag_validation', 'evidence_validation', 'criteria_validation'}}
                     for failure in failures.values():
                         if stops_batch_scheduling(failure.category):
                             stop_scheduling = True

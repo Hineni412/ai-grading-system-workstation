@@ -16,7 +16,8 @@ def enforce_integer_scores_by_type(
 ) -> None:
     """Force integer question scores.
 
-    * Objective questions (choice / fill_blank): equal score within each type.
+    * Mixed papers use 3 points per choice / fill_blank question.
+    * All-objective papers retain a feasible equal score within each type.
     * Solution / proof / comprehensive questions: preserve individual proportional
       scores (scaled to integers) — do NOT force same score across the group.
     """
@@ -42,10 +43,9 @@ def _solve_global_question_scores(
 ) -> list[int]:
     """Find the closest globally feasible integer allocation.
 
-    Objective questions share one score within each normalized type. All other
-    questions are independent. The search may move the objective/solution
-    budget boundary when the AI-proposed boundary is not mathematically
-    feasible.
+    Mixed papers fix choice and fill-blank scores at three. All-objective
+    papers share a feasible score within each type. Solution questions keep
+    independent scores under the paper's existing score hierarchy.
     """
     if not questions:
         return []
@@ -93,10 +93,12 @@ def _solve_global_question_scores(
     states: dict[int, list[tuple[float, list[int]]]] = {0: [(0.0, [])]}
     for indexes in units:
         weight = len(indexes)
+        qtype = _normalize_type(str(questions[indexes[0]].get("question_type") or ""))
+        allowed_scores = (3,) if solution_units and qtype in {"choice", "fill_blank"} else range(1, max_question_score + 1)
         next_states: dict[int, list[tuple[float, list[int]]]] = {}
         for total_so_far, candidates in states.items():
             for cost_so_far, path_so_far in candidates:
-                for score in range(1, max_question_score + 1):
+                for score in allowed_scores:
                     new_total = total_so_far + weight * score
                     if new_total > target_total:
                         break
@@ -129,6 +131,11 @@ def _solve_global_question_scores(
             solved = candidate
             break
     if solved is None:
+        if solution_units and any(qtype in {"choice", "fill_blank"} for qtype in objective_indexes):
+            raise ValueError(
+                f"选择题和填空题每题固定 3 分后，无法在解答题每题 1 至 {max_question_score} 分及现有配分规则内凑成 {target_total} 分。"
+                "请检查试卷题目结构，或由教师手动设置分值。"
+            )
         counts = ", ".join(
             f"{qtype}:{len(indexes)}题" for qtype, indexes in objective_indexes.items()
         )

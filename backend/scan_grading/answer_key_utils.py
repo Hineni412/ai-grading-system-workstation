@@ -3,6 +3,23 @@ from __future__ import annotations
 from typing import Any
 
 _LEGACY_FALLBACK_KEYS = ("standard_answer", "correct_answer", "answer", "answers", "reference_answer")
+_ANSWER_SCORE_FIELDS = {
+    "score", "total_score", "max_score", "part_score", "step_score",
+    "score_awarded", "answer_only_max_score", "partial_credit",
+}
+
+
+def answer_material_without_scores(value: Any) -> Any:
+    """Copy answer material for grading; this exam's rubric alone owns scores."""
+    if isinstance(value, dict):
+        return {
+            key: answer_material_without_scores(item)
+            for key, item in value.items()
+            if key not in _ANSWER_SCORE_FIELDS
+        }
+    if isinstance(value, list):
+        return [answer_material_without_scores(item) for item in value]
+    return value
 
 
 def answer_forms_for_question(answer_key: dict, question_id: str) -> list[str]:

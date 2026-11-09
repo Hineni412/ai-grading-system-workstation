@@ -298,13 +298,7 @@ export interface QuestionBankPaperPermanentDeleteSelection {
 export interface QuestionBankPaperPermanentDeleteImpact {
   paper_count: number
   question_count: number
-  tag_count: number
-  analysis_record_count: number
-  training_link_count: number
-  knowledge_graph_link_count: number
-  owned_file_count: number
-  shared_file_count: number
-  taxonomy_proposal_count: number
+  retained_shared_question_count: number
   permanent_delete_phrase: string
 }
 
@@ -318,6 +312,7 @@ export interface QuestionBankPaperPermanentDeleteResult {
   deleted_file_count: number
   skipped_shared_file_count: number
   storage_cleanup_pending: boolean
+  post_delete_updates_pending: boolean
 }
 
 export type CurriculumSectionKind =
@@ -1558,24 +1553,25 @@ export function decodeQuestionBankPaperMetadataResult(
 export function decodeQuestionBankPaperPermanentDeleteImpact(
   value: unknown,
 ): QuestionBankPaperPermanentDeleteImpact {
-  const countKeys = [
-    'question_count', 'tag_count', 'analysis_record_count', 'training_link_count',
-    'knowledge_graph_link_count', 'owned_file_count', 'shared_file_count',
-    'taxonomy_proposal_count',
-  ]
   if (
     !isRecord(value)
     || !hasExactKeys(value, [
-      'paper_count', ...countKeys, 'permanent_delete_phrase',
+      'paper_count', 'question_count', 'retained_shared_question_count', 'permanent_delete_phrase',
     ])
     || !isPositiveInteger(value.paper_count)
-    || !countKeys.every((key) => isNonnegativeInteger(value[key]))
+    || !isNonnegativeInteger(value.question_count)
+    || !isNonnegativeInteger(value.retained_shared_question_count)
     || typeof value.permanent_delete_phrase !== 'string'
     || !value.permanent_delete_phrase.trim()
   ) {
     throw new Error('Invalid paper permanent deletion impact')
   }
-  return value as unknown as QuestionBankPaperPermanentDeleteImpact
+  return {
+    paper_count: value.paper_count,
+    question_count: value.question_count,
+    retained_shared_question_count: value.retained_shared_question_count,
+    permanent_delete_phrase: value.permanent_delete_phrase,
+  }
 }
 
 export function decodeQuestionBankPaperPermanentDeleteResult(
@@ -1589,12 +1585,13 @@ export function decodeQuestionBankPaperPermanentDeleteResult(
   if (
     !isRecord(value)
     || !hasExactKeys(value, [
-      'deleted_paper_ids', ...countKeys, 'storage_cleanup_pending',
+      'deleted_paper_ids', ...countKeys, 'storage_cleanup_pending', 'post_delete_updates_pending',
     ])
     || !Array.isArray(value.deleted_paper_ids)
     || !value.deleted_paper_ids.every(isPositiveInteger)
     || !countKeys.every((key) => isNonnegativeInteger(value[key]))
     || typeof value.storage_cleanup_pending !== 'boolean'
+    || typeof value.post_delete_updates_pending !== 'boolean'
   ) {
     throw new Error('Invalid paper permanent deletion result')
   }

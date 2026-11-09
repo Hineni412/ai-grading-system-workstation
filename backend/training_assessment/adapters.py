@@ -141,6 +141,12 @@ def _assessment_prompt(
                         "Equivalent valid methods may satisfy a point.",
                         "Blank work is not automatically unreadable.",
                         "Return short evidence that a teacher can verify.",
+                        "For not_met, return learning_impact: local only when the work "
+                        "demonstrates a valid method and understanding but has an isolated "
+                        "execution slip or an omitted required premise; method for incorrect "
+                        "rules, modeling or understanding; unknown when evidence is insufficient. "
+                        "A calculation error alone does not establish local. Explain using the "
+                        "same evidence field. Keep the point not_met. Other states return null.",
                         "Never produce a score, total score, grade, rank, "
                         "or point value.",
                     ],

@@ -2782,24 +2782,6 @@ def preview_paper_permanent_deletion(
             "paper_not_found",
             "找不到这份试卷。请刷新题库后重试。",
         ) from exc
-    except PaperPermanentDeleteConflict as exc:
-        raise ApiError(
-            409,
-            "paper_permanent_delete_conflict",
-            "试卷内容已发生变化。请刷新题库，重新查看影响后再删除。",
-        ) from exc
-    except PaperPermanentDeleteDependencyConflict as exc:
-        raise ApiError(
-            409,
-            "paper_permanent_delete_dependency_conflict",
-            "题库中存在当前版本无法安全处理的关联数据。请先更新应用，再重新删除；本次没有删除任何内容。",
-        ) from exc
-    except PaperPermanentDeleteStorageIncomplete as exc:
-        raise ApiError(
-            409,
-            "paper_permanent_delete_storage_incomplete",
-            "试卷文件未通过安全删除检查。请关闭可能占用文件的 Word 或 PDF 后重试；本次没有删除任何内容。",
-        ) from exc
     return QuestionPaperPermanentDeleteImpactResponse(**impact.__dict__)
 
 
@@ -2863,6 +2845,7 @@ def permanently_delete_papers(
         deleted_file_count=result.deleted_file_count,
         skipped_shared_file_count=result.skipped_shared_file_count,
         storage_cleanup_pending=result.storage_cleanup_pending,
+        post_delete_updates_pending=result.post_delete_updates_pending,
     )
 
 

@@ -1078,6 +1078,102 @@
   flex: none;
 }
 
+.scoring-unit-editor__step {
+  min-width: 0;
+}
+
+.scoring-unit-editor__step.is-expanded {
+  grid-column: 1 / -1;
+}
+
+.scoring-unit-editor input.scoring-unit-editor__pick,
+.scoring-evidence input[type="checkbox"],
+.scoring-evidence input[type="radio"] {
+  flex: none;
+  width: var(--space-4);
+  min-height: var(--space-4);
+  height: var(--space-4);
+  accent-color: var(--color-accent);
+}
+
+.scoring-unit-editor__merge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.scoring-unit-editor button.scoring-unit-editor__inspect {
+  width: 100%;
+  border: 0;
+  color: var(--color-accent-hover);
+  text-align: start;
+  font-size: var(--font-size-caption);
+}
+
+.scoring-evidence {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-surface);
+}
+
+.scoring-evidence__note {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-body);
+}
+
+.scoring-evidence__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.scoring-evidence__wide {
+  grid-column: 1 / -1;
+}
+
+.scoring-unit-editor .scoring-evidence__fields > label {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.scoring-evidence textarea,
+.scoring-evidence select {
+  width: 100%;
+  max-block-size: 12lh;
+}
+
+.scoring-evidence__label,
+.scoring-evidence legend {
+  font-size: var(--font-size-caption);
+  color: var(--color-text-secondary);
+}
+
+.scoring-evidence__conflict,
+.scoring-evidence__dependencies {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-control);
+}
+
+.scoring-unit-editor label.scoring-evidence__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .scoring-unit-editor__goal {
   flex: 1 1 auto;
   min-width: 0;

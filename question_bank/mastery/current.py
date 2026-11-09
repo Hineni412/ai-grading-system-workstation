@@ -13,7 +13,7 @@ from typing import Any
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.question_types import is_training_target, question_type_key, target_kind_for_key
 from question_bank.mastery.model import (
-    MasteryModel, MasteryParameters, build_exam_observations, lineage, week_of,
+    MasteryModel, MasteryParameters, build_exam_observations, lineage, week_of, method_observations,
 )
 from question_bank.stored_json import load_stored_json
 
@@ -48,6 +48,8 @@ class TrainingEvidence:
     activity: tuple = ()
     source_id: str = ""
     display_name: str = ""
+    learning_impact: str | None = None
+    practice_part: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,9 +214,13 @@ class CurrentMasteryCalculator:
             trend = None
             if records:
                 activities = defaultdict(list)
+                neutral_activities = set()
                 for o in sorted(records, key=lambda o: (o["occurred_at"], str(o["activity"]))):
                     activities[o["activity"]].append(o["y"] == 1)
-                perfect = [all(v) for v in activities.values()]
+                    if any(key in path_for(k) for k in o.get("neutral_targets", ())):
+                        neutral_activities.add(o["activity"])
+                perfect = [all(v) for activity, v in activities.items()
+                           if not (activity in neutral_activities and all(v))]
                 if perfect and not perfect[-1] and any(perfect[:-1]):
                     trend = TREND_LAST_ERROR
                 elif perfect and perfect[-1] and not all(perfect):
@@ -270,7 +276,7 @@ class CurrentMasteryCalculator:
         if until is not None:
             observations = [o for o in observations
                             if not isinstance(o.get("occurred_at"), datetime) or o["occurred_at"] <= until]
-        return observations
+        return method_observations(observations)
 
     def _fit_model(self, observations, *, laplace=True):
         from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
@@ -300,7 +306,8 @@ class CurrentMasteryCalculator:
                 identity = student, item, activity
                 observation = grouped.setdefault(identity, dict(student=student, item=item, activity=activity,
                     source="training", occurred_at=record.occurred_at, week=week_of(record.occurred_at),
-                    d=record.part_difficulty or 5.5, y=record.achieved_points/record.total_points, links={}))
+                    d=record.part_difficulty or 5.5, y=record.achieved_points/record.total_points, links={},
+                    **({"learning_impact": record.learning_impact} if record.learning_impact else {})))
                 observation["links"][key] = observation["links"].get(key, 0.) + record.evidence_weight
                 if record.display_name:
                     observation.setdefault("display_names", {})[key] = record.display_name
@@ -308,7 +315,7 @@ class CurrentMasteryCalculator:
             total = sum(observation["links"].values())
             observation["links"] = {key: value/total for key, value in observation["links"].items()}
         observations.extend(grouped.values())
-        return observations
+        return method_observations(observations)
 
     def exam_observations(self, profile):
         rows = {}
@@ -325,10 +332,12 @@ class CurrentMasteryCalculator:
                     if key not in row["question_tags"]["knowledge_point"]:
                         row["question_tags"]["knowledge_point"].append(key)
                     assessment = ref.get("assessment") or {}
+                    if assessment.get("point_observations_available"):
+                        row["assessment"] = {**(row.get("assessment") or {}), "point_observations_available": True}
                     for observation in assessment.get("point_observations") or []:
                         if observation not in row["point_observations"]:
                             row["point_observations"].append(observation)
-                    if assessment.get("granularity") in {"part", "step"} and not assessment.get("point_observations"):
+                    if assessment.get("granularity") in {"part", "step"} and not assessment.get("point_observations") and not assessment.get("point_observations_available"):
                         row.setdefault("target_contributions", {})[key] = (ref.get("score_awarded"), ref.get("full_score"))
         return build_exam_observations(rows.values(), self.resolver, _session_times(profile.get("_mastery_session_times")))
 
@@ -382,7 +391,9 @@ class CurrentMasteryCalculator:
             tables = {str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             connection_criteria = {}
             refined = {}
+            practice_by_evidence = {}
             material_by_item = {}
+            practice_by_item = {}
             for row in rows:
                 source = source_by_id.get(str(row["evidence_id"]), {})
                 material_key = (source.get("paper_instance_id"), row["task_item_code"], row["criterion_version_id"])
@@ -397,6 +408,11 @@ class CurrentMasteryCalculator:
                 ) if frozen_criteria else None
                 if observations is not None:
                     refined[str(row["evidence_id"])] = observations
+                    if material_key not in practice_by_item:
+                        from question_bank.recommendation.target_matching import _question_evidence_metadata
+                        practice_by_item[material_key] = _question_evidence_metadata(embedded, self.resolver,
+                            links=links_from_embedded(embedded))["practice_observations_by_key"]
+                    practice_by_evidence[str(row["evidence_id"])] = practice_by_item[material_key]
         finally:
             connection.close()
         result: dict[tuple[str, str], list[TrainingEvidence]] = defaultdict(list)
@@ -421,13 +437,18 @@ class CurrentMasteryCalculator:
                             display_name=observation.get("display_name", ""),
                             occurred_at=_parse_datetime(row["occurred_at"]),
                             achieved_points=observation["achieved"], total_points=1,
+                            learning_impact=observation.get("learning_impact"),
+                            practice_part=next((part for part in practice_by_evidence.get(str(row["evidence_id"]), {}).get(stable_key, [])
+                                                if part["part_id"] == observation["part_id"]), None),
                             part_difficulty=observation["difficulty"], evidence_weight=observation["weight"],
                             item_key=("training", source_by_id[str(row["evidence_id"])].get("bank_question_id"), str(row["criterion_version_id"]), observation["point_id"]),
                             activity=("training", str(row["submission_id"]), int(row["submission_revision"])), source_id=str(row["evidence_id"]),
                         ))
                 continue
             frozen = connection_criteria.get(str(row["evidence_id"]), {})
-            states = {str(p["point_id"]): p["state"] for p in json.loads(row["final_points_json"])}
+            final_points = json.loads(row["final_points_json"])
+            states = {str(p["point_id"]): p["state"] for p in final_points}
+            impacts = {str(p["point_id"]): p.get("learning_impact") for p in final_points}
             points = frozen.get("points", [])
             for point in points:
                 pid = str(point["point_id"])
@@ -446,6 +467,7 @@ class CurrentMasteryCalculator:
                         display_name=str(source_by_id.get(str(row["evidence_id"]), {}).get("matched_name") or ""),
                         occurred_at=_parse_datetime(row["occurred_at"]),
                         achieved_points=int(states[pid] == "met"), total_points=1,
+                        learning_impact=impacts.get(pid),
                         item_key=("training", source_by_id[str(row["evidence_id"])].get("bank_question_id"), str(row["criterion_version_id"]), pid),
                         activity=("training", str(row["submission_id"]), int(row["submission_revision"])), source_id=str(row["evidence_id"])))
         return result

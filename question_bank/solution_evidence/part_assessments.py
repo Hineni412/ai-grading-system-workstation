@@ -505,6 +505,7 @@ def training_part_observations(profile: Mapping[str, Any], criteria: Mapping[str
     if not source_points:
         return None
     states = {str(p.get("point_id")): p.get("state") for p in final_points}
+    impacts = {str(p.get("point_id")): p.get("learning_impact") for p in final_points}
     if len(states) != len(final_points) or set(states) != set(source_points) or any(s not in {"met", "not_met"} for s in states.values()):
         return None
     estimates = {p["part_id"]: p for p in profile["parts"]}
@@ -530,4 +531,6 @@ def training_part_observations(profile: Mapping[str, Any], criteria: Mapping[str
                                "achieved": int(states[point_id] == "met"),
                                "weight": target.weight / len(observed),
                                "difficulty": estimates.get(part["part_id"], {}).get("difficulty")})
+                if states[point_id] == "not_met" and impacts.get(point_id) in {"local", "method", "unknown"}:
+                    result[-1]["learning_impact"] = impacts[point_id]
     return result

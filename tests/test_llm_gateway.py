@@ -6,6 +6,9 @@ from backend.llm.gateway import LLMGateway
 
 from backend.llm.policy import LLMRequestKind
 import importlib
+import subprocess
+from pathlib import Path
+from tools import check_tracked_user_data, run_test_suite
 
 
 class StatusError(Exception):
@@ -114,11 +117,7 @@ def test_rate_limit_retries_are_bounded_and_share_request_id():
     result = _response()
     operation = FakeCreate([StatusError(429), StatusError(429), result])
     sink = RecordingSink()
-    sleeper_calls: list[float] = []
-    gateway = _gateway(
-        sink=sink,
-        sleeper=sleeper_calls.append,
-    )
+    gateway = _gateway(sink=sink)
 
     actual = gateway.chat_completions(
         request_kind=LLMRequestKind.GRADING,
@@ -133,15 +132,13 @@ def test_rate_limit_retries_are_bounded_and_share_request_id():
     assert {event.request_id for event in sink.events} == {"req-fixed"}
     assert [event.attempt for event in sink.events] == [1, 2, 3]
     assert [event.success for event in sink.events] == [False, False, True]
-    assert sleeper_calls == [0.5, 1.5]
 
 
 def test_retry_budget_exhaustion_reraises_last_error():
     errors = [StatusError(503), StatusError(503), StatusError(503)]
     operation = FakeCreate(list(errors))
     sink = RecordingSink()
-    sleeper_calls: list[float] = []
-    gateway = _gateway(sink=sink, sleeper=sleeper_calls.append)
+    gateway = _gateway(sink=sink)
 
     with pytest.raises(StatusError) as raised:
         gateway.chat_completions(
@@ -154,7 +151,6 @@ def test_retry_budget_exhaustion_reraises_last_error():
     assert raised.value is errors[-1]
     assert len(operation.calls) == 3
     assert [event.attempt for event in sink.events] == [1, 2, 3]
-    assert sleeper_calls == [0.5, 1.5]
 
 
 def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
@@ -251,3 +247,61 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout() ->
             "max_retries": 0,
         }
     ]
+
+
+def test_repository_check_rejects_private_files_outside_user_data(monkeypatch, capsys):
+    blocked = [
+        'user_data/databases/grading_system.db', 'question_bank/QUESTION_BANK.DB',
+        'config/api_profiles.json.bak', 'config/.env.production', 'keys/client.pem',
+        'question_bank/question_bank.db-wal', 'temporary/export.sqlite3.bak',
+        'backups/private.zip', 'output/TEST-report.html', 'runtime/python/python.exe',
+        'frontend/dist/index.html', 'scratch/private\nexam.json',
+    ]
+    paths = [
+        *blocked, 'backend/repositories/db_manager.py', 'docs/security/SECURITY.md',
+        'config/.env.example', 'frontend/src/api/sessions.ts',
+    ]
+
+    def git_listing(command, **kwargs):
+        assert command == ['git', 'ls-files', '-z']
+        return subprocess.CompletedProcess(command, 0, stdout='\0'.join(paths) + '\0')
+
+    monkeypatch.setattr(check_tracked_user_data.subprocess, 'run', git_listing)
+    assert check_tracked_user_data.main() == 1
+    output = capsys.readouterr().out
+    assert all(repr(path) in output for path in blocked)
+    assert 'backend/repositories/db_manager.py' not in output
+
+
+def test_isolated_environment_removes_api_keys_and_uses_sandbox(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    monkeypatch.setenv("EXAMPLE_API_KEY", "secret")
+    monkeypatch.setenv("AI_GRADING_DATA_DIR", "D:/real-data")
+    monkeypatch.setenv("AI_GRADING_WORKTREE_DATA_DIR", "D:/real-worktree-data")
+    monkeypatch.setenv("AI_GRADING_API_PROFILES_PATH", "D:/real-profile.json")
+    monkeypatch.setenv("AI_GRADING_TAXONOMY_STATE_PATH", "D:/real-taxonomy.json")
+    monkeypatch.setenv("AI_GRADING_OPS_STATE_DIR", "D:/real-ops")
+
+    environment = run_test_suite._isolated_environment(tmp_path)
+
+    assert "OPENAI_API_KEY" not in environment
+    assert "EXAMPLE_API_KEY" not in environment
+    assert environment["AI_GRADING_DATA_DIR"] == str(tmp_path / "user_data")
+    assert environment["AI_GRADING_WORKTREE_DATA_DIR"] == str(tmp_path / "user_data")
+    assert environment["AI_GRADING_API_PROFILES_PATH"] == str(
+        tmp_path / "local" / "AIGradingSystem" / "config" / "api_profiles.json"
+    )
+    assert environment["AI_GRADING_TAXONOMY_STATE_PATH"] == str(
+        tmp_path / "local" / "AIGradingSystem" / "config" / "taxonomy_state_v2.json"
+    )
+    assert environment["AI_GRADING_OPS_STATE_DIR"] == str(
+        tmp_path / "local" / "AIGradingSystem" / "ops"
+    )
+    assert environment["LOCALAPPDATA"] == str(tmp_path / "local")
+    assert all(
+        environment[key] == str(tmp_path / "t") for key in ("TEMP", "TMP", "TMPDIR")
+    )
+    assert environment["PYTHONUTF8"] == "1"

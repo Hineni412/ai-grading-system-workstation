@@ -1244,29 +1244,41 @@ def _combined_prompt(
         "多问大题的小问只能拆在该结果内部的 solution_evidence.parts 里。"
         "solution_evidence 只返回数学判定内容并拆成 parts；"
         "question_id 只在每题结果外层写一次，内部题号、schema_version 和 step_index 由程序生成。"
-        "每个独立可评分的数学台阶对应恰好一个 evidence point；推导中有多个有意义"
+        "先以 source_tasks 确定原题实际作答位置及要求，再用 reference_solution 核对数学内容。"
+        "给定材料、示例和已知结论不计分；注明不需要证明的模型不能变成作答任务。"
+        "source_tasks 的 label、response_mode、answer_count 是题面约束，不能被参考解答的详略改写。"
+        "exact_objective 和 short_answer_points 只为原题各独立答案项建立判定点。"
+        "答案项正确即可达成，不要求推导；proof_obligations、visual_requirements、depends_on 都返回空数组。"
+        "有确定 answer_count 时，结果判定点不能超过答案位置数；一个空中的全部解作为一个答案集合，"
+        "不得把分类讨论、辅助线或中间结论拆成额外计分点。参考推导保留在 full_answer 和 justification。"
+        "只有 process_required 才按独立可评分的数学台阶建立 evidence point；推导中有多个有意义"
         "中间结果时，每个结果各占一个 evidence point，不得把整段推导塞进同一个 "
         "target 或 observable_evidence。不要拆无意义的代数书写，也不要把同一结论"
         "再说一遍当成新台阶。真正原子的答案可以只有一个 evidence point，但必须使用"
         "匹配的非过程 response_mode。每个 process_required 的 part 至少包含两个"
         "互不相同、非空的 evidence point。严格遵循本任务提供的正例和反例；反例明确禁止。"
-        "定理或判定的适用前提、必要条件（直角/垂直/平行、全等或相似的对应关系、"
-        "取值范围、分母不为零等）必须单列为独立 evidence point，不得与“列式”“代入”"
+        "在 process_required 中，定理或几何判定的适用前提（直角/垂直/平行、全等或相似的对应关系等）"
+        "必须单列为独立 evidence point，不得与“列式”“代入”"
         "合并为一点；该点 target 写明要求成立的数学含义，observable_evidence 写学生"
         "可写出的任一书面形式并注明“任一即可”（例：∠OEB=90°、OE⊥EB、"
         "△OEB 为直角三角形、图中直角标记并在推理中引用）。"
+        "定理前提需要学生重述，印刷题图中的已有标记不能单独代替重述。"
+        "范围、分支、分母不为零等可行性要求只检查解法真正需要建立的约束，不把定位、代换或整理中的每个过渡数值"
+        "另设为必写条件。已有明确关系和后续有效推导足以核实同一目标时，允许合并书写；"
+        "题目明确要求求出的量仍独立判定。先完整确定可行范围或分支后求解，与先假设分支、"
+        "求解后验证是不同的合法路径，不能同时要求两种路径的重复验证。"
         "“任一即可”只用于同一个数学结果的不同写法（如 ∠OEB=90° 与 OE⊥EB）；"
         "不同的变形、运算或中间结果不得在同一 evidence point 的 observable_evidence "
         "中用“任一即可”并列为备选，确有独立教学价值的应各自单列为 evidence point，"
         "否则只保留该点必须成立的那一个结果。同一 evidence point 的反例不得与其"
         "达成条件相矛盾：列为反例的错误，不能仅凭写出其他备选形式而判为达成。"
-        "每个 evidence point 是"
-        "整点有无的判定单位，粒度以“教师会否为此单独判未达成”为准：有独立教学价值的"
-        "中间结论、条件、结论各占一点。"
-        "判定点数组按推导顺序排列；justification 必须写出支撑该步的"
+        "每个 evidence point 是整点有无的判定单位。只有题面要求过程时，"
+        "才把有独立教学价值的中间结论、条件、结论各列一点。"
+        "结果型判定点按原题答案项顺序排列，过程型判定点按推导顺序排列；justification 必须写出支撑该步的"
         "条件、定理、性质或运算；answer_anchor 从答案来源原样抄写能唯一标识该台阶的"
-        "最短结果或运算。exact_objective 的答案来源是 canonical_answer，full_answer 可空；"
-        "其他 response_mode 的答案来源是 full_answer。过程锚点必须按证据点顺序出现。"
+        "最短结果或运算。exact_objective 和 short_answer_points 的 answer_anchor 只定位最终答案项，"
+        "不能把参考推导变成学生必须书写的内容。exact_objective 的 full_answer 可空；"
+        "过程型的答案来源是 full_answer，过程锚点必须按证据点顺序出现。"
         "depends_on 只能引用同一 part 中更早的 evidence_point_id。每个 part 独立命名空间，"
         "不得把其他 part 的 id 写入 depends_on；后问用到前问结论时，写在 justification "
         "或 auxiliary_rules。返回前必须完成 pre_output_checklist 全部项。"
@@ -1313,10 +1325,10 @@ def _combined_prompt(
         "已接受的 tag_analysis。不要盲目复制被拒绝的结构。"
         "若只能确认一个台阶，改用匹配的非过程 response_mode，不得为凑数量发明步骤。"
         "不要从标点、等式、角符号或连接词推断证据点个数。"
-        "每个 part 的 response_mode 必须根据题目、完整答案和解析单独判定。"
+        "每个 part 的 response_mode 只根据该作答任务的题面要求判定，不能因参考答案含证明就要求学生证明。"
         "第(1)问的一个填空位不得把后续过程问压成整题填空。出现 expected_part_count 时，"
-        "必须按 explicit_part_labels 的顺序返回恰好那么多 part。标签含任务标题时，"
-        "编号只属于该标题；无编号的任务标题也须独立成 part，不得并入相邻标题的小问。"
+        "必须按 explicit_part_labels 的顺序返回恰好那么多 part，label 保留原题位置。"
+        "标签中的主小问和子项层级必须保留；只有实际要求学生作答的标题才建立 part。"
         "response_shape 是本地预览提示：single_choice 与 single_blank 默认各返回一个 "
         "exact_objective part，且只有一个最终答案 evidence point；不得把逐项排除或解释"
         "过程拆成额外点。multiple_blank 保留可分别观察的各空答案；unknown 不得被强行"
@@ -1386,6 +1398,11 @@ def _combined_prompt(
                 else None
             ),
             "explicit_part_labels": list(item.explicit_part_labels),
+            "source_tasks": [
+                {"label": task.label, "text": task.text,
+                 "response_mode": task.response_mode, "answer_count": task.answer_count}
+                for task in item.source_tasks
+            ],
             "expected_projection": projection,
         }
         if item.repair_context:
@@ -1454,7 +1471,7 @@ def _combined_prompt(
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v10-candidate-tables"
+        task_payload["prompt_version"] = "combined-v12-mathematical-obligations"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v7-candidate-tables"
     if contracts:
@@ -1669,12 +1686,14 @@ def _combined_evidence_examples() -> dict[str, Any]:
         "pre_output_checklist": [
             "每个 question_id 只返回一份 result，多问大题的小问都在该 result 的 parts 里。",
             "每个 result 都带 question_type_suggestion，question_type 取自封闭枚举。",
-            "每个能单独给分的有意义中间结果都有自己的 evidence_point。",
+            "每个 part 对应 source_tasks 中同一原题作答位置，不把给定材料另立为任务。",
+            "结果型判定点只检查独立答案项，没有证明、辅助作图、过程依赖或超出答案位置的点。",
+            "只有过程型任务才把每个能单独给分的有意义中间结果建立为 evidence_point。",
             "没有任何 evidence_point 把多个独立可评分台阶合在一起。",
             "没有把无意义的代数书写或重复结论拆成新点。",
             "过程题的每个 answer_anchor 都从 full_answer 按出现顺序原样抄写。",
             "exact_objective 的 answer_anchor 从 canonical_answer 原样抄写；full_answer 可空。",
-            "判定点按解题顺序排列，depends_on 只引用同一 part 中更早的点。",
+            "过程判定点按解题顺序排列；结果判定点按答案项顺序排列且 depends_on 为空。",
             "solution_evidence 任何位置都没有分数或分值字段。",
         ],
     }

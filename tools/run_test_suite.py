@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,9 +20,9 @@ from typing import Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
-TEST_FILE_LIMIT = 22
-TEST_FUNCTION_LIMIT = 116
-BACKEND_CASE_LIMIT = 116
+TEST_FILE_LIMIT = 19
+TEST_FUNCTION_LIMIT = 95
+BACKEND_CASE_LIMIT = 85
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -154,6 +156,7 @@ def _run_command(
     *,
     cwd: Path,
     environment: dict[str, str],
+    timeout_seconds: float = 900,
 ) -> CommandResult:
     print(f"[开始] {label}", flush=True)
     command = [str(part) for part in command]
@@ -175,7 +178,13 @@ def _run_command(
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout_seconds,
         )
+    except subprocess.TimeoutExpired as exc:
+        def decoded(value):
+            return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+        completed = subprocess.CompletedProcess(command, 124, stdout=decoded(exc.stdout),
+            stderr=decoded(exc.stderr) + f"\nTimeoutError: {label} exceeded {timeout_seconds:g} seconds")
     finally:
         # A finished subprocess has released Windows handles. Remove its files
         # before the next lane instead of accumulating every lane's databases.
@@ -316,7 +325,7 @@ def _run_frontend(
             ("前端代码规范", ("run", "lint")),
             ("前端单元测试与题框编辑器", ("run", "test:all")),
             ("前端类型检查", ("run", "typecheck")),
-            ("前端隔离构建", ("exec", "--no", "--", "vite", "build", "--outDir", str(build_root))),
+            ("前端隔离构建", ("exec", "--no", "--", "vite", "build", "--configLoader", "runner", "--outDir", str(build_root))),
         ):
             result = _run_command(label, _npm_command(*arguments), cwd=FRONTEND_ROOT, environment=environment)
             results.append(result)
@@ -342,12 +351,15 @@ def _run_frontend(
     )
     if not result.ok:
         return [result]
-    return [result, _run_command(
+    results = [result, _run_command(
         "题框编辑器测试",
         _npm_command("run", "test:editor"),
         cwd=FRONTEND_ROOT,
         environment=environment,
     )]
+    if results[-1].ok:
+        results.append(_run_review_browser(environment=environment, files=("session-config.spec.ts",)))
+    return results
 
 
 def _split_paths(
@@ -380,37 +392,92 @@ def _run_review_suite(
     if not results[-1].ok:
         return results
 
-    results.append(_run_review_browser(environment=environment))
+    results.append(_run_review_browser(environment=environment,
+        files=("session-config.spec.ts", "review-scoring.spec.ts")))
     return results
 
 
-def _run_review_browser(*, environment: dict[str, str]) -> CommandResult:
+def _run_review_browser(*, environment: dict[str, str], files: Sequence[str] = ()) -> CommandResult:
     output_root = PROJECT_ROOT / "output"
     output_root.mkdir(exist_ok=True)
-    artifacts = Path(tempfile.mkdtemp(prefix="review_browser_", dir=output_root))
+    artifacts = Path(tempfile.mkdtemp(prefix="TEST-browser-", dir=output_root))
     browser_environment = environment.copy()
     with socket.socket() as api_socket, socket.socket() as web_socket:
         api_socket.bind(("127.0.0.1", 0))
         web_socket.bind(("127.0.0.1", 0))
-        browser_environment["AI_GRADING_REVIEW_API_PORT"] = str(api_socket.getsockname()[1])
-        browser_environment["AI_GRADING_REVIEW_WEB_PORT"] = str(web_socket.getsockname()[1])
-    browser_environment["AI_GRADING_REVIEW_PYTHON"] = sys.executable
-    browser_environment["AI_GRADING_REVIEW_ARTIFACTS"] = str(artifacts)
-    # The test data use an isolated LOCALAPPDATA; the installed browser is read-only.
-    browser_environment["PLAYWRIGHT_BROWSERS_PATH"] = os.environ.get(
-        "PLAYWRIGHT_BROWSERS_PATH",
-        str(Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".cache"))) / "ms-playwright"),
-    )
-    # Full runs this beside backend tests, so the browser must own its data root.
+        api_port = api_socket.getsockname()[1]
+        web_port = web_socket.getsockname()[1]
+    browser_environment.update({
+        "AI_GRADING_REVIEW_API_PORT": str(api_port),
+        "AI_GRADING_REVIEW_WEB_PORT": str(web_port),
+        "AI_GRADING_REVIEW_PYTHON": sys.executable,
+        "AI_GRADING_REVIEW_ARTIFACTS": str(artifacts),
+        "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH",
+            str(Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".cache"))) / "ms-playwright")),
+    })
+    node = shutil.which("node") or "node"
+    vite = ("import { createServer } from 'vite'; const server = await createServer({"
+        "configLoader: 'runner', cacheDir: process.env.AI_GRADING_WORKTREE_DATA_DIR + '/vite-cache',"
+        f"server: {{ host: '127.0.0.1', port: {web_port}, strictPort: true, proxy: {{"
+        f"'/api': {{ target: 'http://127.0.0.1:{api_port}' }},"
+        f"'/__test__': {{ target: 'http://127.0.0.1:{api_port}' }} }} }} }}); await server.listen();")
+    command = [node, str(FRONTEND_ROOT / "node_modules/@playwright/test/cli.js"),
+        "test", "--config", "playwright.review.config.ts", *files]
+    started = time.perf_counter()
+    label = "真实 API 浏览器流程（批改、恢复、复核、题库）"
     sandbox_parent = PROJECT_ROOT / ".test-runs"
     sandbox_parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="web_", dir=sandbox_parent, ignore_cleanup_errors=True) as sandbox:
         browser_environment.update(_isolated_environment(Path(sandbox)))
-        result = _run_command(
-            "浏览器改分、重进、冲突保护与成绩一致性",
-            _npm_command("exec", "--no", "--", "playwright", "test", "--config", "playwright.review.config.ts"),
-            cwd=FRONTEND_ROOT, environment=browser_environment,
-        )
+        # Own both direct server processes. Windows browser teardown must not
+        # depend on discovering/killing a shell's descendant process tree.
+        servers = []
+        logs = []
+        try:
+            for name, args, cwd, url in (
+                ("api", [sys.executable, "-B", "-m", "tests.api_e2e.harness", "--port", str(api_port)],
+                 PROJECT_ROOT, f"http://127.0.0.1:{api_port}/api/healthz"),
+                ("web", [node, "--input-type=module", "-e", vite], FRONTEND_ROOT, f"http://127.0.0.1:{web_port}"),
+            ):
+                log = (artifacts / f"{name}.log").open("w", encoding="utf-8")
+                logs.append(log)
+                server = subprocess.Popen(args, cwd=cwd, env=browser_environment,
+                    stdout=log, stderr=subprocess.STDOUT)
+                servers.append(server)
+                deadline = time.monotonic() + 90
+                while True:
+                    if server.poll() is not None:
+                        raise RuntimeError(f"{name} test server exited with {server.returncode}")
+                    try:
+                        with urllib.request.urlopen(url, timeout=1) as response:
+                            if response.status == 200:
+                                break
+                    except (urllib.error.URLError, TimeoutError):
+                        pass
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"{name} test server did not become ready")
+                    time.sleep(0.1)
+            result = _run_command(label, command, cwd=FRONTEND_ROOT,
+                environment=browser_environment, timeout_seconds=330)
+        except Exception as exc:
+            result = CommandResult(label, tuple(command), 1, time.perf_counter() - started,
+                f"{type(exc).__name__}: {exc}")
+        finally:
+            for server in reversed(servers):
+                if server.poll() is None:
+                    server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=10)
+            for log in logs:
+                log.close()
+        if not result.ok:
+            detail = "\n".join(path.read_text(encoding="utf-8", errors="replace")[-6000:]
+                for path in (artifacts / "api.log", artifacts / "web.log") if path.exists())
+            result = CommandResult(result.label, result.command, result.return_code,
+                result.elapsed_seconds, result.output + "\n" + detail)
     (artifacts / "run.log").write_text(result.output, encoding="utf-8")
     print(f"浏览器验收截图与日志：{artifacts}", flush=True)
     return result
@@ -539,10 +606,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "mode",
-        choices=("quick", "full", "serial", "release", "review"),
+        choices=("quick", "full", "serial", "release", "review", "browser"),
         nargs="?",
         default="quick",
-        help="quick=日常快速；full=合并验收；serial=隔离组；release=含历史发布证据；review=复核保存浏览器验收",
+        help="quick=日常快速；full=完整验收；serial=隔离组；release=含升级回退；review=复核保存；browser=全部真实API浏览器流程",
     )
     parser.add_argument(
         "--workers",
@@ -561,13 +628,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="仅排查后端测试时使用；正式 full/release 不应跳过前端。",
     )
+    parser.add_argument("--browser-files", nargs="+", choices=(
+        "session-config.spec.ts", "review-scoring.spec.ts", "question-bank-real-api.spec.ts"),
+        help="browser 入口只运行所选浏览器文件；默认运行全部。")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers 必须至少为 1")
     if args.durations < 0:
         parser.error("--durations 不能为负数")
-    if args.mode == "review" and args.skip_frontend:
-        parser.error("review 包含真实浏览器操作，不能使用 --skip-frontend")
+    if args.mode in {"review", "browser"} and args.skip_frontend:
+        parser.error(f"{args.mode} 包含真实浏览器操作，不能使用 --skip-frontend")
+    if args.browser_files and args.mode != "browser":
+        parser.error("--browser-files 只用于 browser 入口")
 
     try:
         check_test_inventory()
@@ -607,7 +679,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             cases = int(match.group(1))
             print(f"后端展开用例：{cases}/{BACKEND_CASE_LIMIT}")
             return 0
-        if args.mode == "review":
+        if args.mode == "browser":
+            results = [_run_review_browser(environment=environment, files=args.browser_files or ())]
+        elif args.mode == "review":
             results = _run_review_suite(
                 workers=args.workers, durations=args.durations, environment=environment,
             )

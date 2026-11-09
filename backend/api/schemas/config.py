@@ -408,12 +408,42 @@ class ReplaceScoringUnitsRequest(BaseModel):
     parts: list[ManualPartRequest] = Field(min_length=1, max_length=100)
 
 
+class ManualEvidenceLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stable_key: str = Field(min_length=1, max_length=200)
+    role: Literal["direct", "supporting_prerequisite"]
+    weight: float = Field(ge=0, allow_inf_nan=False)
+
+
+class ManualEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    justification: str = Field(min_length=1, max_length=20_000)
+    answer_anchor: str = Field(min_length=1, max_length=20_000)
+    observable_evidence: str = Field(min_length=1, max_length=20_000)
+    depends_on: list[str] = Field(max_length=200)
+    equivalent_rules: list[str] = Field(max_length=200)
+    counterexamples: list[str] = Field(max_length=200)
+    answer_kind: Literal["fixed", "conditions"]
+    links: list[ManualEvidenceLinkRequest] = Field(max_length=200)
+
+
+class SyncEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    evidence_version_id: str = Field(min_length=1, max_length=200)
+
+
 class ManualStepRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     step_id: str = Field(min_length=1, max_length=100)
     score: float = Field(allow_inf_nan=False)
     core_goal: str = Field(min_length=1, max_length=20_000)
+    source_step_ids: list[str] | None = Field(default=None, max_length=100)
+    evidence: ManualEvidenceRequest | None = None
 
 
 class ManualQuestionPartRequest(BaseModel):
@@ -429,6 +459,17 @@ class ReplaceQuestionStructureRequest(BaseModel):
     kind: Literal["replace_question_structure"]
     question_id: str = Field(min_length=1, max_length=100)
     parts: list[ManualQuestionPartRequest] = Field(min_length=1, max_length=100)
+    sync_evidence: SyncEvidenceRequest | None = None
+
+    @model_validator(mode="after")
+    def _validate_evidence_inputs(self) -> ReplaceQuestionStructureRequest:
+        steps = [step for part in self.parts for step in part.steps]
+        if self.sync_evidence is not None:
+            if any(step.source_step_ids is None or step.evidence is None for step in steps):
+                raise ValueError("同步题库时，每个步骤都必须提交已确认的判定资料和原步骤标识。")
+        elif any(step.source_step_ids is not None or step.evidence is not None for step in steps):
+            raise ValueError("判定资料必须与 sync_evidence 一起提交。")
+        return self
 
 
 ConfigEditorCommandRequest = (
@@ -444,6 +485,39 @@ class ConfigEditorSaveRequest(BaseModel):
     revision: str = Field(min_length=1, max_length=256)
     edits: list[ConfigEditorEditRequest] = Field(default_factory=list, max_length=1000)
     commands: list[ConfigEditorCommandRequest] = Field(default_factory=list, max_length=200)
+
+
+class EditorEvidenceLinkResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stable_key: str
+    name: str
+    role: Literal["direct", "supporting_prerequisite"]
+    weight: float
+
+
+class EditorEvidencePointResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    point_id: str
+    target: str
+    justification: str
+    answer_anchor: str
+    observable_evidence: str
+    depends_on: list[str]
+    equivalent_rules: list[str]
+    counterexamples: list[str]
+    answer_kind: Literal["fixed", "conditions"]
+    links: list[EditorEvidenceLinkResponse]
+
+
+class EditorEvidenceResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str
+    part_id: str
+    points: list[EditorEvidencePointResponse]
+    operation_id: str | None = None
 
 
 class ConfigEditorRowResponse(BaseModel):
@@ -472,6 +546,7 @@ class ConfigEditorRowResponse(BaseModel):
     allow_alternative_methods: bool = True
     equivalent_rules: list[str] = Field(default_factory=list)
     answer_kind: Literal["fixed", "conditions"] = "fixed"
+    evidence: EditorEvidenceResponse | None = None
 
 
 class ConfigEditorIssueResponse(BaseModel):

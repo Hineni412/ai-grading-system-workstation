@@ -1910,6 +1910,10 @@ class DiagnosisProfileService:
                 if observations is not None:
                     enriched["point_observations"] = observations
                     enriched["target_contributions"] = contributions
+                    if observations or any(isinstance(r, Mapping) and r.get("learning_impact") in {"local", "method", "unknown"}
+                                           for r in (records or [])):
+                        enriched["assessment"]["point_observations_available"] = True
+                    enriched["assessment"].update(_local_loss_assessment(projected, records, row.get("score_awarded")))
                 elif contributions:
                     enriched["target_contributions"] = contributions
                 if teacher_records is not None:
@@ -2213,6 +2217,7 @@ def _step_point_observations(projected: Any, step_assessments: object) -> list[d
     if not points or not isinstance(step_assessments, list) or not step_assessments:
         return None
     states: dict[str, tuple[float, float]] = {}
+    impacts: dict[str, str] = {}
     for step in getattr(projected, "steps", ()):
         matches = [entry for entry in step_assessments if isinstance(entry, Mapping)
                    and str(entry.get("step_id") or "") == str(step.get("step_id") or "")
@@ -2239,6 +2244,8 @@ def _step_point_observations(projected: Any, step_assessments: object) -> list[d
             continue
         for pid in ids:
             states[pid] = (value, score / len(ids))
+            if achievement == "none" and record.get("learning_impact") in {"local", "method", "unknown"}:
+                impacts[pid] = record["learning_impact"]
     observed: list[tuple[str, float, float, list[Mapping[str, Any]]]] = []
     for pid, (achieved, score) in states.items():
         if achieved < 1.0 and any(states.get(dep, (None,))[0] != 1.0
@@ -2251,8 +2258,58 @@ def _step_point_observations(projected: Any, step_assessments: object) -> list[d
             observed.append((pid, achieved, score, direct))
     return [{"point_id": pid, "stable_key": str(link["stable_key"]),
              "achieved": achieved, "weight": float(link["weight"]) / len(observed),
-             "score_weight": score * float(link["weight"])}
+             "score_weight": score * float(link["weight"]),
+             **({"learning_impact": impacts[pid]} if pid in impacts else {})}
             for pid, achieved, score, direct in observed for link in direct]
+
+
+def _local_loss_assessment(projected: Any, records: object, awarded: object) -> dict[str, Any]:
+    """Classify the purpose of an authoritative loss, without changing its score."""
+    if not isinstance(records, list) or not records:
+        return {}
+    selected = []
+    for step in getattr(projected, "steps", ()):
+        matches = [r for r in records if isinstance(r, Mapping)
+                   and str(r.get("step_id") or "") == str(step.get("step_id") or "")
+                   and (not r.get("part_id") or not step.get("part_id") or r["part_id"] == step["part_id"])]
+        if len(matches) != 1:
+            return {}
+        selected.append((step, matches[0]))
+    if not selected or abs(sum(_number(r.get("score_awarded")) for _, r in selected) - _number(awarded)) > 1e-6:
+        return {}  # An unallocated deduction is not silently declared local.
+    by_step = {(str(s.get("part_id") or ""), str(s.get("step_id") or "")): r for s, r in selected}
+    def local(step, record, seen):
+        key = (str(step.get("part_id") or ""), str(record.get("step_id") or ""))
+        if key in seen or record.get("achievement") != "none":
+            return False
+        carried = record.get("carried_error_from")
+        if carried:
+            previous = by_step.get((key[0], str(carried)))
+            return bool(previous and local(step, previous, seen | {key}))
+        return record.get("learning_impact") == "local"
+    failed, local_ids = set(), set()
+    all_local = True
+    for step, record in selected:
+        if record.get("achievement") in {"full", "equivalent"}:
+            continue
+        ids = set(step.get("evidence_point_ids") or ())
+        failed.update(ids)
+        is_local = local(step, record, set())
+        all_local = all_local and is_local
+        if is_local:
+            local_ids.update(ids)
+    if not failed:
+        return {}
+    # Part identities come from the same frozen point metadata as recommendation.
+    observations = (getattr(projected, "source_practice_metadata", None) or {}).get("practice_observations_by_key", {})
+    local_parts = set()
+    for entries in observations.values():
+        for part in entries:
+            lost = {str(p.get("evidence_point_id") or "") for p in part.get("evidence_points", ())} & failed
+            if lost and lost <= local_ids:
+                local_parts.add(str(part.get("part_id") or ""))
+    return {"loss_scope": "local_only" if all_local else "mixed" if local_ids else "other",
+            "local_loss_parts": sorted(local_parts)}
 
 
 def _step_target_contributions(

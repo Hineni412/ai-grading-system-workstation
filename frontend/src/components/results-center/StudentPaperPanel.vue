@@ -29,6 +29,7 @@ import {
 import { dedupeAcceptedAnswers } from '../../utils/answer-dedupe'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
+import ReviewStepRecord from '../review/ReviewStepRecord.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
 import {
@@ -717,6 +718,8 @@ watch(markByItem, () => {
                     v-if="pointStep(entry.point)?.recheck"
                     class="paper-list__warning paper-rubric-point__recheck"
                   >{{ pointStep(entry.point)!.recheck }}</p>
+                  <ReviewStepRecord v-if="currentDraft?.stepScores && reviewContext.item && pointStep(entry.point)"
+                    :item="reviewContext.item" :draft="currentDraft" :index="entry.index" :disabled="submitting" impact-only />
                   <details
                     v-if="entry.point.required_elements.length || entry.point.deduction_rules.length"
                     class="paper-rubric-details"
@@ -1143,6 +1146,8 @@ watch(markByItem, () => {
 .paper-rubric-point__recheck {
   margin: 0;
 }
+.paper-rubric-point :deep(.review-step-record__note) { display: grid; gap: var(--space-1); font-size: var(--font-size-caption); }
+.paper-rubric-point :deep(.review-step-record__text) { margin: var(--space-1) 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 
 .paper-list__total {
   display: flex;

@@ -16,7 +16,7 @@ TIER_LABELS = {"stable": "较稳定", "unsteady": "还不稳", "weak": "明显�
 
 @dataclass(frozen=True)
 class MasteryParameters:
-    formula_version: str = "mastery-v3-hierarchical-logistic"
+    formula_version: str = "mastery-v3-hierarchical-logistic-local-neutral-v1"
     sigma_theta: float = 1.0
     sigma_kc: float = 1.5
     sigma_section: float = 0.75
@@ -59,6 +59,35 @@ def lineage(node, parent):
     return result
 
 
+def method_observations(observations):
+    """Select method evidence without rewriting the original point outcomes.
+
+    An activity made apparently perfect by removing a local failure is neutral:
+    it neither discounts earlier successes nor confirms/discards earlier errors.
+    The projection is idempotent for prepared, exam and published-training inputs.
+    """
+    neutral, failures, kept = set(), set(), []
+    def identity(o, key):
+        return (o["student"], key, str(o["activity"]), o.get("occurred_at", o.get("week")))
+    for o in observations:
+        for key in o.get("neutral_targets", ()):
+            neutral.add(identity(o, key))
+        if o.get("learning_impact") == "local" and o["y"] < 1:
+            neutral.update(identity(o, key) for key in o["links"])
+            continue
+        kept.append(o)
+        if o["y"] < 1:
+            failures.update(identity(o, key) for key in o["links"])
+    result = []
+    neutral -= failures
+    for o in kept:
+        keys = sorted(key for key in o["links"] if identity(o, key) in neutral)
+        if keys or o.get("neutral_targets"):
+            o = {**o, "neutral_targets": keys}
+        result.append(o)
+    return result
+
+
 def _conflict_weights(observations, discount, *, confirmed_success_discount):
     if all(isinstance(o.get("occurred_at"), datetime) for o in observations):
         def order_key(o):
@@ -67,11 +96,14 @@ def _conflict_weights(observations, discount, *, confirmed_success_discount):
         def order_key(o):
             return (o["week"], str(o["activity"]))
     activities = defaultdict(dict)
+    neutral = set()
     for o in observations:
         current = order_key(o)
         for key in o["links"]:
             by_activity = activities[o["student"], key]
             by_activity[current] = by_activity.get(current, True) and o["y"] == 1
+            if key in o.get("neutral_targets", ()):
+                neutral.add((o["student"], key, current))
     later_counts = {}
     for key, by_activity in activities.items():
         successful = failed = 0
@@ -80,6 +112,8 @@ def _conflict_weights(observations, discount, *, confirmed_success_discount):
         for activity in sorted(by_activity, reverse=True):
             counts[activity] = (successful, failed, confirmed)
             full = by_activity[activity]
+            if full and (key[0], key[1], activity) in neutral:
+                continue
             if full:
                 successful += 1
                 # Later errors do not resurrect previously discounted failures.
@@ -117,7 +151,7 @@ def build_exam_observations(rows, resolver, session_times):
             resolved_keys[text] = tuple(target.stable_key for target in resolver.resolve(text))
         return resolved_keys[text]
 
-    def add(item, y, links):
+    def add(item, y, links, learning_impact=None):
         total = sum(links.values())
         if total <= 0:
             return
@@ -125,7 +159,8 @@ def build_exam_observations(rows, resolver, session_times):
         observations[identity] = dict(student=student, item=item, qkey=(session, question),
             activity=("exam", session), session=session, source="exam", occurred_at=occurred,
             week=week, d=difficulty, y=min(max(float(y), 0), 1),
-            links={k: v / total for k, v in sorted(links.items())})
+            links={k: v / total for k, v in sorted(links.items())},
+            **({"learning_impact": learning_impact} if learning_impact in {"local", "method", "unknown"} else {}))
 
     for row in rows:
         assessment = row.get("assessment") or {}
@@ -157,7 +192,10 @@ def build_exam_observations(rows, resolver, session_times):
                 for point in linked:
                     for key in target_keys(point["stable_key"]):
                         links[key] += float(point["weight"])
-                add((session, question, point_id), linked[0]["achieved"], links)
+                add((session, question, point_id), linked[0]["achieved"], links, linked[0].get("learning_impact"))
+            continue
+        if assessment.get("point_observations_available"):
+            # Available-but-inapplicable points are not missing point data.
             continue
         score, full = row.get("score_awarded"), row.get("full_score")
         if score is None or full is None or float(full) <= 0:
@@ -310,7 +348,7 @@ class MasteryModel:
         return entries
 
     def fit(self, observations, *, iterations=600, laplace=True):
-        self.observations = sorted(observations, key=lambda o: (o["week"], str(o["activity"]), o["student"], str(o["item"])))
+        self.observations = sorted(method_observations(observations), key=lambda o: (o["week"], str(o["activity"]), o["student"], str(o["item"])))
         self.weights = np.asarray(_conflict_weights(
             self.observations, self.parameters.conflict_discount,
             confirmed_success_discount=self.parameters.confirmed_success_discount))

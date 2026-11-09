@@ -1480,6 +1480,7 @@ class TaxonomyGovernance:
         self,
         *,
         catalog: Mapping[str, Any] | None = None,
+        loaded: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         selected_catalog = catalog or self._catalog
         if not self.state_path.exists():
@@ -1490,7 +1491,7 @@ class TaxonomyGovernance:
                 continue
             try:
                 return _validate_state(
-                    _read_json(candidate),
+                    loaded if candidate == self.state_path and loaded is not None else _read_json(candidate),
                     catalog=selected_catalog,
                     source=candidate,
                 )
@@ -3286,12 +3287,10 @@ class TaxonomyGovernance:
     ) -> dict[str, int]:
         """Trim permanently deleted questions out of proposal references.
 
-        References to the deleted questions are removed from every proposal.
-        A pending proposal that no longer references any existing question is
-        an orphan left by the deletion and is removed entirely; resolved
-        proposals stay as decision history with trimmed references. Approved
-        terms are never touched. With ``dry_run=True`` nothing is written and
-        only the counts of what would change are returned.
+        Only proposals referring to these questions are changed. A pending
+        proposal with no remaining live reference is removed; resolved
+        proposals retain their decision history. Approved terms are untouched.
+        With ``dry_run=True`` only the impact counts are returned.
         """
 
         deleted_ids = {
@@ -3315,24 +3314,24 @@ class TaxonomyGovernance:
                         trimmed += 1
                     else:
                         remaining.append(ref)
-                has_live_ref = any(
+                if not trimmed:
+                    kept.append(proposal)
+                    continue
+                if proposal["status"] == "pending" and not any(
                     (ref_id := _proposal_ref_question_id(ref)) is not None
-                    and question_exists(ref_id)
-                    for ref in remaining
-                )
-                if proposal["status"] == "pending" and not has_live_ref:
+                    and question_exists(ref_id) for ref in remaining
+                ):
                     removed_pending += 1
                     changed = True
                     continue
-                if trimmed:
-                    proposal = copy.deepcopy(proposal)
-                    proposal["question_refs"] = remaining
-                    proposal["occurrences"] = max(
-                        int(proposal["occurrences"]) - trimmed, 1
-                    )
-                    proposal["updated_at"] = now
-                    trimmed_refs += trimmed
-                    changed = True
+                proposal = copy.deepcopy(proposal)
+                proposal["question_refs"] = remaining
+                proposal["occurrences"] = max(
+                    int(proposal["occurrences"]) - trimmed, 1
+                )
+                proposal["updated_at"] = now
+                trimmed_refs += trimmed
+                changed = True
                 kept.append(proposal)
             return kept, {
                 "removed_pending_proposals": removed_pending,
@@ -3356,14 +3355,32 @@ class TaxonomyGovernance:
             }
         )
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state_unlocked()
+            try:
+                raw = _read_json(self.state_path)
+            except (OSError, json.JSONDecodeError):
+                raw = None
+            if (isinstance(raw, Mapping) and raw.get('schema_version') == 1
+                    and raw.get('base_catalog_id') == self._catalog['catalog_id']
+                    and type(raw.get('revision')) is int and raw['revision'] >= 0
+                    and isinstance(raw.get('proposals'), list)
+                    and isinstance(raw.get('applied_operations'), list)
+                    and all(isinstance(operation, Mapping) and operation.get('request_token') != token
+                            for operation in raw['applied_operations'])
+                    and all(isinstance(proposal, Mapping) and isinstance(proposal.get('question_refs'), list)
+                            and all(isinstance(ref, str) for ref in proposal['question_refs'])
+                            for proposal in raw['proposals'])
+                    and not any(_proposal_ref_question_id(ref) in deleted_ids
+                                for proposal in raw['proposals'] for ref in proposal['question_refs'])):
+                return {'removed_pending_proposals': 0, 'trimmed_question_refs': 0, 'revision': raw['revision']}
+            state = self._read_state_unlocked(loaded=raw if isinstance(raw, Mapping) else None)
             replay = self._operation_replay(state, token, fingerprint)
             if replay is not None:
                 return replay
             kept, counts, changed = plan(state)
-            if changed:
-                state["proposals"] = kept
-                state["revision"] += 1
+            if not changed:
+                return {**counts, "revision": int(state["revision"])}
+            state["proposals"] = kept
+            state["revision"] += 1
             result = {**counts, "revision": int(state["revision"])}
             self._remember_operation(state, token, fingerprint, result)
             state["base_catalog_revision"] = self._catalog["revision"]

@@ -173,3 +173,9 @@ class ScanStudentMatchOptionResponse(BaseModel):
 
 class ScanStudentMatchOptionsResponse(BaseModel):
     items: list[ScanStudentMatchOptionResponse]
+
+
+class PaperAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0)
+    student_id: int = Field(gt=0)

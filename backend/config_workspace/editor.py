@@ -95,6 +95,33 @@ class ManualStepInput:
     step_id: str
     score: float
     core_goal: str
+    source_step_ids: tuple[str, ...] | None = None
+    evidence: ManualEvidenceInput | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ManualEvidenceLink:
+    stable_key: str
+    role: Literal["direct", "supporting_prerequisite"]
+    weight: float
+
+
+@dataclass(frozen=True, slots=True)
+class ManualEvidenceInput:
+    justification: str
+    answer_anchor: str
+    observable_evidence: str
+    depends_on: tuple[str, ...]
+    equivalent_rules: tuple[str, ...]
+    counterexamples: tuple[str, ...]
+    answer_kind: Literal["fixed", "conditions"]
+    links: tuple[ManualEvidenceLink, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SyncEvidenceInput:
+    operation_id: str
+    evidence_version_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +135,7 @@ class ReplaceQuestionStructureCommand:
     kind: Literal["replace_question_structure"]
     question_id: str
     parts: tuple[ManualQuestionPartInput, ...]
+    sync_evidence: SyncEvidenceInput | None = None
 
 
 ConfigEditorCommand = (
@@ -179,7 +207,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
             part_id = str(part["part_id"])
             answer_part = _answer_part(answer_question, part_id, len(parts))
             first_answer = answer_part or (answer_question if len(parts) == 1 else {})
-            part_label = _part_label(question_id, part_id, part_index + 1, len(parts))
+            part_label = str(part.get("part_label") or "").strip() or _part_label(question_id, part_id, part_index + 1, len(parts))
             part_score = _number_or_none(part.get("part_score", part.get("max_score")))
             part_require_final = bool(part.get("require_final_answer", require_final))
             part_answer_only = _number_or_none(part.get("answer_only_max_score"))
@@ -1527,12 +1555,15 @@ __all__ = [
     "ConfigEditorIssue",
     "ConfigEditorRow",
     "ConfigEditorValidationError",
+    "ManualEvidenceInput",
+    "ManualEvidenceLink",
     "ManualPartInput",
     "ManualQuestionPartInput",
     "ManualStepInput",
     "ReplaceQuestionStructureCommand",
     "ReplaceScoringUnitsCommand",
     "SplitScoringUnitCommand",
+    "SyncEvidenceInput",
     "apply_config_editor_changes",
     "collect_config_editor_issues",
     "editor_part_ids",

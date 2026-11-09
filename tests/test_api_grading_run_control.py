@@ -889,3 +889,143 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
         ambiguous, spec)
     assert accepted == []
     assert any(entry["reason"] == "unknown_paper_key" for entry in failed)
+
+
+def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
+    db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
+    # A fresh paper uses the production grading path with synthetic model
+    # replies. Review disagreements stay candidates without extra requests.
+    import copy
+    from types import SimpleNamespace
+    from backend.scan_grading.ai_batch_grading_service import run_ai_batch_grading
+
+    image_path = tmp_path / "TEST-general-grading.png"
+    Image.new("RGB", (1200, 900), "white").save(image_path)
+    group = ExamPaperGroup(front_image=image_path, back_image=None, student_name="TEST-student", student_id=1)
+    calc_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "合并根式"},
+                  {"step_id": "S2", "step_score": 2, "core_goal": "得出最简结果"}]
+    premise_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "重述直角条件"},
+                     {"step_id": "S2", "step_score": 2, "core_goal": "列式并求出边长"}]
+    grading_rubric = {"total_score": 15, "questions": [
+        {"question_id": "Q31", "question_type": "calculation", "max_score": 3,
+         "parts": [{"part_id": "Q31(P1)", "part_score": 3, "response_mode": "process_required", "steps": calc_steps}]},
+        {"question_id": "Q32", "question_type": "choice", "max_score": 3, "stem_summary": "TEST A.甲 B.乙 C.丙 D.丁"},
+        {"question_id": "Q33", "question_type": "proof", "max_score": 3,
+         "parts": [{"part_id": "Q33(P1)", "part_score": 3, "response_mode": "process_required", "steps": premise_steps}]},
+        {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"}},
+        {"question_id": "Q35", "question_type": "choice", "max_score": 3, "option_labels": ["A", "B", "C", "D"]},
+    ]}
+    grading_answers = {"questions": [
+        {"question_id": "Q31", "max_score": 99, "canonical_answer": "3√2",
+         "parts": [{"part_id": "Q31(P1)", "part_score": 99, "answer": "3√2", "analysis": "TEST-mathematics"}]},
+        {"question_id": "Q32", "canonical_answer": "A"},
+        {"question_id": "Q33", "max_score": 99, "canonical_answer": "13"},
+        {"question_id": "Q34", "canonical_answer": "A"},
+        {"question_id": "Q35", "canonical_answer": "A"},
+    ]}
+    unchanged_answers = copy.deepcopy(grading_answers)
+    regions = [
+        {"page": "front", "mapped_question_id": "Q31(P1)", "x": 600, "y": 100, "w": 400, "h": 250},
+        {"page": "front", "mapped_question_id": "Q33(P1)", "x": 600, "y": 500, "w": 400, "h": 250},
+        {"page": "front", "mapped_question_id": "Q32", "x": 50, "y": 50, "w": 350, "h": 80},
+        {"page": "front", "mapped_question_id": "Q34", "x": 50, "y": 140, "w": 350, "h": 80},
+        {"page": "front", "mapped_question_id": "Q35", "x": 50, "y": 230, "w": 350, "h": 80},
+    ]
+    calls = []
+    request_material = {}
+
+    def model_once(prompt, images, **kwargs):
+        calls.append(len(images))
+        for data in images:
+            import io
+            with Image.open(io.BytesIO(data)) as sent_image:
+                sent_image.verify()
+        if "QUESTION_PAYLOAD_JSON:\n" not in prompt:
+            context = json.loads(prompt.split("SCORING_CONTEXT_JSON:\n", 1)[1].split("\nBATCH_MANIFEST_JSON:", 1)[0])
+            manifest = json.loads(prompt.split("BATCH_MANIFEST_JSON:\n", 1)[1])
+            request_material["objective"] = context
+            assert [region["question_ids"] for region in manifest["focus_regions"]] == [["Q32", "Q34", "Q35"]]
+            return {"paper_key": manifest["paper_key"], "student_id": 1, "answers": [
+                {"question_id": "Q32", "recognized_answer": "a", "option_labels": ["A", "B", "C", "D"],
+                 "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False},
+                {"question_id": "Q34", "recognized_answer": "E", "option_labels": ["A", "B", "C", "D"],
+                 "score_awarded": 0, "confidence": .98, "answer_state": "clear", "need_review": False, "deduction_reason": "与答案不同"},
+                {"question_id": "Q35", "recognized_answer": "a", "option_labels": ["A", "B", "C", "D"],
+                 "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False,
+                 "candidate_readings": [{"answer": "A", "score_awarded": 3}, {"answer": "D", "score_awarded": 0}]},
+            ]}
+        payload = json.loads(prompt.split("QUESTION_PAYLOAD_JSON:\n", 1)[1])
+        manifest = json.loads(kwargs["dynamic_prompt"].split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n", 1)[1])
+        qid = payload["question_id"]
+        request_material[qid] = payload
+        assert manifest["focus_regions"][0]["part_ids"] == [f"{qid}(P1)"]
+        if qid == "Q31":
+            grade = {"question_id": "Q31(P1)", "score_awarded": 1, "confidence_score": 98,
+                     "observed_answer": "√18", "deduction_reason": "未化为最简根式",
+                     "step_assessments": [
+                         {"step_id": "S1", "achievement": "full", "score_awarded": 1, "student_evidence": "√18", "reason": "合并根式正确"},
+                         {"step_id": "S2", "achievement": "none", "score_awarded": 0, "student_evidence": "√18", "missing_or_error": "未化为最简根式", "reason": "未化为最简根式"}],
+                     "final_answer_simplification": {"required": True, "equivalent": True, "simplified": False,
+                                                     "student_evidence": "√18", "requirement_evidence": "计算"}}
+        else:
+            grade = {"question_id": "Q33(P1)", "score_awarded": 2, "confidence_score": 98,
+                     "observed_answer": "5²+12²=169，边长13", "deduction_reason": "未重述直角条件",
+                     "step_assessments": [
+                         {"step_id": "S1", "achievement": "none", "score_awarded": 0, "student_evidence": "5²+12²=169", "missing_or_error": "未重述直角条件", "reason": "仅套用定理算式不能代替重述前提", "learning_impact": "local"},
+                         {"step_id": "S2", "achievement": "full", "score_awarded": 2, "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确", "learning_impact": "local"}]}
+        return {"question_id": qid, "items": [{"paper_key": manifest["items"][0]["paper_key"],
+                "student_id": 1, "grading_details": [grade]}]}
+
+    from path_manager import get_path_manager
+    from backend.config_generation.template_analyzer import create_template_mapping_package
+    from backend.question_id_contract import QuestionIdContractError
+    paths = get_path_manager()
+    monkeypatch.setattr(paths, "_project_root", tmp_path)
+    monkeypatch.setattr(paths, "_data_root", tmp_path)
+    package = create_template_mapping_package(image_path, image_path, rubric=grading_rubric,
+        answer_key=grading_answers, output_dir=paths.templates_dir / f"session_{session_id}")
+    model = SimpleNamespace(json_from_images_once=model_once)
+    batch_args = dict(session_id=session_id, paper_groups=[group], answer_regions=regions,
+        rubric=grading_rubric, answer_key=grading_answers, llm_client=model,
+        grading_model="TEST-no-network", batch_workers=1)
+    graded = run_ai_batch_grading(**batch_args)
+    result = next(iter(graded.results_by_paper_key.values()))
+    metadata = result.raw_json["detail_metadata"]
+    assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [
+        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q34", 0), ("Q35", 3)]
+    assert result.student_score == 9 and result.needs_human_review is True
+    assert metadata["Q31(P1)"]["presentation_deduction"] == 0
+    assert metadata["Q31(P1)"]["presentation_deduction_pending_review"] is True
+    assert metadata["Q31(P1)"]["needs_human_review"] is True
+    assert metadata["Q32"]["normalized_answer"] == "A" and metadata["Q32"]["need_review"] is False
+    assert metadata["Q33(P1)"]["step_assessments"][0]["achievement"] == "none"
+    assert metadata["Q33(P1)"]["step_assessments"][0]["learning_impact"] == "local"
+    assert "learning_impact" not in metadata["Q33(P1)"]["step_assessments"][1]
+    assert metadata["Q34"]["need_review"] is True and metadata["Q35"]["need_review"] is True
+    assert calls == [2, 2, 2]  # Detail + context in each original request; no review retry.
+    assert request_material["Q31"]["answer_key"] == {
+        "question_id": "Q31", "canonical_answer": "3√2",
+        "parts": [{"part_id": "Q31(P1)", "answer": "3√2", "analysis": "TEST-mathematics"}]}
+    assert [q["option_labels"] for q in request_material["objective"]] == [["A", "B", "C", "D"]] * 3
+    assert grading_answers == unchanged_answers
+    saved_session = db.sessions.create_grading_session("TEST-general-grading", "rubric.json", "answer.json")
+    with db._connect() as connection:
+        saved_paper = connection.execute(
+            "INSERT INTO exam_papers(session_id,front_image,back_image,student_id,ocr_name,match_status,processing_status) "
+            "VALUES(?,?,'',1,'TEST-student','matched','graded')", (saved_session, str(image_path)),
+        ).lastrowid
+        connection.commit()
+    db.results.save_session_result(saved_session, 1, saved_paper, result)
+    reopened = open_grading_repositories(db.db_path).results.get_session_results(saved_session)[0]
+    assert reopened["student_score"] == 9 and reopened["needs_human_review"] == 1
+    assert reopened["raw_json"]["detail_metadata"] == metadata
+
+    # A different top-level question using the same canonical identity must
+    # still stop before another paid request, even when its part is valid.
+    mapping_path = Path(package["paths"]["config_path"])
+    mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+    mapping["questions"].append({**mapping["questions"][0], "question_id": "第31题"})
+    mapping_path.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(QuestionIdContractError, match="同一题号 Q31"):
+        run_ai_batch_grading(**batch_args)
+    assert calls == [2, 2, 2]

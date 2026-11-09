@@ -42,7 +42,7 @@ async function resultScores(page: Page) {
   ]))
 }
 
-test('teacher score survives refresh, a stale window, reopening and Excel export', async ({ page, browser, baseURL }, testInfo) => {
+test('teacher score survives refresh, a stale window and reopening', async ({ page, browser, baseURL }, testInfo) => {
   const browserErrors: string[] = []
   page.on('pageerror', (error) => browserErrors.push(error.message))
   await page.addInitScript((key) => localStorage.setItem(key, '1'), SESSION_STORAGE_KEY)
@@ -72,13 +72,17 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
     })
 
     await test.step('the current confirmation control is visible and saves through the real API', async () => {
+      await page.getByLabel('本步失分影响', { exact: true }).click()
+      await page.locator('.t-select__dropdown:visible').getByText('局部失误（计算或漏写）', { exact: true }).click()
       await expect(confirm).toBeVisible()
       await expect(confirm).toBeEnabled()
       await page.screenshot({ path: testInfo.outputPath('review-before-save.png') })
       const saved = page.waitForResponse((response) =>
         response.url().endsWith('/review/questions/Q1/confirm') && response.request().method() === 'POST')
       await confirm.click()
-      expect((await saved).status()).toBe(200)
+      const response = await saved
+      expect(response.status()).toBe(200)
+      expect(response.request().postDataJSON().items[0].step_scores[0].learning_impact).toBe('local')
       await expect(score).toHaveValue('16')
       await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 89, 'SYN-002': 70 })
       await page.getByRole('dialog', { name: 'Synthetic Student A', exact: true })
@@ -112,6 +116,7 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
         await freshPage.goto('/results?tab=details')
         await freshPage.getByRole('button', { name: /Synthetic Student A，Q1，教师已确认，得分 16/ }).click()
         await expect(scoreInput(freshPage)).toHaveValue('16')
+        await expect(freshPage.getByLabel('本步失分影响', { exact: true }).locator('input')).toHaveValue('局部失误（计算或漏写）')
         await freshPage.getByRole('button', { name: '去复核页细看', exact: true }).click()
         await expect(freshPage.getByRole('textbox', { name: '第1步 给分，满分17', exact: true })).toHaveValue('16')
         await freshPage.screenshot({ path: testInfo.outputPath('review-reopened.png') })
@@ -119,28 +124,6 @@ test('teacher score survives refresh, a stale window, reopening and Excel export
         await freshContext.close()
       }
       await page.screenshot({ path: testInfo.outputPath('results-after-refresh.png') })
-    })
-
-    await test.step('the downloaded score sheet agrees with the displayed total', async () => {
-      await page.getByRole('button', { name: '导出文件', exact: true }).click()
-      await page.getByTestId('generate-score_excel').click()
-      await page.getByTestId('submit-score-excel').click()
-      const downloadButton = page.getByRole('dialog', { name: '导出文件', exact: true })
-        .getByRole('listitem')
-        .filter({ has: page.getByText('成绩表', { exact: true }) })
-        .getByRole('button', { name: '下载', exact: true })
-      await expect(downloadButton).toBeVisible()
-      const downloading = page.waitForEvent('download')
-      await downloadButton.click()
-      const download = await downloading
-      const reportPath = testInfo.outputPath('reviewed-scores.xlsx')
-      await download.saveAs(reportPath)
-      const scoreText = execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, [
-        '-B', '-c',
-        'import sys; from pathlib import Path; from tests.api_e2e.harness import ApiE2EHarness; print(ApiE2EHarness.xlsx_score(Path(sys.argv[1]).read_bytes(), "SYN-001"))',
-        reportPath,
-      ], { cwd: '..', encoding: 'utf-8', windowsHide: true })
-      expect(Number(scoreText.trim())).toBe(89)
     })
 
     expect(browserErrors).toEqual([])

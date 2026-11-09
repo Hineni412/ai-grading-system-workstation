@@ -27,7 +27,7 @@ const curriculumScope = useCurriculumScopeStore()
 const workbenchStore = useWorkbenchStore()
 const mastery = useMasteryOverviewStore()
 const jobStore = useJobStore()
-const { switchSession } = useSessionSwitch()
+const { switchSession, startNewSession } = useSessionSwitch()
 const readiness = ref<RegionReadiness | null>(null)
 const analysis = ref<SessionQuestionBankAnalysisStatus | null>(null)
 const training = ref<TrainingPaperListResponse | null>(null)
@@ -139,7 +139,6 @@ watch(() => curriculumScope.selectedVolumeId, async volumeId => {
 onBeforeUnmount(() => { disposed = true; generation += 1; readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
 function openPath(path: string) { void router.push(path) }
-function startExistingExam() { sessionStore.clearSelection(); openPath('/sessions?kind=zhixue_import') }
 function retry(source: string) {
   const id = sessionStore.selectedSessionId
   if (source === '训练卷状态') void loadTraining()
@@ -166,8 +165,8 @@ async function selectExam(id: number, results: boolean) {
     <PageHeader title="工作台" title-id="workbench-title">
       <template #meta>{{ greeting }} · {{ todayLabel }} · {{ currentTermLabel }}</template>
       <template #actions>
-        <AppButton variant="secondary" @click="startExistingExam"><template #leading><FileInput :size="15" :stroke-width="2" aria-hidden="true" /></template>导入已有考试</AppButton>
-        <AppButton @click="openPath('/sessions')"><template #leading><Plus :size="15" :stroke-width="2" aria-hidden="true" /></template>新建考试</AppButton>
+        <AppButton variant="secondary" @click="startNewSession('zhixue_import')"><template #leading><FileInput :size="15" :stroke-width="2" aria-hidden="true" /></template>导入已有考试</AppButton>
+        <AppButton @click="startNewSession()"><template #leading><Plus :size="15" :stroke-width="2" aria-hidden="true" /></template>新建考试</AppButton>
       </template>
     </PageHeader>
     <div class="workbench-content">
@@ -178,10 +177,10 @@ async function selectExam(id: number, results: boolean) {
           :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
           :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
         <aside class="workbench-sidebar fx-stagger">
-          <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState" :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions" :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" @open="openPath" @select="selectStep" @retry="loadExam" />
+          <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState" :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions" :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" @open="openPath" @create="startNewSession()" @select="selectStep" @retry="loadExam" />
           <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState" :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection" @open="openPath" @retry="mastery.load(curriculumScope.selectedVolumeId, true, false)" />
         </aside>
-        <WorkbenchRecentExams :items="workbenchStore.overview?.recent_sessions ?? []" :session-id="sessionStore.selectedSessionId" :loading="workbenchStore.overviewState === 'loading'" :error="workbenchStore.overviewState === 'error'" @select="selectExam" @create="openPath('/sessions')" />
+        <WorkbenchRecentExams :items="workbenchStore.overview?.recent_sessions ?? []" :session-id="sessionStore.selectedSessionId" :loading="workbenchStore.overviewState === 'loading'" :error="workbenchStore.overviewState === 'error'" @select="selectExam" @create="startNewSession()" />
       </div>
     </div>
   </section>

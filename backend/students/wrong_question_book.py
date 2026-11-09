@@ -213,7 +213,7 @@ def build_wrong_question_books(
                 if filter_current_needs:
                     unchecked_questions.add((book['student']['id'], qid))
                 continue
-            kept = {part['part_id'] for part in parts if not part['learned'] and not part['too_hard']}
+            kept = {part['part_id'] for part in parts if not part['learned'] and not part['too_hard'] and not part.get('local_only')}
             all_parts = {part['part_id'] for part in parts}
             if (kept and kept != all_parts and any(part.get('independent_calculation') for part in parts)
                     and not all(part.get('can_slice') for part in parts)):
@@ -227,7 +227,8 @@ def build_wrong_question_books(
                 task_parts[qid].setdefault(part['part_id'], []).append(part)
             for pid in sorted(all_parts - kept):
                 matches = [part for part in parts if part['part_id'] == pid]
-                reason = '已经学会' if all(part['learned'] for part in matches) else '当前难度过高'
+                reason = ('仅局部失误，无需整题重做' if all(part.get('local_only') for part in matches)
+                          else '已经学会' if all(part['learned'] for part in matches) else '当前难度过高')
                 filtered_items.append(dict(student_id=book['student']['id'], student_name=book['student']['name'],
                     bank_question_id=qid, part_id=pid, part_label=matches[0]['label'] or '整题', reason=reason,
                     source_label='、'.join(source['session_name'] + ' ' + source['question_label'] for source in book['sources'][qid])))

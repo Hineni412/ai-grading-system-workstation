@@ -67,6 +67,7 @@ class ReviewStepScore(BaseModel):
     score_awarded: float
     teacher_note: str | None = None
     carried_error_from: str | None = None
+    learning_impact: Literal["local", "method", "unknown"] | None = None
 
 
 class ReviewConfirmItem(BaseModel):

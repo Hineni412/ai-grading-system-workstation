@@ -37,7 +37,7 @@ const route = useRoute()
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
 const configStore = useConfigWorkspaceStore()
-const { switchSession } = useSessionSwitch()
+const { switchSession, startNewSession } = useSessionSwitch()
 const { confirm, alert } = useConfirm()
 
 const isRail = computed(() => props.mode === 'rail')
@@ -208,7 +208,8 @@ function openManagement(): void {
   emit('navigate')
 }
 
-function goNewSession(): void {
+async function goNewSession(): Promise<void> {
+  if (!await startNewSession()) return
   open.value = false
   emit('navigate')
 }
@@ -411,7 +412,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
             <RouterLink
               class="exam-switcher-popover__footer-link"
               :to="sessionRouteDefinition.path"
-              @click="goNewSession"
+              @click.prevent="goNewSession"
             >
               <Plus :size="14" :stroke-width="1.8" aria-hidden="true" />
               新建考试

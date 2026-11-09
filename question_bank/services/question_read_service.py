@@ -1427,6 +1427,18 @@ class QuestionBankReadService:
             if deleted
             else "p.created_at DESC, p.id DESC"
         )
+        tag_conditions = {
+            "has_analysis_tag": f"tag.tag_type IN ({tag_placeholders})",
+            "has_ability": "tag.tag_type='ability'",
+            "has_knowledge": "tag.tag_type='knowledge_point'",
+            "has_prerequisite": "tag.tag_type='prerequisite'",
+            "has_scope": "tag.tag_type IN ('exam_scope','curriculum_section')",
+            "derived_pending": "tag.tag_type='tag_status' AND tag.tag_value='derived_pending'",
+        }
+        tag_summary_sql = "SELECT id AS question_id," + ",".join(
+            "EXISTS(SELECT 1 FROM question_tags tag WHERE tag.question_id=questions.id "
+            f"AND ({condition}) AND COALESCE(tag.tag_value,'')<>'') AS {name}"
+            for name, condition in tag_conditions.items()) + " FROM questions"
         with _read_connection(self.db_path) as conn:
             if include_analysis and not deleted:
                 from question_bank.services.question_projection import attach_projection
@@ -1444,34 +1456,7 @@ class QuestionBankReadService:
                 WITH material_state AS (
                     {material_source}
                 ), tag_summary AS (
-                    SELECT
-                        question_id,
-                        1 AS has_analysis_tag,
-                        MAX(CASE
-                            WHEN tag_type = 'ability' THEN 1 ELSE 0
-                        END) AS has_ability,
-                        MAX(CASE
-                            WHEN tag_type = 'knowledge_point' THEN 1 ELSE 0
-                        END) AS has_knowledge,
-                         MAX(CASE
-                             WHEN tag_type = 'prerequisite' THEN 1 ELSE 0
-                         END) AS has_prerequisite,
-                        MAX(CASE
-                            WHEN tag_type IN (
-                                'exam_scope',
-                                 'curriculum_section'
-                            )
-                            THEN 1 ELSE 0
-                        END) AS has_scope,
-                        MAX(CASE
-                            WHEN tag_type = 'tag_status'
-                             AND tag_value = 'derived_pending'
-                            THEN 1 ELSE 0
-                        END) AS derived_pending
-                    FROM question_tags
-                    WHERE tag_type IN ({tag_placeholders})
-                      AND COALESCE(tag_value, '') <> ''
-                    GROUP BY question_id
+                    {tag_summary_sql}
                 )
                 SELECT
                     p.id,

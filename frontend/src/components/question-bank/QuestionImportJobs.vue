@@ -253,7 +253,7 @@ async function startTagging(): Promise<void> {
       bank.papers.find((paper) => paper.id === item.paper_id)?.curriculum_volume_id ?? ''
     )).filter(Boolean))]
     if (selectedItems.length !== count || volumeIds.length !== 1) {
-      feedback.value = '请选择同一份且教材资料完整的试卷题目，或从试卷卡片点击“继续完成未完成题目”。'
+      feedback.value = '请选择同一份且教材资料完整的试卷题目，或在左侧勾选试卷后，从“批量操作”选择“补齐缺失分析”。'
       return
     }
     const volumeId = volumeIds[0]

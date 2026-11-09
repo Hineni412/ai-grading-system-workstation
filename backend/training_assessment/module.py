@@ -852,6 +852,7 @@ class TrainingAssessmentModule:
                     "task_item_code": command.task_item_code,
                     "point_id": command.point_id,
                     "final_state": command.final_state,
+                    "learning_impact": command.learning_impact,
                 },
                 now=now,
             )
@@ -1853,7 +1854,11 @@ class TrainingAssessmentModule:
                             result.point_id,
                             item.criterion_version_id,
                             item.criterion_hash,
-                            _json(expected_points[result.point_id]),
+                            _json({**expected_points[result.point_id], "result_metadata": {
+                                "learning_impact": (result.learning_impact
+                                    if result.learning_impact in {"local", "method", "unknown"}
+                                    and (result.learning_impact != "local" or result.evidence.strip()) else "unknown")
+                            }} if result.state == "not_met" else expected_points[result.point_id]),
                             result.state,
                             result.evidence,
                             now,
@@ -2214,6 +2219,11 @@ class TrainingAssessmentModule:
                 """,
                 (run_id,),
             ).fetchall()
+            impact_events = connection.execute(
+                "SELECT event_type, to_review_revision, detail_json FROM training_assessment_events "
+                "WHERE run_id = ? AND event_type = 'review_point' ORDER BY rowid",
+                (run_id,),
+            ).fetchall()
             attempts = connection.execute(
                 """
                 SELECT attempt_number, status, request_count, error_code,
@@ -2237,6 +2247,14 @@ class TrainingAssessmentModule:
                 """,
                 (run_id,),
             ).fetchall()
+        model_impacts, teacher_impacts = {}, {}
+        for point in points:
+            snapshot = load_stored_json(point["expected_point_json"])
+            model_impacts[str(point["task_item_code"]), str(point["point_id"])] = (snapshot.get("result_metadata") or {}).get("learning_impact")
+        for event in impact_events:
+            detail = json.loads(event["detail_json"])
+            teacher_impacts[(str(detail.get("task_item_code")), str(detail.get("point_id")),
+                             int(event["to_review_revision"]))] = detail.get("learning_impact")
         point_payloads: dict[str, list[dict[str, Any]]] = defaultdict(list)
         candidate_by_identity: dict[tuple[str, str], Mapping[str, Any]] = {}
         for point in points:
@@ -2250,6 +2268,7 @@ class TrainingAssessmentModule:
                     "point_id": str(point["point_id"]),
                     "state": str(point["candidate_state"]),
                     "evidence": str(point["model_evidence"]),
+                    "learning_impact": model_impacts.get(identity) if point["candidate_state"] == "not_met" else None,
                 }
             )
         lock_by_identity = {
@@ -2299,6 +2318,9 @@ class TrainingAssessmentModule:
                         "expected_point": expected_point,
                         "candidate_state": candidate_state,
                         "state": effective_state,
+                        "learning_impact": ((teacher_impacts.get((*identity, int(lock["lock_revision"])))
+                                              if lock is not None else model_impacts.get(identity))
+                                             if effective_state == "not_met" else None),
                         "evidence": (
                             str(lock["teacher_evidence"])
                             if lock is not None

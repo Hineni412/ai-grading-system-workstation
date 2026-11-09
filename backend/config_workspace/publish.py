@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -177,9 +176,14 @@ def load_editor_config(db: Any, session_id: int) -> LoadedEditorConfig:
     )
 
 
-def editor_response(config: LoadedEditorConfig) -> dict[str, Any]:
+def editor_response(config: LoadedEditorConfig, *, upload_config_dir: Path | None = None,
+                    bank_db_path: Path | None = None) -> dict[str, Any]:
     if config.configured:
         rows = [asdict(row) for row in project_config_editor(config.payload)]
+        if upload_config_dir is not None:
+            from backend.config_workspace.evidence_edits import attach_editor_evidence
+            attach_editor_evidence(rows, config.payload, upload_config_dir,
+                                   int(config.session["id"]), bank_db_path)
         issues = collect_config_editor_issues(config.payload)
         total_score = config.payload["rubric"].get("total_score")
     else:
@@ -206,6 +210,7 @@ def save_editor_config(
     edits: tuple[ConfigEditorEdit, ...],
     commands: tuple[ConfigEditorCommand, ...],
     job_store: JobStore | None = None,
+    bank_db_path: Path | None = None,
 ) -> tuple[LoadedEditorConfig, bool]:
     with session_config_lock(Path(upload_config_dir), int(session_id)):
         return _save_editor_config_locked(
@@ -216,6 +221,7 @@ def save_editor_config(
             edits=edits,
             commands=commands,
             job_store=job_store,
+            bank_db_path=bank_db_path,
         )
 
 
@@ -228,7 +234,15 @@ def _save_editor_config_locked(
     edits: tuple[ConfigEditorEdit, ...],
     commands: tuple[ConfigEditorCommand, ...],
     job_store: JobStore | None,
+    bank_db_path: Path | None = None,
 ) -> tuple[LoadedEditorConfig, bool]:
+    from backend.config_workspace.evidence_save import save_evidence_editor_config, sync_commands
+    if sync_commands(commands):
+        return save_evidence_editor_config(
+            db, Path(upload_config_dir), session_id=session_id,
+            expected_revision=expected_revision, edits=edits, commands=commands,
+            job_store=job_store, bank_db_path=bank_db_path,
+        )
     current = load_editor_config(db, session_id)
     _require_revision(expected_revision, current)
     if not edits and not commands:
@@ -323,6 +337,7 @@ def save_editor_config_and_refresh_mapping(
     commands: tuple[ConfigEditorCommand, ...],
     job_store: JobStore,
     mapping_output_dir: Path,
+    bank_db_path: Path | None = None,
     mapping_refresher: Callable[[], Literal["not_present", "refreshed", "reconfirm_required"]] | None = None,
 ) -> tuple[LoadedEditorConfig, bool, ConfigSaveResult]:
     with session_config_lock(Path(upload_config_dir), int(session_id)):
@@ -335,6 +350,7 @@ def save_editor_config_and_refresh_mapping(
             edits=edits,
             commands=commands,
             job_store=job_store,
+            bank_db_path=bank_db_path,
         )
         if not saved:
             return current, False, ConfigSaveResult(False, "not_present", "评分依据未变化。")
@@ -524,37 +540,5 @@ __all__ = [
     "remove_published_config",
     "save_editor_config",
     "save_editor_config_and_refresh_mapping",
-    "save_generated_config",
     "publish_legacy_config_and_refresh_mapping",
 ]
-
-
-def save_generated_config(upload_dir: Path, payload: dict[str, Any], ts: str) -> tuple[Path, Path]:
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    validate_generated_config(payload)
-    rubric_path = upload_dir / f"rubric_{ts}.json"
-    answer_key_path = upload_dir / f"answer_key_{ts}.json"
-
-    _write_generated_json_atomic(rubric_path, payload["rubric"])
-    _write_generated_json_atomic(answer_key_path, payload["answer_key"])
-
-    return rubric_path, answer_key_path
-
-
-def _write_generated_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    temporary = path.parent / f".{path.name}.{os.urandom(8).hex()}.tmp"
-    try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        from backend.files.storage_ledger import track_storage_files
-        with track_storage_files(temporary, path):
-            os.replace(temporary, path)
-    finally:
-        try:
-            from backend.files.storage_ledger import track_storage_files
-            with track_storage_files(temporary):
-                temporary.unlink(missing_ok=True)
-        except OSError:
-            pass

@@ -17,7 +17,7 @@ from pathlib import Path
 from question_bank.stored_json import encode_stored_blob, load_stored_json, stored_blob
 
 SUMMARY_PREFIX = "wrong-book:"
-SUMMARY_VERSION = "wrong-book-v4"
+SUMMARY_VERSION = "wrong-book-v5-local-loss"
 _MODES = {"exact_objective": 0, "short_answer_points": 1, "process_required": 2}
 
 
@@ -166,7 +166,8 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
             for ref in refs:
                 activity = str(ref.get("activity_id") or f"exam:{ref.get('session_id')}")
                 events[activity].append(ref)
-            last_error = max((_time(ref.get("occurred_at")) or 0 for ref in refs if _failed(ref)), default=0)
+            last_error = max((_time(ref.get("occurred_at")) or 0 for ref in refs
+                              if _failed(ref) and (ref.get("assessment") or {}).get("loss_scope") != "local_only"), default=0)
             proofs = []
             for activity, observations in events.items():
                 precise = [ref for ref in observations if _precise(ref)]
@@ -204,6 +205,8 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                     collected[_source(ref)][pid].append(dict(
                         part_id=pid, label=str(part.get("label") or ""), difficulty=difficulty,
                         response_mode=part.get("response_mode"), learned=learned,
+                        local_only=(assessment.get("loss_scope") == "local_only"
+                                    or pid in assessment.get("local_loss_parts", ())),
                         too_hard=bool(difficulty is not None and maximum is not None and difficulty > maximum),
                         maximum=maximum, bank_question_id=bank_id,
                         all_labels=labels, can_slice=can_slice,
@@ -217,6 +220,7 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                 part = dict(candidates[0])
                 part["learned"] = all(item["learned"] for item in candidates)
                 part["too_hard"] = any(item["too_hard"] for item in candidates)
+                part["local_only"] = all(item.get("local_only", False) for item in candidates)
                 if any(item.get('task_key') != part.get('task_key') for item in candidates):
                     part['task_key'] = None
                 parts.append(part)
@@ -288,6 +292,9 @@ def _training_references(connection, students, volume_id):
                 score_awarded=sum(value["achieved"] for value in values), training_part=parts[pid],
                 question_full_score=raw_outcomes[pid][0], question_score_awarded=raw_outcomes[pid][1],
                 assessment=dict(granularity="part", eligible=True, part_id=pid, evidence_part_id=pid,
+                    loss_scope=("local_only" if any(value["achieved"] < 1 for value in values)
+                        and all(value["achieved"] >= 1 or value.get("learning_impact") == "local" for value in values)
+                        else "mixed" if any(value["achieved"] < 1 and value.get("learning_impact") == "local" for value in values) else "other"),
                     part_difficulty=values[0]["difficulty"], evidence_weight=_number(row["evidence_weight"]) or 0),
             ))
     return result

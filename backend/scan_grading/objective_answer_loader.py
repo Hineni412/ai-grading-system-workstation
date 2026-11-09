@@ -113,6 +113,7 @@ def _extract_answers_from_data(data: Any, file_name: str) -> dict[str, dict]:
     if isinstance(data, list):
         for item in data:
             if isinstance(item, dict):
+                question_answers = {}
                 # get ID
                 qid = item.get("question_id") or item.get("id") or item.get("qid") or item.get("题号") or item.get("question")
                 if not qid: continue
@@ -121,7 +122,7 @@ def _extract_answers_from_data(data: Any, file_name: str) -> dict[str, dict]:
                 ans_info = _extract_answer_from_dict(item, file_name)
                 if ans_info:
                     _store_answer(
-                        answers,
+                        question_answers,
                         qid,
                         {
                             "standard_answer": ans_info[0],
@@ -145,8 +146,14 @@ def _extract_answers_from_data(data: Any, file_name: str) -> dict[str, dict]:
                             )
                             part_ans_info = _extract_answer_from_dict(part, file_name)
                             if part_ans_info:
+                                # The sole part is the same scoring item as its
+                                # parent. Its specific answer takes precedence.
+                                # Other questions still merge through the strict
+                                # alias check below.
+                                if part_id == qid:
+                                    question_answers.pop(qid, None)
                                 _store_answer(
-                                    answers,
+                                    question_answers,
                                     part_id,
                                     {
                                         "standard_answer": part_ans_info[0],
@@ -156,6 +163,9 @@ def _extract_answers_from_data(data: Any, file_name: str) -> dict[str, dict]:
                                     file_name=file_name,
                                 )
                                 
+                for item_id, answer in question_answers.items():
+                    _store_answer(answers, item_id, answer, file_name=file_name)
+
     # Case 2: dict containing 'questions' or top level dict
     elif isinstance(data, dict):
         # if 'questions' in data, recurse

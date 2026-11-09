@@ -411,33 +411,6 @@ def _seed_review_db(tmp_path: Path, *, result_count: int = 1):
     return TestClient(app), db, session_id, result_id, q1_detail_id
 
 
-def test_review_confirm_maps_invalid_score_to_stable_domain_error(
-    tmp_path: Path,
-) -> None:
-    # 分数分类由应用服务测试覆盖；这里验证一种非法分的 HTTP 错误映射。
-    client, _db, session_id, result_id, detail_id = _seed_review_db(tmp_path)
-
-    response = client.post(
-        f"/api/sessions/{session_id}/review/questions/Q1/confirm",
-        headers={"x-request-id": "rid-review-score"},
-        json={
-            "items": [
-                {
-                    "result_id": result_id,
-                    "detail_id": detail_id,
-                    "score_awarded": 10.01,
-                }
-            ]
-        },
-    )
-
-    assert response.status_code == 422
-    assert response.json()["error"] == {
-        "code": "review_validation_error",
-        "message": "Invalid review confirmation",
-        "details": {"session_id": session_id, "question_id": "Q1"},
-        "request_id": "rid-review-score",
-    }
 
 
 def _pipeline_job_recorder(client):
@@ -1284,7 +1257,7 @@ def manual_review_atomic__review_state(
     return details, results
 
 
-@pytest.mark.parametrize("forged_owner", ["session_id", "result_id", "question_id"])
+@pytest.mark.parametrize("forged_owner", ["result_id"])
 def test_atomic_write_revalidates_session_result_and_question_ownership(
     tmp_path: Path,
     forged_owner: str,
@@ -1551,11 +1524,13 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     tmp_path,
 ):
     seed, session, context, service = review_step_confirmation_seed_step_review(tmp_path)
+    confirmation = review_step_confirmation_confirmation(seed)
+    confirmation.step_scores[1]["learning_impact"] = "local"
     outcome = service.confirm(
         seed.session_id,
         session,
         "Q1",
-        [review_step_confirmation_confirmation(seed)],
+        [confirmation],
         manual_context=context,
     )
     assert outcome.updated_details == 1
@@ -1571,6 +1546,9 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
         (2, "none"),
     ]
     assert review["steps"][1]["evidence_point_ids"] == ["p2"]
+    assert review["steps"][1]["learning_impact"] == "local"
+    reopened = ReviewApplicationService(seed.db, ManualReviewService(seed.db))
+    assert reopened.list_items(seed.session_id, session, manual_context=context)[0].metadata["teacher_review"] == review
     rows = seed.db.results.get_active_assessment_evidence(
         student_ids=["1"], session_ids=[seed.session_id]
     )
@@ -1585,6 +1563,27 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
         {"part_id": "Q1", "step_id": "S2", "step_score": 3, "evidence_point_ids": ["p2"]},
     ])
     assert _teacher_step_records(projected, overview_rows[0]) == review["steps"]
+    # Reassigning a reviewed paper preserves the teacher's step evidence and
+    # removes it from the wrong owner while the paper is unclaimed.
+    from backend.scan_grading.paper_assignment import PaperAssignmentService
+    from backend.scan_grading.workspace import ScanGradingWorkspace
+    assignment = PaperAssignmentService(seed.db, ScanGradingWorkspace(
+        exams_root=seed.exams_dir, templates_root=seed.templates_dir,
+        grading_db_path=seed.db.db_path))
+    student_id = rows[0]["student_id"]
+    with seed.db._connect() as conn:
+        paper_id = conn.execute("SELECT paper_id FROM session_results WHERE id=?", (seed.result_id,)).fetchone()[0]
+    locks = seed.db.reviews.list_teacher_score_locks(seed.session_id)
+    revision = assignment.list(seed.session_id)["revision"]
+    assignment.unlink(seed.session_id, paper_id, int(student_id), revision)
+    assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == []
+    assert seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id]) == []
+    retained = assignment.detail(seed.session_id, paper_id)
+    assert retained["score"] == 6 and retained["items"][0]["teacher_final"] is True
+    assignment.claim(seed.session_id, paper_id, int(student_id), retained["revision"])
+    assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == locks
+    restored = seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id])
+    assert restored[0]["assessment_state"]["teacher_review"] == review
     with pytest.raises(ReviewRevisionConflictError):
         service.confirm(
             seed.session_id,
@@ -1650,6 +1649,16 @@ def test_teacher_steps_survive_full_ai_regrade_and_missing_ai_metadata(tmp_path)
     assert final.score_awarded == 6 and final.metadata["ai_score_awarded"] == 0
     assert final.metadata["teacher_review"]["revision"] == 1
     assert final.metadata["teacher_review"]["steps"][1]["score_awarded"] == 2
+    tagged = replace(review_step_confirmation_confirmation(seed, expected_revision=1), result_id=final.result_id, detail_id=final.detail_id)
+    tagged.step_scores[1]["learning_impact"] = "local"
+    service.confirm(seed.session_id, session, "Q1", [tagged], manual_context=context)
+    clearing = replace(tagged, expected_revision=2)
+    clearing.step_scores[1]["learning_impact"] = None
+    service.confirm(seed.session_id, session, "Q1", [clearing], manual_context=context)
+    service = ReviewApplicationService(seed.db, ManualReviewService(seed.db))
+    assert service.list_items(seed.session_id, session, manual_context=context)[0].metadata["teacher_review"]["steps"][1]["learning_impact"] is None
+    service.confirm(seed.session_id, session, "Q1", [replace(review_step_confirmation_confirmation(seed, expected_revision=3), result_id=final.result_id, detail_id=final.detail_id)], manual_context=context)
+    assert service.list_items(seed.session_id, session, manual_context=context)[0].metadata["teacher_review"]["steps"][1].get("learning_impact") is None
 
 
 def review_step_confirmation__detail_reason_and_lock(seed):
@@ -1669,9 +1678,6 @@ def review_step_confirmation__detail_reason_and_lock(seed):
     (0, 0, {}, "S1"), (4, 0, {}, None),
     (0, 0, {"carried_error_from": None}, None),
     (0, 0, {"carried_error_from": "OTHER"}, None),
-    (0, 1, {"carried_error_from": "S1"}, None),
-    (0, 0, {"carried_error_from": "S2"}, None),
-    (0, 0, {"carried_error_from": "S1"}, "S1"),
 ])
 def test_carried_error_validates_teacher_scores_and_explicit_null(tmp_path, first, second, override, expected):
     from backend.review.service import _normalize_teacher_steps

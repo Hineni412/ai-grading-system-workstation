@@ -112,13 +112,7 @@ class QuestionPaperPermanentDeleteImpactRequest(_QuestionBankModel):
 class QuestionPaperPermanentDeleteImpactResponse(_QuestionBankModel):
     paper_count: int = Field(ge=1)
     question_count: int = Field(ge=0)
-    tag_count: int = Field(ge=0)
-    analysis_record_count: int = Field(ge=0)
-    training_link_count: int = Field(ge=0)
-    knowledge_graph_link_count: int = Field(ge=0)
-    owned_file_count: int = Field(ge=0)
-    shared_file_count: int = Field(ge=0)
-    taxonomy_proposal_count: int = Field(ge=0)
+    retained_shared_question_count: int = Field(ge=0)
     permanent_delete_phrase: str
 
 
@@ -136,6 +130,7 @@ class QuestionPaperPermanentDeleteResponse(_QuestionBankModel):
     deleted_file_count: int = Field(ge=0)
     skipped_shared_file_count: int = Field(ge=0)
     storage_cleanup_pending: bool
+    post_delete_updates_pending: bool
 
 
 class CurriculumSourceRef(_QuestionBankModel):

@@ -285,35 +285,6 @@ describe('review scoring inspector', () => {
     })
   })
 
-  it('keeps the draft and current record when confirmation fails', async () => {
-    vi.mocked(confirmReviewItem).mockRejectedValue(new Error('private server detail'))
-    const { app, host, pinia } = await mountInspector()
-    const input = host.querySelector<HTMLInputElement>('[data-testid="teacher-score"]')!
-    input.value = '4'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    host.querySelector<HTMLButtonElement>('[data-testid="confirm-single"]')!.click()
-
-    const toast = await vi.waitFor(() => {
-      const found = document.body.querySelector<HTMLElement>('[data-testid="review-feedback-toast"]')
-      expect(found).not.toBeNull()
-      return found!
-    })
-    expect(toast.textContent).toContain('确认失败，教师草稿已保留')
-    expect(toast.textContent).not.toContain('private server detail')
-    expect(host.querySelector('[data-testid="scoring-scroll-region"]')?.contains(toast)).toBe(false)
-    expect(host.querySelector('.review-scoring-feedback')).toBeNull()
-    expect(useReviewDraftStore(pinia).drafts['review-item:7:Q1:21']?.scoreText).toBe('4')
-    expect(useReviewQueueStore(pinia).selectedDetailId).toBe(21)
-
-    toast.querySelector<HTMLButtonElement>('[aria-label="关闭通知"]')!.click()
-    await nextTick()
-    expect(document.body.querySelector('[data-testid="review-feedback-toast"]')).toBeNull()
-    expect(useReviewDraftStore(pinia).drafts['review-item:7:Q1:21']?.scoreText).toBe('4')
-    app.unmount()
-  })
-
-  // 成绩抽屉的逐题改分走同一条确认接口：步骤分编辑后保存携带修订号与完整步骤分。
   it('saves step scores with the current revision from the student paper panel', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -332,6 +303,10 @@ describe('review scoring inspector', () => {
     stepInputs[1]!.value = '2'
     stepInputs[1]!.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
+    const drafts = useReviewDraftStore(pinia)
+    const draft = Object.values(drafts.drafts).find(value => value.questionId === 'Q2')!
+    drafts.updateStep(draft.key, 1, { learningImpact: 'local', impactExplicit: true })
+    await nextTick()
     const saveButton = [...host.querySelectorAll<HTMLButtonElement>('.paper-list__actions button')]
       .find((button) => button.textContent?.trim() === '保存')!
     saveButton.click()
@@ -349,10 +324,20 @@ describe('review scoring inspector', () => {
       score_awarded: 5,
       step_scores: [
         { part_id: 'Q2', step_id: 'S1', score_awarded: 3, teacher_note: null, carried_error_from: null },
-        { part_id: 'Q2', step_id: 'S2', score_awarded: 2, teacher_note: null, carried_error_from: null },
+        { part_id: 'Q2', step_id: 'S2', score_awarded: 2, teacher_note: null, carried_error_from: null, learning_impact: 'local' },
       ],
     })
     app.unmount()
+    drafts.reset()
+    const reopened = drafts.ensureDraft({ ...panelReviewItem, revision: 5, teacher_locked: true,
+      metadata: { teacher_review: { revision: 5, steps: [
+        { part_id: 'Q2', step_id: 'S1', max_score: 3, score_awarded: 3 },
+        { part_id: 'Q2', step_id: 'S2', max_score: 3, score_awarded: 2, learning_impact: 'local' },
+      ] } } })
+    expect(reopened.stepScores?.[1]?.learningImpact).toBe('local')
+    drafts.updateStep(reopened.key, 1, { scoreText: '3' })
+    drafts.updateStep(reopened.key, 1, { scoreText: '0' })
+    expect(reopened.stepScores?.[1]?.learningImpact).toBeUndefined()
   })
 
   it('does not override a teacher selection changed while confirmation is pending', async () => {

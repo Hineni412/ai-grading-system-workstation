@@ -41,7 +41,7 @@ error：作答支持的数学或单位错误。只描述可观察的错误，不
 process：未写依据、关键推导未展示、未完成求解等过程缺项，与数学错误分开。
 response_state：未作答、全部作废无有效内容、仅无关作答；不能依据低分或默认字段猜空白。
 carry_forward：沿用前问错误量，当前关系在该输入下成立。必须给出该证据 previous_answers 中的 source_question_id。若另有独立新错，可另列 error，不能把每个受影响步骤重复归错。
-review：字迹辨认、标准与参考解答冲突、等价形式争议、证据不足等需要核对的具体问题。教师确认的是分数，不能据此消除旧批语中的辨认疑点。
+review：字迹辨认、标准与参考解答冲突、等价形式争议、证据不足等需要核对的具体问题。仅确认分数不消除辨认疑点；teacher_comment 明确核实或更正作答时，以教师说明为准，不再用旧识别或旧批语推翻已核实内容。
 kind 为 error、process、response_state 时必须给 category，只能从下面 7 个固定大类中选一个；carry_forward 与 review 不填 category：
 概念理解：概念、定义、公式、定理本身的理解或记忆有误。
 计算与化简：运算、符号、通分约分、结果没化到最简等。
@@ -146,6 +146,7 @@ def _rubric_step_lookup(
 
 
 def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: bool = True) -> dict[str, Any]:
+    from backend.error_causes import clean_cause_text
     from backend.session_analysis import natural_question_order, parent_question_id
     siblings = {item.question_id: item for item in student.records
                 if parent_question_id(item.question_id) == parent_question_id(record.question_id)}
@@ -159,6 +160,9 @@ def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: boo
                               "text": _cause_text(item), "evidence_steps": item.evidence_steps}
                              for item in previous],
     }
+    teacher_comment = clean_cause_text(getattr(record, "teacher_comment", None))
+    if record.teacher_confirmed and teacher_comment:
+        evidence["teacher_comment"] = teacher_comment
     rubric = getattr(data, "rubric", None)
     if by_step and getattr(record, "failed_steps", None) and isinstance(rubric, dict):
         from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
@@ -1017,6 +1021,12 @@ def plan_cause_question(
     from backend.session_analysis import parent_question_id
 
     parent = parent_question_id(source["question_id"])
+    if not option_only and any(
+        evidence.get("teacher_confirmed") and evidence.get("teacher_comment")
+        for evidence in source.get("evidence") or []
+    ):
+        # 教师可能已更正旧识别，不能只按原选项或原答案套用错法。
+        return {"path": "v3", "needs_call": True}
     if qtype in CHOICE_TYPES and option_scope and ctx.get("bank_id"):
         text, letters, correct = _resolve_option_source(
             source, bank_question_row(question_bank_path, int(ctx["bank_id"])),

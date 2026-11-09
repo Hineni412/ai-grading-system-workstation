@@ -105,6 +105,7 @@ export function reviewBody(q: TrainingAssessmentQuestion, p: TrainingAssessmentP
   const reason = `${candidate ? `AI ${stateLabel(candidate)}` : 'AI 未判定'} → 教师${stateLabel(final)}`
   const clean = note.trim()
   return { task_item_code: q.task_item_code, point_id: p.point_id, final_state: final,
+    learning_impact: final === 'not_met' ? (p.state === final ? p.learning_impact ?? 'unknown' : 'unknown') : null,
     teacher_reason: `${reason}${clean ? `；${clean}` : ''}`.slice(0, 500),
     teacher_evidence: (clean || (final === candidate && p.evidence ? p.evidence : '教师查看原始训练答卷后判定')).slice(0, 500) }
 }

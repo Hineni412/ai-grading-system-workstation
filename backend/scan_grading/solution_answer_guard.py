@@ -435,6 +435,18 @@ def validate_step_assessments(
         ):
             continue
         record["carried_error_from"] = carried
+    for item, record in zip(value, normalized):
+        if record["achievement"] != "none" or record.get("carried_error_from") or "learning_impact" not in item:
+            continue
+        impact = item.get("learning_impact")
+        if impact not in {"local", "method", "unknown"}:
+            impact = "unknown"
+        if impact == "local" and (answer_only_correct or not any(
+            other.get("student_evidence") for other in normalized
+            if other.get("part_id") == record.get("part_id")
+        )):
+            impact = "unknown"
+        record["learning_impact"] = impact
     return normalized, None
 
 

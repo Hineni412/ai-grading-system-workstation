@@ -165,6 +165,7 @@ export function configQuestionFlags(
   }
   if (
     UNTRUSTED_ANSWER_TYPES.has(question.question_type)
+    && !question.answer_present
     && question.local_answer_trusted === false
   ) {
     flags.push({

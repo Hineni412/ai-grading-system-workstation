@@ -15,6 +15,8 @@ export interface ReviewStepDraft {
   note: string
   carriedFrom: string | null
   carryExplicit: boolean
+  learningImpact?: 'local' | 'method' | 'unknown'
+  impactExplicit?: boolean
   initialScoreText?: string
   initialCarriedFrom?: string | null
   invalidatedCarriedFrom?: string | null
@@ -50,6 +52,10 @@ export function aiStepFor(item: ReviewItemLike, step: { partId: string; stepId: 
   const matches = assessments.filter((entry) => entry && typeof entry === 'object'
     && entry.step_id === step.stepId && (!entry.part_id || entry.part_id === step.partId))
   return matches.length === 1 ? matches[0] : undefined
+}
+
+function learningImpact(value: unknown): ReviewStepDraft['learningImpact'] {
+  return value === 'local' || value === 'method' || value === 'unknown' ? value : undefined
 }
 
 export function canReviewSteps(item: ReviewItemLike, rubric: ReviewRubricSection | null): boolean {
@@ -111,7 +117,8 @@ function refreshStepLinks(steps: ReviewStepDraft[]): void {
 export function submittedSteps(draft: ReviewDraft) {
   return draft.stepScores?.map((step) => ({ part_id: step.partId, step_id: step.stepId,
     score_awarded: Number(step.scoreText), teacher_note: step.note.trim() || null,
-    carried_error_from: step.carriedFrom }))
+    carried_error_from: step.carriedFrom,
+    ...(step.learningImpact || step.impactExplicit ? { learning_impact: step.learningImpact ?? null } : {}) }))
 }
 
 export function reviewDraftKey(item: ReviewItemLike): string {
@@ -153,8 +160,8 @@ function refreshDirty(draft: ReviewDraft): void {
 }
 
 function stepsJson(steps?: ReviewStepDraft[]): string {
-  return JSON.stringify(steps?.map(({ partId, stepId, maxScore, scoreText, note, carriedFrom, carryExplicit }) =>
-    ({ partId, stepId, maxScore, scoreText, note, carriedFrom, carryExplicit })) ?? null)
+  return JSON.stringify(steps?.map(({ partId, stepId, maxScore, scoreText, note, carriedFrom, carryExplicit, learningImpact, impactExplicit }) =>
+    ({ partId, stepId, maxScore, scoreText, note, carriedFrom, carryExplicit, learningImpact, impactExplicit })) ?? null)
 }
 
 export const useReviewDraftStore = defineStore('review-drafts', () => {
@@ -178,6 +185,8 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
       ? review.steps.map((step) => ({ partId: String(step.part_id ?? ''), stepId: String(step.step_id ?? ''),
         maxScore: Number(step.max_score), scoreText: String(step.score_awarded), note: String(step.teacher_note ?? ''),
         carriedFrom: typeof step.carried_error_from === 'string' ? step.carried_error_from : null,
+        learningImpact: learningImpact(step.learning_impact),
+        impactExplicit: 'learning_impact' in step,
         carryExplicit: false, initialScoreText: String(step.score_awarded),
         initialCarriedFrom: typeof step.carried_error_from === 'string' ? step.carried_error_from : null })) : undefined
     if (current) {
@@ -244,6 +253,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
       return { ...identity, maxScore: point.score,
         scoreText: typeof ai?.score_awarded === 'number' ? String(ai.score_awarded) : '',
         note: '', carriedFrom: typeof ai?.carried_error_from === 'string' ? ai.carried_error_from : null,
+        learningImpact: learningImpact(ai?.learning_impact),
         carryExplicit: false } as ReviewStepDraft
     })
     const hasAi = steps.some((step) => step.scoreText !== '')
@@ -261,6 +271,9 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
     const steps = drafts.value[key]?.stepScores
     if (!steps) return
     const next = steps.map((step, i) => i === index ? { ...step, ...patch,
+      ...(!('learningImpact' in patch) && (step.learningImpact || step.impactExplicit)
+        && ('scoreText' in patch || 'carriedFrom' in patch || 'note' in patch)
+        ? { learningImpact: undefined, impactExplicit: true } : {}),
       ...('scoreText' in patch || 'carriedFrom' in patch ? { invalidatedCarriedFrom: null } : {}),
       ...('scoreText' in patch ? { scoreTouched: patch.scoreText !== step.initialScoreText } : {}) } : { ...step })
     refreshStepLinks(next)

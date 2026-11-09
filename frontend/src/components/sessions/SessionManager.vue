@@ -23,7 +23,7 @@ const emit = defineEmits<{ navigate: [] }>()
 
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
-const { switchSession } = useSessionSwitch()
+const { switchSession, startNewSession } = useSessionSwitch()
 const deletion = useSessionDeletion()
 
 const query = ref('')
@@ -81,6 +81,10 @@ function volumeFullLabel(session: SessionSummary): string {
 function setCurrent(session: SessionSummary): void {
   // 守卫拒绝（待核对提交 / 未保存修改）时保持现状，由 switchSession 自己提示
   void switchSession(session.id)
+}
+
+async function goNewSession(): Promise<void> {
+  if (await startNewSession()) emit('navigate')
 }
 
 /* 函数 ref：v-for 内的 ref 属性会被收集成数组，改用回调拿到单个输入框 */
@@ -143,7 +147,7 @@ onMounted(() => {
       <RouterLink
         class="session-manager__new"
         :to="sessionRouteDefinition.path"
-        @click="emit('navigate')"
+        @click.prevent="goNewSession"
       >
         <Plus :size="14" :stroke-width="2" aria-hidden="true" />
         新建考试
@@ -185,7 +189,7 @@ onMounted(() => {
         <RouterLink
           class="session-manager__new"
           :to="sessionRouteDefinition.path"
-          @click="emit('navigate')"
+          @click.prevent="goNewSession"
         >
           <Plus :size="14" :stroke-width="2" aria-hidden="true" />
           新建考试

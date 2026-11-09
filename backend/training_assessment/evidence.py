@@ -449,6 +449,8 @@ class TrainingEvidencePublisher:
                     "state": str(point["state"]),
                     "evidence": str(point.get("evidence") or ""),
                     "teacher_locked": bool(point["teacher_locked"]),
+                    **({"learning_impact": point["learning_impact"]}
+                       if point.get("state") == "not_met" and point.get("learning_impact") in {"local", "method", "unknown"} else {}),
                 }
                 for point in review_points
             ]
@@ -459,6 +461,8 @@ class TrainingEvidencePublisher:
                     "reason": str(point.get("teacher_reason") or ""),
                     "actor_ref": str(point.get("actor_ref") or ""),
                     "lock_revision": int(point["lock_revision"]),
+                    **({"learning_impact": point["learning_impact"]}
+                       if point.get("state") == "not_met" and point.get("learning_impact") in {"local", "method", "unknown"} else {}),
                 }
                 for point in review_points
                 if point["teacher_locked"]

@@ -110,26 +110,27 @@ def load_skill_inventory(conn: sqlite3.Connection, question_ids=None, *, include
     member_filter = "" if question_ids is None else " WHERE id IN (SELECT value FROM json_each(?))"
     occurrence_filter = "" if question_ids is None else " WHERE question_id IN (SELECT value FROM json_each(?))"
     for row in conn.execute(
-        "SELECT DISTINCT p.id,p.grade,p.semester,p.textbook_version,p.title,p.exam_type,q.id AS question_id FROM papers p "
+        "SELECT p.id,p.grade,p.semester,p.textbook_version,p.title,p.exam_type,"
+        "json_group_array(q.id) AS question_ids FROM papers p "
         "JOIN (SELECT id,paper_id FROM questions" + member_filter +
         " UNION SELECT question_id,paper_id FROM paper_question_occurrences" + occurrence_filter + ") m "
         "ON m.paper_id=p.id JOIN questions q ON q.id=m.id "
-        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'", parameters * 2):
-        qid = int(row["question_id"])
-        if qid not in questions:
+        "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted' GROUP BY p.id", parameters * 2):
+        question_ids = set(json.loads(row["question_ids"])) & questions.keys()
+        if not question_ids:
             continue
         paper_id = int(row["id"])
-        members[paper_id].add(qid)
+        members[paper_id].update(question_ids)
         if paper_id not in entrance_papers:
             entrance_papers[paper_id] = is_entrance_paper(dict(row))
         if entrance_papers[paper_id]:
-            entrance_ids.add(qid)
+            entrance_ids.update(question_ids)
         if paper_id not in paper_volumes:
             volume = curriculum_volume(grade=row["grade"], semester=row["semester"], textbook_version=row["textbook_version"])
             paper_volumes[paper_id] = volume["id"] if volume else None
         volume_id = paper_volumes[paper_id]
         if volume_id:
-            volumes[volume_id].add(qid)
+            volumes[volume_id].update(question_ids)
     return {"release": release, "nodes": nodes, "questions": questions,
             "members": dict(members), "volumes": dict(volumes), "entrance_ids": entrance_ids}
 
@@ -443,6 +444,11 @@ def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int], 
     previous_skills = {row['stable_key']: row for chapter in (previous or {}).get('chapters', [])
         for row in [*chapter['cross_section_skills'], *(row for section in chapter['sections'] for row in section['skills'])]}
     previous_types = {row['value']: row for row in (previous or {}).get('types', [])}
+    previous_topic_sections: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for chapter in (previous or {}).get('chapters', []):
+        for section in chapter['sections']:
+            for topic in section['topics']:
+                previous_topic_sections[topic['filter_value']].append((topic['stable_key'], section['id']))
 
     def skill_stats(key, qids):
         old = previous_skills.get(key)
@@ -480,14 +486,20 @@ def skill_index(snapshot: dict[str, Any], volume_id: str, review_ids: set[int], 
         if not question_ids.intersection(ids):
             continue
         # Preserve the actual stored filter value; public names are only presentation.
-        node = snapshot['nodes'].get(snapshot['topic_keys'].get(value, ''))
-        anchors = [_anchor_key(anchor, volume, anchor_names) for anchor in json.loads(node["curriculum_anchors_json"])] if node else []
-        for chapter in volume["chapters"]:
-            for section in chapter["sections"]:
-                if (section["knowledge_id"] in anchors or value == section["display_name"]
-                    or value.startswith(section["display_name"] + "｜")
-                    or any(section["knowledge_id"] in curriculum_knowledge_ancestors(anchor) for anchor in anchors)):
-                    topic_rows[section["knowledge_id"]].append({"stable_key": snapshot['topic_keys'][value], "filter_value": value, "display_name": short_node_name(value), **stats(question_ids)})
+        key = snapshot['topic_keys'][value]
+        prior = previous_topic_sections.get(value, [])
+        if prior and all(old_key == key for old_key, _section in prior):
+            sections = [section for _key, section in prior]
+        else:
+            node = snapshot['nodes'].get(key)
+            anchors = [_anchor_key(anchor, volume, anchor_names) for anchor in json.loads(node["curriculum_anchors_json"])] if node else []
+            sections = [section['knowledge_id'] for chapter in volume['chapters'] for section in chapter['sections']
+                        if (section['knowledge_id'] in anchors or value == section['display_name']
+                            or value.startswith(section['display_name'] + '｜')
+                            or any(section['knowledge_id'] in curriculum_knowledge_ancestors(anchor) for anchor in anchors))]
+        for section in sections:
+            topic_rows[section].append({"stable_key": key, "filter_value": value,
+                                       "display_name": short_node_name(value), **stats(question_ids)})
     chapters = []
     for chapter in volume["chapters"]:
         chapter_ids: set[int] = set()
