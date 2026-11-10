@@ -932,7 +932,7 @@ watch(
                   v-if="templateReady"
                   class="config-editor__next-link"
                   :href="`/sessions/${sessionStore.currentSession.id}/grading-run`"
-                >批改执行 →</a>
+                >考试批改 →</a>
               </template>
               <AppButton
                 type="button"

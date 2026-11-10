@@ -2,7 +2,7 @@ import { fetchResultsCenter, type ResultsCenterResponse } from '../../api/result
 
 /**
  * 上一场对比考试的成绩中心数据：同一场考试只请求一次（GET），
- * 供考情总览面板的 previousResults 与学生抽屉的对比行共用。
+ * 供成绩总览面板的 previousResults 与学生抽屉的对比行共用。
  */
 const cache = new Map<number, Promise<ResultsCenterResponse>>()
 

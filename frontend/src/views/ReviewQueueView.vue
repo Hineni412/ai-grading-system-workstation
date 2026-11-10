@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
     aria-labelledby="review-page-title"
   >
     <PageHeader
-      :title="resultsReturnPath ? '学生作答' : '人工干预工作台'"
+      :title="resultsReturnPath ? '学生作答' : '复核'"
       title-id="review-page-title"
     >
       <template #back>
@@ -324,11 +324,11 @@ onBeforeUnmount(() => {
           v-if="!resultsReturnPath && !isImportSession"
           class="review-page__run-switch"
           :disabled="sessionStore.selectedSessionId === null"
-          :title="sessionStore.selectedSessionId === null ? '请先选择考试' : '进入当前考试的批改执行'"
+          :title="sessionStore.selectedSessionId === null ? '请先选择考试' : '返回当前考试的考试批改'"
           @click="openGradingRun"
         >
           <template #leading><Play :size="15" :stroke-width="2" aria-hidden="true" /></template>
-          批改执行
+          考试批改
         </AppButton>
       </template>
     </PageHeader>
@@ -353,7 +353,7 @@ onBeforeUnmount(() => {
     <StatePanel
       v-else-if="initialLoading"
       kind="loading"
-      title="正在读取人工干预队列"
+      title="正在读取复核队列"
       description="正在核对每道题的未评分、AI 结果和教师确认状态。"
     />
     <StatePanel

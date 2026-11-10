@@ -83,7 +83,7 @@ export const sessionRouteDefinition = {
 
 export const studentsRouteDefinition = {
   id: 'students',
-  label: '学生管理',
+  label: '学生名单',
   path: '/settings?section=students',
   title: '学生名单',
   description: '导入、核对和维护参与阅卷的学生名单',
@@ -132,9 +132,9 @@ export const templateRegionRouteDefinition = {
 export const gradingRunRouteDefinition = {
   id: 'grading-run',
   path: '/sessions/:sessionId/grading-run',
-  title: '批改执行',
+  title: '考试批改',
   description: '上传整班答卷、完成扫描预检并控制批改运行',
-  breadcrumb: '考试批改 / 批改执行',
+  breadcrumb: '考试批改',
 } as const
 
 export const scoreImportRouteDefinition = {

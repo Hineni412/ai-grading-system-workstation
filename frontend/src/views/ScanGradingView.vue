@@ -213,7 +213,7 @@ watch(
         <StepProgress
           v-if="!isImportSession"
           class="scan-stage-rail"
-          aria-label="批改执行阶段"
+          aria-label="考试批改阶段"
           :steps="stageSteps"
           :current="activeStage"
           @select="selectStage"

@@ -407,7 +407,7 @@ watch(
         data-incomplete-warning
       >
         <strong>有 {{ store.gradingRun.incomplete_item_count }} 个小题没有 AI 评分结果。</strong>
-        这些题保留为未评分，不会自动给分；可「仅重试失败项」或在下方人工干预中评分。
+        这些题保留为未评分，不会自动给分；可「仅重试失败项」或在下方复核中评分。
       </div>
       <p
         v-if="store.gradingRun.allowed_actions.includes('pause') || store.gradingRun.allowed_actions.includes('cancel')"

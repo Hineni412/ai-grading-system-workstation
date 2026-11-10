@@ -219,7 +219,7 @@ function onKeydown(event: KeyboardEvent): void {
     >
       <PageHeader title="看卷 10 分钟">
         <template #back>
-          <BackButton label="考情总览" @click="emit('close')" />
+          <BackButton label="成绩总览" @click="emit('close')" />
         </template>
         <template #meta>{{ ready ? metaText : scopeLabel }}</template>
         <template #navigation>
@@ -252,7 +252,7 @@ function onKeydown(event: KeyboardEvent): void {
               class="wt__end-row" @click="idx = i"
             >{{ card.title }} · 看了 {{ viewed.get(i)?.size ?? 0 }} 人</button>
           </section>
-          <AppButton variant="primary" @click="emit('close')">返回考情总览</AppButton>
+          <AppButton variant="primary" @click="emit('close')">返回成绩总览</AppButton>
         </div>
 
         <PaperWalkthroughCard

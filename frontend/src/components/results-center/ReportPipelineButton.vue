@@ -197,7 +197,7 @@ onBeforeUnmount(() => controller?.abort())
           role="alert"
           data-testid="pipeline-not-configured"
         >
-          未配置内容生成模型，请前往 设置→模型配置 绑定后重试。
+          未配置内容生成模型，请前往 设置 → AI 与数据 绑定后重试。
         </p>
         <p v-if="noModelNeeded" class="excel-settings-dialog__explanation" data-testid="pipeline-no-model-needed">
           本场只按作答选项整理选择题错因，不调用模型；导入的考试不生成个人报告。

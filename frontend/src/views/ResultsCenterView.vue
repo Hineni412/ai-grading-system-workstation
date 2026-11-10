@@ -73,7 +73,7 @@ const matrixSort = ref<{
 let drawerTrigger: HTMLElement | null = null
 
 const tabs = [
-  { id: 'overview', label: '考情总览', icon: LayoutDashboard },
+  { id: 'overview', label: '成绩总览', icon: LayoutDashboard },
   { id: 'details', label: '成绩明细', icon: Table2 },
   { id: 'analysis', label: '试题诊断', icon: ListChecks },
   { id: 'causes', label: '错因分析', icon: Layers },

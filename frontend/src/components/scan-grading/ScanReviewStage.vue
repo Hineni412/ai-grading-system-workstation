@@ -172,8 +172,8 @@ function selectStage(id: ScanStageId): void {
     <div class="scan-stage__heading">
       <h2 id="review-title">复核</h2>
     </div>
-    <StatePanel v-if="state === 'loading'" kind="loading" title="正在读取人工干预摘要…" />
-    <StatePanel v-else-if="state === 'error'" kind="error" title="摘要暂时无法读取" description="仍可进入工作台查看完整队列。" />
+    <StatePanel v-if="state === 'loading'" kind="loading" title="正在读取复核摘要…" />
+    <StatePanel v-else-if="state === 'error'" kind="error" title="摘要暂时无法读取" description="仍可进入复核页查看完整队列。" />
     <template v-else-if="state === 'ready' && summary.total > 0">
       <div class="review-status" data-review-status>
         <div class="review-status__main">
@@ -289,6 +289,6 @@ function selectStage(id: ScanStageId): void {
     <StatePanel v-else-if="state === 'ready'" kind="empty" title="还没有评分结果">
       <template #actions><AppButton variant="secondary" @click="selectStage('grade')">去批改</AppButton></template>
     </StatePanel>
-    <StatePanel v-else kind="empty" title="完成扫描预检后，这里会建立本场考试的人工干预队列。" />
+    <StatePanel v-else kind="empty" title="完成扫描预检后，这里会建立本场考试的复核队列。" />
   </section>
 </template>

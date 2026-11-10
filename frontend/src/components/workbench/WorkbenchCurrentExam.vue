@@ -40,7 +40,7 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
           <AppButton variant="primary" @click="$emit('open', '/results')">成绩中心</AppButton>
           <AppButton variant="secondary" @click="$emit('open', '/question-bank?tab=exam')">章节考情</AppButton>
           <AppButton v-if="assembly" variant="secondary" @click="$emit('open', assembly.path)">{{ assembly.title }}</AppButton>
-          <AppButton variant="secondary" @click="$emit('open', `/teaching-research?session=${sessionId}`)">命题评价</AppButton>
+          <AppButton variant="secondary" @click="$emit('open', `/teaching-research?session=${sessionId}`)">试卷评价</AppButton>
         </div>
       </template>
       <template v-else>

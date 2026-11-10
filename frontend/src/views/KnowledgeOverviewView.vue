@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="knowledge-graph-view knowledge-overview-view knowledge-training-page" aria-labelledby="knowledge-graph-title" @click="onBlank">
-    <PageHeader title="学情" title-id="knowledge-graph-title" class="knowledge-training-header">
+    <PageHeader title="知识与训练" title-id="knowledge-graph-title" class="knowledge-training-header">
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>
     <OverviewScopeBar :weak-share-note="studentMetricNote">

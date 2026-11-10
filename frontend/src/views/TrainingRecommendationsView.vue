@@ -123,7 +123,7 @@ let studentsController: AbortController | null = null
 
 const trainingMode = computed<TrainingMode>(() => route.query.mode === 'paper' ? 'paper' : 'setup')
 const targetLabel = computed(() => (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'type' ? '题型' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'knowledge' ? '知识点' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'mixed' ? '训练目标' : '关键步骤')
-const pageCopy = computed(() => trainingMode.value === 'paper' ? { title: '出卷与回收' } : { title: '出训练' })
+const pageCopy = computed(() => trainingMode.value === 'paper' ? { title: '出卷与回收' } : { title: '知识与训练' })
 
 const selectedStudentCount = computed(() => training.diagnosis?.students.length ?? 0)
 const sharedStudentCount = computed(() => adoptedGroup.value?.memberIds.length ?? selectedStudentIds.value.length)

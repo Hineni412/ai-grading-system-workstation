@@ -113,7 +113,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '未完成', tone: 'error', note: '本次处理已结束，但业务结果未完成；请返回原操作页面检查。' }
   }
   if (['class_analysis_generate', 'class_analysis'].includes(job.job_type) && result.status === 'not_configured') {
-    return { label: '未完成', tone: 'warning', note: 'AI 整理未运行：请先在 设置→模型配置 绑定内容生成模型，再到成绩中心点「AI 整理」。' }
+    return { label: '未完成', tone: 'warning', note: 'AI 整理未运行：请先在 设置 → AI 与数据 绑定内容生成模型，再到成绩中心点「AI 整理」。' }
   }
   if (partial) {
     const reason = result.exam_intake_complete === false ? '题库入库尚未完成。'
