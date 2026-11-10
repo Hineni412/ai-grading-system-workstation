@@ -281,7 +281,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   window.addEventListener('beforeunload', unload)
   onBeforeRouteLeave(() => flush())
   onBeforeRouteUpdate(async (to, from) => {
-    if (to.query.session !== from.query.session || to.query.class !== from.query.class || to.query.lesson !== from.query.lesson || to.query.tab !== from.query.tab) return flush()
+    if (to.query.session !== from.query.session || to.query.class !== from.query.class || to.query.tab !== from.query.tab) return flush()
     return true
   })
   watch(() => [props.sessionId, props.className] as const, ([n, c]) => { void load(n, c) }, { immediate: true })

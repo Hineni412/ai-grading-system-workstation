@@ -22,7 +22,7 @@ theme: paper
 | 编号与位置 | 当前情况 | 建议 | 核对依据 |
 | --- | --- | --- | --- |
 | 01 教研提升首屏 | “基础题得分率低于 40%……”等原因，同时出现在问题摘要与六项检查卡片中。 | 摘要保留原因和题号；卡片显示简短指标。完整解释放入现有维度详情。 | 页面与[源码](../../frontend/src/components/paper-review/PaperHero.vue#L32) |
-| 02 教研提升的表格与页尾 | 常驻说明包括加权得分率、区分度算法、小问关联及 `part-n` 回退规则。 | 合并到“计算口径”折叠区。当前考试、参考学生范围，以及切换班级后哪些指标仍按全场计算，继续直接显示。 | 页面与[表格源码](../../frontend/src/components/paper-review/PaperTable.vue#L88)、[页尾源码](../../frontend/src/views/TeachingResearchView.vue#L86) |
+| 02 教研提升的表格与页尾 | 常驻说明包括加权得分率、区分度算法、小问关联及 `part-n` 回退规则。 | 合并到“计算口径”折叠区。当前考试、参考学生范围，以及切换班级后哪些指标仍按全场计算，继续直接显示。 | 页面与[表格源码](../../frontend/src/components/paper-review/PaperTable.vue#L88)、页尾源码（`TeachingResearchView.vue` 已并入成绩中心） |
 | 03 高频题型覆盖 | 模块开头集中解释同名额、难度 ±1、考前掌握差 10 个百分点和缺数据时的规则。 | 正文保留“同小节、同名额比较，逐条显示替换理由”。完整阈值放入“替换依据”。缺考前数据时只比较频次的提示仍随具体建议显示。 | 页面与[源码](../../frontend/src/components/paper-review/PaperCoverage.vue#L50) |
 | 04 答卷预检的图像增强选项 | 选项名、灰度处理、底纹、浅线、透印和后续批次影响连续占用多行。 | 选项名改为“图像增强（可选）”。常驻提示保留“清晰扫描件建议关闭；浅线可能变弱。原卷保留，本批后续处理沿用此选择”。处理原理和完整适用情况按需展开。 | [源码分支](../../frontend/src/components/scan-grading/ScanPreflightStage.vue#L147) |
 | 05 错题本的精简选项 | 勾选后，完整解释学情筛选、代表题、小问裁切、综合题材料和完整导出的关系。 | 常驻保留“跳过已学会、明显过难的小问，同类任务保留代表题”。裁切、材料保留与完整导出规则放入该选项的帮助说明。 | [源码分支](../../frontend/src/components/knowledge-training/WrongQuestionBookExport.vue#L33) |
@@ -37,7 +37,7 @@ theme: paper
 | 06 新建导入成绩考试的表单 | “填写本次考试的名称、教学学期和日期。” | 删除。下方三个字段已经分别标明名称、教学学期和日期。材料格式与可选材料的说明保留。 | [源码分支](../../frontend/src/components/config/SessionDraftPanel.vue#L137) |
 | 07 学生作答证据的反复卡点空状态 | “暂无反复卡点（需同一步骤在至少 2 道小问独立失分）” | 改为“暂无反复卡点”。卡片标题旁已经说明同一条件和本学期范围。 | [源码分支](../../frontend/src/components/students/StudentKeyStepRepeatsCard.vue#L91) |
 | 08 训练草稿的学生试卷列表 | “已生成的试卷可分别查看和下载” | 删除。下方已有文件状态与下载按钮；公式需要打印前核对的提示保留。 | [源码分支](../../frontend/src/components/training/PersonalizedRecommendationDraft.vue#L918) |
-| 09 教研提升的全部班级视图 | “回看已批改试卷，评价命题效果” | 删除。当前标签“试卷评价”已经说明用途。选择单班后显示的统计范围提醒继续保留。 | 页面与[源码](../../frontend/src/views/TeachingResearchView.vue#L64) |
+| 09 教研提升的全部班级视图 | “回看已批改试卷，评价命题效果” | 删除。当前标签“试卷评价”已经说明用途。选择单班后显示的统计范围提醒继续保留。 | 页面与源码（`TeachingResearchView.vue` 已并入成绩中心） |
 
 ## D 可以精简 4 项
 

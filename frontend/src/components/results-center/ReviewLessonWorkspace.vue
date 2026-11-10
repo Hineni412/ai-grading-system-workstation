@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Download, Eye, RefreshCw } from '@lucide/vue'
+import { Download, Eye, RefreshCw } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -14,7 +14,7 @@ import { exportsApi } from '../../api/exports'
 import '../../styles/review-lessons.css'
 
 const props = defineProps<ReviewLessonProps>()
-const emit = defineEmits<{ close: []; changeClass: [name: string] }>()
+const emit = defineEmits<{ changeClass: [name: string] }>()
 const vm = useReviewLesson(props)
 const playerRef = ref<InstanceType<typeof ReviewLessonPlayer> | null>(null)
 const restoreConfirm = ref(false), downloading = ref(false), showMaterials = ref(true)
@@ -51,7 +51,6 @@ const focus = ref<{ itemId: string; errorId: string; src: string; label: string 
 const selectedCard = computed(() => vm.selected?.type === 'card' ? vm.card(vm.selected.id) : null)
 const showId = computed(() => vm.selected ? (vm.selected.type === 'block' ? `b:${vm.selected.id}` : `c:${vm.selected.id}`) : undefined)
 watch(() => vm.structureVersion, () => playerRef.value?.refresh())
-async function close() { if (await vm.flush()) emit('close') }
 async function changeClass(name: string) { if (await vm.flush()) emit('changeClass', name) }
 async function openPreview() { await vm.ensureContents(); previewFull.value = true }
 const previewFull = ref(false)
@@ -81,8 +80,6 @@ const focusRect = computed(() => {
 <template>
   <section ref="sectionEl" class="review-lesson" aria-label="考后讲评编排" data-testid="review-lesson-workspace">
     <header class="review-lesson__toolbar">
-      <AppButton size="small" @click="close"><ArrowLeft :size="15" />返回试题诊断</AppButton>
-      <h2>编排讲评</h2>
       <AppClassFilter :model-value="vm.cls" :classes="vm.classNames" all-value="" aria-label="讲评班级范围"
         :disabled="vm.loading || vm.creating || vm.saving" @change="changeClass($event ?? '')" />
       <div v-if="vm.deck" class="app-segmented" role="group" aria-label="编排视图">

@@ -191,7 +191,7 @@ const reportDefinitions: Array<{
   },
   {
     type: 'review_lesson_html', kind: '离线 HTML', title: '课堂讲评课件',
-    description: '在试题诊断中编排讲评，内嵌题面、公式与所选错答原卷。导出不调用模型。',
+    description: '在成绩中心“课堂讲评”页签中编排，内嵌题面、公式与所选错答原卷。导出不调用模型。',
   },
 ]
 
@@ -286,7 +286,7 @@ function reportJobs(type: ReportType): ReportHistoryJob[] {
 
 async function generateReport(type: ReportType, forceRegenerate = false): Promise<void> {
   if (type === 'review_lesson_html') {
-    await router.push({ path: '/results', query: { tab: 'analysis', lesson: '1', class: '',
+    await router.push({ path: '/results', query: { tab: 'lesson', class: '',
       ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) } })
     return
   }

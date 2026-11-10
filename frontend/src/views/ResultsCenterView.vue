@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { Download, Layers, LayoutDashboard, ListChecks, Table2 } from '@lucide/vue'
+import { ClipboardCheck, Download, Layers, LayoutDashboard, ListChecks, Presentation, Table2 } from '@lucide/vue'
 
 import type {
   ResultsCenterItem,
@@ -41,8 +41,13 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/s
 import { useResultsCenterStore, type ResultsViewState } from '../stores/results-center'
 import { useSessionStore } from '../stores/session'
 import FileCenterView from './FileCenterView.vue'
+import PaperReviewPanel from '../components/paper-review/PaperReviewPanel.vue'
 
-type ResultsTab = 'overview' | 'details' | 'analysis' | 'causes'
+const ReviewLessonWorkspace = defineAsyncComponent(
+  () => import('../components/results-center/ReviewLessonWorkspace.vue'),
+)
+
+type ResultsTab = 'overview' | 'details' | 'analysis' | 'causes' | 'lesson' | 'paper'
 type DetailFilter = 'all' | 'attention' | 'reports' | ResultsStudentStatus
 type MatrixSortKey = 'student' | 'total' | 'question'
 type SortDirection = 'ascending' | 'descending'
@@ -77,6 +82,8 @@ const tabs = [
   { id: 'details', label: '成绩明细', icon: Table2 },
   { id: 'analysis', label: '试题诊断', icon: ListChecks },
   { id: 'causes', label: '错因分析', icon: Layers },
+  { id: 'lesson', label: '课堂讲评', icon: Presentation },
+  { id: 'paper', label: '试卷评价', icon: ClipboardCheck },
 ] satisfies Array<{ id: ResultsTab; label: string; icon: unknown }>
 
 const DETAIL_FILTER_LABELS: Record<DetailFilter, string> = {
@@ -105,6 +112,7 @@ const fileCenterRef = ref<InstanceType<typeof FileCenterView> | null>(null)
 const activeTab = computed<ResultsTab>(() => {
   const candidate = stringQuery(route.query.tab)
   return candidate === 'details' || candidate === 'analysis' || candidate === 'causes'
+    || candidate === 'lesson' || candidate === 'paper'
     ? candidate
     : 'overview'
 })
@@ -132,6 +140,9 @@ const analysisFocusQuestion = computed(() => (
 const analysisInitialClass = computed(() => (
   activeTab.value === 'analysis' ? stringQuery(route.query.class) : null
 ))
+const lessonClassName = computed(() => stringQuery(route.query.class) ?? '')
+const lessonClassNames = computed(() => classOptions.value.filter((name) => name !== ''))
+const lessonFocusQuestion = computed(() => stringQuery(route.query.question))
 // 总览范围与诊断页共用 class 参数：从诊断返回时总览保持同一班级。
 const overviewScope = computed(() => stringQuery(route.query.class))
 
@@ -548,7 +559,20 @@ function selectTab(tab: ResultsTab): void {
     tab,
     ...selectedSessionQuery(),
   }
+  if (
+    (activeTab.value === 'analysis' || activeTab.value === 'lesson')
+    && (tab === 'analysis' || tab === 'lesson')
+  ) {
+    const className = stringQuery(route.query.class)
+    const question = stringQuery(route.query.question)
+    if (className) query.class = className
+    if (question) query.question = question
+  }
   void router.replace({ path: '/results', query })
+}
+
+function changeLessonClass(className: string): void {
+  void router.push({ query: { ...route.query, class: className || undefined } })
 }
 
 function selectDetailFilter(filter: DetailFilter): void {
@@ -884,7 +908,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       <template #actions>
         <ReportPipelineButton
           :key="assignmentRefresh"
-          v-if="sessionStore.selectedSessionId !== null && !(activeTab === 'analysis' && route.query.lesson === '1')"
+          v-if="sessionStore.selectedSessionId !== null && activeTab !== 'lesson'"
           :session-id="sessionStore.selectedSessionId"
           :active-job="pipelineJob"
           :import-session="isImportSession"
@@ -932,6 +956,28 @@ function closeStudentDrawer(restoreFocus = true): void {
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"
+      :session-id="sessionStore.selectedSessionId"
+    />
+
+    <template v-else-if="activeTab === 'lesson'">
+      <StatePanel
+        v-if="sessionStore.selectedSessionId === null"
+        kind="empty"
+        title="请先选择考试"
+        description="在左侧栏“当前考试”中选择。"
+      />
+      <ReviewLessonWorkspace
+        v-else
+        :session-id="sessionStore.selectedSessionId!"
+        :class-name="lessonClassName"
+        :class-names="lessonClassNames"
+        :focus-question="lessonFocusQuestion"
+        @change-class="changeLessonClass"
+      />
+    </template>
+
+    <PaperReviewPanel
+      v-else-if="activeTab === 'paper'"
       :session-id="sessionStore.selectedSessionId"
     />
 

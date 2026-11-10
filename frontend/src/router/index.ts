@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, type RouteRecordRaw, type RouterHistory } from 'vue-router'
+import { createRouter, createWebHistory, type LocationQueryRaw, type RouteRecordRaw, type RouterHistory } from 'vue-router'
 
 import ComponentShowcase from '../components/design-system/ComponentShowcase.vue'
 import {
@@ -13,7 +13,6 @@ import {
   gradingRunRouteDefinition,
   knowledgeGraphRouteDefinition,
   knowledgeOverviewRouteDefinition,
-  teachingResearchRouteDefinition,
   reviewRouteDefinition,
   scoreImportRouteDefinition,
   workbenchRouteDefinition,
@@ -152,13 +151,15 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    path: teachingResearchRouteDefinition.path,
-    name: teachingResearchRouteDefinition.id,
-    component: () => import('../views/TeachingResearchView.vue'),
+    path: '/teaching-research',
+    redirect: (to) => ({
+      path: resultsRouteDefinition.path,
+      query: { ...to.query, tab: 'paper' },
+    }),
     meta: {
-      title: teachingResearchRouteDefinition.title,
-      description: teachingResearchRouteDefinition.description,
-      breadcrumb: teachingResearchRouteDefinition.breadcrumb,
+      title: resultsRouteDefinition.title,
+      description: resultsRouteDefinition.description,
+      breadcrumb: `${resultsRouteDefinition.breadcrumb} / 试卷评价`,
     },
   },
   {
@@ -254,6 +255,11 @@ const routes: RouteRecordRaw[] = [
 export function createAppRouter(history: RouterHistory = createWebHistory()) {
   const router = createRouter({ history, routes })
   router.beforeEach(to => {
+    if (to.name === 'results' && to.query.lesson === '1') {
+      const query: LocationQueryRaw = { ...to.query, tab: 'lesson' }
+      delete query.lesson
+      return { path: to.path, query, hash: to.hash, replace: true }
+    }
     if (to.name === 'training' && (to.query.mode === 'chapter' || to.query.mode === 'student')) {
       return { name: 'training', query: { ...to.query, mode: 'setup',
         ...(to.query.mode === 'chapter' ? { pick: 'groups' } : {}) }, hash: to.hash, replace: true }

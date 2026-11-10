@@ -236,7 +236,7 @@ export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | nul
     return { route: { path: '/training', query: { wrong_book_job: job.id } }, source: 'training', sessionId: null }
   }
   if (['review_lesson_export', 'review_lesson_ai'].includes(job.job_type)) {
-    return sessionId === null ? null : { route: { path: '/results', query: { session: sessionId, tab: 'analysis', lesson: '1',
+    return sessionId === null ? null : { route: { path: '/results', query: { session: sessionId, tab: 'lesson',
       class: String(job.payload.class_name ?? '') } }, source: 'results', sessionId: null }
   }
   if (['config_generation', 'config_generate', 'question_bank_sync'].includes(job.job_type)) {

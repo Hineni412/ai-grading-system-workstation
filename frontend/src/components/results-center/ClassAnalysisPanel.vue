@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -54,21 +54,6 @@ type QuestionRecord = ClassAnalysisQuestion['records'][number]
 
 const route = useRoute()
 const router = useRouter()
-const ReviewLessonWorkspace = defineAsyncComponent(() => import('./ReviewLessonWorkspace.vue'))
-const lessonOpen = computed(() => route.query.lesson === '1')
-function openLesson(): void {
-  void router.push({ query: { ...route.query, tab: 'analysis', lesson: '1', class: selectedClass.value,
-    ...(props.sessionId === null ? {} : { session: String(props.sessionId) }),
-    ...(selectedQuestionId.value ? { question: selectedQuestionId.value } : {}) } })
-}
-function closeLesson(): void {
-  const query = { ...route.query }
-  delete query.lesson
-  void router.replace({ query })
-}
-function changeLessonClass(className: string): void {
-  void router.push({ query: { ...route.query, class: className } })
-}
 const jobStore = useJobStore()
 const resultsStore = useResultsCenterStore()
 const analysis = ref<ClassAnalysisResponse | null>(null)
@@ -313,12 +298,12 @@ watch(selectedQuestionId, async (questionId) => {
 })
 
 watch(
-  [selectedQuestionId, selectedClass, () => props.sessionId, analysis, lessonOpen],
+  [selectedQuestionId, selectedClass, () => props.sessionId, analysis],
   async ([questionId, className, sessionId]) => {
     questionController?.abort()
     questionDetail.value = null
     questionDetailState.value = 'idle'
-    if (questionId === null || sessionId === null || analysis.value === null || lessonOpen.value) return
+    if (questionId === null || sessionId === null || analysis.value === null) return
     const controller = new AbortController()
     questionController = controller
     questionDetailState.value = 'loading'
@@ -449,7 +434,6 @@ watch(
 )
 
 async function load(): Promise<void> {
-  if (lessonOpen.value) return
   const sessionId = props.sessionId
   const generation = ++loadGeneration
   loadController?.abort()
@@ -491,8 +475,6 @@ async function load(): Promise<void> {
   }
 }
 
-watch(lessonOpen, (open) => { if (!open) void load() })
-
 onBeforeUnmount(() => {
   loadGeneration += 1
   loadController?.abort()
@@ -513,6 +495,11 @@ async function ensureTracked(id: number | null): Promise<void> {
   }
 }
 
+
+function onClassScopeChange(className: string | null): void {
+  selectedClass.value = className ?? ''
+  void router.replace({ query: { ...route.query, class: selectedClass.value || undefined } })
+}
 
 function causeStudents(question: ClassAnalysisQuestion, ids: number[]): string {
   return question.records.filter((record) => record.student_id !== undefined && ids.includes(record.student_id))
@@ -658,10 +645,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
 
 
 <template>
-  <ReviewLessonWorkspace v-if="lessonOpen && props.sessionId !== null" :session-id="props.sessionId"
-    :class-name="selectedClass" :class-names="analysis?.class_names" :focus-question="selectedQuestionId"
-    @close="closeLesson" @change-class="changeLessonClass" />
-  <section v-show="!lessonOpen" class="class-analysis" aria-label="试题诊断">
+  <section class="class-analysis" aria-label="试题诊断">
       <StatePanel
         v-if="props.sessionId === null"
         kind="empty"
@@ -672,7 +656,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
         <div v-if="analysis" class="class-analysis__toolbar">
           <div class="class-analysis__scope-row">
           <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
-            aria-label="查看班级" @update:model-value="selectedClass = $event ?? ''" @change="load" />
+            aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load" />
           <p v-if="data" class="class-analysis__exam-meta">
             满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
               v-if="data.roster_absent.length"
@@ -681,7 +665,6 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
             > · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template>
           </p>
           <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
-          <AppButton v-if="data" size="small" data-testid="open-review-lesson" @click="openLesson">编排讲评</AppButton>
           </div>
           <p v-if="data?.step_diagnosis" class="class-analysis__step-scope" data-testid="step-diagnosis-scope">
             有逐步记录 {{ data.step_diagnosis.students }} 人 · 教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条 ·

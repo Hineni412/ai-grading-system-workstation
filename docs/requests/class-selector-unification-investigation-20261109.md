@@ -23,7 +23,7 @@
 | 成绩中心 · 试题诊断 | 共用下拉框 | 全部合并或单班 | [ClassAnalysisPanel.vue](../../frontend/src/components/results-center/ClassAnalysisPanel.vue#L671) |
 | 成绩中心 · 错因分析 | 共用下拉框 | 全部或单班 | [CauseAnalysisPanel.vue](../../frontend/src/components/results-center/CauseAnalysisPanel.vue#L135) |
 | 成绩中心 · 编排讲评 | 共用下拉框 | 切换全部或单班的讲评稿 | [ReviewLessonWorkspace.vue](../../frontend/src/components/results-center/ReviewLessonWorkspace.vue#L87) |
-| 教研提升 · 试卷评价 | 自绘分段按钮 | 切换题卡与逐题表的得分率范围 | [TeachingResearchView.vue](../../frontend/src/views/TeachingResearchView.vue#L62) |
+| 教研提升 · 试卷评价 | 自绘分段按钮 | 切换题卡与逐题表的得分率范围 | `TeachingResearchView.vue`（已并入成绩中心） |
 | 学情 | 自绘横排按钮 | 全部学生或单班；学情子视图共用 | [OverviewScopeBar.vue](../../frontend/src/components/knowledge-overview/OverviewScopeBar.vue#L20) |
 | 出训练 · 学生名单 | 自绘标签按钮 | 筛选全部或单班；学生勾选另行处理 | [StudentPicker.vue](../../frontend/src/components/knowledge-training/StudentPicker.vue#L121) |
 | 设置 · 学生名单 | 共用分段样式 | 全部或单班 | [StudentRosterTable.vue](../../frontend/src/components/students/StudentRosterTable.vue#L68) |
