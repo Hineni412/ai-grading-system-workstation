@@ -96,6 +96,7 @@
 .mastery-map-drawer-actions--top { padding-top:12px; }
 .drawer-key-steps { margin-top:12px; padding-top:12px; border-top:1px solid var(--color-border-default); }
 .drawer-key-steps h3 { margin:0 0 8px; font-size:var(--font-size-dense); }
+.drawer-key-steps h3 .drawer-inline-toggle { margin-left:8px; font-weight:var(--font-weight-regular); }
 .drawer-key-step__head { display:grid; grid-template-columns:minmax(0,1fr) 110px auto auto; align-items:center; gap:8px; width:100%; padding:4px; border:0; border-radius:var(--radius-sm); background:transparent; color:var(--color-text-primary); font-size:var(--font-size-dense); text-align:left; cursor:pointer; }
 .drawer-key-step__head:hover, .drawer-key-step__head[aria-expanded=true] { background:var(--color-bg-subtle); }
 .drawer-key-step__name { overflow:hidden; font-weight:var(--font-weight-semibold); text-overflow:ellipsis; white-space:nowrap; }

@@ -919,8 +919,31 @@ class KeyStepTypeStat(_TrainingModel):
     questions: list[KeyStepTypeQuestion] = Field(default_factory=list)
 
 
+class KeyStepTypeChainNode(_TrainingModel):
+    id: int = Field(ge=0)
+    key: str
+    name: str
+    parent: int | None = Field(default=None, ge=0)
+    n: int | None = Field(default=None, ge=1)
+    col: int = Field(ge=0)
+    row: float = Field(ge=0)
+    earlier: bool
+    failed: int = Field(ge=0)
+    observed: int = Field(ge=1)
+    students: list[str]
+
+
+class KeyStepTypeChains(_TrainingModel):
+    earlier_cols: int = Field(ge=0)
+    cols: int = Field(ge=1)
+    rows: float = Field(ge=0)
+    observed: int = Field(ge=1)
+    nodes: list[KeyStepTypeChainNode]
+
+
 class TrainingKeyStepTypeStatsResponse(_TrainingModel):
     types: dict[str, list[KeyStepTypeStat]] = Field(default_factory=dict)
+    chains: dict[str, KeyStepTypeChains] = Field(default_factory=dict)
 
 
 class TrainingDraftKeyStepMatch(_TrainingModel):

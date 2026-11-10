@@ -582,20 +582,118 @@ def collect_student_key_step_repeats(
     return {"repeated": repeated, "singles": singles}
 
 
-def collect_student_stuck_chains(
-    diagnoses: Sequence[SessionStepDiagnosis], student_id: int, current_volume_order: int | None,
-) -> dict[str, Any]:
-    """卡点链路：在至少 2 道小问独立失分的关键步骤或知识点为起点，连到同一步里一起失分的后学内容。
+class StuckChainLayout:
+    """卡点链路的节点目录与排版，学生链路和题型链路共用。
 
     只作显示。连线来自同一评分步骤的共同关联，不表示失分原因；不改变评分、掌握度或反复卡点口径。
     节点按册、章、节排先后，同一节内关键步骤在知识点之前；可由其他路径代替的直连线不画；
     更早册的节点排在分隔线左侧各列，其余节点从分隔线右侧第一列起排。
     """
-    from question_bank.taxonomy.curriculum_catalog import stable_key_teaching_position
 
-    names: dict[str, str] = {}
-    teach: dict[str, tuple] = {}
-    earlier: dict[str, bool] = {}
+    def __init__(self, current_volume_order: int | None) -> None:
+        self.current_volume_order = current_volume_order
+        self.names: dict[str, str] = {}
+        self.teach: dict[str, tuple] = {}
+        self.earlier: dict[str, bool] = {}
+
+    def step_keys(self, key_steps, linked_nodes) -> tuple[str, ...]:
+        """一个评分步骤进入链路的节点，按教学先后排列。
+
+        关键步骤全部进入；关联节点只收更早册的内容和直接考查的知识点。
+        """
+        from question_bank.taxonomy.curriculum_catalog import stable_key_teaching_position
+
+        keys = set()
+        for target in (*key_steps, *linked_nodes):
+            key = str(target["key"])
+            position = stable_key_teaching_position(key)
+            before = (position is not None and self.current_volume_order is not None
+                      and position[0] < self.current_volume_order)
+            if "direct" in target and (position is None or not (
+                    before or (key.startswith("kp_") and target["direct"]))):
+                continue
+            self.names[key] = str(target["name"])
+            self.earlier[key] = before
+            self.teach[key] = (*(position or (self.current_volume_order or 0, 99, 0)),
+                               0 if key.startswith("sk_") else 1, key)
+            keys.add(key)
+        return tuple(sorted(keys, key=self.teach.__getitem__))
+
+    def layout(self, red: set[str], pair_weights: Mapping[tuple[str, str], int]) -> dict[str, Any]:
+        """从没有红色上游的红色节点起排出不交叉的树形；pair_weights 的键为（先学, 后学）。"""
+        names, teach, earlier = self.names, self.teach, self.earlier
+        succ: dict[str, set[str]] = defaultdict(set)
+        for (a, b) in pair_weights:
+            succ[a].add(b)
+        reach_memo: dict[str, set[str]] = {}
+
+        def reach(key: str) -> set[str]:
+            if key not in reach_memo:
+                found: set[str] = set()
+                for child in succ.get(key, ()):
+                    found.add(child)
+                    found |= reach(child)
+                reach_memo[key] = found
+            return reach_memo[key]
+
+        reduced = {
+            key: sorted((child for child in children
+                         if not any(child in reach(other) for other in children if other != child)),
+                        key=teach.__getitem__)
+            for key, children in succ.items()
+        }
+        roots = sorted((key for key in red if not any(key in reach(other) for other in red if other != key)),
+                       key=teach.__getitem__)
+
+        def children_of(key: str) -> list[tuple[str, int]]:
+            """下游节点及连线次数；与上游同名的节点并入上游，只画一次。"""
+            found: dict[str, int] = {}
+            for child in reduced.get(key, ()):
+                if names[child] == names[key]:
+                    for grand, count in children_of(child):
+                        found.setdefault(grand, count)
+                else:
+                    found.setdefault(child, pair_weights[(key, child)])
+            return sorted(found.items(), key=lambda pair: teach[pair[0]])
+
+        nodes: list[dict[str, Any]] = []
+        next_row = 0.0
+
+        def place(key: str, parent: int | None, depth: int, earlier_run: int, count: int | None) -> float:
+            nonlocal next_row
+            earlier_run += earlier[key]
+            node = {
+                "id": len(nodes), "key": key, "name": names[key], "parent": parent, "n": count,
+                "earlier": earlier[key], "_depth": depth, "_earlier_run": earlier_run,
+            }
+            nodes.append(node)
+            rows = [place(child, node["id"], depth + 1, earlier_run, n) for child, n in children_of(key)]
+            if rows:
+                node["row"] = (rows[0] + rows[-1]) / 2
+            else:
+                node["row"] = next_row
+                next_row += 1
+            return node["row"]
+
+        for root in roots:
+            place(root, None, 0, 0, None)
+            next_row += 0.5
+        earlier_cols = max((node["_earlier_run"] for node in nodes if node["earlier"]), default=0)
+        for node in nodes:
+            depth, run = node.pop("_depth"), node.pop("_earlier_run")
+            node["col"] = depth if node["earlier"] else earlier_cols + depth - run
+        return {
+            "earlier_cols": earlier_cols,
+            "cols": max((node["col"] for node in nodes), default=-1) + 1,
+            "rows": max(next_row - 0.5, 0), "nodes": nodes,
+        }
+
+
+def collect_student_stuck_chains(
+    diagnoses: Sequence[SessionStepDiagnosis], student_id: int, current_volume_order: int | None,
+) -> dict[str, Any]:
+    """学生卡点链路：在至少 2 道小问独立失分的关键步骤或知识点为起点，连到同一步里一起失分的后学内容。"""
+    catalog = StuckChainLayout(current_volume_order)
     fails: dict[str, dict[tuple, dict[str, Any]]] = defaultdict(dict)
     mets: dict[str, set] = defaultdict(set)
     pairs: dict[tuple[str, str], set] = defaultdict(set)
@@ -611,21 +709,8 @@ def collect_student_stuck_chains(
                 step = steps.get(str(entry["step_id"]))
                 if step is None or step.get("state") not in {"independent", "met"}:
                     continue
-                keys = set()
-                for target in (*entry["key_steps"],
-                               *diagnosis.linked_nodes.get((question_id, str(entry["step_id"])), ())):
-                    key = str(target["key"])
-                    position = stable_key_teaching_position(key)
-                    before = (position is not None and current_volume_order is not None
-                              and position[0] < current_volume_order)
-                    if "direct" in target and (position is None or not (
-                            before or (key.startswith("kp_") and target["direct"]))):
-                        continue
-                    names[key] = str(target["name"])
-                    earlier[key] = before
-                    teach[key] = (*(position or (current_volume_order or 0, 99, 0)),
-                                  0 if key.startswith("sk_") else 1, key)
-                    keys.add(key)
+                keys = catalog.step_keys(
+                    entry["key_steps"], diagnosis.linked_nodes.get((question_id, str(entry["step_id"])), ()))
                 if step["state"] == "met":
                     for key in keys:
                         mets[key].add(item_key)
@@ -638,78 +723,18 @@ def collect_student_stuck_chains(
                 }
                 for key in keys:
                     fails[key][item_key] = record
-                for a, b in combinations(sorted(keys, key=teach.__getitem__), 2):
-                    pairs[(a, b)].add(item_key)
-
-    succ: dict[str, set[str]] = defaultdict(set)
-    for (a, b) in pairs:
-        succ[a].add(b)
-    reach_memo: dict[str, set[str]] = {}
-
-    def reach(key: str) -> set[str]:
-        if key not in reach_memo:
-            found: set[str] = set()
-            for child in succ.get(key, ()):
-                found.add(child)
-                found |= reach(child)
-            reach_memo[key] = found
-        return reach_memo[key]
-
-    reduced = {
-        key: sorted((child for child in children
-                     if not any(child in reach(other) for other in children if other != child)),
-                    key=teach.__getitem__)
-        for key, children in succ.items()
-    }
-    red = {key for key, items in fails.items() if len(items) >= 2}
-    roots = sorted((key for key in red if not any(key in reach(other) for other in red if other != key)),
-                   key=teach.__getitem__)
-
-    def children_of(key: str) -> list[tuple[str, int]]:
-        """下游节点及一起失分的小问数；与上游同名的节点并入上游，只画一次。"""
-        found: dict[str, int] = {}
-        for child in reduced.get(key, ()):
-            if names[child] == names[key]:
-                for grand, count in children_of(child):
-                    found.setdefault(grand, count)
-            else:
-                found.setdefault(child, len(pairs[(key, child)]))
-        return sorted(found.items(), key=lambda pair: teach[pair[0]])
-
-    nodes: list[dict[str, Any]] = []
-    next_row = 0.0
-
-    def place(key: str, parent: int | None, depth: int, earlier_run: int, count: int | None) -> float:
-        nonlocal next_row
-        earlier_run += earlier[key]
-        node = {
-            "id": len(nodes), "key": key, "name": names[key], "parent": parent, "n": count,
-            "earlier": earlier[key], "fails": len(fails[key]), "mets": len(mets[key]),
-            "items": sorted(fails[key].values(),
-                            key=lambda item: (item["session_id"], item["question_id"], item["step_id"])),
-            "_depth": depth, "_earlier_run": earlier_run,
-        }
-        nodes.append(node)
-        rows = [place(child, node["id"], depth + 1, earlier_run, n) for child, n in children_of(key)]
-        if rows:
-            node["row"] = (rows[0] + rows[-1]) / 2
-        else:
-            node["row"] = next_row
-            next_row += 1
-        return node["row"]
-
-    for root in roots:
-        place(root, None, 0, 0, None)
-        next_row += 0.5
-    earlier_cols = max((node["_earlier_run"] for node in nodes if node["earlier"]), default=0)
-    for node in nodes:
-        depth, run = node.pop("_depth"), node.pop("_earlier_run")
-        node["col"] = depth if node["earlier"] else earlier_cols + depth - run
-    return {
-        "earlier_cols": earlier_cols,
-        "cols": max((node["col"] for node in nodes), default=-1) + 1,
-        "rows": max(next_row - 0.5, 0), "nodes": nodes,
-    }
+                for pair in combinations(keys, 2):
+                    pairs[pair].add(item_key)
+    chains = catalog.layout(
+        {key for key, items in fails.items() if len(items) >= 2},
+        {pair: len(items) for pair, items in pairs.items()})
+    for node in chains["nodes"]:
+        node["fails"] = len(fails[node["key"]])
+        node["mets"] = len(mets[node["key"]])
+        node["items"] = sorted(
+            fails[node["key"]].values(),
+            key=lambda item: (item["session_id"], item["question_id"], item["step_id"]))
+    return chains
 
 
 def apply_step_diagnosis(page_data: dict, diagnosis: SessionStepDiagnosis, *, student_names: Mapping[int, str] | None = None) -> None:

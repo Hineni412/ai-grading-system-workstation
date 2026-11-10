@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 import uuid
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
@@ -575,7 +576,8 @@ def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *,
         selected = {str(student["student_id"]) for student in diagnosis["students"]}
         evidence = prepared["key_steps"]
         stats = _key_step_type_stats({**evidence, "students": diagnosis["students"],
-            "rows": {student: rows for student, rows in evidence["rows"].items() if student in selected}})
+            "rows": {student: rows for student, rows in evidence["rows"].items() if student in selected}},
+            volume_id)
         yield (_page_request_key("key-step-type-stats", scope_dump, exam_scope_dump),
                "", stats.model_dump_json().encode())
         return diagnosis
@@ -783,6 +785,7 @@ def _key_step_type_evidence(service, profile, *, assessment_rows=None):
         for row in tag_rows:
             type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
     rows = {}
+    steps = {}
     order = 0
     for diagnosis in diagnoses:
         for student_id, student_items in diagnosis.students.items():
@@ -795,41 +798,77 @@ def _key_step_type_evidence(service, profile, *, assessment_rows=None):
                     state = str(step.get("state") or "")
                     if state not in {"independent", "met"}:
                         continue
-                    for target in step.get("key_steps") or []:
-                        key = str(target.get("key") or "")
-                        if key:
-                            rows.setdefault(str(student_id), []).append((
-                                order, diagnosis.session_id, str(qid), type_key, key,
-                                str(target.get("name") or key), state))
-                            order += 1
-    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows}
+                    step_id = str(step.get("step_id") or "")
+                    uid = (diagnosis.session_id, str(qid), step_id)
+                    if uid not in steps:
+                        steps[uid] = (
+                            type_key,
+                            tuple((str(target["key"]), str(target.get("name") or target["key"]))
+                                  for target in step.get("key_steps") or [] if target.get("key")),
+                            tuple((str(node["key"]), str(node["name"]), bool(node["direct"]))
+                                  for node in diagnosis.linked_nodes.get((qid, step_id), ())))
+                    if steps[uid][1] or steps[uid][2]:
+                        rows.setdefault(str(student_id), []).append((order, *uid, state))
+                        order += 1
+    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows, "steps": steps}
 
 
-def _key_step_type_stats(evidence):
-    """Aggregate only selected students' saved observations, preserving sets and groups."""
+def _key_step_type_stats(evidence, volume_id=None):
+    """Aggregate only selected students' saved observations, preserving sets and groups.
+
+    卡点链路：半数以上有记录学生独立失分的节点为红色起点，连线次数为在同一步一起失分的学生数。
+    """
+    from itertools import combinations
+
+    from backend.step_diagnosis import StuckChainLayout
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+
     student_names = {
         str(student["student_id"]): str(student.get("student_name") or
             student.get("student_code") or student["student_id"])
         for student in evidence["students"]}
     session_names = {int(session["session_id"]): str(session.get("session_name") or "")
                      for session in evidence["sessions"]}
+    steps = evidence.get("steps") or {}
+    volume = curriculum_volume(volume_id=volume_id) if volume_id else None
+    catalog = StuckChainLayout(int(volume["order"]) if volume else None)
+    chain_keys = {
+        uid: catalog.step_keys(
+            [{"key": key, "name": name} for key, name in key_steps],
+            [{"key": key, "name": name, "direct": direct} for key, name, direct in linked])
+        for uid, (_type_key, key_steps, linked) in steps.items()}
+    chain_data: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
     rows = sorted(((*row, student_id)
                    for student_id, items in evidence["rows"].items() for row in items),
                   key=lambda row: row[0])
-    for _order, session_id, qid, type_key, key, name, state, student_id in rows:
-        bucket = grouped.setdefault(type_key, {}).setdefault(key, {
-            "key": key, "name": name, "observed": set(), "independent": set(),
-            "fails": {}, "questions": {}})
-        bucket["observed"].add(student_id)
-        question_group = bucket["questions"].setdefault(
-            (session_id, _parent_question_label(qid)),
-            {"session_id": session_id, "session_name": session_names.get(session_id, ""),
-             "parent_label": _parent_question_label(qid), "question_ids": set()})
-        question_group["question_ids"].add(qid)
+    for _order, session_id, qid, step_id, state, student_id in rows:
+        uid = (session_id, qid, step_id)
+        type_key, key_steps, _linked = steps[uid]
+        chain = chain_data.setdefault(type_key, {
+            "students": set(), "observed": defaultdict(set), "failed": defaultdict(set),
+            "pairs": defaultdict(set)})
+        chain["students"].add(student_id)
+        for key in chain_keys[uid]:
+            chain["observed"][key].add(student_id)
+            if state == "independent":
+                chain["failed"][key].add(student_id)
         if state == "independent":
-            bucket["independent"].add(student_id)
-            bucket["fails"].setdefault(student_id, set()).add(qid)
+            for pair in combinations(chain_keys[uid], 2):
+                chain["pairs"][pair].add(student_id)
+        for key, name in key_steps:
+            bucket = grouped.setdefault(type_key, {}).setdefault(key, {
+                "key": key, "name": name, "observed": set(), "independent": set(),
+                "fails": {}, "questions": {}})
+            bucket["observed"].add(student_id)
+            question_group = bucket["questions"].setdefault(
+                (session_id, _parent_question_label(qid)),
+                {"session_id": session_id, "session_name": session_names.get(session_id, ""),
+                 "parent_label": _parent_question_label(qid), "question_ids": set()})
+            question_group["question_ids"].add(qid)
+            if state == "independent":
+                bucket["independent"].add(student_id)
+                bucket["fails"].setdefault(student_id, set()).add(qid)
     rates_by_type = {
         type_key: {
             key: len(values["independent"]) / len(values["observed"])
@@ -843,7 +882,7 @@ def _key_step_type_stats(evidence):
         for type_rates in rates_by_type.values() for key in type_rates
     }
     result: dict[str, list[dict[str, Any]]] = {}
-    for type_key, steps in grouped.items():
+    for type_key, type_steps in grouped.items():
         result[type_key] = sorted((
             {
                 "key": key,
@@ -867,9 +906,22 @@ def _key_step_type_stats(evidence):
                     for group in values["questions"].values()),
                     key=lambda item: (item["session_id"], item["parent_label"])),
             }
-            for key, values in steps.items() if values["observed"]),
+            for key, values in type_steps.items() if values["observed"]),
             key=lambda item: (-item["rate"], -item["independent"], item["name"]))
-    return TrainingKeyStepTypeStatsResponse(types=result)
+    chains: dict[str, dict[str, Any]] = {}
+    for type_key, chain in chain_data.items():
+        failed, observed = chain["failed"], chain["observed"]
+        layout = catalog.layout(
+            {key for key, students in observed.items() if len(failed[key]) * 2 >= len(students)},
+            {pair: len(students) for pair, students in chain["pairs"].items()})
+        if not layout["nodes"]:
+            continue
+        for node in layout["nodes"]:
+            node["failed"] = len(failed[node["key"]])
+            node["observed"] = len(observed[node["key"]])
+            node["students"] = sorted(failed[node["key"]])
+        chains[type_key] = {**layout, "observed": len(chain["students"])}
+    return TrainingKeyStepTypeStatsResponse(types=result, chains=chains)
 
 
 def _published_key_step_type_stats(service, scope, exam_scope):
@@ -892,7 +944,7 @@ def _published_key_step_type_stats(service, scope, exam_scope):
         lambda store, revision: store.read_key_step_evidence(
             volume, revision, datetime.now(UTC), select), volume_id=volume)
     if evidence is not None:
-        return _key_step_type_stats(evidence)
+        return _key_step_type_stats(evidence, volume)
     if service.materialized_mastery:
         service.stale_semester_publication = True
         raise QuestionBankSnapshotError("学情统计正在后台发布，请稍后重读。")
@@ -918,7 +970,8 @@ def build_key_step_type_stats(
         result = _published_key_step_type_stats(service, scope, exam_scope)
         if result is None:
             profile = service.build_profiles(scope=scope, exam_scope=exam_scope)
-            result = _key_step_type_stats(_key_step_type_evidence(service, profile))
+            result = _key_step_type_stats(
+                _key_step_type_evidence(service, profile), exam_scope.get("curriculum_volume_id"))
         return _display_response(result.model_dump_json().encode(), service.stale_semester_publication)
     except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError, ValueError) as exc:
         raise ApiError(503, "training_database_unavailable", "Training data is temporarily unavailable") from exc

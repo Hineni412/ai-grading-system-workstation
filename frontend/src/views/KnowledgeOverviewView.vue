@@ -20,6 +20,7 @@ import OverviewScopeBar from '../components/knowledge-overview/OverviewScopeBar.
 import OverviewTierBar from '../components/knowledge-overview/OverviewTierBar.vue'
 import StudentStandingView from '../components/knowledge-overview/StudentStandingView.vue'
 import StudentTierChips from '../components/knowledge-overview/StudentTierChips.vue'
+import TypeStuckChainDialog from '../components/knowledge-overview/TypeStuckChainDialog.vue'
 import { STANDING_TIER_META, compareFocusNodes, formatPercent, shortNodeName, tierOf } from '../components/knowledge-overview/model'
 import { chapterMetrics, nodeMastery, rateBand, isItem, nodeLocation, relatedNodes, volumeItems } from '../components/knowledge-overview/metrics'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
@@ -143,6 +144,11 @@ const typeKeySteps = computed(() => {
   return rows.filter(step => step.observed > 0).slice().sort((a, b) => b.rate - a.rate)
 })
 const visibleTypeKeySteps = computed(() => keyStepsAll.value ? typeKeySteps.value : typeKeySteps.value.slice(0, 5))
+const chainOpen = ref(false)
+const typeChains = computed(() => selected.value?.kind === 'type'
+  ? keyStepStats.value?.chains[selected.value.knowledge_key] ?? null : null)
+const studentNames = computed(() => new Map(
+  (overview.value?.students ?? []).map(s => [s.student_id, s.student_name])))
 
 function openKeyStepStudent(studentId: string, key: string): void {
   void router.push({ name: 'student-evidence', params: { studentId }, query: { keyStep: key } })
@@ -205,6 +211,7 @@ watch([selected, () => curriculum.selectedVolumeId, () => store.scopeSelection],
   definitionClamped.value = false
   void nextTick(measureDefinitionClamp)
   keyStepsAll.value = false
+  chainOpen.value = false
   openKeyStep.value = ''
   typicalOpen.value = false
   openOtherGroups.value = new Set()
@@ -247,7 +254,11 @@ function onBlank(event: MouseEvent) {
   const target = event.target as HTMLElement
   if (!target.closest('button, [role="button"], summary, a, input, tr, .mastery-map-drawer, .overview-scope-definition')) void close()
 }
-function onEscape(event: KeyboardEvent) { if (event.key === 'Escape') { event.preventDefault(); void close() } }
+function onEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || document.querySelector('.type-stuck-chain-dialog')) return
+  event.preventDefault()
+  void close()
+}
 function findCell(key: string): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>('[data-knowledge]')].find(n => n.dataset.knowledge === key) ?? null
 }
@@ -397,7 +408,7 @@ onBeforeUnmount(() => {
         <div class="mastery-map-tier-strip"><OverviewTierBar :distribution="selected.distribution" show-counts /></div>
         <div class="mastery-map-drawer-actions mastery-map-drawer-actions--top"><AppButton v-if="(selected.kind === 'skill' || selected.kind === 'type' || selected.target_kind === 'knowledge') && selected.distribution.weak > 0" variant="primary" @click="train(selected)">给明显薄弱的 {{ selected.distribution.weak }} 人出训练卷</AppButton><AppButton @click="questions(selected)">看错题</AppButton></div>
         <section v-if="selected.kind === 'type' && typeKeySteps.length" class="drawer-key-steps" data-testid="drawer-key-steps">
-          <h3>卡在哪一步</h3>
+          <h3>卡在哪一步<button v-if="typeChains" type="button" class="drawer-inline-toggle" data-testid="type-chain-open" @click="chainOpen = true">看链路图</button></h3>
           <div v-for="step in visibleTypeKeySteps" :key="step.key" class="drawer-key-step">
             <button type="button" class="drawer-key-step__head" :aria-expanded="openKeyStep === step.key" :title="`独立失分 ${step.independent} 人 · 有记录 ${step.observed} 人，点击展开反复卡住的学生与出现位置`" @click="openKeyStep = openKeyStep === step.key ? '' : step.key">
               <span class="drawer-key-step__name">{{ step.name }}</span>
@@ -444,6 +455,8 @@ onBeforeUnmount(() => {
           <p>关联来自题库里同时考查两者的题目，不代表两者掌握度相同。</p>
         </section>
       </aside>
+      <TypeStuckChainDialog v-if="selected && typeChains" v-model:open="chainOpen" :type-name="shortNodeName(selected)"
+        :chains="typeChains" :student-names="studentNames" @student="openKeyStepStudent" />
       <AppHelpTooltip v-if="overview.warnings.length" class="overview-data-notes" :label="`数据说明（${overview.warnings.length}）`"><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
     </template>
   </section>

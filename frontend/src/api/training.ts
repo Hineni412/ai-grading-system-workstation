@@ -1933,7 +1933,30 @@ export interface KeyStepTypeStat {
   repeated_students: KeyStepRepeatedStudent[]
   questions: KeyStepTypeQuestion[]
 }
-export interface TrainingKeyStepTypeStatsResponse { types: Record<string, KeyStepTypeStat[]> }
+export interface KeyStepTypeChainNode {
+  id: number
+  key: string
+  name: string
+  parent: number | null
+  n: number | null
+  col: number
+  row: number
+  earlier: boolean
+  failed: number
+  observed: number
+  students: string[]
+}
+export interface KeyStepTypeChains {
+  earlier_cols: number
+  cols: number
+  rows: number
+  observed: number
+  nodes: KeyStepTypeChainNode[]
+}
+export interface TrainingKeyStepTypeStatsResponse {
+  types: Record<string, KeyStepTypeStat[]>
+  chains: Record<string, KeyStepTypeChains>
+}
 export interface TrainingDraftKeyStepMatch { key: string; name: string }
 export interface TrainingDraftKeyStepMatchesResponse {
   students: Record<string, Record<string, TrainingDraftKeyStepMatch[]>>
@@ -1968,12 +1991,42 @@ function isKeyStepTypeStat(value: unknown): value is KeyStepTypeStat {
     && value.questions.every(isKeyStepTypeQuestion)
 }
 
+function isKeyStepTypeChainNode(value: unknown): value is KeyStepTypeChainNode {
+  return isRecord(value)
+    && isInteger(value.id, 0)
+    && isNonEmptyString(value.key)
+    && typeof value.name === 'string'
+    && (value.parent === null || isInteger(value.parent, 0))
+    && (value.n === null || isInteger(value.n, 1))
+    && isInteger(value.col, 0)
+    && typeof value.row === 'number' && value.row >= 0
+    && typeof value.earlier === 'boolean'
+    && isInteger(value.failed, 0)
+    && isInteger(value.observed, 1)
+    && Array.isArray(value.students)
+    && value.students.every(isNonEmptyString)
+}
+
+function isKeyStepTypeChains(value: unknown): value is KeyStepTypeChains {
+  return isRecord(value)
+    && isInteger(value.earlier_cols, 0)
+    && isInteger(value.cols, 1)
+    && typeof value.rows === 'number' && value.rows >= 0
+    && isInteger(value.observed, 1)
+    && Array.isArray(value.nodes)
+    && value.nodes.every(isKeyStepTypeChainNode)
+}
+
 function decodeKeyStepTypeStats(value: unknown): TrainingKeyStepTypeStatsResponse {
   if (!isRecord(value) || !isRecord(value.types)
     || !Object.values(value.types).every(rows => Array.isArray(rows) && rows.every(isKeyStepTypeStat))) {
     throw new Error('Invalid key step type stats')
   }
-  return value as unknown as TrainingKeyStepTypeStatsResponse
+  const chains = value.chains === undefined ? {} : value.chains
+  if (!isRecord(chains) || !Object.values(chains).every(isKeyStepTypeChains)) {
+    throw new Error('Invalid key step type stats')
+  }
+  return { types: value.types, chains } as unknown as TrainingKeyStepTypeStatsResponse
 }
 
 function isTrainingDraftKeyStepMatch(value: unknown): value is TrainingDraftKeyStepMatch {

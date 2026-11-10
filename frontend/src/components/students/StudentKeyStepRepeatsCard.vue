@@ -10,13 +10,7 @@ import {
   type StuckChainNode,
 } from '../../api/students'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
-
-const NODE_W = 148
-const NODE_H = 44
-const COL = 192
-const ROW = 62
-const PAD_L = 16
-const PAD_T = 34
+import StuckChainGraph, { type StuckChainGraphNode } from '../knowledge-overview/StuckChainGraph.vue'
 
 const props = defineProps<{
   studentId: number | string
@@ -43,32 +37,18 @@ const queryKey = computed(() => typeof route.query.keyStep === 'string' ? route.
 const chains = computed(() => data.value?.chains ?? null)
 const nodes = computed(() => chains.value?.nodes ?? [])
 const selected = computed(() => nodes.value.find((node) => node.id === selectedId.value) ?? null)
-const canvasSize = computed(() => ({
-  width: PAD_L + (chains.value?.cols || 1) * COL,
-  height: PAD_T + ((chains.value?.rows ?? 0) + 1) * ROW,
-}))
-const dividerLeft = computed(() => chains.value && chains.value.earlier_cols > 0
-  ? PAD_L + chains.value.earlier_cols * COL - 12
-  : null)
-
-function nodeLeft(node: StuckChainNode): number { return PAD_L + node.col * COL }
-function nodeTop(node: StuckChainNode): number { return PAD_T + node.row * ROW }
-
-const edges = computed(() => {
-  const byId = new Map(nodes.value.map((node) => [node.id, node]))
-  return nodes.value.flatMap((node) => {
-    const parent = node.parent === null ? undefined : byId.get(node.parent)
-    if (!parent) return []
-    const startX = nodeLeft(parent) + NODE_W
-    const startY = nodeTop(parent) + NODE_H / 2
-    const endY = nodeTop(node) + NODE_H / 2
-    return [{
-      id: node.id,
-      tone: (node.n ?? 0) >= 2 ? 'red' : 'orange',
-      points: `${startX},${startY} ${startX + 14},${startY} ${startX + 14},${endY} ${nodeLeft(node)},${endY}`,
-    }]
-  })
-})
+const graphNodes = computed<StuckChainGraphNode[]>(() => nodes.value.map((node) => ({
+  id: node.id,
+  key: node.key,
+  name: node.name,
+  parent: node.parent,
+  col: node.col,
+  row: node.row,
+  tone: node.fails >= 2 ? 'red' : 'orange',
+  edgeTone: (node.n ?? 0) >= 2 ? 'red' : 'orange',
+  badge: `×${node.fails}`,
+  title: `${node.name} · 独立失分 ${node.fails} 次`,
+})))
 
 function shortSessionName(name: string): string {
   return name.replace(/学情反馈$/, '') || name
@@ -146,54 +126,14 @@ onBeforeUnmount(() => controller?.abort())
     </header>
     <p v-if="jumpMessage" class="key-step-card__jump-message" role="status">{{ jumpMessage }}</p>
     <template v-if="nodes.length">
-      <div class="key-step-chain" data-testid="key-step-chain">
-        <div class="key-step-chain__direction" :style="{ width: `${Math.max(canvasSize.width, 360)}px` }" aria-hidden="true">
-          <span>先学的内容</span><i class="key-step-chain__direction-line" /><i class="key-step-chain__direction-arrow" /><span>后学的内容</span>
-        </div>
-        <div class="key-step-chain__canvas" :style="{ width: `${canvasSize.width}px`, height: `${canvasSize.height}px` }">
-          <svg class="key-step-chain__lines" :width="canvasSize.width" :height="canvasSize.height" aria-hidden="true">
-            <marker
-              v-for="tone in ['red', 'orange']"
-              :id="`key-step-chain-arrow-${tone}`"
-              :key="tone"
-              markerUnits="userSpaceOnUse"
-              markerWidth="9"
-              markerHeight="9"
-              refX="8"
-              refY="4.5"
-              orient="auto"
-            ><path d="M1,1 L8,4.5 L1,8 Z" :class="`is-${tone}`" /></marker>
-            <polyline
-              v-for="edge in edges"
-              :key="edge.id"
-              :points="edge.points"
-              :class="`is-${edge.tone}`"
-              :marker-end="`url(#key-step-chain-arrow-${edge.tone})`"
-            />
-          </svg>
-          <template v-if="dividerLeft !== null">
-            <i class="key-step-chain__divider" :style="{ left: `${dividerLeft}px` }" />
-            <span class="key-step-chain__zone is-earlier" :style="{ right: `${canvasSize.width - dividerLeft + 6}px` }">之前学期</span>
-            <span class="key-step-chain__zone" :style="{ left: `${dividerLeft + 8}px` }">本学期</span>
-          </template>
-          <span v-else class="key-step-chain__zone" :style="{ left: `${PAD_L}px` }">本学期 · 这些链路没有连到之前学期</span>
-          <button
-            v-for="node in nodes"
-            :key="node.id"
-            type="button"
-            class="key-step-chain__node"
-            :class="[node.fails >= 2 ? 'is-red' : 'is-orange', { 'is-selected': selectedId === node.id }]"
-            :style="{ left: `${nodeLeft(node)}px`, top: `${nodeTop(node)}px` }"
-            :title="`${node.name} · 独立失分 ${node.fails} 次`"
-            :aria-pressed="selectedId === node.id"
-            :data-chain-key="node.key"
-            @click="selectedId = selectedId === node.id ? null : node.id"
-          >
-            <span class="key-step-chain__name">{{ node.name }}</span>
-            <span class="key-step-chain__count">×{{ node.fails }}</span>
-          </button>
-        </div>
-      </div>
+      <StuckChainGraph
+        :nodes="graphNodes"
+        :cols="chains?.cols ?? 0"
+        :rows="chains?.rows ?? 0"
+        :earlier-cols="chains?.earlier_cols ?? 0"
+        :selected-id="selectedId"
+        @select="selectedId = $event"
+      />
       <div v-if="selected" class="key-step-card__row is-highlighted" data-testid="key-step-chain-detail">
         <span class="key-step-card__name">{{ selected.name }}</span>
         <span class="key-step-card__stat">独立失分 {{ selected.fails }} 次 · 做到 {{ selected.mets }} 次</span>
