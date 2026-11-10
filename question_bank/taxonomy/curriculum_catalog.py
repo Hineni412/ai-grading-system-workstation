@@ -563,6 +563,30 @@ def _volume_key_stem(volume: Mapping[str, Any]) -> str:
     return ""
 
 
+@lru_cache(maxsize=1)
+def _volume_stem_orders() -> tuple[tuple[str, int], ...]:
+    return tuple(
+        (stem, int(volume["order"]))
+        for volume in load_curriculum_catalog()["volumes"]
+        if (stem := _volume_key_stem(volume))
+    )
+
+
+def stable_key_teaching_position(stable_key: object) -> tuple[int, int, int] | None:
+    """稳定键（kp_…/sk_…）的教学先后：(册序, 章号, 节号)；认不出册别时返回 None。"""
+
+    prefix, _, body = str(stable_key or "").strip().partition("_")
+    if prefix not in {"kp", "sk"}:
+        return None
+    for stem, order in _volume_stem_orders():
+        if body.startswith(f"{stem}_"):
+            parts = body[len(stem) + 1:].split("_")
+            chapter = int(parts[0]) if parts[0].isdigit() else 99
+            section = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+            return order, chapter, section
+    return None
+
+
 def teaching_progress_allowed_stable_keys(
     chapter_id: object,
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:

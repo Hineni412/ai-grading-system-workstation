@@ -6,7 +6,8 @@ from question_bank.stored_json import load_stored_json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import combinations
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from integration.question_tag_projection_service import QuestionTagProjectionSer
 from integration.result_cache import ResultCache, get_or_compute_versioned
 from path_manager import resolve_stored_file_path
 from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+from question_bank.question_types import is_type_key
 from question_bank.services.question_read_service import _open_direct_read_connection
 from question_bank.solution_evidence.evidence_snapshot import (
     load_snapshot,
@@ -92,6 +94,7 @@ class SessionStepDiagnosis:
     students: dict[int, dict[str, dict[str, Any]]]
     session_id: int = 0
     session_name: str = ""
+    linked_nodes: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
 
 
 _STEP_DIAGNOSIS_CACHE = ResultCache(24, max_bytes=32 * 1024 * 1024)
@@ -303,6 +306,11 @@ def _build_session_step_diagnosis_uncached(
                     return picked
             return resolved
 
+        def _node_name(key: str) -> str:
+            node = knowledge.node(key) if knowledge else None
+            name = node.display_name if node else key
+            return str(name).split("｜")[-1].removeprefix("技能·")
+
         info = {}
         for item in items.values():
             frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
@@ -315,9 +323,20 @@ def _build_session_step_diagnosis_uncached(
                             keys.append(key)
                 names = []
                 for key in keys:
-                    node = knowledge.node(key) if knowledge else None
-                    name = node.display_name if node else key
-                    names.append({"key": key, "name": str(name).split("｜")[-1].removeprefix("技能·")})
+                    names.append({"key": key, "name": _node_name(key)})
+                linked: dict[str, dict[str, Any]] = {}
+                for pid in step.get("evidence_point_ids") or []:
+                    for link in (frozen.get("links") or {}).get(str(pid), ()):
+                        key = str(link.get("stable_key") or "")
+                        if (link.get("resolution_status") != "resolved"
+                                or not key.startswith(("kp_", "sk_")) or is_type_key(key)):
+                            continue
+                        if key.startswith("sk_") and active_sk:
+                            key = _resolve_snapshot_skill_key(key, active_sk, replacements) or key
+                        if key in keys:
+                            continue
+                        node = linked.setdefault(key, {"key": key, "name": _node_name(key), "direct": False})
+                        node["direct"] = node["direct"] or link.get("role") == "direct"
                 point_text = "；".join(
                     str(point.get("target") or "")
                     for part in (frozen.get("evidence") or {}).get("parts", ())
@@ -330,6 +349,7 @@ def _build_session_step_diagnosis_uncached(
                     "score": step.get("step_score") or 0, "key_steps": names,
                     "counts": Counter(),
                 }
+                result.linked_nodes[(item.item_ref, sid)] = list(linked.values())
                 result.questions.setdefault(item.item_ref, []).append(entry)
                 info[(item.item_ref, sid)] = entry
         rows = (db.results.get_active_assessment_evidence(student_ids=student_ids, session_ids=[session_id])
@@ -560,6 +580,136 @@ def collect_student_key_step_repeats(
     repeated.sort(key=lambda item: (-item["fails"], -item["mets"], item["name"]))
     singles.sort(key=lambda item: (item["name"], item["key"]))
     return {"repeated": repeated, "singles": singles}
+
+
+def collect_student_stuck_chains(
+    diagnoses: Sequence[SessionStepDiagnosis], student_id: int, current_volume_order: int | None,
+) -> dict[str, Any]:
+    """卡点链路：在至少 2 道小问独立失分的关键步骤或知识点为起点，连到同一步里一起失分的后学内容。
+
+    只作显示。连线来自同一评分步骤的共同关联，不表示失分原因；不改变评分、掌握度或反复卡点口径。
+    节点按册、章、节排先后，同一节内关键步骤在知识点之前；可由其他路径代替的直连线不画；
+    更早册的节点排在分隔线左侧各列，其余节点从分隔线右侧第一列起排。
+    """
+    from question_bank.taxonomy.curriculum_catalog import stable_key_teaching_position
+
+    names: dict[str, str] = {}
+    teach: dict[str, tuple] = {}
+    earlier: dict[str, bool] = {}
+    fails: dict[str, dict[tuple, dict[str, Any]]] = defaultdict(dict)
+    mets: dict[str, set] = defaultdict(set)
+    pairs: dict[tuple[str, str], set] = defaultdict(set)
+    for diagnosis in diagnoses:
+        student_items = diagnosis.students.get(int(student_id)) or {}
+        for question_id, entries in diagnosis.questions.items():
+            item = student_items.get(question_id) or {}
+            if item.get("availability") != "available":
+                continue
+            steps = {str(step.get("step_id")): step for step in item.get("steps") or []}
+            item_key = (diagnosis.session_id, str(question_id))
+            for entry in entries:
+                step = steps.get(str(entry["step_id"]))
+                if step is None or step.get("state") not in {"independent", "met"}:
+                    continue
+                keys = set()
+                for target in (*entry["key_steps"],
+                               *diagnosis.linked_nodes.get((question_id, str(entry["step_id"])), ())):
+                    key = str(target["key"])
+                    position = stable_key_teaching_position(key)
+                    before = (position is not None and current_volume_order is not None
+                              and position[0] < current_volume_order)
+                    if "direct" in target and (position is None or not (
+                            before or (key.startswith("kp_") and target["direct"]))):
+                        continue
+                    names[key] = str(target["name"])
+                    earlier[key] = before
+                    teach[key] = (*(position or (current_volume_order or 0, 99, 0)),
+                                  0 if key.startswith("sk_") else 1, key)
+                    keys.add(key)
+                if step["state"] == "met":
+                    for key in keys:
+                        mets[key].add(item_key)
+                    continue
+                record = {
+                    "session_id": diagnosis.session_id, "session_name": diagnosis.session_name,
+                    "question_id": str(question_id), "step_id": str(entry["step_id"]),
+                    "goal": str(step.get("goal") or ""), "reason": str(step.get("reason") or ""),
+                    "source": item.get("source"),
+                }
+                for key in keys:
+                    fails[key][item_key] = record
+                for a, b in combinations(sorted(keys, key=teach.__getitem__), 2):
+                    pairs[(a, b)].add(item_key)
+
+    succ: dict[str, set[str]] = defaultdict(set)
+    for (a, b) in pairs:
+        succ[a].add(b)
+    reach_memo: dict[str, set[str]] = {}
+
+    def reach(key: str) -> set[str]:
+        if key not in reach_memo:
+            found: set[str] = set()
+            for child in succ.get(key, ()):
+                found.add(child)
+                found |= reach(child)
+            reach_memo[key] = found
+        return reach_memo[key]
+
+    reduced = {
+        key: sorted((child for child in children
+                     if not any(child in reach(other) for other in children if other != child)),
+                    key=teach.__getitem__)
+        for key, children in succ.items()
+    }
+    red = {key for key, items in fails.items() if len(items) >= 2}
+    roots = sorted((key for key in red if not any(key in reach(other) for other in red if other != key)),
+                   key=teach.__getitem__)
+
+    def children_of(key: str) -> list[tuple[str, int]]:
+        """下游节点及一起失分的小问数；与上游同名的节点并入上游，只画一次。"""
+        found: dict[str, int] = {}
+        for child in reduced.get(key, ()):
+            if names[child] == names[key]:
+                for grand, count in children_of(child):
+                    found.setdefault(grand, count)
+            else:
+                found.setdefault(child, len(pairs[(key, child)]))
+        return sorted(found.items(), key=lambda pair: teach[pair[0]])
+
+    nodes: list[dict[str, Any]] = []
+    next_row = 0.0
+
+    def place(key: str, parent: int | None, depth: int, earlier_run: int, count: int | None) -> float:
+        nonlocal next_row
+        earlier_run += earlier[key]
+        node = {
+            "id": len(nodes), "key": key, "name": names[key], "parent": parent, "n": count,
+            "earlier": earlier[key], "fails": len(fails[key]), "mets": len(mets[key]),
+            "items": sorted(fails[key].values(),
+                            key=lambda item: (item["session_id"], item["question_id"], item["step_id"])),
+            "_depth": depth, "_earlier_run": earlier_run,
+        }
+        nodes.append(node)
+        rows = [place(child, node["id"], depth + 1, earlier_run, n) for child, n in children_of(key)]
+        if rows:
+            node["row"] = (rows[0] + rows[-1]) / 2
+        else:
+            node["row"] = next_row
+            next_row += 1
+        return node["row"]
+
+    for root in roots:
+        place(root, None, 0, 0, None)
+        next_row += 0.5
+    earlier_cols = max((node["_earlier_run"] for node in nodes if node["earlier"]), default=0)
+    for node in nodes:
+        depth, run = node.pop("_depth"), node.pop("_earlier_run")
+        node["col"] = depth if node["earlier"] else earlier_cols + depth - run
+    return {
+        "earlier_cols": earlier_cols,
+        "cols": max((node["col"] for node in nodes), default=-1) + 1,
+        "rows": max(next_row - 0.5, 0), "nodes": nodes,
+    }
 
 
 def apply_step_diagnosis(page_data: dict, diagnosis: SessionStepDiagnosis, *, student_names: Mapping[int, str] | None = None) -> None:

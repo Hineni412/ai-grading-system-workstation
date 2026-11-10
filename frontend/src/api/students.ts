@@ -289,10 +289,32 @@ export interface KeyStepRepeat {
   items: KeyStepRepeatItem[]
 }
 
+export interface StuckChainNode {
+  id: number
+  key: string
+  name: string
+  parent: number | null
+  n: number | null
+  col: number
+  row: number
+  earlier: boolean
+  fails: number
+  mets: number
+  items: KeyStepRepeatItem[]
+}
+
+export interface StuckChains {
+  earlier_cols: number
+  cols: number
+  rows: number
+  nodes: StuckChainNode[]
+}
+
 export interface StudentKeyStepRepeats {
   student: StudentSummary
   repeated: KeyStepRepeat[]
   singles: KeyStepRepeat[]
+  chains: StuckChains
 }
 
 function isKeyStepRepeatItem(value: unknown): value is KeyStepRepeatItem {
@@ -319,10 +341,36 @@ function isKeyStepRepeat(value: unknown): value is KeyStepRepeat {
     && value.items.every(isKeyStepRepeatItem)
 }
 
+function isStuckChainNode(value: unknown): value is StuckChainNode {
+  return isRecord(value)
+    && isNonnegativeInteger(value.id)
+    && typeof value.key === 'string'
+    && typeof value.name === 'string'
+    && (value.parent === null || isNonnegativeInteger(value.parent))
+    && (value.n === null || isInteger(value.n, 1))
+    && isNonnegativeInteger(value.col)
+    && typeof value.row === 'number' && value.row >= 0
+    && typeof value.earlier === 'boolean'
+    && isInteger(value.fails, 1)
+    && isNonnegativeInteger(value.mets)
+    && Array.isArray(value.items)
+    && value.items.every(isKeyStepRepeatItem)
+}
+
+function isStuckChains(value: unknown): value is StuckChains {
+  return isRecord(value)
+    && isNonnegativeInteger(value.earlier_cols)
+    && isNonnegativeInteger(value.cols)
+    && typeof value.rows === 'number' && value.rows >= 0
+    && Array.isArray(value.nodes)
+    && value.nodes.every(isStuckChainNode)
+}
+
 function decodeKeyStepRepeats(value: unknown): StudentKeyStepRepeats {
   if (!isRecord(value) || !isStudentSummary(value.student)
     || !Array.isArray(value.repeated) || !value.repeated.every(isKeyStepRepeat)
-    || !Array.isArray(value.singles) || !value.singles.every(isKeyStepRepeat)) {
+    || !Array.isArray(value.singles) || !value.singles.every(isKeyStepRepeat)
+    || !isStuckChains(value.chains)) {
     throw new Error('Invalid key step repeats')
   }
   return value as unknown as StudentKeyStepRepeats

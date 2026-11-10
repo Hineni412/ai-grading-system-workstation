@@ -145,6 +145,7 @@ async function scrollToKeyStepItem(payload: {
   sessionId: number
   questionId: string
   key: string
+  stepId: string
   page: number | null
 }): Promise<void> {
   keyStepJumpMessage.value = ''
@@ -168,6 +169,7 @@ async function scrollToKeyStepItem(payload: {
   row.scrollIntoView({ block: 'center', behavior: 'smooth' })
   row.classList.add('is-key-step-flash')
   const step = row.querySelector<HTMLElement>(`[data-key-step-keys~="${CSS.escape(payload.key)}"]`)
+    ?? row.querySelector<HTMLElement>(`[data-key-step-id="${CSS.escape(payload.stepId)}"]`)
   step?.classList.add('is-key-step-flash')
   window.setTimeout(() => {
     row.classList.remove('is-key-step-flash')
@@ -695,6 +697,7 @@ onBeforeUnmount(() => {
                         :key="step.step_id"
                         class="student-evidence__step"
                         :data-key-step-keys="step.key_steps.map(target => target.key).join(' ')"
+                        :data-key-step-id="step.step_id"
                       >
                         <span>{{ STEP_STATE_LABELS[step.state] }} · {{ step.step_id }}</span>
                         <QuestionHtmlBlock :text="step.goal" inline typeset-text />

@@ -423,23 +423,30 @@ def get_student_key_step_repeats(
         int(row["session_id"]): index // page_size + 1
         for index, row in enumerate(ordered_sessions)
     }
-    from backend.step_diagnosis import build_session_step_diagnosis, collect_student_key_step_repeats
-    repeats = collect_student_key_step_repeats(
-        [
-            build_session_step_diagnosis(
-                db, session_id, student_ids=[int(student_id)],
-                question_bank_path=question_bank_db_path,
-            )
-            for session_id in session_ids
-        ],
-        int(student_id),
+    from backend.step_diagnosis import (
+        build_session_step_diagnosis,
+        collect_student_key_step_repeats,
+        collect_student_stuck_chains,
     )
-    for entries in (repeats["repeated"], repeats["singles"]):
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    diagnoses = [
+        build_session_step_diagnosis(
+            db, session_id, student_ids=[int(student_id)],
+            question_bank_path=question_bank_db_path,
+        )
+        for session_id in session_ids
+    ]
+    repeats = collect_student_key_step_repeats(diagnoses, int(student_id))
+    volume = curriculum_volume(volume_id=curriculum_volume_id) if curriculum_volume_id else None
+    chains = collect_student_stuck_chains(
+        diagnoses, int(student_id), int(volume["order"]) if volume else None,
+    )
+    for entries in (repeats["repeated"], repeats["singles"], chains["nodes"]):
         for entry in entries:
             for item in entry["items"]:
                 item["evidence_page"] = session_pages.get(int(item["session_id"]))
     return StudentKeyStepRepeatsResponse(
-        student=_student_response(student_row), **repeats,
+        student=_student_response(student_row), **repeats, chains=chains,
     )
 
 

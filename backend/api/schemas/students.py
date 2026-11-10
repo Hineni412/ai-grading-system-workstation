@@ -233,7 +233,29 @@ class KeyStepRepeat(BaseModel):
     items: list[KeyStepRepeatItem]
 
 
+class StuckChainNode(BaseModel):
+    id: int = Field(ge=0)
+    key: str
+    name: str
+    parent: int | None = Field(default=None, ge=0)
+    n: int | None = Field(default=None, ge=1)
+    col: int = Field(ge=0)
+    row: float = Field(ge=0)
+    earlier: bool
+    fails: int = Field(ge=1)
+    mets: int = Field(ge=0)
+    items: list[KeyStepRepeatItem]
+
+
+class StuckChains(BaseModel):
+    earlier_cols: int = Field(ge=0)
+    cols: int = Field(ge=0)
+    rows: float = Field(ge=0)
+    nodes: list[StuckChainNode]
+
+
 class StudentKeyStepRepeatsResponse(BaseModel):
     student: StudentResponse
     repeated: list[KeyStepRepeat]
     singles: list[KeyStepRepeat]
+    chains: StuckChains
