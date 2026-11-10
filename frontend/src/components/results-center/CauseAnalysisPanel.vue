@@ -138,11 +138,12 @@ async function saveThemeEdit(): Promise<void> {
         <AppHelpTooltip label="错因人数与反复统计口径">
           <p>人数为去重学生数。同一学生同一主题在本场至少 2 题出现，或本学期以前考试也错过，计为反复。两项可重叠。</p>
           <p>只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>
+          <p>点主题展开具体表现，点题号或学生在侧边栏查看详情。</p>
         </AppHelpTooltip>
       </div>
       <span class="cause-overview__warn">含学生姓名，请勿直接外发</span>
     </div>
-    <p class="cause-overview__caption">按涉及人数排序 · 点主题展开具体表现，点题号或学生在侧边栏查看详情。</p>
+    <p class="cause-overview__caption">按涉及人数排序</p>
     <StatePanel v-if="loading" kind="loading" title="正在读取错因分析" />
     <StatePanel v-else-if="errorText" kind="error" title="错因分析暂时无法读取" :description="errorText" retry-label="重新加载" @retry="load" />
     <StatePanel v-else-if="overview && !overview.categories.length" kind="empty" title="本场还没有整理错因" description="点页面顶部「AI 整理」。" />

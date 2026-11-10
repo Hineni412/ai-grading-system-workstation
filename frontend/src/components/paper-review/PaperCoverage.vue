@@ -47,7 +47,13 @@ async function openReference(t: CoverageType) {
 <template>
   <section id="paper-coverage" class="pr-coverage">
     <h2>高频题型覆盖</h2>
-    <p class="pr-hint">同一小节、同等名额、难度在本节已选范围 ±1 内比较：没选的题型更高频且考前掌握至少低 10 个百分点（缺考前数据时只比频次）才建议替换；系统看不到教学进度和出题意图，仅供参考。</p>
+    <div class="pr-coverage-help">
+      <p class="pr-hint">同小节、同名额比较，逐条显示替换理由。</p>
+      <details class="pr-explanation">
+        <summary>替换依据</summary>
+        <p>同一小节、同等名额、难度在本节已选范围 ±1 内比较：没选的题型更高频且考前掌握至少低 10 个百分点（缺考前数据时只比频次）才建议替换；系统看不到教学进度和出题意图，仅供参考。</p>
+      </details>
+    </div>
     <template v-if="coverage?.key==='coverage'">
       <article v-for="s in coverage.detail.sections" :key="s.section" class="pr-card">
         <header><h3>{{ s.section }} · 选题效率 {{ pct(s.ratio,0) }}</h3><span class="pr-hint">本卷选了 {{ s.types.filter(t=>t.credit>0).length }} 个题型</span></header>

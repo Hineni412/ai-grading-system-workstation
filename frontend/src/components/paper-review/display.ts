@@ -29,7 +29,7 @@ export function dimLine(d: PaperDimension): string {
     case 'time_fit': return `中档生 ${d.detail.unfinished}/${d.detail.mid_students} 人疑似没做完`
     case 'distribution': return `均分 ${pct(d.detail.mean, 0)} · 高分段 ${pct(d.detail.ceiling_share, 0)}`
     case 'basic_hits': return `${d.detail.hit_items.length}/${d.detail.basic_items.length} 道基础题得分率在 40%–85%`
-    case 'discrimination': return d.detail.low.length ? `${d.detail.low.length} 题区分偏弱：${d.detail.low.join('、')}` : '每题都能分出强弱'
+    case 'discrimination': return d.detail.low.length ? `${d.detail.low.length} 个评分项区分偏低` : '每题都能分出强弱'
     case 'independence': {
       if (d.detail.method !== 'local_content_v1') return '旧版评价，重启应用后更新'
       const confirmed = d.detail.overlap_points > 0 ? `已确认重复 ${d.detail.overlap_points} 分` : '未发现重复'

@@ -112,7 +112,7 @@ onBeforeUnmount(() => controller?.abort())
         </span>
       </div>
     </template>
-    <p v-else class="key-step-card__empty">暂无反复卡点（需同一步骤在至少 2 道小问独立失分）</p>
+    <p v-else class="key-step-card__empty">暂无反复卡点</p>
     <div v-if="singleRows.length" class="key-step-card__singles">
       <button type="button" class="key-step-card__toggle" @click="singlesOpen = !singlesOpen">
         只失分 1 次的关键步骤（{{ singleRows.length }}）证据不足 {{ singlesOpen ? '▾' : '▸' }}

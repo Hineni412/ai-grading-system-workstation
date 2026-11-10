@@ -134,7 +134,7 @@ async function renameDraft(): Promise<void> {
       </template>
       <template v-else>
       <header class="import-section-heading">
-        <div><h2>考试信息</h2><p>填写本次考试的名称、教学学期和日期。</p></div>
+        <div><h2>考试信息</h2></div>
         <label class="import-draft__kind">
           <span class="sr-only">考试方式</span>
           <TSelect v-select-input v-model="kind" class="app-select" :disabled="busy">

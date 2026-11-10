@@ -116,7 +116,7 @@ function selectLearned() {
       </span>
     </div>
     <p v-if="targetNames?.length" class="range-book-note">只练该{{ targetLabel || '训练目标' }}：{{ targetNames.join('、') }} <AppButton variant="ghost" @click="emit('clear-target')">改为整节</AppButton></p>
-    <p v-if="purpose === 'wrong_book'" class="range-book-note">勾满全册时收全部错题，包含未归属章节的原题；部分勾选时只收所选范围。</p>
+    <p v-if="purpose === 'wrong_book'" class="range-book-note">全册：全部错题（含未归属章节）；部分章节：仅所选范围。</p>
     <p class="range-stat-basis">{{ basisText }}</p>
     <div v-for="chapter in visibleChapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': unlearned(chapter.order) }">
       <div class="range-row range-row-ch">

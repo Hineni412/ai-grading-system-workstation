@@ -4,7 +4,6 @@ import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
 import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { ClipboardCheck } from '@lucide/vue'
-import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { paperReviewApi, type PaperReview, type PaperMark } from '../api/paper-review'
@@ -61,7 +60,7 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
     <PageHeader title="教研提升"><template #navigation><nav class="page-tabs" aria-label="教研提升页面"><button type="button" class="is-active" aria-current="page"><ClipboardCheck :size="15" :stroke-width="2" aria-hidden="true" /><span>试卷评价</span></button></nav></template></PageHeader>
     <div class="pr-toolbar"><label>考试 <TSelect v-select-input class="app-select" :value="selected ?? undefined" @change="selected = typeof $event === 'number' ? $event : null" :disabled="!sessions.length" aria-label="选择考试"><TOption v-for="s in sessions" :key="s.id" :value="s.id" :label="(s.name)" /></TSelect></label>
       <AppClassFilter v-if="review" :model-value="cls" :classes="Object.keys(review.classes)" all-value=""
-        aria-label="班级切换" @update:model-value="cls = $event ?? ''" /><span class="pr-hint">{{ cls ? '仅题卡和表格的得分率按本班，其余按全场' : '回看已批改试卷，评价命题效果' }}</span>
+        aria-label="班级切换" @update:model-value="cls = $event ?? ''" /><span v-if="cls" class="pr-hint">仅题卡和表格的得分率按本班，其余按全场</span>
     </div>
     <div class="pr-content">
       <StatePanel v-if="loading" kind="loading" title="正在计算试卷评价" description="读取本场成绩、已保存错因和章节考情。" />
@@ -83,7 +82,15 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
         <PaperScatter :key="`scatter-${review.session_id}`" :review="review" :cls="cls" @go="go" />
         <PaperTable :key="`table-${review.session_id}`" ref="table" :review="review" :cls="cls" />
         <PaperCoverage :key="`coverage-${review.session_id}`" :review="review" @go="go" />
-        <footer class="pr-footer"><p>本页依据本场学生作答，反映这批学生做这张卷的情况，不等于题目的绝对难度。</p><p>小问预估优先使用已保存的小问关联；没有关联时按考试小问顺序对应题库 part-n，没有小问难度时使用整题难度。分类、区分度、错法人数和需关注判定按全场计算。</p><AppHelpTooltip label="评分规则"><ul><li v-for="rule in rules" :key="rule">{{ rule }}</li></ul></AppHelpTooltip></footer>
+        <footer class="pr-footer">
+          <details class="pr-explanation">
+            <summary>计算口径</summary>
+            <p>本页依据本场学生作答，反映这批学生做这张卷的情况，不等于题目的绝对难度。</p>
+            <p>题型显示题库整题主题型，小问沿用所属整题题型。大题得分率按小问分值加权，区分度用整题得分对其余题总分；逐小问区分度也剔除同一大题的全部小问。大题预估用整题难度。</p>
+            <p>小问预估优先使用已保存的小问关联；没有关联时按考试小问顺序对应题库 part-n，没有小问难度时使用整题难度。分类、区分度、错法人数和需关注判定按全场计算。</p>
+            <ul><li v-for="rule in rules" :key="rule">{{ rule }}</li></ul>
+          </details>
+        </footer>
       </template>
     </div>
   </main>

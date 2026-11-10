@@ -29,10 +29,6 @@ const radarEdges = computed(() => axes.value.flatMap((axis, i) => {
   return axis.point && next?.point ? [{ key: axis.dimension.key, from: axis.point, to: next.point }] : []
 }))
 const radarPolygon = computed(() => axes.value.flatMap(axis => axis.point ? [`${axis.point.x},${axis.point.y}`] : []).join(' '))
-function cardLine(d: PaperDimension) {
-  if (d.status !== 'attention' || !d.issues.length) return dimLine(d)
-  return d.issues[0]!.text + (d.issues.length > 1 ? ` 等 ${d.issues.length} 项` : '')
-}
 const alphaLine = computed(() => {
   const r = props.review.reliability
   if (!r) return '信度 α 数据不足'
@@ -64,7 +60,7 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
       <div class="pr-issues">
         <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : '未发现需关注的问题' }}</h2>
         <p class="pr-hero-meta">
-          <span class="pr-hint">{{ review.students }} 名学生 · {{ review.items.length }} 个评分项</span>
+          <span class="pr-hint">{{ review.students }} 名完整评分学生 · {{ review.items.length }} 个评分项</span>
           <span class="pr-hint" title="整题总分的内部一致性（Cronbach α，按整题计算），不计入需关注">{{ alphaLine }}</span>
           <span v-if="cls" class="pr-hint">需关注判定按全场计算</span>
           <span v-if="naCount" class="pr-hint">{{ naCount }} 项数据不足，未判定</span>
@@ -81,7 +77,7 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
     <div class="pr-dim-grid">
       <button v-for="d in review.dimensions" :key="d.key" class="pr-dim-card" :class="{ on: openKey === d.key }" :aria-expanded="openKey === d.key" @click="toggle(d.key)">
         <span class="pr-dim-head"><b>{{ d.name }}</b><span class="pr-chip" :class="statusClasses[d.status]">{{ statusNames[d.status] }}</span></span>
-        <span class="pr-dim-line" :title="cardLine(d)">{{ cardLine(d) }}</span>
+        <span class="pr-dim-line" :title="dimLine(d)">{{ dimLine(d) }}</span>
       </button>
     </div>
   </section>

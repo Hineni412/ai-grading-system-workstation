@@ -2,6 +2,7 @@
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StudentMatchSelect from './StudentMatchSelect.vue'
 import type { ScanStageId } from './scan-stage'
@@ -146,10 +147,15 @@ function selectStage(id: ScanStageId): void {
     </div>
     <div class="scan-image-choice">
       <template v-if="store.canChooseEnhancement">
-        <TCheckbox v-model="store.enhanceImages" :disabled="Boolean(store.busyAction) || preflightActive" aria-describedby="scan-enhancement-help">
-          使用图像增强（浅线保护与纸底校正，可选）
-        </TCheckbox>
-        <p id="scan-enhancement-help">转为灰度，增强浅线对比并减轻底纹。浅线仍可能变弱，透印可能残留；姓名识别和批改效果不保证改善，清晰扫描件建议不勾选。</p>
+        <div class="scan-enhancement-option">
+          <TCheckbox v-model="store.enhanceImages" :disabled="Boolean(store.busyAction) || preflightActive" aria-describedby="scan-enhancement-help">
+            图像增强（可选）
+          </TCheckbox>
+          <AppHelpTooltip label="图像增强的适用情况">
+            <p>转为灰度，增强浅线对比并减轻底纹。浅线仍可能变弱，透印可能残留；姓名识别和批改效果不保证改善，清晰扫描件建议不勾选。</p>
+          </AppHelpTooltip>
+        </div>
+        <p id="scan-enhancement-help">清晰扫描件建议关闭；浅线仍可能变弱。</p>
         <small>本批姓名识别、AI 批改、继续、重试和补批会沿用本次选择。原卷保留。</small>
       </template>
       <p v-else>本批使用：<strong>{{ store.imageSourceLabel }}</strong> · 姓名识别与 AI 批改沿用此选择。</p>
@@ -363,3 +369,7 @@ function selectStage(id: ScanStageId): void {
     </template>
   </section>
 </template>
+
+<style scoped>
+.scan-enhancement-option { display:flex; align-items:center; gap:var(--space-2); }
+</style>

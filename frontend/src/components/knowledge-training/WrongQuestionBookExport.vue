@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { vSelectInput } from '../../lib/utils'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useWrongQuestionBookExport } from '../../features/training/wrong-question-book-export'
@@ -29,8 +30,16 @@ const filteredItems = computed(() => {
         <TCheckbox v-for="exam in preview?.sessions ?? []" :key="exam.session_id" :checked="(sessionIds ?? []).includes(exam.session_id)" @change="checked => sessionIds = checked ? [...(sessionIds ?? []), exam.session_id] : (sessionIds ?? []).filter(value => value !== exam.session_id)" :value="exam.session_id" :disabled="!valid"><span>{{ exam.session_name }}<small>已选学生错题 {{ preview?.session_wrong_counts[String(exam.session_id)] ?? 0 }} 道</small></span></TCheckbox>
         <p v-if="preview && !preview.sessions.length">当前学期没有所选学生的考试成绩。</p>
       </fieldset>
-      <div class="wrong-book-options"><label class="wrong-book-format">导出格式<AppSelect v-select-input v-model="format" aria-label="错题本导出格式" :options="[{ value: 'pdf', label: 'PDF（发给家长）' }, { value: 'docx', label: 'Word（可编辑）' }]" /></label><TCheckbox v-model="filterCurrentNeeds">精简为当前需要巩固的题目</TCheckbox><TCheckbox v-model="includeSourceLabel">每题标注来源（考试 · 题号）</TCheckbox><TCheckbox v-model="includeAnswerSpace">每题后留作答空白</TCheckbox></div>
-      <p v-if="filterCurrentNeeds">依据当前学情，不再安排已学会或明显过难的小问，同类任务保留代表题。独立计算题按小问裁切；综合题保留完整材料与前问，并标明本次重做项。取消勾选可导出完整错题范围。</p>
+      <div class="wrong-book-options">
+        <label class="wrong-book-format">导出格式<AppSelect v-select-input v-model="format" aria-label="错题本导出格式" :options="[{ value: 'pdf', label: 'PDF（发给家长）' }, { value: 'docx', label: 'Word（可编辑）' }]" /></label>
+        <div class="wrong-book-filter">
+          <TCheckbox v-model="filterCurrentNeeds">精简为当前需要巩固的题目</TCheckbox>
+          <AppHelpTooltip label="错题本精简规则"><p>独立计算题按小问裁切；综合题保留完整材料与前问，并标明本次重做项。取消勾选可导出完整错题范围。</p></AppHelpTooltip>
+        </div>
+        <TCheckbox v-model="includeSourceLabel">每题标注来源（考试 · 题号）</TCheckbox>
+        <TCheckbox v-model="includeAnswerSpace">每题后留作答空白</TCheckbox>
+      </div>
+      <p v-if="filterCurrentNeeds">跳过已学会、明显过难的小问，同类任务保留代表题。</p>
       <p v-if="loading" role="status">正在统计错题…</p>
       <p v-else-if="preview" class="wrong-book-summary" role="status">{{ preview.students.length }} 人 · 可导出 {{ preview.question_count }} 道错题 · 缺题库原题 {{ preview.missing_items.length }} 道 · {{ preview.empty_students.length }} 人本次不生成<span v-if="scopeKeys.length"> · 不在所选章节 {{ preview.out_of_scope_count }} 道</span></p>
     </template>
@@ -55,4 +64,5 @@ const filteredItems = computed(() => {
 <style scoped>
 .wrong-book-export{font-size:var(--font-size-dense)}fieldset{margin:0;padding:0;border:0}legend{font-weight:var(--font-weight-semibold);margin-bottom:var(--space-2)}.wrong-book-exams label{display:flex;align-items:start;gap:var(--space-2);padding:var(--space-2) 0}.wrong-book-exams span{display:grid;gap:3px}.wrong-book-exams small{font-size:var(--font-size-caption);color:var(--color-text-muted)}.wrong-book-options{display:grid;gap:var(--space-3);margin:var(--space-4) 0}.wrong-book-options label{display:flex;align-items:center;gap:var(--space-2)}input{accent-color:var(--color-accent)}p{line-height:1.7;font-size:var(--font-size-caption);color:var(--color-text-secondary)}.wrong-book-summary{padding:var(--space-3);background:var(--color-bg-subtle);border-radius:var(--radius-control)}details{margin:var(--space-3) 0;font-size:var(--font-size-caption)}summary{cursor:pointer}ul{padding-left:var(--space-4);line-height:1.8}progress{width:100%}footer{display:grid;gap:var(--space-2);margin-top:var(--space-4)}
 .wrong-book-format :deep(.app-select){width:200px}
+.wrong-book-filter{display:flex;align-items:center;gap:var(--space-2)}
 </style>
