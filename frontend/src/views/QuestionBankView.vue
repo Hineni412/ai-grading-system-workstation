@@ -49,6 +49,22 @@ const indexLoading = ref(false)
 const indexError = ref('')
 let indexController: AbortController | null = null
 type BankTab = 'entrance' | 'exam' | 'tag' | 'paper' | 'todo'
+const TAB_STORAGE_KEY = 'ai-grading:question-bank-tab:v1'
+function storedTab(): BankTab {
+  try {
+    const value = localStorage.getItem(TAB_STORAGE_KEY)
+    if (value === 'entrance' || value === 'exam' || value === 'tag' || value === 'paper' || value === 'todo') return value
+  } catch { /* unavailable */ }
+  return 'exam'
+}
+function queryTab(query: typeof route.query): BankTab | null {
+  const explicit = String(query.tab ?? '')
+  if (explicit === 'skill') return 'tag'
+  if (explicit === 'entrance' || explicit === 'exam' || explicit === 'tag' || explicit === 'paper' || explicit === 'todo') return explicit
+  if (query.skill !== undefined || query.topic !== undefined || query.tagDim !== undefined || query.sec !== undefined || query.type !== undefined || query.kp !== undefined) return 'tag'
+  if (query.paper !== undefined) return 'paper'
+  return null
+}
 const VIEW_TABS = [
   { key: 'exam', label: '章节考情', icon: ChartColumnIncreasing },
   { key: 'entrance', label: '中考考情', icon: GraduationCap },
@@ -56,14 +72,14 @@ const VIEW_TABS = [
   { key: 'paper', label: '按试卷', icon: Files },
   { key: 'todo', label: '处理结果', icon: ListTodo },
 ] as const
-const tab = computed<BankTab>(() => {
-  const explicit = String(route.query.tab ?? '')
-  if (explicit === 'skill') return 'tag'
-  if (explicit === 'entrance' || explicit === 'exam' || explicit === 'tag' || explicit === 'paper' || explicit === 'todo') return explicit
-  if (route.query.skill !== undefined || route.query.topic !== undefined || route.query.tagDim !== undefined || route.query.sec !== undefined || route.query.type !== undefined || route.query.kp !== undefined) return 'tag'
-  if (route.query.paper !== undefined) return 'paper'
-  return 'exam'
-})
+const tab = computed<BankTab>(() => queryTab(route.query) ?? storedTab())
+watch(() => route.query, query => {
+  if (queryTab(query) !== null) return
+  void router.replace({ query: { ...query, tab: storedTab() } })
+}, { immediate: true })
+watch(tab, value => {
+  try { localStorage.setItem(TAB_STORAGE_KEY, value) } catch { /* unavailable */ }
+}, { immediate: true })
 watch(() => route.query, query => {
   if (tab.value !== 'tag') return
   if (query.skill === 'unlinked') void router.replace({ query: { ...query, tab: 'todo', skill: undefined } })

@@ -5,10 +5,9 @@ import { ChartNoAxesCombined, ClipboardList, FileOutput } from '@lucide/vue'
 
 const route = useRoute()
 
-const current = computed<'overview' | 'setup' | 'paper' | 'none'>(() => {
+const current = computed<'overview' | 'setup' | 'paper'>(() => {
   if (route.name === 'training-papers') return 'paper'
   if (route.name !== 'training') return 'overview'
-  if (route.query.mode === 'paper') return 'none'
   return 'setup'
 })
 

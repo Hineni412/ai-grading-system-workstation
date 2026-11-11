@@ -97,6 +97,16 @@ export function summaryActions(rows: ReturnRow[]) {
   return { primary: counts.issue ? 'issue' : counts.unjudged ? 'assess' : counts.update ? 'publish' : null,
     secondaryPublish: counts.issue === 0 && counts.unjudged > 0 && counts.update > 0 }
 }
+export type ReturnPhase = 'scan' | 'judge' | 'publish' | 'done'
+export function returnPhase(rows: ReturnRow[], expectedStudents: number): ReturnPhase | null {
+  const active = rows.filter(row => row.stage !== 'cancelled')
+  if (active.some(row => row.stage === 'unknown')) return null
+  if (active.some(row => row.stage === 'issue' || row.stage === 'scan_issue')) return 'scan'
+  if (active.some(row => row.stage === 'review' || row.stage === 'failed' || row.stage === 'unjudged' || row.stage === 'running')) return 'judge'
+  if (active.some(row => row.stage === 'update')) return 'publish'
+  if (active.filter(row => row.submission).length < expectedStudents) return 'scan'
+  return 'done'
+}
 export function stateLabel(state?: TrainingPointState | null): string {
   return state ? { met: '达成', not_met: '未达成', uncertain: '不确定', unreadable: '无法辨认' }[state] : '未判定'
 }

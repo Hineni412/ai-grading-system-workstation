@@ -246,7 +246,7 @@ export const navigationGroups: readonly WorkspaceNavigationGroup[] = [
   },
   {
     id: 'analysis',
-    label: '教学分析',
+    label: '学情与训练',
     items: [
       knowledgeOverviewRouteDefinition,
     ],

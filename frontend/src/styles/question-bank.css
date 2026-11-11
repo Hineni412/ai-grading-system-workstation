@@ -2474,7 +2474,9 @@
 .qb-view-tabs { width: max-content; max-width: 100%; min-width: 0; background: transparent; }
 .qb-view-tabs .t-tabs__nav-container { background: transparent; }
 .qb-view-tabs .t-tabs__nav-container::after { display: none; }
-.qb-view-tabs .t-tabs__nav-item { height: var(--control-height-small); margin: 0; padding-inline: var(--space-1); font-size: var(--font-size-dense); text-shadow: none; }
+.qb-view-tabs .t-tabs__nav-item { height: var(--control-height-small); margin: 0; padding-inline: var(--space-1); font-size: var(--font-size-dense); text-shadow: none; position: relative; }
+.qb-view-tabs .t-tabs__nav-item:nth-child(4)::before,
+.qb-view-tabs .t-tabs__nav-item:nth-child(6)::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 1px; height: 16px; background: var(--color-border-default); }
 .qb-view-tabs .t-tabs__nav-item-wrapper { height: auto; margin: 0; padding: 0; }
 .qb-view-tabs .qb-view-tab { color: inherit; }
 .qb-view-tabs .t-is-active .qb-view-tab { font-weight: var(--font-weight-semibold); }

@@ -17,7 +17,6 @@ const jobs = useJobStore()
 const localMode = ref<'assistant' | 'edit'>('assistant')
 const mode = computed(() => route ? (route.query.mode === 'edit' || route.query.mode === 'browse' ? 'edit' : 'assistant') : localMode.value)
 const initialSkill = computed(() => typeof route?.query.skill === 'string' ? route.query.skill : '')
-const trainingPurpose = computed(() => typeof assembly.draft.practice_rules === 'object' && assembly.draft.practice_rules?.purpose === 'training')
 function setMode(next: 'assistant' | 'edit') { if (router && route) void router.replace({ query: { ...route.query, mode: next } }); else localMode.value = next }
 function goBank() { if (router) void router.push({ path: '/question-bank', query: { tab: 'tag' } }) }
 onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void jobs.initialize() })
@@ -29,7 +28,7 @@ onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void 
       <template #navigation>
         <nav class="page-tabs" aria-label="组卷流程">
           <button type="button" :class="{ 'is-active': mode === 'assistant' }" :aria-current="mode === 'assistant' ? 'page' : undefined" @click="setMode('assistant')"><UsersRound :size="15" :stroke-width="2" aria-hidden="true" /><span>班级组卷</span></button>
-          <button type="button" :class="{ 'is-active': mode === 'edit' }" :aria-current="mode === 'edit' ? 'page' : undefined" @click="setMode('edit')"><FileOutput :size="15" :stroke-width="2" aria-hidden="true" /><span>{{ trainingPurpose ? '整理与生成' : '整理与导出' }}</span></button>
+          <button type="button" :class="{ 'is-active': mode === 'edit' }" :aria-current="mode === 'edit' ? 'page' : undefined" @click="setMode('edit')"><FileOutput :size="15" :stroke-width="2" aria-hidden="true" /><span>整理与出卷</span></button>
         </nav>
       </template>
       <template #actions><AppButton variant="secondary" @click="goBank"><template #leading><LibraryBig :size="15" :stroke-width="2" aria-hidden="true" /></template>去题库选题</AppButton></template>

@@ -154,14 +154,14 @@ async function clear(): Promise<void> {
         v-if="context === 'class'"
         variant="primary"
         @click="proceed"
-      >{{ isTraining ? '去整理与生成 →' : '去整理与导出 →' }}</AppButton>
+      >去整理与出卷 →</AppButton>
       <AppButton
         v-else
         variant="primary"
         :to="{ path: '/question-assembly', query: { mode: 'edit' } }"
         :as="RouterLink"
         @click="emit('update:open', false)"
-      >{{ isTraining ? '去整理与生成 →' : '去整理与导出 →' }}</AppButton>
+      >去整理与出卷 →</AppButton>
       <AppButton variant="ghost" class="is-danger" :disabled="!assembly.selectedQuestionCount" @click="clear">清空</AppButton>
     </footer>
   </SheetContent>

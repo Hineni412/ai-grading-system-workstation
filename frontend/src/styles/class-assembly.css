@@ -7,6 +7,7 @@
 .ca-chip{padding:4px 10px;border:1px solid var(--color-border-default);background:var(--card);border-radius:8px;color:var(--color-text-secondary);font-size:var(--font-size-caption);cursor:pointer}
 .ca-chip.selected{border-color:var(--color-accent);background:var(--color-accent-subtle);color:var(--color-accent)}
 .ca-scope-basis{margin-left:auto;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ca-scope-link{margin-left:auto}.ca-scope-link a{color:var(--color-accent)}
 .class-assembly input[type=checkbox]{accent-color:var(--color-accent)}.ca-scope-note{color:var(--color-warning);margin:0 0 10px}
 .ca-columns{display:grid;grid-template-columns:minmax(240px,.85fr) minmax(310px,1.65fr);gap:14px;align-items:start}
 .ca-columns>*{min-width:0}

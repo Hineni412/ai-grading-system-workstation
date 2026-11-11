@@ -104,6 +104,13 @@ async function restoreDefaults(): Promise<void> {
   await saveSettings()
 }
 
+async function changePurpose(purpose: PaperRules['purpose']): Promise<void> {
+  if (settings.value.purpose === purpose) return
+  settings.value = { ...settings.value, purpose }
+  await saveSettings()
+  if (!valid(settings.value)) rulesOpen.value = true
+}
+
 watch(() => route.query.rules, (value) => {
   if (value !== '1') return
   rulesOpen.value = true
@@ -199,6 +206,15 @@ async function deleteRecord(recordId: string): Promise<void> {
           </div>
         </header>
 
+        <div v-if="practiceRules" class="assembly-purpose">
+          <span class="assembly-purpose__caption">用途</span>
+          <div class="app-segmented assembly-purpose__segmented" role="group" aria-label="出卷用途">
+            <button type="button" :class="{ 'is-active': settings.purpose === 'training' }" :aria-pressed="settings.purpose === 'training'" @click="changePurpose('training')">训练卷</button>
+            <button type="button" :class="{ 'is-active': settings.purpose === 'handout' }" :aria-pressed="settings.purpose === 'handout'" @click="changePurpose('handout')">讲义</button>
+          </div>
+          <p class="assembly-rules-note">{{ settings.purpose === 'training' ? '回收批改，更新掌握度。' : '只打印，不回收、不更新掌握度。' }}</p>
+        </div>
+
         <div class="assembly-settings">
           <label>
             <span>试卷标题</span>
@@ -261,7 +277,6 @@ async function deleteRecord(recordId: string): Promise<void> {
         >
           <summary>出卷设置 <span v-if="rulesChanged" class="assembly-badge">已改动</span><small>{{ rules.question_count }} 题 · 同{{ targetLabel }} ≤ {{ rules.max_questions_per_skill }} · 解答 ≤ {{ rules.max_written_questions }}</small></summary>
           <div class="assembly-rules-grid" @change="saveSettings">
-            <label>用途<TSelect v-select-input v-model="settings.purpose" class="app-select" aria-label="出卷用途"><TOption value="handout" label="讲义 · 只打印" /><TOption value="training" label="训练卷 · 回收批改" /></TSelect></label>
             <label>每卷题数<input v-model.number="settings.question_count" class="app-input" aria-label="每卷题数" type="number" :min="settings.purpose === 'training' ? 8 : 1" :max="settings.purpose === 'training' ? 12 : undefined"></label>
             <label>难度上限<input v-model.number="settings.difficulty_max" class="app-input" aria-label="难度上限" type="number" min="1" max="10"></label>
             <label>同一{{ targetLabel }}最多<input v-model.number="settings.max_questions_per_skill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="settings.question_count"></label>
@@ -454,9 +469,12 @@ async function deleteRecord(recordId: string): Promise<void> {
   color: var(--color-text-secondary);
 }
 
-.assembly-rules-grid label { display: grid; gap: 3px; min-width: 0; }
+.assembly-purpose { padding: 10px 14px 0; display: grid; gap: 4px; }
+.assembly-purpose__caption { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.assembly-purpose__segmented { display: flex; width: 100%; }
+.assembly-purpose__segmented > * { flex: 1; }
 
-.assembly-rules-grid label:first-child { grid-column: 1 / -1; }
+.assembly-rules-grid label { display: grid; gap: 3px; min-width: 0; }
 
 .assembly-rules-grid small { color: var(--color-text-muted); }
 

@@ -581,10 +581,10 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 
 <template>
   <section class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" aria-labelledby="training-title">
-    <PageHeader :title="draftOpen ? draftContext?.purpose === 'handout' ? '刷题讲义' : '训练卷' : pageCopy.title" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
+    <PageHeader :title="draftOpen ? draftContext?.purpose === 'handout' ? '讲义' : '训练卷' : pageCopy.title" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
       <template v-if="draftOpen" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
       <template #meta>
-        <span v-if="draftOpen && draftContext">{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同一套卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
+        <span v-if="draftOpen && draftContext">{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
         <template v-else><span>{{ curriculumScope.selectedVolume?.label ?? '未选择教学学期' }}</span><template v-if="trainingMode !== 'paper'"><span>本学期 {{ training.diagnosis?.exam_scope.sessions?.length ?? 0 }} 场考试 + 已发布训练</span><span v-if="training.diagnosis">{{ selectedClass ? classLabel(selectedClass) + ' · ' : '' }}{{ selectedStudentCount }} 名学生</span>
           <AppHelpTooltip label="口径说明"><p>考试作答和已发布训练共同提供掌握度证据。班级与考试得分率条件在学生名单上方设置。</p></AppHelpTooltip>
           <AppHelpTooltip v-if="training.diagnosis?.warnings.length" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip></template>
@@ -652,7 +652,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
         <div class="paper-console is-reviewing">
           <div class="paper-console__main">
             <div v-if="!draftOpen" class="paper-review-bar">
-              <strong>{{ (draftContext?.mode ?? paperMode) === 'individual' ? '一人一卷' : '多人同一套卷' }}</strong>
+              <strong>{{ (draftContext?.mode ?? paperMode) === 'individual' ? '一人一卷' : '多人同卷' }}</strong>
               <span v-if="(draftContext?.mode ?? paperMode) === 'shared'">供 <b>{{ draftContext?.studentCount ?? paperStudentCount }}</b> 名学生共同练习</span>
               <span v-else>{{ draftContext?.studentCount ?? paperStudentCount }} 名学生</span>
               <span>每卷 {{ draftContext?.questionCount ?? questionCount }} 题 · 难度 ≤ {{ draftContext?.difficultyMax ?? difficultyMax }} 级</span>

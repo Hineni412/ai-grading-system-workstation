@@ -244,7 +244,7 @@
   border-color: var(--color-accent);
 }
 
-/* 整理与导出：固定设置栏 + 卷面，导出操作随卷面显示。 */
+/* 整理与出卷：固定设置栏 + 卷面，导出操作随卷面显示。 */
 .assembly-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0; --app-control-height: var(--control-height-small); --app-control-padding: 10px; }
 .assembly-editor__workspace { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; flex: 1; min-height: 0; align-items: stretch; }
 .assembly-editor-panel, .assembly-paper { min-width: 0; min-height: 0; padding: 0; background: var(--card); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); overflow-y: auto; position: static; max-height: none; }

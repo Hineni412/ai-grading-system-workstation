@@ -28,7 +28,7 @@ const steps = computed(() => {
 const meta = computed(() => {
   const bits = [`${summary.value.created_at.slice(5, 10).replace('-', '月')}日生成`]
   if (summary.value.question_count != null) bits.push(`每人 ${summary.value.question_count} 题`)
-  if (summary.value.paper_mode) bits.push(summary.value.paper_mode === 'shared' ? '共一卷' : '一人一卷')
+  if (summary.value.paper_mode) bits.push(summary.value.paper_mode === 'shared' ? '多人同卷' : '一人一卷')
   return bits.join(' · ')
 })
 const stats = computed(() => {

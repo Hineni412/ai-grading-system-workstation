@@ -6,7 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } fro
 import type { PersonalizedPaperInstance, TrainingPaperItemPosition, TrainingPointState } from '../../api/training'
 import { trainingApi } from '../../api/training'
 import { useTrainingReturn } from '../../features/training/use-training-return'
-import { actionable, batchLabel, nextPending, type InitialFocus, type ReturnRow } from '../../features/training/training-return'
+import { actionable, batchLabel, initialSelection, nextPending, returnPhase, type InitialFocus, type ReturnPhase, type ReturnRow } from '../../features/training/training-return'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import TrainingReturnStart from './TrainingReturnStart.vue'
@@ -17,13 +17,18 @@ import TrainingPointLedger from './TrainingPointLedger.vue'
 import TrainingCostConfirmDialog from './TrainingCostConfirmDialog.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 const props = defineProps<{ instances: PersonalizedPaperInstance[]; initialFocus?: InitialFocus }>()
-const emit = defineEmits<{ openDraft: [id: string]; progressChange: [value: { received: number; total: number; completed: boolean }]; focusConsumed: [] }>()
+const emit = defineEmits<{ openDraft: [id: string]; progressChange: [value: { received: number; total: number; completed: boolean; phase: ReturnPhase | null }]; focusConsumed: [] }>()
 const controller = useTrainingReturn(toRef(props, 'instances'), toRef(props, 'initialFocus'))
 const { batch, batches, records, notes, rows, selectedId, selected, busy, historyLoaded, message, errorMessage, bulk } = controller
 const root = ref<HTMLElement | null>(null)
 const ledger = ref<InstanceType<typeof TrainingPointLedger> | null>(null)
 async function focusPending() { await nextTick(); ledger.value?.focusPending() }
-defineExpose({ focusPending })
+function focusStage(kind: InitialFocus): void {
+  if (!rows.value.length) return
+  selectedId.value = initialSelection(rows.value, kind)
+}
+defineExpose({ focusPending, focusStage })
+const expectedStudents = computed(() => new Set(props.instances.filter(instance => instance.status === 'frozen').map(instance => instance.student_id)).size)
 const queueFilter = ref('all'), countFilter = ref(''), supplement = ref(false)
 const filteredRows = computed(() => rows.value.filter(r => countFilter.value ? r.stage === countFilter.value : queueFilter.value === 'pending' ? actionable(r) : queueFilter.value === 'done' ? r.stage === 'done' : true))
 const confirmation = ref<{ batch: boolean; retry: boolean; list: Array<{ submission_id: string; revision: number }>; names: string[] } | null>(null)
@@ -54,10 +59,11 @@ async function viewInSheet(order: number) {
   sheetJump.value = { page: position.page_number, y: position.y_ratio, seq: (sheetJump.value?.seq ?? 0) + 1 }
 }
 watch(batch, () => { countFilter.value = ''; queueFilter.value = 'all'; supplement.value = false; confirmation.value = null })
-watch([batch, records], () => {
+watch([batch, records, historyLoaded], () => {
   const submissions = batch.value?.submissions.filter(s => s.status !== 'cancelled') ?? []
   emit('progressChange', { received: submissions.filter(s => s.status === 'ready').length, total: submissions.length,
-    completed: submissions.length > 0 && rows.value.filter(r => r.submission && r.stage !== 'cancelled').every(r => r.stage === 'done') })
+    completed: submissions.length > 0 && rows.value.filter(r => r.submission && r.stage !== 'cancelled').every(r => r.stage === 'done'),
+    phase: returnPhase(rows.value, expectedStudents.value) })
 }, { deep: true })
 let consumed = false
 watch(selectedId, id => { if (id && props.initialFocus && !consumed) { consumed = true; emit('focusConsumed') } })

@@ -31,7 +31,7 @@ import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import TrainingScanBatchPanel from './TrainingScanBatchPanel.vue'
 import QuestionPreviewDialog from './QuestionPreviewDialog.vue'
-import type { InitialFocus } from '../../features/training/training-return'
+import type { InitialFocus, ReturnPhase } from '../../features/training/training-return'
 import {
   clearPaperDraftSession,
   loadPaperDraftSession,
@@ -90,7 +90,8 @@ const returnPanel = ref<InstanceType<typeof TrainingScanBatchPanel> | null>(null
 function focusReturnPoint() { void returnPanel.value?.focusPending() }
 const handoutJob = ref<JobResponse | null>(null)
 const viewStep = ref<'review' | 'print' | 'scan'>('review')
-const scanProgress = ref({ received: 0, total: 0, completed: false })
+const scanSection = ref<'scan' | 'judge' | 'publish' | null>(null)
+const scanProgress = ref<{ received: number; total: number; completed: boolean; phase: ReturnPhase | null }>({ received: 0, total: 0, completed: false, phase: null })
 const effectivePaperMode = computed(() => (draft.value?.config.paper_mode ?? props.paperMode ?? 'individual') === 'shared' ? 'shared' : 'individual')
 const eligiblePaperCount = computed(() => draft.value?.students.filter(student => student.items.length > 0 && student.selection_mode !== 'maintenance_fallback').length ?? 0)
 const hasPrintablePapers = computed(() => paperInstances.value.some(instance => instance.status === 'frozen'))
@@ -99,18 +100,40 @@ const allPapersReady = computed(() => {
   if (!current?.students.length) return false
   return current.students.every(student => paperInstances.value.some(instance => instance.student_id === student.student_id && instance.status === 'frozen' && instance.draft_revision === current.revision))
 })
+const RETURN_PHASE_ORDER = ['scan', 'judge', 'publish'] as const
+function returnStepStatus(id: (typeof RETURN_PHASE_ORDER)[number]): 'done' | 'in_progress' | 'todo' {
+  const progress = scanProgress.value
+  if (progress.completed || progress.phase === 'done') return 'done'
+  const phase = progress.phase
+  if (phase === null) return id === 'scan' && progress.received > 0 ? 'in_progress' : 'todo'
+  const position = RETURN_PHASE_ORDER.indexOf(phase)
+  const index = RETURN_PHASE_ORDER.indexOf(id)
+  if (index < position) return 'done'
+  if (index === position) return phase === 'scan' && progress.received === 0 ? 'todo' : 'in_progress'
+  return 'todo'
+}
 const workspaceSteps = computed<StepProgressStep[]>(() => [
   { id: 'review', label: '审核题目', status: paperInstances.value.length || handoutJob.value?.status === 'succeeded' ? 'done' : 'in_progress', available: true },
   { id: 'print', label: isHandout.value ? '导出讲义' : '打印试卷', status: allPapersReady.value || handoutJob.value?.status === 'succeeded' ? 'done' : paperBatch.value || viewStep.value === 'print' ? 'in_progress' : 'todo', available: Boolean(draft.value) },
-  ...(!isHandout.value ? [{ id: 'scan', label: '回收批改', status: scanProgress.value.completed ? 'done' as const : scanProgress.value.received ? 'in_progress' as const : 'todo' as const, available: hasPrintablePapers.value }] : []),
+  ...(!isHandout.value ? [
+    { id: 'scan', label: '回收批改', status: returnStepStatus('scan'), available: hasPrintablePapers.value },
+    { id: 'judge', label: '判定复核', status: returnStepStatus('judge'), available: hasPrintablePapers.value },
+    { id: 'publish', label: '更新掌握度', status: returnStepStatus('publish'), available: hasPrintablePapers.value },
+  ] : []),
 ])
 function selectWorkspaceStep(id: string): void {
-  if (id === 'review' || id === 'print' || (id === 'scan' && hasPrintablePapers.value)) viewStep.value = id
+  if (id === 'review' || id === 'print') { viewStep.value = id; return }
+  if ((id === 'scan' || id === 'judge' || id === 'publish') && hasPrintablePapers.value) {
+    viewStep.value = 'scan'
+    scanSection.value = id
+    void returnPanel.value?.focusStage(id === 'judge' ? 'review' : id)
+  }
 }
+watch(viewStep, value => { if (value !== 'scan') scanSection.value = null })
 const keyStepMatches = ref<TrainingDraftKeyStepMatchesResponse['students']>({})
 let keyStepController: AbortController | null = null
 watch(() => draft.value?.draft_id, async (draftId) => {
-  viewStep.value = 'review'; scanProgress.value = { received: 0, total: 0, completed: false }; confirmDiscard.value = false
+  viewStep.value = 'review'; scanProgress.value = { received: 0, total: 0, completed: false, phase: null }; scanSection.value = null; confirmDiscard.value = false
   keyStepController?.abort()
   keyStepMatches.value = {}
   if (!draftId) return
@@ -134,8 +157,16 @@ const paperBusy = ref('')
 // 整卷体积上限对教师不可见：固定取最大档，硬上限（题量/判定点/图片/页数）仍会拦截。
 const PAPER_CONTEXT_WINDOW = 128000
 const paperBatch = ref<PersonalizedPaperBatch | null>(null)
-watch([workspaceSteps, viewStep, () => draft.value?.revision], () => {
-  emit('workspaceChange', draft.value ? { steps: workspaceSteps.value, current: viewStep.value, revision: draft.value.revision } : null)
+const currentStep = computed(() => {
+  if (viewStep.value !== 'scan') return viewStep.value
+  if (scanSection.value) return scanSection.value
+  if (props.initialFocus) return props.initialFocus === 'review' ? 'judge' : props.initialFocus
+  const phase = scanProgress.value.phase
+  if (phase === 'scan' || phase === 'judge' || phase === 'publish') return phase
+  return 'scan'
+})
+watch([workspaceSteps, currentStep, () => draft.value?.revision], () => {
+  emit('workspaceChange', draft.value ? { steps: workspaceSteps.value, current: currentStep.value, revision: draft.value.revision } : null)
 }, { immediate: true })
 const paperCancelBusy = ref(false)
 let paperBatchPollGeneration = 0

@@ -4,6 +4,7 @@ import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
 import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 const props = defineProps<{ studentIds: string[]; selectedStudents: { id: string; name: string }[]; summary: string; volumeId: string; scopeKeys: string[]; valid: boolean; blockedReason?: string; generating?: boolean; targetKind?: 'skill' | 'type' | 'knowledge' | 'mixed' }>()
 const targetLabel = computed(() => (props.targetKind === 'type' ? '题型' : props.targetKind === 'knowledge' ? '知识点' : props.targetKind === 'mixed' ? '训练目标' : '关键步骤'))
 const emit = defineEmits<{ goPaper: []; 'remove-student': [id: string] }>()
@@ -40,12 +41,15 @@ const hiddenCount = computed(() => props.selectedStudents.length - shownStudents
       </div>
       <div class="paper-block"><slot name="range" /></div>
       <div class="paper-block">
-        <div class="paper-block-title"><span class="paper-block-no">3</span>出卷方式</div>
-        <div class="app-segmented paper-purpose" aria-label="出卷用途"><button type="button" :class="{ 'is-active': purpose === 'training' }" :aria-pressed="purpose === 'training'" @click="purpose = 'training'">训练卷</button><button type="button" :class="{ 'is-active': purpose === 'handout' }" :aria-pressed="purpose === 'handout'" @click="purpose = 'handout'">刷题讲义</button><button type="button" :class="{ 'is-active': purpose === 'wrong_book' }" :aria-pressed="purpose === 'wrong_book'" @click="purpose = 'wrong_book'">错题本</button></div>
-        <p class="paper-purpose-note">{{ purpose === 'training' ? '回收批改，更新掌握度。批改调用模型、产生费用，批改前另行确认。' : purpose === 'handout' ? '只打印，答案解析在末尾；不回收、不更新掌握度。' : '每人一份，答案解析附后；多人下载按班级分文件夹。' }}</p>
+        <div class="paper-block-title"><span class="paper-block-no">3</span>用途与方式</div>
+        <span class="paper-caption">用途</span>
+        <div class="app-segmented paper-purpose" aria-label="出卷用途"><button type="button" :class="{ 'is-active': purpose === 'training' }" :aria-pressed="purpose === 'training'" @click="purpose = 'training'">训练卷</button><button type="button" :class="{ 'is-active': purpose === 'handout' }" :aria-pressed="purpose === 'handout'" @click="purpose = 'handout'">讲义</button><button type="button" :class="{ 'is-active': purpose === 'wrong_book' }" :aria-pressed="purpose === 'wrong_book'" @click="purpose = 'wrong_book'">错题本</button></div>
+        <p class="paper-purpose-note">{{ purpose === 'training' ? '回收批改，更新掌握度。批改调用模型、产生费用，批改前另行确认。' : purpose === 'handout' ? '只打印，答案解析在末尾；不回收、不更新掌握度。' : '每人一份，答案解析附后；直接导出，不进入训练卷列表。多人下载按班级分文件夹。' }}</p>
         <WrongQuestionBookExport v-if="purpose === 'wrong_book'" :student-ids="studentIds" :volume-id="volumeId" :scope-keys="scopeKeys" :valid="valid" :blocked-reason="blockedReason" v-model:format="wrongBookFormat" v-model:job-id="wrongBookJobId" v-model:session-ids="wrongBookSessionIds" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace" v-model:filter-current-needs="filterCurrentNeeds" />
         <template v-else>
+          <span class="paper-caption">方式</span>
           <div class="app-segmented paper-mode" aria-label="出卷方式"><button type="button" :class="{ 'is-active': paperMode === 'individual' }" :aria-pressed="paperMode === 'individual'" @click="paperMode = 'individual'">一人一卷</button><button type="button" :class="{ 'is-active': paperMode === 'shared' }" :aria-pressed="paperMode === 'shared'" @click="paperMode = 'shared'">多人同卷</button></div>
+          <p v-if="paperMode === 'shared'" class="paper-purpose-note">系统按成员的共同需要选题。想自己按失分点配题，<RouterLink to="/question-assembly">去班级组卷 →</RouterLink></p>
           <div class="paper-settings-grid">
             <label>{{ purpose === 'handout' && paperMode === 'individual' ? '每人题数上限' : '每卷题数' }}<input v-model.number="questionCount" class="app-input" aria-label="每卷题数" type="number" :min="purpose === 'training' ? 8 : 1" :max="purpose === 'training' ? 12 : undefined" step="1"><small>{{ purpose === 'training' ? '8–12 题' : '至少 1 题' }}</small></label>
             <label>难度上限<input v-model.number="difficultyMax" class="app-input" aria-label="难度上限" type="number" min="1" max="10" step="1"><small>1–10 级</small></label>
@@ -70,7 +74,9 @@ const hiddenCount = computed(() => props.selectedStudents.length - shownStudents
 .paper-name-chip{display:inline-flex;align-items:center;gap:2px;height:26px;background:var(--color-bg-subtle);border-radius:var(--radius-tag);padding:0 2px 0 var(--space-2);font-size:var(--font-size-caption)}
 .paper-chip-toggle{height:26px;min-height:0;border-radius:var(--radius-tag);background:var(--color-bg-subtle);border:0;padding:0 var(--space-3);font-size:var(--font-size-caption);color:var(--color-accent);cursor:pointer}
 .paper-block-empty{margin:0;font-size:var(--font-size-caption);color:var(--color-text-muted)}
+.paper-caption{display:block;font-size:var(--font-size-caption);color:var(--color-text-muted);margin:0 0 var(--space-2)}
 .paper-purpose{display:flex;width:100%}.paper-purpose button{flex:1;padding-inline:var(--space-2)}
+.paper-purpose-note a{color:var(--color-accent)}
 .paper-purpose-note,.paper-composition p,.paper-settings-more p{font-size:var(--font-size-caption);color:var(--color-text-secondary);line-height:1.7;margin:var(--space-3) 0}
 .paper-mode{display:flex;width:100%;margin-bottom:var(--space-4)}.paper-mode button{flex:1}
 .paper-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)}
