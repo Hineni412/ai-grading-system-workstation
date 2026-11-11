@@ -5,19 +5,25 @@ import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { Info } from '@lucide/vue'
-import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
+import { trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent, type StandingTier } from '../../api/training'
+import { STANDING_TIER_META } from '../knowledge-overview/model'
 import AppButton from '../design-system/AppButton.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 const props = withDefaults(defineProps<{ diagnosis: TrainingReadDiagnosis | null; classes?: string[]; selectedClass?: string;
-  scoreMin?: number | null; scoreMax?: number | null }>(), { selectedClass: '', scoreMin: null, scoreMax: null })
+  scoreMin?: number | null; scoreMax?: number | null; tiers?: Map<string, StandingTier> }>(), { selectedClass: '', scoreMin: null, scoreMax: null })
 const selected = defineModel<string[]>({ required: true })
 const emit = defineEmits<{ 'show-student': [student: TrainingReadStudent]; 'select-class': [name: string];
   'score-range': [min: number | null, max: number | null]; filtered: [ids: string[]] }>()
 const search = ref('')
 const onlyWeak = ref(false)
+const tierFilter = ref<StandingTier[]>([])
+const tierOptions = ['top', 'upper', 'lower', 'support'] as const
+function toggleTier(tier: StandingTier) {
+  tierFilter.value = tierFilter.value.includes(tier) ? tierFilter.value.filter(value => value !== tier) : [...tierFilter.value, tier]
+}
 const sort = ref<'class' | 'scoreAsc' | 'scoreDesc' | 'weak'>('class')
 const minimum = ref(''), maximum = ref(''), rangeError = ref('')
 const customOpen = ref(false)
@@ -48,6 +54,7 @@ const filtered = computed(() => (props.diagnosis?.students ?? []).filter(student
   return (!props.selectedClass || student.class_id === props.selectedClass)
     && (!search.value.trim() || (student.student_name + ' ' + student.student_code).includes(search.value.trim()))
     && (!onlyWeak.value || (counts.value.get(student.student_id) ?? 0) > 0)
+    && (!tierFilter.value.length || tierFilter.value.includes(props.tiers?.get(student.student_id) as StandingTier))
     && (props.scoreMin == null || (score != null && score >= props.scoreMin))
     && (props.scoreMax == null || (score != null && score <= props.scoreMax))
 }).sort((left, right) => {
@@ -123,6 +130,11 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
         <input v-model="search" class="app-input picker-search" aria-label="检索姓名或学号" placeholder="检索姓名／学号">
         <AppClassFilter :model-value="selectedClass" :classes="classes" all-value="" aria-label="训练名单班级"
           @change="emit('select-class', $event ?? '')" />
+        <span v-if="tiers?.size" class="picker-tier-group" role="group" aria-label="学生档次">
+          <span class="picker-filter-label">档次</span>
+          <button type="button" class="picker-chip" :class="{ 'is-on': !tierFilter.length }" :aria-pressed="!tierFilter.length" @click="tierFilter = []">全部</button>
+          <button v-for="tier in tierOptions" :key="tier" type="button" class="picker-chip" :class="{ 'is-on': tierFilter.includes(tier) }" :aria-pressed="tierFilter.includes(tier)" @click="toggleTier(tier)">{{ STANDING_TIER_META[tier].label }}</button>
+        </span>
       </div>
       <div class="picker-filter picker-filter-score">
         <span class="picker-filter-label">得分率</span>
@@ -164,6 +176,7 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
 .picker-filter{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding:0 var(--space-4) var(--space-2);font-size:var(--font-size-dense)}
 .picker-search{flex:1;max-width:260px}
 .picker-filter-label{color:var(--color-text-secondary)}
+.picker-tier-group{display:inline-flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .picker-chip{height:28px;min-height:0;border-radius:var(--radius-tag);background:var(--color-bg-subtle);border:1px solid transparent;padding:0 var(--space-3);font-size:var(--font-size-caption);color:var(--color-text-secondary);cursor:pointer;white-space:nowrap}
 .picker-chip.is-on{background:var(--color-accent-subtle);color:var(--color-accent)}
 .picker-filter-score .picker-bound.app-input{flex:0 0 56px;width:56px;min-width:0;padding:0 var(--space-1);text-align:center;height:28px}

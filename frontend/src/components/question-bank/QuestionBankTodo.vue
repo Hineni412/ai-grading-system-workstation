@@ -189,10 +189,10 @@ onBeforeUnmount(() => { sequence++; pageController?.abort() })
       </div>
       <div v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-controls">
       <nav v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-filters" aria-label="处理方式">
-        <button class="qb-filter-chip" :class="{ 'is-active': mode === 'manual' }" @click="setMode('manual')">人工核对 {{ manualCount }} 题<template v-if="reviewCount"> · 确认分类建议</template></button>
+        <button class="qb-filter-chip" :class="{ 'is-active': mode === 'manual' && manualMode === 'questions' }" @click="setMode('manual'); manualMode = 'questions'">人工核对 {{ manualCount }} 题</button>
+        <button v-if="reviewCount || manualMode === 'classifications'" class="qb-filter-chip" :class="{ 'is-active': mode === 'manual' && manualMode === 'classifications' }" @click="setMode('manual'); manualMode = 'classifications'">确认分类建议 {{ reviewCount }} 组</button>
         <button class="qb-filter-chip" :class="{ 'is-active': mode === 'ai' }" @click="setMode('ai')">补齐缺少资料 {{ aiCount }} 题</button>
       </nav>
-      <nav v-if="mode === 'manual' && (reviewCount || manualMode === 'classifications')" class="qb-todo-filters" aria-label="人工处理类别"><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'questions' }" @click="manualMode = 'questions'">核对题目 {{ manualCount }} 题</button><button class="qb-filter-chip" :class="{ 'is-active': manualMode === 'classifications' }" @click="manualMode = 'classifications'">确认分类建议 {{ reviewCount }} 组</button></nav>
       <nav v-if="mode === 'manual' && manualMode === 'questions' && (manualKinds.length > 1 || filter !== 'all')" class="qb-todo-filters" aria-label="按问题筛选"><button class="qb-filter-chip" :class="{ 'is-active': filter === 'all' }" @click="setFilter('all')">全部 {{ manualCount }}</button><button v-for="kind in manualKinds" :key="kind" class="qb-filter-chip" :class="{ 'is-active': filter === kind }" @click="setFilter(kind)">{{ todoKindLabels[kind] }} {{ laneCounts[kind] }}</button></nav>
       </div>
       <template v-if="mode === 'manual'">

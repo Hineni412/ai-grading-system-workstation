@@ -12,6 +12,7 @@ import {
   type TrainingGroupingRequest,
   type TrainingExamScopeRequest,
   type TrainingStudentScopeRequest,
+  type StandingTier,
 } from '../api/training'
 import StudentPicker from '../components/knowledge-training/StudentPicker.vue'
 import KnowledgeRangeList from '../components/knowledge-training/KnowledgeRangeList.vue'
@@ -30,6 +31,7 @@ import { loadPaperSelectionSession, savePaperSelectionSession, resolvePaperScope
 import '../styles/training-recommendations.css'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useTrainingStore } from '../stores/training'
+import { useMasteryOverviewStore } from '../stores/mastery-overview'
 
 type ReferenceState = 'loading' | 'ready' | 'error'
 type TrainingMode = 'setup' | 'paper'
@@ -39,6 +41,7 @@ const router = useRouter()
 const curriculumScope = useCurriculumScopeStore()
 let initialVolumePending = curriculumScope.loadState !== 'ready'
 const training = useTrainingStore()
+const mastery = useMasteryOverviewStore()
 
 // 出卷勾选与设置随会话暂存：切页签回来后无需重新勾选，
 // 草稿指纹才能对上并自动恢复上次生成的草稿。
@@ -173,6 +176,10 @@ const paperSummary = computed(() => {
 })
 const classes = computed(() => [...new Set(students.value.map(student => student.class_name).filter((name): name is string => Boolean(name)))].sort((a,b) => a.localeCompare(b, 'zh-CN', { numeric: true })))
 const selectedClass = computed(() => training.studentScope.mode === 'class' ? training.studentScope.classIds[0] || training.studentScope.classId : '')
+const studentTiers = computed(() => new Map<string, StandingTier>((mastery.overview?.students ?? []).flatMap(student => {
+  const tier = student.standing?.semester?.tier
+  return tier ? [[student.student_id, tier] as const] : []
+})))
 const wrongBookScopeKeys = computed(() => individualScope.value.fullVolume ? [] : individualScope.value.keys)
 async function setScopeClass(name: string) {
   await applyEvidenceScope(semesterEvidenceQuery({ mode: name ? 'class' : 'all', class_ids: name ? [name] : [], score_rate_min: training.studentScope.scoreRateMin, score_rate_max: training.studentScope.scoreRateMax }, curriculumScope.selectedVolumeId))
@@ -574,6 +581,11 @@ watch(() => curriculumScope.loadState, state => {
     void applyEvidenceScope(activeEvidenceQuery.value)
   }
 })
+watch([() => curriculumScope.selectedVolumeId, selectedClass, trainingMode], ([volumeId, className, mode]) => {
+  if (!volumeId || mode === 'paper') return
+  mastery.scopeSelection = className || 'all'
+  void mastery.load(volumeId, false, false)
+}, { immediate: true })
 
 onMounted(() => void loadStudents())
 onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abort(); training.stopReading() })
@@ -609,7 +621,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       <StatePanel v-if="!curriculumScope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
       <StatePanel v-else-if="referenceState === 'loading'" kind="loading" title="正在读取学生名单…" />
       <div v-else-if="referenceState === 'ready'" class="practice-layout">
-        <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :classes="classes"
+        <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :classes="classes" :tiers="studentTiers"
           :selected-class="selectedClass" :score-min="training.studentScope.scoreRateMin" :score-max="training.studentScope.scoreRateMax"
           @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange" @filtered="visibleStudentIds = $event">
           <template #mode>
