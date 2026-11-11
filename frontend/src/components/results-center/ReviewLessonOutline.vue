@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import type { LessonBlock, LessonCard, LessonDeck } from '../../api/review-lessons'
 
 const props = defineProps<{
@@ -80,12 +81,12 @@ function dragend(e: DragEvent) {
 <template>
   <div class="rl-outline">
     <div class="rl-batchbar">
-      <label v-for="t in (['精讲', '略讲'] as const)" :key="t" class="rl-batch">
-        <input type="checkbox" :checked="tierStat(t).n > 0 && tierStat(t).n === tierStat(t).total"
-          :indeterminate.prop="tierStat(t).n > 0 && tierStat(t).n < tierStat(t).total"
-          :disabled="!tierStat(t).total" @change="props.onBatch(t)">
+      <TCheckbox v-for="t in (['精讲', '略讲'] as const)" :key="t" class="rl-batch"
+        :checked="tierStat(t).n > 0 && tierStat(t).n === tierStat(t).total"
+        :indeterminate="tierStat(t).n > 0 && tierStat(t).n < tierStat(t).total"
+        :disabled="!tierStat(t).total" @change="props.onBatch(t)">
         {{ t }} 已选 {{ tierStat(t).n }}/{{ tierStat(t).total }}
-      </label>
+      </TCheckbox>
       <span class="rl-batch rl-batch-mute">不讲 {{ tierStat('不讲').total }} 题 · 默认不选</span>
     </div>
     <div v-for="block in deck.views[deck.view]" :key="block.id" class="rl-block">
@@ -98,8 +99,8 @@ function dragend(e: DragEvent) {
           draggable="true" :data-cid="card.id" @dragstart="dragstart($event, card)" @dragend="dragend">
           <div class="rl-card-head">
             <span class="rl-grip">⋮⋮</span>
-            <input type="checkbox" :checked="card.arranged" title="安排进讲评"
-              @change="props.onArrange(card.id, ($event.target as HTMLInputElement).checked)">
+            <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
+              @change="checked => props.onArrange(card.id, checked)" />
             <button type="button" class="rl-card-label" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
             <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
               :title="card.tier_estimated ? '参考分档（无得分率），点击切换' : '点击切换讲法'"
@@ -111,12 +112,12 @@ function dragend(e: DragEvent) {
             <div v-if="card.links.length" class="rl-link" :title="card.links.join('\n')">{{ card.links.join('；') }}</div>
             <template v-if="partCount(card) > 1">
               <template v-for="item in card.items" :key="item.id">
-                <label v-for="part in item.parts" :key="part.key" class="rl-part">
-                  <input type="checkbox" :checked="part.included"
-                    @change="props.onPart(item.id, part.key, ($event.target as HTMLInputElement).checked)">
+                <TCheckbox v-for="part in item.parts" :key="part.key" class="rl-part"
+                  :checked="part.included"
+                  @change="checked => props.onPart(item.id, part.key, checked)">
                   包含{{ part.label ? ' ' + part.label : '该问' }}（{{ part.steps.length }} 步）
                   <span class="rl-part-rate">{{ pct(item.rate) }}</span>
-                </label>
+                </TCheckbox>
               </template>
             </template>
           </div>
@@ -131,8 +132,8 @@ function dragend(e: DragEvent) {
           <div v-for="card in skipCards(block)" :key="card.id" class="rl-card rl-card-fold"
             :class="{ 'rl-card-sel': selectedId === card.id, 'rl-card-off': !card.arranged }">
             <div class="rl-card-head">
-              <input type="checkbox" :checked="card.arranged" title="安排进讲评"
-                @change="props.onArrange(card.id, ($event.target as HTMLInputElement).checked)">
+              <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
+                @change="checked => props.onArrange(card.id, checked)" />
               <button type="button" class="rl-card-label" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
               <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
                 title="点击切换讲法" @click="props.onCycleTier(card.id)">{{ card.tier }}</button>

@@ -36,12 +36,12 @@
 .ca-tip:hover .ca-tip__box,.ca-tip:focus-within .ca-tip__box{display:block}
 /* 左栏目标行：两行 */
 .ca-need-list{max-height:calc(100vh - 325px);overflow:auto;padding-right:2px}
-.ca-need{display:block;width:100%;text-align:left;padding:7px 9px 7px 11px;border:1px solid var(--color-border-subtle);border-left:3px solid transparent;border-radius:9px;background:var(--card);margin:0 0 6px;cursor:pointer}
+.ca-need{display:block;width:100%;text-align:left;padding:7px 9px 7px 11px;border:0;border-left:3px solid transparent;border-radius:9px;background:var(--card);margin:0 0 2px;cursor:pointer}
 .ca-need:hover{background:var(--color-bg-subtle)}
 .ca-need.is-selected{border-left-color:var(--color-accent);background:var(--color-accent-subtle)}
 .ca-need:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
 .ca-need-top{display:flex;gap:6px;align-items:baseline}
-.ca-need-top strong{font-size:var(--font-size-caption);font-weight:var(--font-weight-semibold);flex:0 1 auto;max-width:60%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ca-need-top strong{font-size:var(--font-size-dense);font-weight:var(--font-weight-semibold);flex:0 1 auto;max-width:60%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ca-need-top .ca-pill{margin-left:auto}
 .ca-ratio{flex:1;min-width:32px;height:6px;border-radius:3px;background:var(--color-border-subtle);display:flex;overflow:hidden;align-self:center}
 .ca-ratio--empty{background:transparent}
@@ -75,19 +75,21 @@
 .ca-pop{position:absolute;z-index:70;top:calc(100% + 4px);right:0;padding:6px;border:1px solid var(--color-border-default);border-radius:8px;background:var(--card);box-shadow:var(--shadow-overlay);display:grid;gap:3px;min-width:200px;max-height:280px;overflow:auto}
 .ca-rel-pop .ca-rel-chip{text-align:left;border:0}
 /* 原题卡 */
-.ca-original{border:1px solid var(--color-border-subtle);background:var(--color-bg-subtle);border-radius:10px;padding:10px 12px;margin-bottom:13px}
+.ca-original{background:var(--color-bg-subtle);border-radius:10px;padding:10px 12px;margin-bottom:13px}
 .ca-orig-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:var(--font-size-caption)}
 .ca-orig-head span{color:var(--color-text-secondary)}
 .ca-orig-fold{margin-left:auto}
+.ca-orig-meta{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.ca-orig-recent{margin-left:auto;flex:none;white-space:nowrap}
 .ca-clamp{max-height:46px;overflow:hidden;margin-top:7px}.ca-stack{display:flex;height:14px;border-radius:4px;overflow:hidden;margin:10px 0 6px}.ca-legend{display:flex;gap:4px 10px;flex-wrap:wrap;font-size:var(--font-size-caption);color:var(--color-text-muted)}.ca-legend i{display:inline-block;width:8px;height:8px;margin-right:4px;border-radius:2px}
 .ca-hint{padding:6px 9px;background:var(--color-accent-subtle);border-radius:7px;font-size:var(--font-size-caption)}.ca-tags{display:flex;gap:5px;flex-wrap:wrap}
 /* 候选题 */
 .ca-cand-bar{display:flex;align-items:center;gap:8px;margin-bottom:9px;flex-wrap:wrap}
 .ca-cand-bar strong{font-size:var(--font-size-caption)}
 .ca-cand-bar .app-select{margin-left:auto;max-width:110px;--app-control-font-size:var(--font-size-caption)}
-.ca-candidate{border:1px solid var(--color-border-subtle);border-radius:10px;padding:10px 12px;margin:0 0 10px}.ca-candidate.is-in-basket{border-color:var(--color-accent)}
+.ca-candidate{border:1px solid transparent;border-bottom-color:var(--color-border-subtle);border-radius:0;padding:10px 12px;margin:0 0 10px}.ca-candidate.is-in-basket{border-color:var(--color-accent);border-radius:10px}
 .ca-cand-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:8px}
-.ca-cand-head strong{font-size:var(--font-size-caption);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ca-cand-head strong{font-size:var(--font-size-dense);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ca-cand-head .ca-badge{flex:none;margin-top:0}
 .ca-cand-head button{min-height:var(--control-height-small);padding:3px 10px;font-size:var(--font-size-caption)}
 .ca-block-note{flex:none;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-size-caption);color:var(--color-text-muted)}
@@ -103,4 +105,4 @@
 @media(max-width:1150px){.ca-columns{grid-template-columns:minmax(220px,.8fr) minmax(280px,1.3fr);gap:10px}.ca-body{padding:10px}}
 @media(max-width:980px){.ca-columns{grid-template-columns:1fr}.ca-need-list{max-height:330px}.class-assembly{overflow:visible}}
 
-.ca-candidate.is-exam-preferred{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent-subtle) 45%,var(--card))}
+.ca-candidate.is-exam-preferred{border-color:var(--color-accent);border-radius:10px;background:color-mix(in srgb,var(--color-accent-subtle) 45%,var(--card))}

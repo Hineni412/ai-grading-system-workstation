@@ -22,6 +22,7 @@ import { formatPercent, formatScore } from '../../lib/format'
 import { useJobStore } from '../../stores/jobs'
 import { useResultsCenterStore } from '../../stores/results-center'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import ReviewAnswerPanel from '../review/ReviewAnswerPanel.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
@@ -114,7 +115,7 @@ const causeStatusText = computed(() => {
     ? `错因整理未完成，保留原始理由；${organizeTip}`
     : state?.stale ? `作答、批语或题目依据已变化；${organizeTip}` : `当前按原始表述合并；${organizeTip}整理后可结合真实作答。`
   if (state.status === 'partial') return `部分题目已整理，${state.pending_questions} 题仍显示原始理由；${organizeTip}`
-  return '已结合现有作答整理；展开可核对本题表现、作答与批语。同一学生同类只计一次，不同类可重复出现。'
+  return ''
 })
 const diagnosticQuestions = computed(() => {
   const questions = (data.value?.questions ?? []).map((question) => (
@@ -661,13 +662,16 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               v-if="data.exam.graded_at"
             > · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template>
           </p>
+          <AppHelpTooltip v-if="data" label="统计口径">
+            <p v-if="data?.step_diagnosis" data-testid="step-diagnosis-scope">有逐步记录 {{ data.step_diagnosis.students }} 人；教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条；教师最终分无可用步骤未计入 {{ data.step_diagnosis.excluded_teacher_total_only }} 条。记录按学生与题计数。</p>
+            <p>错因人数按当前班级的学生去重：同一学生同类只计一次，不同类可重复出现。展开条目可核对本题表现、作答与批语。</p>
+          </AppHelpTooltip>
           <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
           </div>
-          <p v-if="data?.step_diagnosis" class="class-analysis__step-scope" data-testid="step-diagnosis-scope">
-            有逐步记录 {{ data.step_diagnosis.students }} 人 · 教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条 ·
-            教师最终分无可用步骤未计入 {{ data.step_diagnosis.excluded_teacher_total_only }} 条。记录按学生与题计数。
+          <p v-if="data?.step_diagnosis?.excluded_teacher_total_only" class="class-analysis__step-scope" data-testid="step-diagnosis-excluded">
+            {{ data?.step_diagnosis?.excluded_teacher_total_only }} 条教师最终分没有步骤记录，未计入关键步骤统计。
           </p>
-          <p class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
+          <p v-if="causeStatusText" class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
         </div>
         <p v-if="analysis?.small_sample" class="class-analysis__note" data-testid="small-sample-note">
           当前范围参考人数较少，比率指标解读需谨慎。

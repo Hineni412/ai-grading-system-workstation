@@ -23,6 +23,7 @@ import { exportsApi } from '../../api/exports'
 import { useJobStore } from '../../stores/jobs'
 import { useSessionStore } from '../../stores/session'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { Skeleton } from '../ui/skeleton'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
@@ -1061,7 +1062,7 @@ onMounted(() => {
 
     <div class="overview__duo">
     <section class="overview__section overview__classes-card" aria-labelledby="overview-classes-title">
-      <h2 id="overview-classes-title" class="overview__title">班级对比</h2>
+      <h2 id="overview-classes-title" class="overview__title">班级对比<AppHelpTooltip label="班级对比口径"><p>分数分布按评分完整的参考学生计算占比；窄色段悬停查看百分比与人数。</p><p v-if="previousState === 'ready' && comparisonName !== null">↑↓ 为较「{{ comparisonName }}」的变化；平均分仅在两次满分相同时比较，及格率、优秀率按百分点。</p></AppHelpTooltip></h2>
       <div class="overview__table-wrap">
         <table class="app-table overview__table">
           <thead>
@@ -1138,11 +1139,6 @@ onMounted(() => {
         <span v-for="band in OVERVIEW_BANDS" :key="band.id">
           <i :data-band="band.id" aria-hidden="true"></i>{{ band.label }} {{ band.range }}
         </span>
-        <span class="overview__legend-note">分数分布按评分完整的参考学生计算占比；窄色段悬停查看。</span>
-        <span
-          v-if="previousState === 'ready' && comparisonName !== null"
-          class="overview__legend-note"
-        >↑↓ 为较「{{ comparisonName }}」的变化；平均分仅在两次满分相同时比较，及格率、优秀率按百分点。</span>
       </p>
     </section>
     <section
@@ -1151,7 +1147,7 @@ onMounted(() => {
       data-testid="line-crossings"
     >
       <div class="overview__section-head">
-        <h2 id="overview-cross-title" class="overview__title">及格线、优秀线进出</h2>
+        <h2 id="overview-cross-title" class="overview__title">及格线、优秀线进出<AppHelpTooltip label="跨线图说明"><p>虚线为两次持平。同一人跨过两条线时，两份名单都会列出。</p></AppHelpTooltip></h2>
         <input
           v-if="previousState === 'ready'"
           v-model="scatterQuery"
@@ -1339,7 +1335,6 @@ onMounted(() => {
             · 跌破及格 <b class="is-down">{{ crossings.passLost.length }}</b>
             · 新进优秀 <b class="is-up">{{ crossings.excellentGained.length }}</b>
             · 跌出优秀 <b class="is-down">{{ crossings.excellentLost.length }}</b>
-            <small>虚线为两次持平；同一人跨过两条线时，两份名单都会列出</small>
           </figcaption>
         </figure>
       </template>

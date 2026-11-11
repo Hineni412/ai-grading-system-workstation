@@ -624,13 +624,17 @@ function scrollToTop(): void {
   resultsPage.value?.parentElement?.scrollTo({ top: 0, behavior })
 }
 
+const matrixHasAiScores = computed(() => (results.value?.students ?? []).some(
+  (student) => student.items.some((item) => item.score_status === 'ai_ready' || item.score_status === 'ai_review'),
+))
+
 function shortScoreStatusLabel(status: ResultsScoreStatus): string {
+  if (status === 'ai_ready') return ''
+  if (status === 'teacher_final') return matrixHasAiScores.value ? '教师' : ''
   return {
     ungraded: '未评',
     failed: '失败',
     ai_review: '待复核',
-    ai_ready: 'AI',
-    teacher_final: '教师',
   }[status]
 }
 
@@ -639,7 +643,7 @@ function studentIssueText(student: ResultsCenterStudent): string {
   if (student.failed_count > 0) issues.push(`失败 ${student.failed_count} 题`)
   if (student.ungraded_count > 0) issues.push(`未评分 ${student.ungraded_count} 题`)
   if (student.needs_review_count > 0) issues.push(`待复核 ${student.needs_review_count} 题`)
-  return issues.length > 0 ? issues.join(' · ') : '全部题目已有成绩'
+  return issues.join(' · ')
 }
 
 function currentTotalPrefix(student: ResultsCenterStudent): string {
@@ -1201,7 +1205,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                       {{ currentTotalPrefix(student) }}{{ formatScore(student.current_score) }}
                       <small>/ {{ formatScore(student.max_score) }}</small>
                     </strong>
-                    <span>{{ studentIssueText(student) }}</span>
+                    <span v-if="studentIssueText(student)">{{ studentIssueText(student) }}</span>
                   </td>
                   <td
                     v-for="question in matrixQuestions"
@@ -1213,11 +1217,12 @@ function closeStudentDrawer(restoreFocus = true): void {
                       v-if="itemFor(student, question.question_id)"
                       type="button"
                       :data-status="itemFor(student, question.question_id)!.score_status"
+                      :title="scoreStatusLabel(itemFor(student, question.question_id)!.score_status)"
                       :aria-label="`${student.student_name}，${question.question_id}，${scoreStatusLabel(itemFor(student, question.question_id)!.score_status)}，得分 ${formatScore(itemFor(student, question.question_id)!.score_awarded)}，查看作答`"
                       @click="openStudentDrawer(student, $event, itemFor(student, question.question_id)!.review_item_id)"
                     >
                       <strong>{{ formatScore(itemFor(student, question.question_id)!.score_awarded) }}</strong>
-                      <span>{{ shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status) }}</span>
+                      <span v-if="shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status)">{{ shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status) }}</span>
                     </button>
                     <span
                       v-else-if="question.combined_member
@@ -1269,7 +1274,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                 <small>/ {{ formatScore(selectedStudent.max_score) }}</small>
               </strong>
               <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
-              <em>{{ studentIssueText(selectedStudent) }}</em>
+              <em v-if="studentIssueText(selectedStudent)">{{ studentIssueText(selectedStudent) }}</em>
             </div>
             <div v-if="!isImportSession" class="personal-report-drawer">
             <b>个人报告</b>

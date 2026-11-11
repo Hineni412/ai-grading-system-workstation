@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import type { LessonCard, LessonErrorCard, LessonItem } from '../../api/review-lessons'
 
@@ -49,8 +50,7 @@ const stepErrors = (item: LessonItem) =>
           <div class="rl-mat-stephead">{{ stepHead(item, group.step) }}</div>
           <article v-for="ec in group.errors" :key="ec.id" class="rl-ecard">
             <div class="review-lesson__row">
-              <label><input type="checkbox" :checked="ec.included"
-                @change="props.onErrorIncluded(item.id, ec.id, ($event.target as HTMLInputElement).checked)">纳入</label>
+              <TCheckbox :checked="ec.included" @change="checked => props.onErrorIncluded(item.id, ec.id, checked)">纳入</TCheckbox>
               <span class="rl-chip">{{ ec.source }}</span>
               <span v-if="ec.predicted" class="rl-chip rl-chip-pred">预测</span>
               <span v-if="ec.added" class="rl-chip">已加入</span>
@@ -77,8 +77,7 @@ const stepErrors = (item: LessonItem) =>
           <div class="rl-mat-stephead">整题层面</div>
           <article v-for="ec in item.errors_unplaced" :key="ec.id" class="rl-ecard">
             <div class="review-lesson__row">
-              <label><input type="checkbox" :checked="ec.included"
-                @change="props.onErrorIncluded(item.id, ec.id, ($event.target as HTMLInputElement).checked)">纳入</label>
+              <TCheckbox :checked="ec.included" @change="checked => props.onErrorIncluded(item.id, ec.id, checked)">纳入</TCheckbox>
               <span class="rl-chip">{{ ec.source }}</span>
               <span v-if="ec.predicted" class="rl-chip rl-chip-pred">预测</span>
               <span class="rl-count">{{ countText(ec) }}</span>

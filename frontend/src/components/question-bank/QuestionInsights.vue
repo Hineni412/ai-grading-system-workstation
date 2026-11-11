@@ -52,6 +52,18 @@ const tierTotal = computed(() => {
 })
 const tierWidth = (count: number) => `${(count / tierTotal.value) * 100}%`
 
+const showExamItem = computed(() => insight.value.exam.state !== 'ready' || insight.value.exam.rows.length > 0)
+const showTypeItem = computed(() => insight.value.type.state !== 'untyped' && insight.value.type.state !== 'no-data')
+const showStepsItem = computed(() => {
+  const steps = insight.value.steps
+  if (steps.state === 'loading' || steps.state === 'unavailable') return true
+  if (!steps.rows.length) return false
+  return Boolean(topStep.value?.repeated)
+})
+const showFrequencyItem = computed(() => insight.value.frequency !== null)
+const showInsightLine = computed(() => Boolean(props.expandable)
+  || showExamItem.value || showTypeItem.value || showStepsItem.value || showFrequencyItem.value)
+
 const TIPS = {
   exam: '本学期所选学生考试中这道原题的班级得分率（有效得分合计 ÷ 满分合计），不含训练。',
   type: '本题主题型在所选学生中的群体掌握度；需关注 = 明显薄弱 + 还不稳，分母为有证据的学生数。这是题型整体情况，不是本题得分率。',
@@ -62,15 +74,15 @@ const TIPS = {
 
 <template>
   <div class="qb-insights">
-    <p class="qb-insight-line" :class="{ 'is-expandable': expandable }">
-      <span class="qb-insight-item" :title="TIPS.exam">
+    <p v-if="showInsightLine" class="qb-insight-line" :class="{ 'is-expandable': expandable }">
+      <span v-if="showExamItem" class="qb-insight-item" :title="TIPS.exam">
         <span class="qb-insight-k">本校</span>
         <span v-if="insight.exam.state === 'loading'" class="qb-insight-mute">读取中…</span>
         <span v-else-if="insight.exam.state === 'unavailable'" class="qb-insight-mute">暂不可用</span>
         <span v-else-if="!insight.exam.rows.length" class="qb-insight-mute">本校未考</span>
         <template v-else>考过{{ insight.exam.rows.length }}次<template v-if="insight.exam.rows.length > 1"> 最低</template> <strong class="qb-insight-v" :class="tone(examRate)">{{ pct(examRate) }}</strong></template>
       </span>
-      <span class="qb-insight-item" :title="TIPS.type">
+      <span v-if="showTypeItem" class="qb-insight-item" :title="TIPS.type">
         <span class="qb-insight-k">题型掌握</span>
         <span v-if="insight.type.state === 'loading'" class="qb-insight-mute">读取中…</span>
         <span v-else-if="insight.type.state === 'unavailable'" class="qb-insight-mute">暂不可用</span>
@@ -79,7 +91,7 @@ const TIPS = {
         <span v-else-if="insight.type.mastery === null" class="qb-insight-mute">证据不足</span>
         <template v-else><strong class="qb-insight-v" :class="tone(insight.type.mastery)">{{ pct(insight.type.mastery) }}</strong> <span class="qb-insight-mute">需关注 {{ insight.type.need }}/{{ insight.type.evidenced }}</span><span v-if="insight.type.distribution" class="overview-tier-bar qb-insight-bar" aria-hidden="true"><i class="is-weak" :style="{ width: tierWidth(insight.type.distribution.weak) }" /><i class="is-unsteady" :style="{ width: tierWidth(insight.type.distribution.unsteady) }" /><i class="is-stable" :style="{ width: tierWidth(insight.type.distribution.stable) }" /><i class="is-insufficient" :style="{ width: tierWidth(insight.type.distribution.insufficient) }" /></span></template>
       </span>
-      <span class="qb-insight-item" :title="TIPS.steps">
+      <span v-if="showStepsItem" class="qb-insight-item" :title="TIPS.steps">
         <span class="qb-insight-k">卡点</span>
         <span v-if="insight.steps.state === 'loading'" class="qb-insight-mute">读取中…</span>
         <span v-else-if="insight.steps.state === 'unavailable'" class="qb-insight-mute">暂不可用</span>
@@ -87,7 +99,7 @@ const TIPS = {
         <span v-else-if="!topStep || !topStep.repeated" class="qb-insight-mute">无反复卡点</span>
         <template v-else><span class="qb-insight-v is-warning">{{ topStep.name }} {{ topStep.repeated }}人反复</span><em v-if="topStep.common" class="qb-insight-badge">共性</em></template>
       </span>
-      <span class="qb-insight-item" :title="TIPS.frequency">
+      <span v-if="showFrequencyItem" class="qb-insight-item" :title="TIPS.frequency">
         <span class="qb-insight-k">考频</span>
         <template v-if="insight.frequency">期末 <strong class="qb-insight-freq" :class="{ 'qb-insight-mute': insight.frequency.final === null }">{{ pct(insight.frequency.final) }}</strong> 期中 <strong class="qb-insight-freq" :class="{ 'qb-insight-mute': insight.frequency.midterm === null }">{{ pct(insight.frequency.midterm) }}</strong></template>
         <span v-else class="qb-insight-mute">暂无考频</span>

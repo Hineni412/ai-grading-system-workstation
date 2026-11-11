@@ -706,6 +706,10 @@
   font-size: var(--font-size-h3);
 }
 
+.overview__title .app-help-tooltip {
+  margin-inline-start: var(--space-1);
+}
+
 .overview__section-head {
   display: flex;
   align-items: center;
@@ -811,10 +815,6 @@
   margin-right: var(--space-1);
   border-radius: 3px;
   vertical-align: middle;
-}
-
-.overview__legend-note {
-  color: var(--muted-foreground);
 }
 
 .overview__delta {
@@ -1195,11 +1195,6 @@
 
 .overview__scatter-legend b.is-down {
   color: var(--color-danger);
-}
-
-.overview__scatter-legend small {
-  display: block;
-  margin-top: var(--space-1);
 }
 
 .overview__compare {

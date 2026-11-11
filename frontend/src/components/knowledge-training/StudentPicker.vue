@@ -41,6 +41,15 @@ const counts = computed(() => {
     .filter(point => point.tier === 'weak' && listed.includes(kinds.get(point.knowledge_key) ?? ''))
     .map(point => point.knowledge_key)).size]))
 })
+const duplicateNames = computed(() => {
+  const seen = new Set<string>()
+  const duplicated = new Set<string>()
+  for (const student of props.diagnosis?.students ?? []) {
+    if (seen.has(student.student_name)) duplicated.add(student.student_name)
+    else seen.add(student.student_name)
+  }
+  return duplicated
+})
 function currentScore(student: TrainingReadStudent) {
   return student.score_rate_source === 'current_exam' && typeof student.score_rate === 'number' ? student.score_rate : null
 }
@@ -113,13 +122,19 @@ const presetOn = (a: string, b: string) => boundText(props.scoreMin) === a && bo
 const isCustom = computed(() => !scorePresets.some(([a, b]) => presetOn(a, b)))
 function score(student: TrainingReadStudent) { const value = currentScore(student); return value == null ? '无成绩' : Math.round(value * 100) + '%' }
 function scoreClass(student: TrainingReadStudent) { const value = currentScore(student); return value == null ? 'none' : value >= .8 ? 'high' : value >= .6 ? 'middle' : 'low' }
+function codeText(student: TrainingReadStudent, showClass: boolean) {
+  const parts: string[] = []
+  if (duplicateNames.value.has(student.student_name) && student.student_code) parts.push(student.student_code)
+  if (showClass) parts.push(classLabel(student.class_id || '未分班'))
+  return parts.join(' · ')
+}
 </script>
 <template>
   <section class="practice-box student-picker" aria-label="选学生">
     <header class="picker-head">
       <strong>学生</strong>
       <AppHelpTooltip label="勾选方式"><p>点击一行勾选；按住 Shift 点击可连续勾选或取消。“勾选这 N 人”只作用于当前筛选结果。</p></AppHelpTooltip>
-      <span class="picker-head-count">筛出 {{ filtered.length }} · 已选 {{ selected.length }}</span>
+      <span class="picker-head-count">筛出 {{ filtered.length }} 人<template v-if="selected.length"> · 已选 {{ selected.length }}</template></span>
       <span class="picker-head-actions">
         <AppButton variant="ghost" size="small" :disabled="!filtered.length" @click="toggleFiltered">{{ allFilteredSelected ? '取消勾选这 ' : '勾选这 ' }}{{ filtered.length }} 人</AppButton>
         <AppButton variant="ghost" size="small" :disabled="!selected.length" @click="selected = []; anchor = null">清空</AppButton>
@@ -152,14 +167,14 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
       </div>
       <div class="picker-roster">
         <template v-for="group in rosterGroups" :key="group.cls || 'all'">
-          <div v-if="group.cls" class="picker-group">{{ classLabel(group.cls) }} · {{ group.list.length }} 人 · 已选 {{ groupSelected(group) }}
+          <div v-if="group.cls" class="picker-group">{{ classLabel(group.cls) }} · {{ group.list.length }} 人<template v-if="groupSelected(group)"> · 已选 {{ groupSelected(group) }}</template>
             <AppButton variant="ghost" size="small" @click="toggleClass(group)">{{ groupSelected(group) === group.list.length ? '取消本班' : '全选本班' }}</AppButton>
           </div>
           <div class="picker-grid">
-            <div v-for="student in group.list" :key="student.student_id" class="picker-row" :class="{ 'is-selected': selected.includes(student.student_id) }" role="group" :aria-label="'学生' + student.student_name" tabindex="0" @click="toggle(student.student_id, $event)" @keydown.space.prevent="toggle(student.student_id, $event)" @keydown.enter.prevent="toggle(student.student_id, $event)">
+            <div v-for="student in group.list" :key="student.student_id" class="picker-row" :class="{ 'is-selected': selected.includes(student.student_id) }" role="group" :aria-label="'学生' + student.student_name" :title="student.student_name + ' ' + student.student_code" tabindex="0" @click="toggle(student.student_id, $event)" @keydown.space.prevent="toggle(student.student_id, $event)" @keydown.enter.prevent="toggle(student.student_id, $event)">
               <TCheckbox :aria-label="'选择' + student.student_name" :checked="selected.includes(student.student_id)" @click.stop @keydown.stop @change="(_, { e }) => toggle(student.student_id, e as MouseEvent | KeyboardEvent)" />
-              <span class="picker-id"><strong class="picker-name">{{ student.student_name }}</strong><small class="picker-code">{{ student.student_code }}<template v-if="group.showClass"> · {{ classLabel(student.class_id || '未分班') }}</template></small></span>
-              <span class="picker-tail"><span class="student-picker-score" :class="scoreClass(student)">{{ score(student) }}</span><span class="picker-weak" :class="{ zero: !(counts.get(student.student_id) ?? 0) }">薄弱 {{ counts.get(student.student_id) ?? 0 }}</span>
+              <span class="picker-id"><strong class="picker-name">{{ student.student_name }}</strong><small v-if="codeText(student, group.showClass)" class="picker-code">{{ codeText(student, group.showClass) }}</small></span>
+              <span class="picker-tail"><span class="student-picker-score" :class="scoreClass(student)">{{ score(student) }}</span><span v-if="counts.get(student.student_id)" class="picker-weak">薄弱 {{ counts.get(student.student_id) }}</span>
               <AppIconButton size="compact" type="button" class="picker-info" :label="'查看' + student.student_name + '概况'" :title="'查看' + student.student_name + '概况'" @click.stop="emit('show-student', student)" @keydown.stop><Info :size="15" aria-hidden="true" /></AppIconButton></span>
             </div>
           </div>
@@ -188,17 +203,18 @@ function scoreClass(student: TrainingReadStudent) { const value = currentScore(s
 .picker-group{position:sticky;top:0;z-index:2;background:var(--color-bg-app);height:32px;display:flex;align-items:center;gap:var(--space-2);padding:0 var(--space-2);font-size:var(--font-size-caption);font-weight:var(--font-weight-semibold)}
 .picker-group .app-button{margin-left:auto}
 .picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
-.picker-row{display:flex;align-items:center;gap:var(--space-2);height:44px;padding:0 var(--space-2);border-radius:var(--radius-control);cursor:pointer;min-width:0}
+.picker-row{display:flex;align-items:center;gap:var(--space-2);height:36px;padding:0 var(--space-2);border-radius:var(--radius-control);cursor:pointer;min-width:0}
 .picker-row:hover{background:var(--color-bg-subtle)}
 .picker-row.is-selected{background:var(--color-accent-subtle)}
-.picker-id{display:flex;flex-direction:column;gap:1px;min-width:0}
+.picker-id{display:flex;align-items:baseline;gap:var(--space-2);min-width:0}
 .picker-name{font-size:var(--font-size-dense);font-weight:var(--font-weight-medium);white-space:nowrap}
 .picker-code{font-size:var(--font-size-caption);color:var(--color-text-muted);white-space:nowrap}
 .picker-tail{margin-left:auto;display:flex;align-items:center;gap:var(--space-2);flex:none}
 .student-picker-score{border-radius:var(--radius-control);padding:2px 5px;font-size:var(--font-size-caption);white-space:nowrap}.high{background:var(--color-success-subtle);color:var(--color-success)}.middle{background:var(--color-warning-subtle);color:var(--color-warning)}.low{background:var(--color-danger-subtle);color:var(--color-danger)}.none{background:var(--color-bg-subtle);color:var(--color-text-muted)}
 .picker-weak{font-size:var(--font-size-caption);color:var(--color-danger);white-space:nowrap}
-.picker-weak.zero{color:var(--color-text-muted)}
-.picker-info{flex:none}
+.picker-info{flex:none;opacity:0}
+.picker-row:hover .picker-info,.picker-row:focus-within .picker-info,.picker-row.is-selected .picker-info{opacity:1}
+@media(hover:none){.picker-info{opacity:1}}
 input[type=checkbox]{accent-color:var(--color-accent);flex:none}
 @media(max-width:1199px){.picker-roster{max-height:420px;flex:none}}
 </style>
