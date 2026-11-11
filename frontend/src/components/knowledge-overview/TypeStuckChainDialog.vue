@@ -66,7 +66,7 @@ const selectedStudents = computed(() => (selected.value?.students ?? [])
           :key="student.id"
           type="button"
           class="student-tier-chip"
-          :title="`打开 ${student.name} 的作答证据并定位到这一项`"
+          :title="`打开 ${student.name} 的卡点链路并定位到这一项`"
           @click="emit('student', student.id, selected.key)"
         >{{ student.name }}</button>
       </div>

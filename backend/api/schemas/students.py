@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -178,40 +178,6 @@ class StudentImportCommitResponse(BaseModel):
     roster_revision: str = Field(min_length=1, max_length=256)
 
 
-class StudentExamResultItem(BaseModel):
-    detail_id: int
-    question_id: str
-    bank_question_id: int | None = None
-    score_awarded: float | None
-    max_score: float | None = None
-    deduction_amount: float | None = None
-    deduction_reason: str | None = None
-    error_category: str | None = None
-    error_summary: str | None = None
-    evidence_url: str | None
-    step_diagnosis: dict[str, Any] | None = None
-
-
-class StudentExamResultSession(BaseModel):
-    session_id: int
-    session_name: str
-    graded_at: str | None = None
-    exam_created_at: str | None = None
-    result_id: int
-    student_score: float
-    total_score: float
-    items: list[StudentExamResultItem]
-
-
-class StudentExamResultsResponse(BaseModel):
-    student: StudentResponse
-    sessions: list[StudentExamResultSession]
-    total_sessions: int
-    page: int
-    page_size: int
-    total_pages: int
-
-
 class KeyStepRepeatItem(BaseModel):
     session_id: int
     session_name: str
@@ -220,7 +186,8 @@ class KeyStepRepeatItem(BaseModel):
     goal: str
     reason: str
     source: str | None = None
-    evidence_page: int | None = Field(default=None, ge=1)
+    evidence_url: str | None = None
+    bank_question_id: int | None = None
 
 
 class KeyStepRepeat(BaseModel):

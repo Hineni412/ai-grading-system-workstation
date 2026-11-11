@@ -17,6 +17,7 @@ import { STANDING_TIER_META as TIER_META, shortNodeName, tierOf } from './model'
 import { isItem } from './metrics'
 import { standingDetailChart, standingSparkline, type StandingChartPoint } from './standing-chart'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../../features/evidence-scope/session'
+import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 
@@ -32,7 +33,7 @@ const CONDS: Array<[string, string]> = [
   ['preset', '提分候选（中上/中下且有明显薄弱项）'],
 ]
 
-const props = defineProps<{ overview: TrainingOverview }>()
+const props = defineProps<{ overview: TrainingOverview; stuckCounts: Record<string, number> | null }>()
 const route = useRoute()
 const router = useRouter()
 const curriculum = useCurriculumScopeStore()
@@ -42,7 +43,7 @@ const win = ref<'semester' | 'recent'>('semester')
 const tierFilter = ref(new Set<string>())
 const conds = ref(new Set<string>())
 const search = ref('')
-const sortKey = ref<'avg' | 'trend' | 'weak'>('avg')
+const sortKey = ref<'avg' | 'trend' | 'weak' | 'stuck'>('avg')
 const sortDir = ref(-1)
 const checked = ref(new Set<string>())
 const expanded = ref(new Set<string>())
@@ -188,13 +189,14 @@ function sortValue(s: TrainingOverviewStudent): number {
   const st = standingOf(s)
   if (sortKey.value === 'avg') return st?.percentile ?? Number.NEGATIVE_INFINITY
   if (sortKey.value === 'trend') return st?.trend ?? Number.NEGATIVE_INFINITY
+  if (sortKey.value === 'stuck') return props.stuckCounts == null ? 0 : (props.stuckCounts[s.student_id] ?? -1)
   return targetsOf(s).weak.length
 }
-function toggleSort(key: 'avg' | 'trend' | 'weak') {
+function toggleSort(key: 'avg' | 'trend' | 'weak' | 'stuck') {
   if (sortKey.value === key) sortDir.value *= -1
   else { sortKey.value = key; sortDir.value = -1 }
 }
-function sortOrder(key: 'avg' | 'trend' | 'weak') {
+function sortOrder(key: 'avg' | 'trend' | 'weak' | 'stuck') {
   return sortKey.value === key ? (sortDir.value === 1 ? 'ascending' : 'descending') : 'none'
 }
 
@@ -223,8 +225,13 @@ function toggle(set: Set<string>, key: string) {
   else set.add(key)
 }
 
-function openStudent(student: TrainingOverviewStudent) {
-  void router.push({ name: 'student-evidence', params: { studentId: student.student_id }, query: { from: 'overview' } })
+function stuckCountOf(student: TrainingOverviewStudent): number | null {
+  if (props.stuckCounts == null) return null
+  const value = props.stuckCounts[student.student_id]
+  return value === undefined ? null : value
+}
+function openStuckChain(student: TrainingOverviewStudent) {
+  openStudentStuckChain(student.student_id)
 }
 function openType(key: string) {
   void router.push({ name: 'knowledge-overview', query: { view: 'types', focus: key } })
@@ -295,11 +302,14 @@ watch(() => route.query.student, (id) => {
           <th class="is-sortable" :aria-sort="sortOrder('weak')">
             <AppButton variant="ghost" size="small" :aria-label="`按${weakTargetLabel}数量排序`" @click="toggleSort('weak')">{{ weakTargetLabel }}<span v-if="sortKey === 'weak'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
           </th>
+          <th class="is-sortable" :aria-sort="sortOrder('stuck')">
+            <AppButton variant="ghost" size="small" title="本学期同一关键步骤或知识点在至少 2 道小问独立失分的个数，点数字看卡点链路" aria-label="按反复卡点数量排序" @click="toggleSort('stuck')">反复卡点<span v-if="sortKey === 'stuck'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+          </th>
         </tr></thead>
         <tbody>
-          <tr v-if="!rows.length"><td colspan="8"><StatePanel kind="empty" compact title="当前筛选条件下没有匹配的学生。" /></td></tr>
+          <tr v-if="!rows.length"><td colspan="9"><StatePanel kind="empty" compact title="当前筛选条件下没有匹配的学生。" /></td></tr>
           <template v-for="item in rowItems" :key="item.type === 'divider' ? 'd-' + item.label : item.student.student_id">
-            <tr v-if="item.type === 'divider'" class="standing-divider"><td colspan="8">{{ item.label }}</td></tr>
+            <tr v-if="item.type === 'divider'" class="standing-divider"><td colspan="9">{{ item.label }}</td></tr>
             <template v-else>
               <tr class="standing-row" :class="{ 'is-open': expanded.has(item.student.student_id), 'is-checked': checked.has(item.student.student_id) }"
                 @click="toggle(expanded, item.student.student_id)">
@@ -336,8 +346,12 @@ watch(() => route.query.student, (id) => {
                     <b class="weaknum" :class="{ zero: !targetsOf(item.student).weak.length }">{{ targetsOf(item.student).weak.length }}</b>
                     <span v-if="targetsOf(item.student).weak.length" class="weaknames">{{ weakPreview(item.student) }}</span>
                   </span></td>
+                <td><button type="button" class="standing-stuck" :aria-label="`查看 ${item.student.student_name} 的卡点链路`" @click.stop="openStuckChain(item.student)">
+                    <template v-if="stuckCountOf(item.student) === null">—</template>
+                    <b v-else class="weaknum" :class="{ zero: !stuckCountOf(item.student) }">{{ stuckCountOf(item.student) }}</b>
+                  </button></td>
               </tr>
-              <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row"><td colspan="8">
+              <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row"><td colspan="9">
                 <div class="detail-grid">
                   <div class="chart-box"><h4>各场位置（当前考试范围）</h4><span v-html="standingDetailChart(pointsOf(item.student))"></span></div>
                   <div class="weak-box">
@@ -354,7 +368,7 @@ watch(() => route.query.student, (id) => {
                       </div>
                     </template>
                     <p v-else class="fnote">暂无明显薄弱项</p>
-                    <button type="button" class="link-btn2" @click.stop="openStudent(item.student)">查看作答证据</button>
+                    <button type="button" class="link-btn2" @click.stop="openStuckChain(item.student)">看卡点链路</button>
                   </div>
                 </div>
               </td></tr>
@@ -387,4 +401,13 @@ watch(() => route.query.student, (id) => {
   line-height: var(--line-height-body);
   text-align: left;
 }
+.standing-stuck {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.standing-stuck:hover .weaknum { text-decoration: underline; }
 </style>

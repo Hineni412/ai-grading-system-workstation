@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from backend.files.session_originals import originals_state
 from backend.api.app import ApiError, ErrorResponse
-from backend.error_causes import display_error_category
 from backend.api.dependencies import (
     get_grading_db,
     get_question_bank_db_path,
@@ -19,9 +17,6 @@ from backend.api.dependencies import (
 from backend.api.schemas.students import (
     StudentDeleteResponse,
     StudentDeletionImpactResponse,
-    StudentExamResultItem,
-    StudentExamResultSession,
-    StudentExamResultsResponse,
     StudentImportCommitRequest,
     StudentImportCommitResponse,
     StudentImportPreviewResponse,
@@ -282,109 +277,6 @@ def update_student(
 
 
 @router.get(
-    "/students/{student_id}/exam-results",
-    response_model=StudentExamResultsResponse,
-    responses={404: {"model": ErrorResponse, "description": "Student not found"}},
-)
-def get_student_exam_results(
-    student_id: int,
-    only_deducted: bool = Query(default=True),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=10, ge=1, le=100),
-    curriculum_volume_id: str | None = Query(default=None, max_length=100),
-    db: GradingRepositoryAccess = Depends(get_grading_db),
-    students: StudentRepositoryGateway = Depends(get_student_repository),
-    question_bank_db_path: Path = Depends(get_question_bank_db_path),
-) -> StudentExamResultsResponse:
-    student_row = next(
-        (
-            row
-            for row in students.list_students()
-            if int(row["id"]) == int(student_id)
-        ),
-        None,
-    )
-    if student_row is None:
-        raise ApiError(
-            404,
-            "student_not_found",
-            "Student not found",
-            {"student_id": int(student_id)},
-        )
-    rows = student_exam_evidence(db, question_bank_db_path, [int(student_id)], curriculum_volume_id)
-    if only_deducted:
-        rows = [row for row in rows if row.get("is_deducted")]
-
-    sessions: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        session_id = int(row["session_id"])
-        result_id = int(row["result_id"])
-        detail_id = int(row["detail_id"])
-        bucket = sessions.setdefault(
-            session_id,
-            {
-                "session_id": session_id,
-                "session_name": str(row.get("session_name") or ""),
-                "graded_at": row.get("graded_at"),
-                "exam_created_at": row.get("exam_created_at"),
-                "result_id": result_id,
-                "student_score": float(row.get("student_score") or 0.0),
-                "total_score": float(row.get("total_score") or 0.0),
-                "items": [],
-            },
-        )
-        bucket["items"].append(
-            StudentExamResultItem(
-                detail_id=detail_id,
-                question_id=str(row.get("question_id") or ""),
-                bank_question_id=row.get("bank_question_id"),
-                score_awarded=float(row['score_awarded']) if row.get('score_awarded') is not None else None,
-                max_score=row.get("max_score"),
-                deduction_amount=row.get("deduction_amount"),
-                deduction_reason=row.get("deduction_reason"),
-                error_category=(
-                    display_error_category(row.get("error_category")) or None
-                ),
-                error_summary=row.get("error_summary"),
-                evidence_url=row.get('diagnosis_evidence_url') or (
-                    f"/api/sessions/{session_id}/results/{result_id}"
-                    f"/details/{detail_id}/crop"
-                ) if originals_state(db.db_path.parent.parent, session_id) not in {"clearing", "cleared"} else None,
-            )
-        )
-    ordered = sorted(
-        sessions.values(),
-        key=lambda bucket: (
-            str(bucket.get("graded_at") or bucket.get("exam_created_at") or ""),
-            int(bucket["session_id"]),
-        ),
-        reverse=True,
-    )
-    total = len(ordered)
-    offset = (page - 1) * page_size
-    from backend.step_diagnosis import build_session_step_diagnosis
-    for bucket in ordered[offset : offset + page_size]:
-        diagnosis = build_session_step_diagnosis(
-            db, bucket["session_id"], student_ids=[int(student_id)],
-            question_bank_path=question_bank_db_path,
-        )
-        items = diagnosis.students.get(int(student_id), {})
-        for item in bucket["items"]:
-            item.step_diagnosis = items.get(item.question_id)
-    return StudentExamResultsResponse(
-        student=_student_response(student_row),
-        sessions=[
-            StudentExamResultSession(**bucket)
-            for bucket in ordered[offset : offset + page_size]
-        ],
-        total_sessions=total,
-        page=page,
-        page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size,
-    )
-
-
-@router.get(
     "/students/{student_id}/key-step-repeats",
     response_model=StudentKeyStepRepeatsResponse,
     responses={404: {"model": ErrorResponse, "description": "Student not found"}},
@@ -392,8 +284,6 @@ def get_student_exam_results(
 def get_student_key_step_repeats(
     student_id: int,
     curriculum_volume_id: str | None = Query(default=None, max_length=100),
-    only_deducted: bool = Query(default=True),
-    page_size: int = Query(default=10, ge=1, le=100),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     students: StudentRepositoryGateway = Depends(get_student_repository),
     question_bank_db_path: Path = Depends(get_question_bank_db_path),
@@ -406,22 +296,13 @@ def get_student_key_step_repeats(
         raise ApiError(404, "student_not_found", "Student not found", {"student_id": int(student_id)})
     rows = student_exam_evidence(db, question_bank_db_path, [int(student_id)], curriculum_volume_id)
     session_ids = sorted({int(row["session_id"]) for row in rows})
-    evidence_rows = [row for row in rows if row.get("is_deducted")] if only_deducted else rows
-    evidence_sessions = {
-        int(row["session_id"]): row
-        for row in evidence_rows
+    evidence_by_item = {
+        (int(row["session_id"]), str(row.get("question_id") or "")): row
+        for row in rows
     }
-    ordered_sessions = sorted(
-        evidence_sessions.values(),
-        key=lambda row: (
-            str(row.get("graded_at") or row.get("exam_created_at") or ""),
-            int(row["session_id"]),
-        ),
-        reverse=True,
-    )
-    session_pages = {
-        int(row["session_id"]): index // page_size + 1
-        for index, row in enumerate(ordered_sessions)
+    originals = {
+        session_id: originals_state(db.db_path.parent.parent, session_id)
+        for session_id in session_ids
     }
     from backend.step_diagnosis import (
         build_session_step_diagnosis,
@@ -444,7 +325,18 @@ def get_student_key_step_repeats(
     for entries in (repeats["repeated"], repeats["singles"], chains["nodes"]):
         for entry in entries:
             for item in entry["items"]:
-                item["evidence_page"] = session_pages.get(int(item["session_id"]))
+                row = evidence_by_item.get((int(item["session_id"]), str(item["question_id"])))
+                if row is None:
+                    item["evidence_url"] = None
+                    item["bank_question_id"] = None
+                    continue
+                item["bank_question_id"] = row.get("bank_question_id")
+                item["evidence_url"] = (
+                    row.get("diagnosis_evidence_url") or (
+                        f"/api/sessions/{int(row['session_id'])}/results/{int(row['result_id'])}"
+                        f"/details/{int(row['detail_id'])}/crop"
+                    )
+                ) if originals.get(int(item["session_id"])) not in {"clearing", "cleared"} else None
     return StudentKeyStepRepeatsResponse(
         student=_student_response(student_row), **repeats, chains=chains,
     )

@@ -5,6 +5,7 @@ import { RouterView, useRoute } from 'vue-router'
 import AppSidebar from '../components/shell/AppSidebar.vue'
 import AppTopbar from '../components/shell/AppTopbar.vue'
 import CommandPalette from '../components/shell/CommandPalette.vue'
+import StudentStuckChainDialog from '../components/students/StudentStuckChainDialog.vue'
 import TaskCenterDock from '../components/shell/TaskCenterDock.vue'
 import { gradingRunRouteDefinition } from '../navigation'
 import { useReviewDraftStore } from '../stores/review-drafts'
@@ -213,6 +214,7 @@ onBeforeUnmount(() => {
       </RouterView>
     </main>
     <CommandPalette v-model:open="paletteOpen" />
+    <StudentStuckChainDialog />
     <TaskCenterDock />
   </div>
 </template>

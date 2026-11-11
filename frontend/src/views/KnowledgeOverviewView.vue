@@ -24,6 +24,7 @@ import TypeStuckChainDialog from '../components/knowledge-overview/TypeStuckChai
 import { STANDING_TIER_META, compareFocusNodes, formatPercent, shortNodeName, tierOf } from '../components/knowledge-overview/model'
 import { chapterMetrics, nodeMastery, rateBand, isItem, nodeLocation, relatedNodes, volumeItems } from '../components/knowledge-overview/metrics'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
+import { openStudentStuckChain } from '../features/student-stuck-chain/dialog'
 import { presetFocusedTraining } from '../features/training/paper-selection-session'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../stores/mastery-overview'
@@ -151,7 +152,7 @@ const studentNames = computed(() => new Map(
   (overview.value?.students ?? []).map(s => [s.student_id, s.student_name])))
 
 function openKeyStepStudent(studentId: string, key: string): void {
-  void router.push({ name: 'student-evidence', params: { studentId }, query: { keyStep: key } })
+  openStudentStuckChain(studentId, key)
 }
 
 function sessionShortName(name: string): string {
@@ -206,7 +207,7 @@ function toggleOtherGroup(key: string): void {
   openOtherGroups.value = next
 }
 
-watch([selected, () => curriculum.selectedVolumeId, () => store.scopeSelection], ([node]) => {
+watch([selected, () => curriculum.selectedVolumeId, () => store.scopeSelection, view], ([node]) => {
   definitionOpen.value = false
   definitionClamped.value = false
   void nextTick(measureDefinitionClamp)
@@ -215,7 +216,7 @@ watch([selected, () => curriculum.selectedVolumeId, () => store.scopeSelection],
   openKeyStep.value = ''
   typicalOpen.value = false
   openOtherGroups.value = new Set()
-  if (node?.kind === 'type') void loadKeyStepStats()
+  if (node?.kind === 'type' || view.value === 'students') void loadKeyStepStats()
 })
 const hiddenTypeCount = computed(() => typeMode.value
   ? (overview.value?.nodes ?? []).filter(n => n.kind === 'type' && n.in_volume !== false && n.evidence_student_count === 0).length
@@ -255,7 +256,7 @@ function onBlank(event: MouseEvent) {
   if (!target.closest('button, [role="button"], summary, a, input, tr, .mastery-map-drawer, .overview-scope-definition')) void close()
 }
 function onEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || document.querySelector('.type-stuck-chain-dialog')) return
+  if (event.key !== 'Escape' || document.querySelector('.app-dialog')) return
   event.preventDefault()
   void close()
 }
@@ -294,6 +295,7 @@ onMounted(() => {
     query: view.value === 'types' ? queryFor()
       : { view: 'students', ...(typeof route.query.student === 'string' ? { student: route.query.student } : {}) },
   })
+  if (view.value === 'students') void loadKeyStepStats()
   document.addEventListener('keydown', onEscape)
 })
 onBeforeUnmount(() => {
@@ -338,7 +340,7 @@ onBeforeUnmount(() => {
         :title="store.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'"
       />
       <KeepAlive>
-        <StudentStandingView v-if="view === 'students'" :overview="overview" />
+        <StudentStandingView v-if="view === 'students'" :overview="overview" :stuck-counts="keyStepStats?.student_stuck_counts ?? null" />
       </KeepAlive>
 
       <template v-if="view === 'types'">
@@ -420,7 +422,7 @@ onBeforeUnmount(() => {
               <template v-if="step.repeated_students.length">
                 <p class="drawer-key-step__label">其中反复卡住</p>
                 <div class="student-tier-chips drawer-key-step__chips">
-                  <button v-for="student in step.repeated_students" :key="student.student_id" type="button" class="student-tier-chip" :title="`打开 ${student.student_name} 的作答证据并定位到此关键步骤`" @click="openKeyStepStudent(student.student_id, step.key)">{{ student.student_name }}</button>
+                  <button v-for="student in step.repeated_students" :key="student.student_id" type="button" class="student-tier-chip" :title="`打开 ${student.student_name} 的卡点链路并定位到此关键步骤`" @click="openKeyStepStudent(student.student_id, step.key)">{{ student.student_name }}</button>
                 </div>
               </template>
               <p v-else class="drawer-key-step__label drawer-key-step__label--muted">本关键步骤暂无反复卡住的学生（需同一学生 ≥2 道小问独立失分）。</p>

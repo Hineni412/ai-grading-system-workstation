@@ -36,6 +36,7 @@ import {
   invalidateClassAnalysis,
   rememberClassAnalysis,
 } from './class-analysis-cache'
+import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
 
 const props = defineProps<{
   sessionId: number | null
@@ -237,11 +238,7 @@ function toggleRepeatedStudents(stepKey: string): void {
   expandedRepeatedStep.value = expandedRepeatedStep.value === stepKey ? null : stepKey
 }
 function openRepeatedStudent(studentId: string, stepKey: string): void {
-  void router.push({
-    name: 'student-evidence',
-    params: { studentId },
-    query: { keyStep: stepKey },
-  })
+  openStudentStuckChain(studentId, stepKey)
 }
 const selectedHotspot = computed(() => hotspots.value.find((entry) => entry.key === selectedStepKey.value) ?? hotspots.value[0] ?? null)
 const hotspotQuestions = computed(() => {

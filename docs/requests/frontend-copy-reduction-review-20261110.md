@@ -35,7 +35,7 @@ theme: paper
 | 编号与位置 | 当前文字 | 建议及理由 | 核对依据 |
 | --- | --- | --- | --- |
 | 06 新建导入成绩考试的表单 | “填写本次考试的名称、教学学期和日期。” | 删除。下方三个字段已经分别标明名称、教学学期和日期。材料格式与可选材料的说明保留。 | [源码分支](../../frontend/src/components/config/SessionDraftPanel.vue#L137) |
-| 07 学生作答证据的反复卡点空状态 | “暂无反复卡点（需同一步骤在至少 2 道小问独立失分）” | 改为“暂无反复卡点”。卡片标题旁已经说明同一条件和本学期范围。 | [源码分支](../../frontend/src/components/students/StudentKeyStepRepeatsCard.vue#L91) |
+| 07 学生作答证据的反复卡点空状态 | “暂无反复卡点（需同一步骤在至少 2 道小问独立失分）” | 改为“暂无反复卡点”。卡片标题旁已经说明同一条件和本学期范围。 | [源码分支](../../frontend/src/components/students/StudentStuckChainDialog.vue) |
 | 08 训练草稿的学生试卷列表 | “已生成的试卷可分别查看和下载” | 删除。下方已有文件状态与下载按钮；公式需要打印前核对的提示保留。 | [源码分支](../../frontend/src/components/training/PersonalizedRecommendationDraft.vue#L918) |
 | 09 教研提升的全部班级视图 | “回看已批改试卷，评价命题效果” | 删除。当前标签“试卷评价”已经说明用途。选择单班后显示的统计范围提醒继续保留。 | 页面与源码（`TeachingResearchView.vue` 已并入成绩中心） |
 

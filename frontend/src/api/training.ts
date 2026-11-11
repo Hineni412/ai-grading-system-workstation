@@ -1956,6 +1956,7 @@ export interface KeyStepTypeChains {
 export interface TrainingKeyStepTypeStatsResponse {
   types: Record<string, KeyStepTypeStat[]>
   chains: Record<string, KeyStepTypeChains>
+  student_stuck_counts: Record<string, number>
 }
 export interface TrainingDraftKeyStepMatch { key: string; name: string }
 export interface TrainingDraftKeyStepMatchesResponse {
@@ -2026,7 +2027,12 @@ function decodeKeyStepTypeStats(value: unknown): TrainingKeyStepTypeStatsRespons
   if (!isRecord(chains) || !Object.values(chains).every(isKeyStepTypeChains)) {
     throw new Error('Invalid key step type stats')
   }
-  return { types: value.types, chains } as unknown as TrainingKeyStepTypeStatsResponse
+  const stuckCounts = value.student_stuck_counts === undefined ? {} : value.student_stuck_counts
+  if (!isRecord(stuckCounts)
+    || !Object.values(stuckCounts).every(count => isInteger(count, 0))) {
+    throw new Error('Invalid key step type stats')
+  }
+  return { types: value.types, chains, student_stuck_counts: stuckCounts } as unknown as TrainingKeyStepTypeStatsResponse
 }
 
 function isTrainingDraftKeyStepMatch(value: unknown): value is TrainingDraftKeyStepMatch {

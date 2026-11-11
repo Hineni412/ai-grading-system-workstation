@@ -15,7 +15,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 
 
 _VALUE_PREFIX = b"SMV1\0"
-_KEY_STEP_EVIDENCE = "key-step-evidence-v2:"
+_KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
 
 
 def _value_contexts(blob):
@@ -523,6 +523,7 @@ class SemesterMasteryStore:
                 fields = ("student_id", "student_name", "student_code", "class_id")
                 header = {"sessions": key_step_data["sessions"],
                           "steps": key_step_data.get("steps") or {},
+                          "stuck_counts": key_step_data.get("stuck_counts") or {},
                           "students": [{field: student[field] for field in fields}
                                        for student in key_step_data["students"]],
                           "score_profiles": profile["scope"].get("student_score_profiles") or {}}

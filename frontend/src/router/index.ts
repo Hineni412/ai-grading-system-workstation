@@ -95,9 +95,9 @@ const routes: RouteRecordRaw[] = [
     name: 'student-evidence',
     component: () => import('../views/StudentEvidenceView.vue'),
     meta: {
-      title: '学生作答证据',
-      description: '按考试场次查看学生的得分、扣分原因与作答图像证据',
-      breadcrumb: '知识与训练 / 学生作答证据',
+      title: '错题作答证据',
+      description: '按考试场次查看群体或单个学生在某知识点下的答错记录与作答图像证据',
+      breadcrumb: '知识与训练 / 错题作答证据',
     },
   },
   {

@@ -740,7 +740,7 @@ def _parent_question_label(question_id: str) -> str:
     return question_id.rsplit("(P", 1)[0] if "(P" in question_id else question_id
 
 
-def _key_step_type_evidence(service, profile, *, assessment_rows=None):
+def _key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=None):
     """Prepare the existing step diagnosis once in the semester publish job."""
     student_ids = [int(student["student_id"]) for student in profile.get("students") or []]
     sessions = profile.get("exam_scope", {}).get("sessions") or []
@@ -810,7 +810,17 @@ def _key_step_type_evidence(service, profile, *, assessment_rows=None):
                     if steps[uid][1] or steps[uid][2]:
                         rows.setdefault(str(student_id), []).append((order, *uid, state))
                         order += 1
-    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows, "steps": steps}
+    from backend.step_diagnosis import collect_student_stuck_chains
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+    volume = curriculum_volume(volume_id=volume_id) if volume_id else None
+    stuck_order = int(volume["order"]) if volume else None
+    stuck_counts = {}
+    for student_id in student_ids:
+        chains = collect_student_stuck_chains(diagnoses, student_id, stuck_order)
+        stuck_counts[str(student_id)] = len({
+            node["key"] for node in chains["nodes"] if node["fails"] >= 2})
+    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows,
+            "steps": steps, "stuck_counts": stuck_counts}
 
 
 def _key_step_type_stats(evidence, volume_id=None):
@@ -921,7 +931,13 @@ def _key_step_type_stats(evidence, volume_id=None):
             node["observed"] = len(observed[node["key"]])
             node["students"] = sorted(failed[node["key"]])
         chains[type_key] = {**layout, "observed": len(chain["students"])}
-    return TrainingKeyStepTypeStatsResponse(types=result, chains=chains)
+    student_ids = {str(student["student_id"]) for student in evidence["students"]}
+    stuck_counts = {
+        str(student_id): int(count)
+        for student_id, count in (evidence.get("stuck_counts") or {}).items()
+        if str(student_id) in student_ids}
+    return TrainingKeyStepTypeStatsResponse(
+        types=result, chains=chains, student_stuck_counts=stuck_counts)
 
 
 def _published_key_step_type_stats(service, scope, exam_scope):
@@ -971,7 +987,9 @@ def build_key_step_type_stats(
         if result is None:
             profile = service.build_profiles(scope=scope, exam_scope=exam_scope)
             result = _key_step_type_stats(
-                _key_step_type_evidence(service, profile), exam_scope.get("curriculum_volume_id"))
+                _key_step_type_evidence(
+                    service, profile, volume_id=exam_scope.get("curriculum_volume_id")),
+                exam_scope.get("curriculum_volume_id"))
         return _display_response(result.model_dump_json().encode(), service.stale_semester_publication)
     except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError, ValueError) as exc:
         raise ApiError(503, "training_database_unavailable", "Training data is temporarily unavailable") from exc
