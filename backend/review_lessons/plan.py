@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 
+from question_bank.services.calculation_layout import reflow_calculation_markup
+
 from .store import LessonError
 
 TIERS = ("精讲", "略讲", "不讲")
@@ -86,6 +88,8 @@ def apply_plan(source, plan):
                 block["cards"] = list(wanted)
     for cid, cplan in plan["cards"].items():
         card = deck["cards"][cid]
+        if card.get("stems"):
+            card["stems"] = [reflow_calculation_markup(stem) for stem in card["stems"]]
         card["tier"], card["arranged"] = cplan["tier"], bool(cplan["arranged"])
         for iid, iplan in cplan["items"].items():
             item = next(i for i in card["items"] if i["id"] == iid)

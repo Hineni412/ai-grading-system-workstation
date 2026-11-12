@@ -15,6 +15,9 @@ from .exporter import render_deck
 from .store import LOCK, LessonError, LessonStore, read_json
 
 
+_EXPORT_LAYOUT_VERSION = 2
+
+
 def submit_export(store, revision, db, manager, file_service, *, reports_dir, data_root, bank_path):
     with LOCK:
         draft = store.check_revision(revision)
@@ -22,9 +25,9 @@ def submit_export(store, revision, db, manager, file_service, *, reports_dir, da
         jobs, _ = manager.list(session_id=draft["session_id"], job_types=("review_lesson_export",), limit=100)
         for job in jobs:
             payload = job.payload
-            # 只复用同一 deck 格式、同一范围、同一修订的导出，旧格式任务不复用。
+            # 旧排版的文件保留，新导出按当前排版生成。
             if payload.get("format") != "deck" or payload.get("class_name") != draft["class_name"] \
-                    or payload.get("revision") != revision:
+                    or payload.get("revision") != revision or payload.get("layout_version") != _EXPORT_LAYOUT_VERSION:
                 continue
             if job.status in {"queued", "running"}:
                 return job
@@ -38,7 +41,7 @@ def submit_export(store, revision, db, manager, file_service, *, reports_dir, da
         write_json_atomic(store.root / "exports" / f"{input_id}.json", draft)
         return manager.submit("review_lesson_export", dict(
             session_id=draft["session_id"], class_name=draft["class_name"],
-            revision=revision, input_id=input_id, format="deck",
+            revision=revision, input_id=input_id, format="deck", layout_version=_EXPORT_LAYOUT_VERSION,
             report_type="review_lesson_html"))
 
 

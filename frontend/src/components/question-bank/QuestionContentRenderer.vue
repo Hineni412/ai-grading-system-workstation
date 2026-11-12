@@ -429,9 +429,13 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
         </div>
       </div>
     </template>
-    <QuestionHtmlBlock v-else-if="fallback && typesetText" :html="fallbackHtml()" typeset-text />
-    <!-- eslint-disable-next-line vue/no-v-html -->
-    <p v-else-if="fallback" class="question-content__fallback" v-html="fallbackHtml()" />
+    <QuestionHtmlBlock
+      v-else-if="fallback"
+      class="question-content__fallback"
+      :html="fallbackHtml()"
+      :typeset-text="typesetText"
+      calculation-fallback
+    />
     <p v-else-if="!supplementalImageUrls.length" class="question-content__empty">{{ emptyLabel }}</p>
 
     <div v-if="supplementalImageUrls.length" class="question-content__media question-content__media--supplemental">

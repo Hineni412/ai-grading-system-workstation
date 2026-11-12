@@ -859,6 +859,14 @@ class PaperLatexLayout:
         return body.replace(r"\hline", r"\hline " + cue, 1), measure
 
     def question_entries(self, blocks, *, data_root, number=0):
+        if self.mode == "question":
+            calculation_rows = lr.calculation_latex_rows(
+                blocks, number=number,
+                render_paragraph=lambda paragraph: run_segments(paragraph, {}, data_root=data_root),
+            )
+            if calculation_rows is not None:
+                return [("text", row, {"first": index == 0})
+                        for index, row in enumerate(calculation_rows)]
         entries = []
         numbered = False
         for b in blocks:

@@ -39,6 +39,7 @@ from question_bank.services.asset_path_service import (
     AmbiguousQuestionBankAssetPathError,
     resolve_question_bank_asset_path,
 )
+from question_bank.services.calculation_layout import layout_calculation_preview
 from question_bank.services.preview_html import block_preview_html
 from question_bank.services.question_revision import (
     question_revision,
@@ -4536,6 +4537,8 @@ def _public_rich_content(
                     ],
                 }
             )
+        if key == "question_blocks":
+            projected_blocks = layout_calculation_preview(projected_blocks)
         public[key] = projected_blocks
         public[key.replace("blocks", "block_count")] = len(projected_blocks)
     return public

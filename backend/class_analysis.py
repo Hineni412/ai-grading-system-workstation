@@ -2125,7 +2125,7 @@ def class_question_preview(
         text += "\n" + "\n".join(f"{label}. {value}" for label, value in options.items())
     elif isinstance(options, list):
         text += "\n" + "\n".join(str(value) for value in options)
-    blocks = _project_config_rich_blocks(text)
+    blocks = _project_config_rich_blocks(text, calculation_stem=True)
     return {
         "question_id": question_id,
         "parent_question_id": parent,

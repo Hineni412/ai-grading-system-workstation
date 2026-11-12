@@ -20,12 +20,14 @@ const props = withDefaults(defineProps<{
   inline?: boolean
   imageAlt?: string
   typesetText?: boolean
+  calculationFallback?: boolean
 }>(), {
   imageAlt: '题目图片',
   html: '',
   text: '',
   inline: false,
   typesetText: false,
+  calculationFallback: false,
 })
 
 const emit = defineEmits<{
@@ -38,9 +40,16 @@ const renderedHtml = computed(() => {
   if (props.html) container.innerHTML = props.html
   else container.textContent = props.text
   if (props.inline) {
+    const parts = [...container.querySelectorAll('.calculation-part')]
+    if (parts.length > 1) {
+      for (const part of parts.slice(1)) part.remove()
+      parts[0]?.append(' …')
+    }
     container.querySelectorAll('img').forEach(node => node.remove())
     container.querySelectorAll('table').forEach(node => node.replaceWith(node.textContent ?? ''))
     container.querySelectorAll('p,div,br').forEach(node => node.replaceWith(...node.childNodes, ' '))
+  } else if (props.calculationFallback) {
+    layoutTextCalculations(container)
   }
   return container.innerHTML
 })
@@ -48,7 +57,7 @@ const renderedHtml = computed(() => {
 async function hydrateFormulas(): Promise<void> {
   const root = host.value
   if (!root) return
-  if (props.typesetText || props.text) {
+  if (props.typesetText || props.text || root.querySelector('.calculation-parts')) {
     markDelimitedFormulas(root)
     markLinearFormulas(root)
   }
@@ -74,6 +83,41 @@ async function hydrateFormulas(): Promise<void> {
       target.classList.add('qm--done')
     }
   }
+}
+
+// Some saved drafts expose only a plain stem. Rich previews already carry the
+// server's layout, so this branch reads only labels separated in the plain text.
+function layoutTextCalculations(container: HTMLElement): void {
+  const source = container.innerHTML
+  const masked = source.replace(/<(u|sup|sub)>[\s\S]*?<\/\1>|\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]/g,
+    match => '\uFFFC'.repeat(match.length))
+  const circled = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+  const labels = [...masked.matchAll(/[（(][ \u3000]*([0-9０-９]{1,2})[ \u3000]*[）)]|([①-⑳])/g)]
+  const first = labels[0]
+  if (!first || /&lt;(?:table|img)\b|\[\[IMAGE:/i.test(source)) return
+  const heading = masked.slice(0, first.index).trim()
+    .replace(/^(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)\s*/, '')
+    .replace(/[（(]\s*(?:本小题|本题|满分|每题)?\s*\d+(?:\.\d+)?\s*分\s*[）)]/, '').trim()
+  const instruction = /^(?:请\s*)?(?:分别\s*)?(?:直接\s*)?(?:计算|化简(?:并求值)?|先化简[，,]\s*再求值|求值|因式分解|分解因式|解(?:下列)?(?:方程|不等式)(?:组)?)(?:\s*(?:下列|以下|下面)?\s*各?\s*(?:题|式|方程|不等式)(?:组)?)?\s*[：:。]?/
+  if (heading && heading.replace(instruction, '').trim()) return
+  const parts = labels.filter((label, index) => index === 0
+    || /(?:[；;。]\s*|\s{2,}|[\n\r\t\u3000])$/.test(masked.slice(0, label.index)))
+  if (parts.length < 2) return
+  const html: string[] = []
+  for (const [index, label] of parts.entries()) {
+    const number = label[1] ? Number(label[1].normalize('NFKC')) : circled.indexOf(label[2]!) + 1
+    const start = label.index + label[0].length
+    const end = parts[index + 1]?.index ?? source.length
+    const visible = masked.slice(start, end).trim().replace(instruction, '')
+    if (number !== index + 1 || /[\u3400-\u9fff]/.test(visible) || !/[0-9０-９+−×÷=√^\uFFFC]/.test(visible)) return
+    const body = source.slice(start, end).trim()
+    const width = body.replace(/<[^>]+>/g, '').length * .7
+    const wide = width > 15 ? ' calculation-part--wide' : ''
+    html.push(`<div class="calculation-part${wide}" style="--calculation-width:${width + 4}em"><span class="calculation-label">${label[0].replace(/\s+/g, '')}</span><div class="calculation-body">${body}</div></div>`)
+  }
+  const prompt = source.slice(0, first.index).trim().replace(/^(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)\s*/, '')
+  container.innerHTML = (prompt ? `<div class="calculation-heading">${prompt}</div>` : '')
+    + `<div class="calculation-parts">${html.join('')}</div>`
 }
 
 function markDelimitedFormulas(root: HTMLElement): void {
@@ -237,6 +281,37 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
 .question-html--inline :deep(.qm--display) {
   display: inline;
   margin: 0;
+}
+
+.question-html :deep(.calculation-parts) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .4em 1.25em;
+  margin-block: .35em;
+}
+
+.question-html :deep(.calculation-part) {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 1fr);
+  align-items: baseline;
+  flex: 1 0 calc(50% - .625em);
+  min-inline-size: min(100%, var(--calculation-width, 0px));
+  max-inline-size: 100%;
+}
+
+.question-html :deep(.calculation-part--wide) { flex-basis: 100%; }
+.question-html :deep(.calculation-label) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.question-html :deep(.calculation-body) { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-html :deep(.calculation-body .qm) { white-space: normal; }
+.question-html :deep(.calculation-body .qm--display),
+.question-html :deep(.calculation-body .katex-display),
+.question-html :deep(.calculation-body .katex-display > .katex),
+.question-html :deep(.calculation-body .katex-display > .katex > .katex-html) {
+  display: inline;
+  margin: 0;
+  text-align: start;
+  white-space: normal;
 }
 
 .question-html :deep(.katex) {

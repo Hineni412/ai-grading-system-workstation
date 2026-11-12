@@ -8,6 +8,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 
 const props = defineProps<{
   open: boolean
@@ -46,6 +47,10 @@ watch(
 
 function snippet(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 80)
+}
+
+function calculationSnippet(question: QuestionBankListItem): string | undefined {
+  return question.rich_content?.question_blocks.find(block => block.html?.includes('class="calculation-parts"'))?.html
 }
 
 async function load(): Promise<void> {
@@ -118,7 +123,8 @@ onBeforeUnmount(() => {
               <div>
                 <p>{{ question.paper_title || '未命名试卷' }}</p>
                 <h3>第 {{ question.question_number || question.id }} 题</h3>
-                <p>{{ snippet(question.question_text) || '本题暂无题干预览' }}</p>
+                <p v-if="calculationSnippet(question)"><QuestionHtmlBlock :html="calculationSnippet(question)" inline typeset-text /></p>
+                <p v-else>{{ snippet(question.question_text) || '本题暂无题干预览' }}</p>
               </div>
               <AppButton variant="primary" @click="openQuestion(question)">
                 打开核对

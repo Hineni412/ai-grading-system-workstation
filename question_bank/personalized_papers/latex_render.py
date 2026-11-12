@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from question_bank.personalized_papers.rendering import PaperRenderError, training_answer_lines
+from question_bank.services.calculation_layout import SHORT_CALCULATION_EM, calculation_word_layout
 from question_bank.services.rich_content_service import (
     strip_leading_question_number,
     strip_question_source_score_blocks,
@@ -579,6 +580,45 @@ def _is_option_picture_paragraph(element: ET.Element) -> bool:
     return bool(_OPTION_LETTER.match(visible))
 
 
+def calculation_latex_rows(
+    blocks: Sequence[Mapping[str, Any]], *,
+    number: int | str,
+    render_paragraph: Callable[[ET.Element], str],
+) -> list[str] | None:
+    layout = calculation_word_layout(
+        blocks, selected_parts=bool(blocks and blocks[0].get("selected_calculation_parts")),
+    )
+    if layout is None:
+        return None
+    heading = render_paragraph(ET.fromstring(layout.heading)) if layout.heading else ""
+    rows = [rf"\noindent\textbf{{{number}.}} {heading}\par" + "\n"]
+    parts = [
+        (rf"\makebox[3.2em][l]{{{_escape_latex(part.label)}}}"
+         + render_paragraph(ET.fromstring(part.body)), part.width_em <= SHORT_CALCULATION_EM)
+        for part in layout.parts
+    ]
+
+    def single(body: str) -> str:
+        return r"{\raggedright\hangindent=3.2em\hangafter=1\noindent " + body + "\\par}\n"
+
+    index = 0
+    while index < len(parts):
+        body, short = parts[index]
+        if short and index + 1 < len(parts) and parts[index + 1][1]:
+            right = parts[index + 1][0]
+            rows.append(
+                r"\begingroup\setbox0=\hbox{" + body + r"}\setbox2=\hbox{" + right + "}"
+                r"\dimen0=\wd0\ifdim\wd2>\dimen0\dimen0=\wd2\fi"
+                r"\ifdim\dimen0>.48\linewidth " + single(body) + single(right)
+                + r"\else\noindent\makebox[.5\linewidth][l]{\box0}\box2\par\fi\endgroup" + "\n"
+            )
+            index += 2
+        else:
+            rows.append(single(body))
+            index += 1
+    return rows
+
+
 def _question_blocks_latex(
     blocks: Sequence[Mapping[str, Any]],
     *,
@@ -587,6 +627,12 @@ def _question_blocks_latex(
     answer_lines: int = 0,
 ) -> str:
     """Convert frozen rich blocks to LaTeX, Word 式紧凑布局：图文并排不浮动。"""
+    calculation_rows = calculation_latex_rows(
+        blocks, number=number,
+        render_paragraph=lambda paragraph: _run_latex_segments(paragraph, {}, data_root=data_root),
+    )
+    if calculation_rows is not None:
+        return "".join(calculation_rows)
     infos: list[tuple[str, ET.Element, Mapping[str, str], Any]] = []
     cap_mm = (
         _IMAGE_BLOCK_OBJECTIVE_MAX_WIDTH_MM

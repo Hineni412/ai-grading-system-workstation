@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from question_bank.services.assembly_basket_state import SectionSpec
+from question_bank.services.calculation_layout import calculation_text_lines
 from question_bank.services.question_read_service import QuestionBankReadService
 
 _IMAGE_MARKER = re.compile(
@@ -147,7 +148,11 @@ def _question_lines(number: int, question: dict) -> list[str]:
         if str(value).strip()
     ]
     text = _clean_text(raw_text) or "题干缺失"
-    lines = [f"{number}. {text}", ""]
+    calculation = calculation_text_lines(text) if not (marker_paths or image_paths) else None
+    if calculation:
+        lines = [f"**{number}.**", "", *(f"{line}  " for line in calculation), ""]
+    else:
+        lines = [f"{number}. {text}", ""]
     if _dedupe_text([*marker_paths, *image_paths]):
         lines.extend(
             [

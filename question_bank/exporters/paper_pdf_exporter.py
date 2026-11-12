@@ -89,6 +89,7 @@ def _blocks(
     """
     blocks = list(_rich_blocks(metadata.rich_content, key))
     answer = key == "answer_blocks"
+    selected_parts = not answer and bool(question.get("_selected_part_count"))
     if answer and strip_echo:
         blocks = strip_answer_question_echo(
             list(_rich_blocks(metadata.rich_content, "question_blocks")),
@@ -101,6 +102,8 @@ def _blocks(
             blocks, question_number=str(question.get("question_number") or ""),
         )
         blocks = strip_leading_question_number(blocks, str(question.get('question_number') or ''))
+        if blocks and selected_parts:
+            blocks[0]["selected_calculation_parts"] = True
         text = strip_question_source_score(
             text, question_number=str(question.get("question_number") or ""),
         )
@@ -154,7 +157,8 @@ def _blocks(
             ).as_posix()
     for node in document.element.body:
         if lr._local_name(node.tag) in {"p", "tbl"}:
-            blocks.append({"xml": node.xml, "image_relationships": relationships})
+            blocks.append({"xml": node.xml, "image_relationships": relationships,
+                           "selected_calculation_parts": selected_parts})
     return blocks
 
 

@@ -3,10 +3,12 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
+import unicodedata
 import zipfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
@@ -14,6 +16,12 @@ from docx import Document as WordDocument
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
+
+from question_bank.services.calculation_layout import (
+    SHORT_CALCULATION_EM,
+    calculation_word_layout,
+    has_calculation_heading_or_number,
+)
 
 from .contracts import FormulaFallback, MathExpression, canonical_hash
 from .math_omml import build_math_expression
@@ -248,6 +256,7 @@ class SharedWordQuestionRenderer:
                         has_unrenderable_text_block = True
                     continue
                 element = parse_xml(xml)
+                _format_word_math(element)
                 if strip_leading_number and index == 0:
                     _strip_leading_question_number(element)
                 _style_rich_paragraphs(element, line_spacing=self.style.line_spacing)
@@ -475,7 +484,9 @@ class SharedWordQuestionRenderer:
     ) -> FormulaFallback | None:
         if expression.omml:
             try:
-                paragraph._p.append(parse_xml(expression.omml))
+                formula = parse_xml(expression.omml)
+                _format_word_math(formula)
+                paragraph._p.append(formula)
                 return None
             except Exception:
                 reason = "validated OMML could not be inserted"
@@ -522,6 +533,64 @@ class SharedWordQuestionRenderer:
         run.font.name = self.style.body_font_ascii
         run._element.rPr.rFonts.set(qn("w:eastAsia"), self.style.body_font)
         run.font.size = Pt(self.style.body_size_pt)
+
+
+def _format_word_math(element) -> None:
+    """Use upright glyphs for numerals and operators in the rendered copy."""
+    for run in list(element.iter(qn("m:r"))):
+        texts = run.findall(qn("m:t"))
+        if len(texts) != 1 or not (value := texts[0].text):
+            continue
+        properties = run.find(qn("m:rPr"))
+        if properties is not None and any(
+            properties.find(qn(tag)) is not None for tag in ("m:nor", "m:lit")
+        ):
+            continue
+        groups = [(upright, "".join(chars)) for upright, chars in groupby(
+            value, key=lambda char: char.isspace() or unicodedata.category(char)[0] in "NPS",
+        )]
+        if not any(upright and text.strip() for upright, text in groups):
+            continue
+        if len(groups) == 1:
+            _upright_math_run(run)
+            continue
+        if any(child.tag not in (qn("m:rPr"), qn("w:rPr"), qn("m:t")) for child in run):
+            continue
+        for index, (upright, text) in enumerate(groups):
+            fragment = deepcopy(run)
+            fragment_text = fragment.find(qn("m:t"))
+            fragment_text.text = text
+            if text != text.strip():
+                fragment_text.set(qn("xml:space"), "preserve")
+            fragment_properties = fragment.find(qn("m:rPr"))
+            if index and fragment_properties is not None:
+                for child in list(fragment_properties):
+                    if child.tag in (qn("m:brk"), qn("m:aln")):
+                        fragment_properties.remove(child)
+            if upright and text.strip():
+                _upright_math_run(fragment)
+            run.addprevious(fragment)
+        run.getparent().remove(run)
+
+
+def _upright_math_run(run) -> None:
+    properties = run.find(qn("m:rPr"))
+    if properties is None:
+        properties = OxmlElement("m:rPr")
+        run.insert(0, properties)
+    style = properties.find(qn("m:sty"))
+    if style is None:
+        style = OxmlElement("m:sty")
+        before = next((child for child in properties if child.tag in (qn("m:brk"), qn("m:aln"))), None)
+        if before is None:
+            properties.append(style)
+        else:
+            before.addprevious(style)
+    style.set(qn("m:val"), "b" if style.get(qn("m:val")) in ("b", "bi") else "p")
+    for tag in ("w:i", "w:iCs"):
+        explicit = run.find(qn("w:rPr") + "/" + qn(tag))
+        if explicit is not None:
+            explicit.set(qn("w:val"), "0")
 
 
 def validate_docx(path: str | Path) -> tuple[str, ...]:
@@ -864,6 +933,60 @@ def _compact_image_pairs(
 def _split_widths(total_width: int, *, right_fraction: float) -> tuple[int, int]:
     right = int(round(int(total_width) * float(right_fraction)))
     return int(total_width) - right, right
+
+
+def reflow_word_calculation(
+    elements, *, stem: str, inline_prefix: str, style: WordStyleProfile, selected_parts: bool = False,
+) -> None:
+    if not elements or not has_calculation_heading_or_number(stem):
+        return
+    layout = calculation_word_layout([{"xml": element.xml} for element in elements], selected_parts=selected_parts)
+    if layout is None:
+        return
+    heading = parse_xml(layout.heading) if layout.heading else OxmlElement("w:p")
+    _prepend_inline_prefix((heading,), inline_prefix, style=style)
+    heading.get_or_add_pPr().append(OxmlElement("w:keepNext"))
+    _style_rich_paragraphs(heading, line_spacing=style.line_spacing)
+    rows = [heading]
+    font_dxa = max(style.body_size_pt, style.formula_size_pt) * 20
+    label_width = round(3.2 * font_dxa)
+    widths = _split_widths(style.content_width_dxa, right_fraction=0.5)
+    short_limit = min(SHORT_CALCULATION_EM, (min(widths) - label_width - 160) / font_dxa)
+    parts = []
+    for part in layout.parts:
+        paragraph = parse_xml(part.body)
+        _prepend_inline_prefix((paragraph,), part.label, style=style)
+        paragraph.find(qn("w:r")).append(OxmlElement("w:tab"))
+        properties = paragraph.get_or_add_pPr()
+        properties.append(OxmlElement("w:keepLines"))
+        indent = properties.get_or_add_ind()
+        indent.set(qn("w:left"), str(label_width))
+        indent.set(qn("w:hanging"), str(label_width))
+        tabs = properties.get_or_add_tabs()
+        tab = OxmlElement("w:tab")
+        tab.set(qn("w:val"), "left")
+        tab.set(qn("w:pos"), str(label_width))
+        tabs.append(tab)
+        _style_rich_paragraphs(paragraph, line_spacing=style.line_spacing)
+        parts.append((paragraph, part.width_em <= short_limit))
+    index = 0
+    while index < len(parts):
+        paragraph, short = parts[index]
+        if short and index + 1 < len(parts) and parts[index + 1][1]:
+            table = _build_borderless_layout_table(
+                columns=((paragraph,), (parts[index + 1][0],)), widths=widths,
+            )
+            for alignment in table.iter(qn("w:vAlign")):
+                alignment.set(qn("w:val"), "center")
+            rows.append(table)
+            index += 2
+        else:
+            rows.append(paragraph)
+            index += 1
+    for row in rows:
+        elements[0].addprevious(row)
+    for element in elements:
+        element.getparent().remove(element)
 
 
 def _build_borderless_layout_table(

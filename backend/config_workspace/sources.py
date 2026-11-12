@@ -2700,6 +2700,7 @@ def _config_rich_content(
                 or ""
             ),
             formula_index=formula_index,
+            calculation_stem=True,
         )
     if isinstance(block, dict) and (not image_semantic_source or block.get('answer_semantic_source') == 'text'):
         answer_blocks = _deduplicate_config_rich_blocks(
@@ -2795,6 +2796,7 @@ def _project_config_rich_blocks(
     value: Any,
     *,
     formula_index: Mapping[str, str] | None = None,
+    calculation_stem: bool = False,
 ) -> list[dict[str, Any]]:
     source = _IMAGE_PATH_MARKER.sub("", str(value or ""))
     if not source.strip():
@@ -2830,6 +2832,9 @@ def _project_config_rich_blocks(
                 "asset_urls": [],
             }
         )
+    if calculation_stem:
+        from question_bank.services.calculation_layout import layout_calculation_preview
+        return layout_calculation_preview(result)
     return result
 
 

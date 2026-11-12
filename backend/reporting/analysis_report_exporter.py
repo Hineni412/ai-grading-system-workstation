@@ -1631,8 +1631,11 @@ def _question_analysis_html(item: dict[str, Any] | None, *, include_feedback: bo
 
 def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
     """Render source table cells as cells, instead of model-input pipe text."""
+    from question_bank.services.calculation_layout import calculation_html, reflow_calculation_markup
+
     if info is None or not info.question_markup:
-        return _report_paragraphs(fallback.replace("[图片]", ""))
+        text = fallback.replace("[图片]", "")
+        return calculation_html(({"text": text},), render_text=_report_inline_math) or _report_paragraphs(text)
     from html.parser import HTMLParser
 
     from backend.document_parsing.question_blocks import _INLINE_IMAGE_MARKER
@@ -1670,7 +1673,11 @@ def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
 
     parser = StemMarkup()
     parser.feed(_INLINE_IMAGE_MARKER.sub("", info.question_markup))
-    return "".join(parser.parts)
+    rendered = "".join(parser.parts)
+    arranged = reflow_calculation_markup(rendered)
+    if arranged == rendered and "<table" not in rendered and "data-latex" not in info.question_markup:
+        return calculation_html(({"text": fallback},), render_text=_report_inline_math) or rendered
+    return arranged
 
 
 @lru_cache(maxsize=1)
@@ -1683,6 +1690,8 @@ def _report_knowledge_assets() -> tuple[str, str]:
 @lru_cache(maxsize=1)
 def _report_math_assets() -> str:
     """Embed the same KaTeX engine as the question bank, including offline fonts."""
+    from question_bank.services.calculation_layout import CALCULATION_CSS
+
     root = Path(__file__).resolve().parents[1] / "report_assets" / "katex"
     css = (root / "katex.min.css").read_text(encoding="utf-8")
     def font_source(match):
@@ -1690,7 +1699,7 @@ def _report_math_assets() -> str:
         return 'src:url(data:font/woff2;base64,' + base64.b64encode(font.read_bytes()).decode() + ') format("woff2")'
     css = re.sub(r'src:url\((fonts/[^)]+\.woff2)\)[^;}]*(?=[;}])', font_source, css)
     js = (root / "katex.min.js").read_text(encoding="utf-8")
-    return '<style>' + css + '</style><script>' + js.replace('</script', '<\\/script') + '</script>'
+    return '<style>' + css + CALCULATION_CSS + '</style><script>' + js.replace('</script', '<\\/script') + '</script>'
 
 
 def _question_cell_label(question_id: str) -> str:

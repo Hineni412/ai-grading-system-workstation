@@ -128,4 +128,7 @@ def player_asset(name: str):
     if mime is None:
         raise ApiError(404, "review_lesson_asset_missing", "没有这份课堂资源。")
     path = Path(__file__).resolve().parents[3] / "backend" / "review_lessons" / "assets" / name
+    if name == "player.css":
+        from question_bank.services.calculation_layout import CALCULATION_CSS
+        return Response(path.read_text(encoding="utf-8") + CALCULATION_CSS, media_type=mime)
     return Response(path.read_bytes(), media_type=mime)

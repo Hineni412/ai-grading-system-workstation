@@ -1643,6 +1643,9 @@ def _project_snapshot_blocks(paper_instance_id: str, item_order: int,
             "html": html, "asset_indexes": indexes,
             "asset_urls": [f"{prefix}/{index}" for index in indexes],
         })
+    if question:
+        from question_bank.services.calculation_layout import layout_calculation_preview
+        return layout_calculation_preview(projected)
     return projected
 
 

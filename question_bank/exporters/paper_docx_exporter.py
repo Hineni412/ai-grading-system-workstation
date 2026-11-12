@@ -32,6 +32,7 @@ from question_bank.document_pipeline.word_renderer import (
     add_floating_picture,
     answer_space_lines,
     natural_image_width_inches,
+    reflow_word_calculation,
 )
 from question_bank.exporters.base_exporter import (
     _resolve_image_path,
@@ -175,6 +176,11 @@ def _render_question_body(
         )
     elif missing_images:
         _add_images(document, missing_images)
+    reflow_word_calculation(
+        document.element.body[body_start:_body_content_size(document)],
+        stem=str(question.get("question_text") or ""), inline_prefix=inline_prefix, style=style_profile,
+        selected_parts=bool(question.get("_selected_part_count")),
+    )
     if minimum_lines and include_answer_space:
         add_answer_space(
             document,

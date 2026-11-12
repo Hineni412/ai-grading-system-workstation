@@ -38,6 +38,7 @@ from question_bank.document_pipeline import (
     rich_block_text,
 )
 from question_bank.document_pipeline.contracts import math_expression_from_payload
+from question_bank.document_pipeline.word_renderer import reflow_word_calculation
 from question_bank.services.rich_content_service import (
     strip_leading_question_number,
     strip_question_source_score,
@@ -271,6 +272,7 @@ def render_review_docx(
         context = _mapping(question.get("tagging_context"))
         question_type = str(context.get("question_type") or "")
         inline_prefix = f"{index}. "
+        body_start = len(document.element.body) - 1  # exclude sectPr
         question_paragraph_start = len(document.paragraphs)
         question_text = str(context.get("question_text") or "")
         rich_result = renderer.add_rich_blocks(
@@ -342,6 +344,10 @@ def render_review_docx(
                     expressions=expressions,
                 )
             )
+        reflow_word_calculation(
+            document.element.body[body_start:-1], stem=question_text,
+            inline_prefix=inline_prefix, style=renderer.style,
+        )
         image_paragraph_start = len(document.paragraphs)
         _add_question_images(
             document,

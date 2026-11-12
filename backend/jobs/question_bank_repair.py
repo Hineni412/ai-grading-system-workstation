@@ -176,6 +176,11 @@ def _status_marker(value: str, status: str) -> dict[str, Any] | None:
 
 def _stem_preview(text: str, limit: int = 60) -> str:
     """Single-line stem excerpt for list rows; markup stripped best-effort."""
+    from question_bank.services.calculation_layout import calculation_text_lines
+
+    calculation = calculation_text_lines(str(text), first_part_only=True)
+    if calculation:
+        text = " ".join(calculation) + " …"
     text = re.sub(r'!\[[^\]]*\]\([^)]*\)', ' ', str(text))
     text = re.sub(r'<[^>]+>', ' ', text)
     text = re.sub(r'\$+', '', text)
