@@ -42,8 +42,8 @@ const sourceSearch = ref('')
 const facets = ref<QuestionBankFacets | null>(null)
 const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
-const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
-  paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
+const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean; entranceOnly: boolean }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
+  paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
 const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
   return volume ? `${volume.grade}${volume.semester.startsWith('上') ? '上册' : volume.semester.startsWith('下') ? '下册' : ''}` : ''
@@ -102,7 +102,7 @@ function chooseChapters(values: string[]) {
 }
 function clearConditions() {
   notice.value = ''
-  Object.assign(filters, { keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
+  Object.assign(filters, { keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
   writeSelection(parseTagSelection({}))
 }
 function requestFilters(): QuestionBankFilters {
@@ -114,7 +114,7 @@ function requestFilters(): QuestionBankFilters {
     keyword: filters.keyword, questionTypes: [...filters.questionTypes], difficultyMin: filters.difficultyMin, difficultyMax: filters.difficultyMax,
     paperIds: filters.paper ? [Number(filters.paper)] : [], collapseDuplicates: filters.collapse, teachingProgressChapter: filters.progress,
     tagStatus: filters.tagStatus, criteriaNeedsReview: filters.criteriaReview, sort: filters.questionSort,
-    examSameType: filters.sameType }
+    examSameType: filters.sameType, examTypes: filters.entranceOnly ? ['中考'] : [] }
 }
 let facetController: AbortController | null = null
 let questionReadVersion: number | undefined
@@ -198,8 +198,13 @@ function onSourceToggle() {
 }
 function chooseSource(value: string) {
   filters.paper = value
+  filters.entranceOnly = false
   sourceSearch.value = ''
   if (sourcePopover.value) { sourcePopover.value.open = false; sourcePopover.value.querySelector<HTMLElement>('summary')?.focus() }
+}
+function toggleEntranceOnly() {
+  filters.entranceOnly = !filters.entranceOnly
+  if (filters.entranceOnly) filters.paper = ''
 }
 function selectPage(checked: boolean) { bank.selectCurrentPage(checked) }
 function closePopovers(event: PointerEvent | KeyboardEvent) {
@@ -259,7 +264,8 @@ onBeforeUnmount(() => {
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.sameType }" :aria-pressed="filters.sameType" @click="filters.sameType = !filters.sameType">深圳同型</button>
           </div>
           <div class="qb-filter-row"><small>来源</small>
-            <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper }" :aria-pressed="!filters.paper" @click="chooseSource('')">全部</button>
+            <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper && !filters.entranceOnly }" :aria-pressed="!filters.paper && !filters.entranceOnly" @click="chooseSource('')">全部</button>
+            <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.entranceOnly }" :aria-pressed="filters.entranceOnly" @click="toggleEntranceOnly"><i class="qb-entrance-swatch" aria-hidden="true"></i>中考真题</button>
             <details ref="sourcePopover" class="qb-label-popover qb-source-filter" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
               <button type="button" class="qb-source-row" :class="{ 'is-active': !filters.paper }" @click="chooseSource('')">全部来源</button>
@@ -277,7 +283,7 @@ onBeforeUnmount(() => {
             <QuestionSortControl v-model="filters.questionSort" />
             <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>
           </div></details>
-          <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
+          <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.entranceOnly || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
         </div>
       </section>
       <StatePanel v-if="bank.listState === 'empty'" compact kind="empty" title="没有同时满足全部条件的题"><template #actions><AppButton variant="secondary" @click="clearConditions">清空条件</AppButton></template></StatePanel>

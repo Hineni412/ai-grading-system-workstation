@@ -5,7 +5,7 @@ import { ChevronDown, Ellipsis } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { knowledgeLeafLabel, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
+import { isEntranceQuestion, knowledgeLeafLabel, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
 import { useAssemblyStore } from '../../stores/assembly'
 import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -61,7 +61,7 @@ watch(expanded, async (value, wasExpanded) => {
 </script>
 
 <template>
-  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-exam-preferred': question.exam_reference?.status === 'matched', 'is-reference-unrecommended': paperMode && question.exam_reference?.status === 'reference' }">
+  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': !paperMode && isEntranceQuestion(question.exam_reference), 'is-exam-preferred': question.exam_reference?.status === 'matched', 'is-reference-unrecommended': paperMode && question.exam_reference?.status === 'reference' }">
     <header class="qb-inline-card__heading" @click="clickHeading">
       <button ref="heading" class="qb-inline-card__title" type="button" :aria-expanded="expanded" :aria-controls="`qb-annotation-${question.id}`" @click="toggle">第 {{ question.question_number || question.id }} 题</button>
       <span v-if="!paperMode" class="qb-inline-card__source">{{ question.paper_title || '未命名试卷' }}</span>
@@ -101,5 +101,5 @@ watch(expanded, async (value, wasExpanded) => {
 
 <style scoped>
 .is-reference-unrecommended { background: var(--color-bg-subtle); border-color: var(--color-border-default); border-left: 3px solid var(--color-text-muted); }
-.qb-question-card.is-exam-preferred { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent-subtle) 45%, var(--card)); }
+.qb-question-card.is-exam-preferred { border-color: var(--color-accent); }
 </style>

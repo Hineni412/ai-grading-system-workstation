@@ -19,7 +19,7 @@ TIER_A_DIFFICULTY_GAP = 1.5
 # 同型标注的难度关系沿用班级组卷“相对原题难度”的 ±0.8 档。
 SAME_TYPE_DIFFICULTY_GAP = .8
 USED_GROUP_LIMIT = 3
-RULE_VERSION = "sz-reference-v3"
+RULE_VERSION = "sz-reference-v4"
 
 
 def _difficulty_value(row: Mapping | None) -> float | None:
@@ -46,6 +46,17 @@ def is_entrance_paper(paper: Mapping) -> bool:
 
 def is_shenzhen_paper(paper: Mapping) -> bool:
     return "深圳" in str(paper.get("city") or "") or "深圳" in str(paper.get("title") or "")
+
+
+def region_known(paper: Mapping) -> bool:
+    """命题地区已知：已存省市字段非空，或试卷标题能识别出地区。"""
+    if paper.get("city") or paper.get("province"):
+        return True
+    title = str(paper.get("title") or "")
+    if not title:
+        return False
+    from question_bank.importers.batch_importer import _infer_city, _infer_province
+    return bool(_infer_province(title) or _infer_city(title))
 
 
 def exam_year(paper: Mapping) -> dict:
@@ -313,8 +324,7 @@ class ExamReferences:
     def _same_type(self, qid: int) -> dict | None:
         """深圳同型标注：主题型与已用参考卷中某题相同的候选对照。
 
-        Browsing evidence only; it never feeds ``status``, tiers or
-        recommendation rules.
+        外地中考题同型且难度相当时据此判为符合参照；其余题仅供浏览。
         """
         used = self.used_groups
         if not used:
@@ -358,12 +368,13 @@ class ExamReferences:
         qid = self.aliases.get(qid, qid)
         if qid in self._results:
             return self._results[qid]
-        result = self._assess(qid)
-        result["same_type"] = self._same_type(qid)
+        same_type = self._same_type(qid)
+        result = self._assess(qid, same_type)
+        result["same_type"] = same_type
         self._results[qid] = result
         return result
 
-    def _assess(self, qid: int) -> dict:
+    def _assess(self, qid: int, same_type: dict | None) -> dict:
         base = {"status": "ordinary", "reason": "普通题沿用原选题规则", "matches": [],
                 "reference_count": len(self.groups), "matched_paper_count": 0, "recent_weight": 0.}
         sources = [self.papers[p] for p in self.sources.get(qid, ())]
@@ -373,7 +384,7 @@ class ExamReferences:
             return base
         if not self.groups:
             return {**base, "status": "unconfigured", "reason": "尚未星标深圳中考参考卷"}
-        if not any(p.get("city") or p.get("province") not in (None, "", "广东", "广东省") for p in sources):
+        if not any(region_known(p) for p in sources):
             return {**base, "status": "pending", "reason": "命题地区待核对"}
         candidate = self.by_question.get(qid)
         usable = candidate is not None and candidate.parts and candidate.difficulty is not None
@@ -401,17 +412,38 @@ class ExamReferences:
                     "matched_paper_count": len(matched),
                     "recent_weight": round(sum(p["weight"] or 0. for p in self.groups if p["id"] in matched), 6)}
         tier_info = self.tier_of(qid)
+        if tier_info is not None and tier_info["tier"] == "A":
+            tier_matches = tier_info["matches"]
+            first = tier_matches[0]
+            matched = {m["paper_id"] for m in tier_matches}
+            return {**base, "status": "matched", "matches": tier_matches,
+                    "reason": (f"同位同考：与深圳 {first['year']} 年{first['position']}"
+                               f"{first['reason']}"),
+                    "matched_paper_count": len(matched),
+                    "recent_weight": round(sum(p["weight"] or 0. for p in self.groups
+                                               if p["id"] in matched), 6)}
+        close = [m for m in (same_type or {}).get("matches", ())
+                 if m["relation"] == "相当"]
+        if close:
+            weights = {group["id"]: group["weight"] for group in self.groups}
+            matches = [{"paper_id": m["paper_id"], "paper_title": m["paper_title"],
+                        "year": m["year"], "question_id": m["question_id"],
+                        "question_number": m["question_number"],
+                        "position": m["position"], "tier": None,
+                        "reason": "主题型相同、难度相当",
+                        "weight": weights.get(m["paper_id"])}
+                       for m in close]
+            matched = {m["paper_id"] for m in matches}
+            first = close[0]
+            return {**base, "status": "matched", "matches": matches,
+                    "reason": (f"深圳同型：与深圳 {first['year']} 年{first['position']}"
+                               "主题型相同、难度相当"),
+                    "matched_paper_count": len(matched),
+                    "recent_weight": round(sum(p["weight"] or 0. for p in self.groups
+                                               if p["id"] in matched), 6)}
         if tier_info is not None:
             tier_matches = tier_info["matches"]
             first = tier_matches[0]
-            if tier_info["tier"] == "A":
-                matched = {m["paper_id"] for m in tier_matches}
-                return {**base, "status": "matched", "matches": tier_matches,
-                        "reason": (f"同位同考：与深圳 {first['year']} 年{first['position']}"
-                                   f"{first['reason']}"),
-                        "matched_paper_count": len(matched),
-                        "recent_weight": round(sum(p["weight"] or 0. for p in self.groups
-                                                   if p["id"] in matched), 6)}
             name = "同考点" if tier_info["tier"] == "B" else "同小节"
             return {**base, "status": "unmatched", "matches": tier_matches,
                     "reason": f"{name}：与深圳 {first['year']} 年{first['position']}{first['reason']}（学期选题仍按内容和难度判断）"}

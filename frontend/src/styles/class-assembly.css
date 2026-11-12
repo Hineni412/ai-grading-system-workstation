@@ -105,4 +105,5 @@
 @media(max-width:1150px){.ca-columns{grid-template-columns:minmax(220px,.8fr) minmax(280px,1.3fr);gap:10px}.ca-body{padding:10px}}
 @media(max-width:980px){.ca-columns{grid-template-columns:1fr}.ca-need-list{max-height:330px}.class-assembly{overflow:visible}}
 
-.ca-candidate.is-exam-preferred{border-color:var(--color-accent);border-radius:10px;background:color-mix(in srgb,var(--color-accent-subtle) 45%,var(--card))}
+.ca-candidate.is-exam-preferred{border-color:var(--color-accent);border-radius:10px}
+.ca-candidate.is-entrance{border-radius:10px;background:var(--color-entrance-surface)}

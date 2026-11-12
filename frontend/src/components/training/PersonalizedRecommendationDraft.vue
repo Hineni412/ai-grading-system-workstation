@@ -21,7 +21,7 @@ import {
   type TrainingStage,
   type TrainingStudentScopeRequest,
 } from '../../api/training'
-import { knowledgeLeafLabel } from '../../api/question-bank'
+import { isEntranceQuestion, knowledgeLeafLabel } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { difficultyLevel } from '../../lib/utils'
@@ -914,7 +914,7 @@ async function editItem(
             <ol class="personalized-match-list">
               <template v-for="(item, index) in student.items" :key="item.item_id">
               <li v-if="isHandout && item.knowledge_section && (index === 0 || student.items[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)" class="personalized-section-heading">{{ item.knowledge_section.title }}</li>
-              <li class="personalized-match" :class="{ 'is-exam-preferred': item.exam_reference?.status === 'matched' }">
+              <li class="personalized-match" :class="{ 'is-entrance': isEntranceQuestion(item.exam_reference), 'is-exam-preferred': item.exam_reference?.status === 'matched' }">
                 <p v-if="isHandout && item.primary_skill_name" class="personalized-skill-note">{{ targetLabel }}：{{ item.primary_skill_name }}</p>
                 <div class="personalized-match__head"><strong>第 {{ item.item_order }} 题</strong><span class="personalized-stage-badge" :class="`is-${item.stage}`">{{ itemLabel(item) }}</span><span>{{ knowledgeLeafLabel(item.matched_name) }}</span><span v-if="keyStepTagFor(student.student_id, item.question_id)" class="key-step-match-tag" title="只作说明，不改变选题和排序">对应卡点：{{ keyStepTagFor(student.student_id, item.question_id) }}</span><span class="personalized-match__difficulty">难度 {{ item.difficulty }} · {{ item.criterion_point_count }} 个判定点</span></div>
                 <ExamReferenceBadge :assessment="item.exam_reference" />
@@ -957,7 +957,8 @@ async function editItem(
 </template>
 
 <style scoped>
-.personalized-match.is-exam-preferred{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent-subtle) 45%,var(--card))}
+.personalized-match.is-entrance{background:var(--color-entrance-surface)}
+.personalized-match.is-exam-preferred{border-color:var(--color-accent)}
 .personalized-draft{min-width:0;background:var(--color-bg-surface);border:1px solid var(--color-border-default);border-radius:var(--radius-panel);padding:var(--space-5)}
 .personalized-draft.is-external-setup{border:0;padding:0;background:transparent}
 .personalized-draft h3,.personalized-draft p{margin:0}

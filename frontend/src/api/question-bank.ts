@@ -2637,6 +2637,9 @@ export function isExamAssessment(value: unknown): value is ExamAssessment {
         && (m.difficulty_gap === null || typeof m.difficulty_gap === 'number')
         && ['相当', '偏难', '偏易', '待核对'].includes(String(m.relation)))))
 }
+export function isEntranceQuestion(assessment?: ExamAssessment | null): boolean {
+  return assessment != null && assessment.status !== 'ordinary'
+}
 function decodeExamReference(value: unknown): ExamReferenceProfile {
   if (!isRecord(value) || typeof value.active !== 'boolean' || !isNonnegativeInteger(value.paper_count)
     || !isNonnegativeInteger(value.pending_year_count) || typeof value.rule_version !== 'string' || typeof value.year_decay !== 'number'

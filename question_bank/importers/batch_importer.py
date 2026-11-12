@@ -2824,7 +2824,8 @@ def _merge_metadata(default: PaperMetadata, inferred: PaperMetadata) -> PaperMet
     )
 
 
-def _infer_province(text: str) -> str | None:
+def _province_region(text: str) -> tuple[str, str] | None:
+    """(规范省名, 标题中实际命中的文字)；全称优先，匹配不到再认简称。"""
     provinces = (
         "北京市", "天津市", "上海市", "重庆市",
         "河北省", "山西省", "辽宁省", "吉林省", "黑龙江省",
@@ -2834,15 +2835,28 @@ def _infer_province(text: str) -> str | None:
         "内蒙古自治区", "广西壮族自治区", "西藏自治区", "宁夏回族自治区", "新疆维吾尔自治区",
         "香港特别行政区", "澳门特别行政区", "台湾省",
     )
-    return next((province for province in provinces if province in text), None)
+    for province in provinces:
+        if province in text:
+            return province, province
+    for short, full in (("内蒙古", "内蒙古自治区"), ("广西", "广西壮族自治区"),
+                        ("西藏", "西藏自治区"), ("宁夏", "宁夏回族自治区"),
+                        ("新疆", "新疆维吾尔自治区")):
+        if short in text:
+            return full, short
+    return None
+
+
+def _infer_province(text: str) -> str | None:
+    region = _province_region(text)
+    return region[0] if region else None
 
 
 def _infer_city(text: str) -> str | None:
     municipality = next((city for city in ("北京市", "天津市", "上海市", "重庆市") if city in text), None)
     if municipality:
         return municipality
-    province = _infer_province(text)
-    search_text = text.split(province, 1)[1] if province and province in text else text
+    region = _province_region(text)
+    search_text = text.split(region[1], 1)[1] if region else text
     search_text = re.sub(r"^\d{4}年?", "", search_text)
     match = re.match(r"([\u4e00-\u9fff]{2,8}?市)", search_text)
     if match:
