@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +82,8 @@ class _LazyTrainingAssessmentGateway:
         *,
         operation_id: str,
         request_id: str,
+        should_stop: Callable[[], bool],
+        before_send_attempt: Callable[[int], Callable[[], None]],
     ) -> Any:
         tagging_service = AITaggingService()
         return OpenAITrainingAssessmentGateway(
@@ -91,6 +93,8 @@ class _LazyTrainingAssessmentGateway:
             request,
             operation_id=operation_id,
             request_id=request_id,
+            should_stop=should_stop,
+            before_send_attempt=before_send_attempt,
         )
 
 

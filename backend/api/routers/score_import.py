@@ -28,7 +28,7 @@ from backend.api.routers.sessions import _require_active_session
 from backend.api.schemas.score_import import (
     ScoreImportConfirmRequest,
     ScoreImportPlanRequest,
-    ImportCardMapping, ImportCardMappings, ImportDiagnosisStart,
+    ImportCardMapping, ImportCardMappings, ImportDiagnosisRecovery, ImportDiagnosisStart,
 )
 from backend.config_workspace.publish import ConfigRevisionConflict
 from backend.config_workspace.editor import ConfigEditorValidationError
@@ -51,7 +51,7 @@ from backend.score_import.parsing import parse_upload, sheet_inventory
 from backend.score_import.planning import build_import_plan
 from backend.score_import.writer import ScoreImportWriteError, confirm_import
 from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, DiagnosisConflict
-from backend.score_import.diagnosis import load_exam, diagnosis_plan
+from backend.score_import.diagnosis import load_exam, diagnosis_plan, recover_diagnosis
 
 router = APIRouter(prefix="/api", tags=["score-import"])
 
@@ -201,6 +201,21 @@ def start_import_diagnosis(session_id: int, request: ImportDiagnosisStart, db=De
     except ActiveJobExistsError as exc:
         raise ApiError(409, 'diagnosis_running', '本场作答诊断正在运行，请查看已有任务') from exc
     return {'job_id': job.id}
+
+
+@router.post('/sessions/{session_id}/score-import/diagnosis/recover')
+def recover_import_diagnosis(session_id: int, request: ImportDiagnosisRecovery, db=Depends(get_grading_db),
+                             templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root),
+                             upload_config_dir=Depends(get_upload_config_dir)):
+    _require_import_session(db, templates_dir, session_id)
+    try:
+        return recover_diagnosis(db, session_id, data_root, upload_config_dir, **request.model_dump())
+    except DiagnosisConflict as exc:
+        raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(422, 'diagnosis_return_unavailable', str(exc)) from exc
+    except OSError as exc:
+        raise ApiError(422, 'diagnosis_source_unavailable', '无法读取本场诊断依据，请检查考试配置。') from exc
 
 
 @router.get('/sessions/{session_id}/score-import/diagnoses')

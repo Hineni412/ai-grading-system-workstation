@@ -288,7 +288,7 @@ def originals_blocked_reason(
         unmatched = conn.execute("SELECT COUNT(*) FROM exam_papers WHERE session_id = ? AND COALESCE(match_status, '') != 'matched'", (session_id,)).fetchone()[0]
         latest_paper = conn.execute("SELECT MAX(created_at) FROM exam_papers WHERE session_id = ?", (session_id,)).fetchone()[0]
         import_pending = conn.execute("SELECT COUNT(*) FROM import_answer_diagnostics WHERE session_id=? "
-            "AND state IN ('pending','running','review','stale','unknown_result','failed')", (session_id,)).fetchone()[0]
+            "AND state IN ('pending','running','review','stale','unknown_result','response_saved','failed')", (session_id,)).fetchone()[0]
         import_pending += conn.execute("SELECT COUNT(*) FROM import_fill_checks WHERE session_id=? AND state='review'",
                                        (session_id,)).fetchone()[0]
     reason = None

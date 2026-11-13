@@ -9,6 +9,7 @@ import StatePanel from '../design-system/StatePanel.vue'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
 import { jobApi } from '../../api/jobs'
+import { isAmbiguousWriteError } from '../../api/errors'
 const props = defineProps<{ sessionId: number }>()
 const data = ref<ImportDiagnosisList>({ items: [], total: 0, checks: [] })
 const selected = ref<ImportDiagnosis | null>(null)
@@ -23,17 +24,19 @@ const zoom = ref(100)
 const { confirm } = useConfirm()
 const jobs = useJobStore()
 const activeBox = ref<number[] | null>(null)
-const states: Record<string, string> = { pending: '尚未诊断', running: '诊断中', usable: '可用', review: '待复核', confirmed: '已复核', stale: '原卷已变', unknown_result: '请求结果待核对', failed: '诊断失败' }
+const states: Record<string, string> = { pending: '尚未诊断', running: '诊断中', usable: '可用', review: '待复核', confirmed: '已复核', stale: '原卷或依据已变', unknown_result: '请求结果待核对', response_saved: '返回已保存，待接收', failed: '诊断失败' }
+const pendingStates = ['review', 'stale', 'unknown_result', 'response_saved', 'failed']
 const pointStates = { met: '达成', not_met: '未达成', uncertain: '不确定', unreadable: '无法辨认' }
 const checks = computed(() => data.value.checks.filter(c => c.state === 'review'))
-const rows = computed(() => data.value.items.filter(r => !onlyPending.value || r.state === 'review' || r.state === 'stale' || r.state === 'unknown_result' || checks.value.some(c => c.student_id === r.student_id && c.question_ids.includes(r.question_id))))
+const rows = computed(() => data.value.items.filter(r => !onlyPending.value || pendingStates.includes(r.state) || checks.value.some(c => c.student_id === r.student_id && c.question_ids.includes(r.question_id))))
 const canConfirm = computed(() => selected.value && !['running', 'pending', 'stale'].includes(selected.value.state))
+const canRecover = computed(() => selected.value?.job_id && ['unknown_result', 'response_saved', 'failed'].includes(selected.value.state))
 const criteriaPoints = computed(() => (selected.value?.criteria?.evidence?.parts ?? []).flatMap(part => part.evidence_points))
 const pointNames = computed(() => Object.fromEntries((selected.value?.criteria?.evidence?.parts ?? []).flatMap(part => part.evidence_points.map(p => [p.evidence_point_id, p.target]))))
 const selectedChecks = computed(() => checks.value.filter(c => c.student_id === selected.value?.student_id && c.question_ids.includes(selected.value?.question_id ?? '')))
 async function run(action: () => Promise<void>) {
   if (busy.value) return
-  busy.value = true; error.value = ''
+  busy.value = true; error.value = ''; notice.value = ''
   try { await action() } catch (e) { error.value = e instanceof Error ? e.message : '操作失败，请刷新后重试' }
   finally { busy.value = false }
 }
@@ -72,6 +75,27 @@ function unknown() {
   draft.value.is_correct = null
   draft.value.points.forEach(p => { p.state = 'uncertain'; p.error_kind = 'none'; p.depends_on = [] })
 }
+async function recover() {
+  const row = selected.value
+  if (!row) return
+  await run(async () => {
+    let received = false
+    try {
+      await importCards.recover(props.sessionId, row)
+      received = true
+      notice.value = '已在本机接收原返回，模型请求 0 次。'
+    } catch (error) {
+      if (!isAmbiguousWriteError(error)) throw error
+      notice.value = '原返回的接收结果待核对。'
+    }
+    try {
+      await load()
+      if (!received) notice.value = '已重新读取诊断，请核对页面上保存的状态。'
+    } catch {
+      error.value = '诊断列表刷新失败，请点击「刷新结果」核对。'
+    }
+  })
+}
 async function retry() {
   const row = selected.value
   if (!row || busy.value) return
@@ -79,7 +103,8 @@ async function retry() {
     const targets = [{ student_id: row.student_id, question_id: row.question_id, revision: row.revision }]
     const plan = await importCards.preview(props.sessionId, targets)
     if (!plan.request_count) { notice.value = '当前题目尚不具备重新诊断条件，请检查原卷和入库依据。'; return }
-    if (!await confirm({ title: '重新诊断本题', message: `本次额外发送 ${plan.request_count} 次模型请求，会产生费用。若上次请求结果未知，上次也可能已计费。`, confirmLabel: '确认重新发送' })) return
+    const prior = row.state === 'response_saved' ? '本机已有原返回，可先免费接收。' : row.state === 'unknown_result' ? '上次请求结果待核对，上次也可能已计费。' : ''
+    if (!await confirm({ title: '重新诊断本题', message: `${prior}本次额外发送 ${plan.request_count} 次模型请求，会产生费用。`, confirmLabel: '确认重新发送' })) return
     const result = await importCards.start(props.sessionId, plan, targets)
     jobs.track(await jobApi.getJob(result.job_id))
     notice.value = '已提交，请在任务完成后刷新结果。'
@@ -144,6 +169,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
               </div>
               <div class="diagnosis-toolbar"><AppButton :disabled="busy || !canConfirm" @click="save">确认诊断</AppButton>
                 <AppButton variant="secondary" :disabled="busy || !canConfirm" @click="unknown">设为未知</AppButton>
+                <AppButton v-if="canRecover" variant="secondary" :disabled="busy" @click="recover">接收已有返回（免费）</AppButton>
                 <AppButton variant="secondary" :disabled="busy || selected.state === 'running'" @click="retry">重新诊断本题…</AppButton></div>
             </div>
           </div>

@@ -793,6 +793,8 @@ class ObjectiveBatchRecognitionClient:
         model: str | None = None,
         usage_callback: Any = None,
         *,
+        request_id: str | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         from backend.llm.api_profiles import get_objective_api_config
@@ -824,6 +826,7 @@ class ObjectiveBatchRecognitionClient:
             kwargs=kwargs,
             allow_retry=False,
             should_stop=should_stop,
+            **({"request_id": request_id, "_record_attempt": _record_attempt} if request_id is not None else {}),
         )
         if usage_callback is not None:
             usage_callback(completion, {"model": selected_model})
@@ -838,6 +841,8 @@ def _json_from_images_once(
     model: str | None,
     usage_callback: Any,
     should_stop: Callable[[], bool] | None = None,
+    request_id: str | None = None,
+    _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
 ) -> dict[str, Any]:
     """Invoke one visual request, preferring the strict no-repair client seam."""
 
@@ -848,6 +853,7 @@ def _json_from_images_once(
         if should_stop is not None and isinstance(client, (LLMClient, ObjectiveBatchRecognitionClient))
         else {}
     )
+    request_options = {"request_id": request_id, "_record_attempt": _record_attempt} if request_id is not None else {}
     strict_method = getattr(client, "json_from_images_once", None)
     if callable(strict_method):
         return strict_method(
@@ -856,6 +862,7 @@ def _json_from_images_once(
             model=model,
             usage_callback=usage_callback,
             **stop_options,
+            **request_options,
         )
     return client.json_from_images(
         prompt,
@@ -863,6 +870,7 @@ def _json_from_images_once(
         model=model,
         usage_callback=usage_callback,
         **stop_options,
+        **request_options,
     )
 
 

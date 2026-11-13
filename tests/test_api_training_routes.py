@@ -398,6 +398,7 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
 
 def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     personalized_papers_paper_workspace,
+    monkeypatch,
 ) -> None:
     paper, draft, db_path, data_root = personalized_papers_paper_workspace
     instance = training_submissions__freeze(paper, draft, token="d")
@@ -561,7 +562,13 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
 
     # Continue the actual recovered scan through assessment and publication.
     # Only the model is replaced; persistence and mastery use the real modules.
-    from backend.training_assessment import EvidenceSyncCommand, FakeTrainingAssessmentGateway, ReviewPointCommand, TrainingAssessmentModule
+    from backend.training_assessment import (
+        AssessmentActionCommand,
+        EvidenceSyncCommand,
+        FakeTrainingAssessmentGateway,
+        ReviewPointCommand,
+        TrainingAssessmentModule,
+    )
     from question_bank.mastery.current import CurrentMasteryCalculator
     from question_bank.current_knowledge import CurrentKnowledgeResolver
 
@@ -594,7 +601,29 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     stage = next(p for p in assessment.paper_summaries()["items"]
                  if p["draft_id"] == str(draft["draft_id"]))["stage"]
     assert stage == "to_judge"
-    outcome = assessment.assess(submission_id, 1)
+    def interrupt_candidate_save(*_args):
+        raise OSError("合成候选写入故障")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(assessment, "_store_candidates", interrupt_candidate_save)
+        saved = assessment.assess(submission_id, 1)
+    assert saved.workflow_status == "recoverable"
+    assert saved.error_code == "response_saved"
+    assert saved.request_count == 1
+
+    reopened = TrainingAssessmentModule(
+        db_path=db_path, data_root=data_root, gateway=gateway, clock=lambda: NOW
+    )
+    recovery = AssessmentActionCommand(
+        operation_token=None,
+        expected_review_revision=saved.review_revision,
+        actor_ref="teacher-1",
+        reason="恢复已保存的模型返回",
+    )
+    outcome = reopened.recover(submission_id, 1, recovery)
+    assert outcome.status == "succeeded"
+    assert reopened.recover(submission_id, 1, recovery) == outcome
+    assert outcome.request_count == 1
     assert gateway.calls == 1
     # Candidate results do not count until the teacher confirms publication.
     assert (

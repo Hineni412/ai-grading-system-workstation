@@ -6,7 +6,7 @@ import { computed } from 'vue'
 import type { TrainingScanBatch, TrainingScanBatchSummary } from '../../api/training'
 import { batchLabel, queueCounts, stageLabels, summaryActions, type ReturnRow } from '../../features/training/training-return'
 import AppButton from '../design-system/AppButton.vue'
-const props = defineProps<{ batch: TrainingScanBatch; batches: TrainingScanBatchSummary[]; rows: ReturnRow[]; busy: boolean; filter: string; bulk: { kind: string; current: number; total: number } | null }>()
+const props = defineProps<{ batch: TrainingScanBatch; batches: TrainingScanBatchSummary[]; rows: ReturnRow[]; busy: boolean; filter: string; bulk: { kind: string; current: number; total: number; stop: boolean } | null }>()
 const emit = defineEmits<{ batch: [id: string]; filter: [stage: string]; refresh: []; supplement: []; assess: []; publish: []; issue: []; stop: [] }>()
 const stats = computed(() => queueCounts(props.rows))
 const actions = computed(() => summaryActions(props.rows))
@@ -19,7 +19,9 @@ const counters = computed(() => ['issue', 'scan_issue', 'unjudged', 'running', '
     <div class="return-summary__progress"><span class="completion-bar" aria-hidden="true"><i :style="{ width: `${stats.total ? stats.done / stats.total * 100 : 0}%` }" /></span><span>已完成 {{ stats.done }}/{{ stats.total }} 份</span></div>
     <div class="return-summary__actions">
       <AppButton variant="ghost" :disabled="busy || Boolean(bulk)" @click="emit('supplement')">补传答卷</AppButton>
-      <AppButton v-if="bulk" variant="ghost" @click="emit('stop')">停止发送剩余</AppButton>
+      <AppButton v-if="bulk" variant="ghost" :disabled="bulk.stop" @click="emit('stop')">
+        {{ bulk.stop ? '正在收尾' : bulk.kind === 'assess' ? '停止发送剩余' : '停止更新剩余' }}
+      </AppButton>
       <AppButton v-if="actions.secondaryPublish && !bulk" variant="secondary" :disabled="busy" @click="emit('publish')">确认并更新 {{ stats.counts.update }} 份掌握度</AppButton>
       <AppButton v-if="bulk" variant="primary" disabled>{{ bulk.kind === 'assess' ? '正在判定' : '正在更新' }} {{ bulk.current }}/{{ bulk.total }} 份</AppButton>
       <AppButton v-else-if="actions.primary === 'issue'" variant="primary" :disabled="busy" @click="emit('issue')">处理异常页（{{ stats.counts.issue }}）</AppButton>

@@ -439,11 +439,17 @@ class TrainingAssessmentReviewRequest(_TrainingModel):
 
 
 class TrainingAssessmentActionRequest(_TrainingModel):
-    operation_token: str = Field(pattern=r"^[0-9a-fA-F]{32}$")
+    operation_token: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{32}$")
     submission_revision: int = Field(ge=1)
     expected_review_revision: int = Field(ge=1)
     action: Literal["pause", "resume", "cancel", "recover", "retry"]
     reason: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def require_retry_token(self):
+        if self.action == "retry" and self.operation_token is None:
+            raise ValueError("重试判定需要原确认的操作标识")
+        return self
 
 
 class TrainingEvidenceSyncRequest(_TrainingModel):

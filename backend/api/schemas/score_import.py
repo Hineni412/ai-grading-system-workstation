@@ -84,6 +84,12 @@ class ImportDiagnosisStart(BaseModel):
     request_limit: int = Field(default=0, ge=0)
 
 
+class ImportDiagnosisRecovery(BaseModel):
+    student_id: int = Field(gt=0)
+    question_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+
+
 class ImportDiagnosisConfirmation(BaseModel):
     items: list[dict] = Field(default_factory=list)
     checks: list[dict] = Field(default_factory=list)

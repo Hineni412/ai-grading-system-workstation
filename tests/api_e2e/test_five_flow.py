@@ -602,8 +602,8 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert created.json()["exam_date"] == "2026-07-01"
 
     # 17+17+18+16+16+16 = 100. Q3 stays multi-part so the workbook's
-    # single 「3」 total column forces the grade-wide 「whole」 decision;
-    # Q4-Q6 are fill-blank single items covered only by the 「4-6」 column.
+    # single 「3」 total column forces the grade-wide 「whole」 decision.
+    # The 「4-6」 group contains one choice item and two fill-blank items.
     payload = api_e2e.config_payload()
     q3 = payload["rubric"]["questions"][2]
     q3["max_score"] = 18
@@ -661,6 +661,8 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         question["max_score"] = 16
         question["parts"][0]["part_score"] = 16
         question["parts"][0]["steps"][0]["step_score"] = 16
+    payload['rubric']['questions'][3]['question_type'] = 'choice'
+    payload['answer_key']['questions'][3]['canonical_answer'] = 'B'
     configured = client.put(f"/api/sessions/{session_id}/config", json=payload)
     assert configured.status_code == 200, configured.json()
     saved = configured.json()
@@ -866,12 +868,18 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     # Originals and unscored evidence share this import lifecycle, while the
     # existing final-score assertions continue to guard formal results.
     import fitz
+    from functools import partial
     from types import SimpleNamespace
     from unittest.mock import patch
-    from backend.score_import.diagnosis import diagnosis_plan, load_exam, validate_solution, solution_prompt
-    from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
+    from backend.llm.gateway import LLMGateway
+    from backend.llm.llm_client import LLMClient, LLMSettings
+    from backend.llm.transport import LLMProtocolAdapter
+    from backend.score_import.diagnosis import diagnosis_plan, load_exam
+    from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, DiagnosisConflict
     from backend.jobs.import_diagnosis import run_import_diagnosis
     from backend.score_import.evidence import attach_import_diagnoses
+    from backend.scan_grading.objective_batch_recognition_service import ObjectiveBatchRecognitionClient
 
     paper = fitz.open()
     for page_number in range(3):
@@ -936,36 +944,130 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
             {'evidence_point_id': f'{qid}:P1', 'target': 'visible answer', 'depends_on': []}]}]}}
         for qid in ('Q3', 'Q4', 'Q5', 'Q6')}
     frozen = (exam[0], exam[1], snapshots)
+    data_root = api_e2e.paths.data_root
+    upload_config = api_e2e.paths.upload_config_dir
+    store = api_e2e.manager.store
+    api_base = f'/api/sessions/{session_id}/score-import/diagnosis'
     calls = []
-    def recognize_import(task, images, _client):
-        calls.append(task['question_id'])
-        assert images
-        if task['question_id'] == 'Q3':
-            assert 'max_score' not in solution_prompt(task)
-            return validate_solution({'answer_state': 'clear', 'recognized_answer': 'synthetic work',
-                'points': [{'evidence_point_id': 'Q3:P1', 'state': 'not_met', 'error_kind': 'independent',
-                            'evidence': 'visible incorrect expression', 'page': 1, 'bbox': [1, 1, 20, 20]}]}, task)
-        correct = task['question_id'] != 'Q6'
-        return {'points': [], 'recognized_answer': 'synthetic', 'answer_state': 'clear',
-                'is_correct': correct, 'is_wrong': not correct, 'needs_review': False,
-                'check_score': 16.0 if correct else 0.0}
+    saved_before_diagnosis = api_e2e.result_details(session_id)
+    fail_save = None
+    disconnect = None
+    interrupt_after_return = None
+    solution_unavailable = False
+    fail_archive = False
+    truncated_question = None
+
+    class ProcessInterrupted(BaseException):
+        pass
+
+    def fake_create(**kwargs):
+        content = kwargs['messages'][0]['content']
+        prompt = content[0]['text']
+        assert content[1]['type'] == 'image_url'
+        if '只识别有效选项' in prompt:
+            qid = json.loads(prompt)['question_id']
+            value = {'recognized_answer': 'B', 'answer_state': 'clear', 'evidence': 'visible selected option'}
+        elif 'SCORING_CONTEXT_JSON:' not in prompt:
+            request = json.loads(prompt)
+            qid = request['question']['question_id']
+            assert 'max_score' not in prompt
+            value = {'answer_state': 'clear', 'recognized_answer': 'synthetic work', 'points': [
+                {'evidence_point_id': 'Q3:P1', 'state': 'not_met', 'error_kind': 'independent',
+                 'evidence': 'visible incorrect expression', 'page': 1, 'bbox': [1, 1, 20, 20]}]}
+        else:
+            manifest = json.loads(prompt.split('BATCH_MANIFEST_JSON:\n', 1)[1])
+            qid = manifest['target_question_ids'][0]
+            value = {'paper_key': manifest['paper_key'], 'student_id': student_c_id, 'answers': [
+                {'question_id': qid, 'raw_answer': 'x=2', 'answer_state': 'clear', 'confidence': 0.99,
+                 'score_awarded': 0 if qid == 'Q6' else 16, 'deduction_reason': 'incorrect' if qid == 'Q6' else ''}]}
+        calls.append(qid)
+        row = repository.diagnosis(session_id, student_c_id, qid)
+        assert row['state'] == 'running' and row['job_id']
+        if qid == disconnect:
+            raise ConnectionError('synthetic connection lost')
+        finish_reason = 'length' if qid == truncated_question else 'stop'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(value)), finish_reason=finish_reason)])
+
+    fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    journal = JsonlDiagnosticJournal(data_root / 'logs' / 'TEST-import-diagnosis.jsonl')
+    gateways = []
+
+    def make_gateway(**options):
+        gateway = LLMGateway(**{**options, 'diagnostic_sink': journal})
+        gateways.append(gateway)
+        return gateway
+
+    def solution_client():
+        if solution_unavailable:
+            raise ValueError('active LLM API configuration is missing')
+        return LLMClient(LLMSettings('synthetic', 'http://127.0.0.1:1/v1', 'fake', 'fake', 'fake'),
+                         gateway_factory=make_gateway)
+
+    def handle_diagnosis(context):
+        return run_import_diagnosis(context=context, db_path=api_e2e.db.db_path,
+            data_root=data_root, upload_config_dir=upload_config, solution_client_factory=solution_client)
+
+    original_save = repository.save_candidate.__func__
+
+    def save_or_fail(repo, sid, student, qid, *args):
+        if qid == interrupt_after_return:
+            raise ProcessInterrupted()
+        if qid == fail_save:
+            raise OSError('synthetic storage failure')
+        return original_save(repo, sid, student, qid, *args)
+
+    def start_diagnosis(*, retry=None):
+        targets = [] if retry is None else [{'student_id': student_c_id, 'question_id': retry['question_id'], 'revision': retry['revision']}]
+        scope = client.post(f'{api_base}/preview', json={'retry_items': targets}).json()
+        response = client.post(f'{api_base}/start', json={
+            'confirmed': True, 'fingerprint': scope['fingerprint'], 'request_limit': scope['request_count'], 'retry_items': targets})
+        assert response.status_code == 200, response.json()
+        return response.json()['job_id']
+
+    objective_config = {'enabled': True, 'api_key': 'synthetic', 'base_url': 'http://127.0.0.1:1/v1', 'model': 'fake'}
+    from backend.jobs.import_diagnosis import save_diagnosis_response
+
+    def archive_or_fail(*args):
+        if fail_archive:
+            raise OSError('synthetic archive failure')
+        save_diagnosis_response(*args)
+
     with patch('backend.score_import.diagnosis.load_exam', return_value=frozen), \
          patch('backend.jobs.import_diagnosis.load_exam', return_value=frozen), \
-         patch('backend.jobs.import_diagnosis.recognize', side_effect=recognize_import):
-        scope = diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)
+         patch('backend.llm.llm_client._create_openai_client', return_value=fake_sdk), \
+         patch('backend.llm.api_profiles.get_objective_api_config', return_value=objective_config), \
+         patch('backend.scan_grading.objective_batch_recognition_service.LLMProtocolAdapter',
+               partial(LLMProtocolAdapter, client=fake_sdk, gateway_factory=make_gateway, diagnostic_sink_factory=lambda: journal)), \
+         patch('backend.jobs.import_diagnosis.save_diagnosis_response', side_effect=archive_or_fail), \
+         patch.object(ImportDiagnosisRepository, 'save_candidate', save_or_fail), \
+         patch.dict(api_e2e.manager._handlers, {'import_diagnosis': handle_diagnosis}):
+        scope = diagnosis_plan(api_e2e.db, session_id, data_root, upload_config)
         assert scope['request_count'] == 4
-        context = SimpleNamespace(job_id=10001, payload={'session_id': session_id, 'confirmed': True,
-            'fingerprint': scope['fingerprint'], 'request_limit': 4},
-            raise_if_cancelled=lambda: None, report=lambda *args: None)
-        outcome = run_import_diagnosis(context=context, db_path=api_e2e.db.db_path,
-            data_root=api_e2e.paths.data_root, upload_config_dir=api_e2e.paths.upload_config_dir,
-            solution_client_factory=object, objective_client_factory=object)
-        assert outcome['completed'] == 4 and outcome['failed'] == 0
-        assert diagnosis_plan(api_e2e.db, session_id, api_e2e.paths.data_root, api_e2e.paths.upload_config_dir)['request_count'] == 0
+        fail_save = 'Q6'
+        initial_job = start_diagnosis()
+        outcome = api_e2e.poll_job(initial_job, 'succeeded', timeout=15)['result']
+        assert outcome == {'completed': 3, 'failed': 1, 'unknown_results': 0, 'response_saved': 1,
+                           'request_count': 4, 'outcome': 'partial'}
+        assert calls == ['Q3', 'Q4', 'Q5', 'Q6']
+        assert diagnosis_plan(api_e2e.db, session_id, data_root, upload_config)['request_count'] == 0
+        q6 = repository.diagnosis(session_id, student_c_id, 'Q6')
+        assert q6['state'] == 'response_saved' and q6['job_id'] == initial_job and q6['candidate'] is None
+        assert 'visible incorrect expression' not in json.dumps(outcome)
+        fail_save = None
+        recovery = {'student_id': student_c_id, 'question_id': 'Q6', 'revision': q6['revision']}
+        with patch('backend.score_import.diagnosis.JsonlDiagnosticJournal', side_effect=AssertionError('business receipt must suffice')):
+            response = client.post(f'{api_base}/recover', json=recovery)
+            assert response.status_code == 200, response.json()
+            assert response.json() == {'status': 'recovered', 'request_count': 0}
+        assert client.post(f'{api_base}/recover', json=recovery).status_code == 409
+        assert repository.diagnosis(session_id, student_c_id, 'Q6')['candidate']['recognized_answer'] == 'x=2'
+    assert api_e2e.result_details(session_id) == saved_before_diagnosis
     assert len(calls) == 4
     diagnoses = repository.list(session_id)
     group_check = next(c for c in diagnoses['checks'] if c['scope_id'] == 'G4-6')
     assert (group_check['official_score'], group_check['check_score'], group_check['difference']) == (30, 32, 2)
+    choice = repository.diagnosis(session_id, student_c_id, 'Q4')['candidate']
+    assert (choice['recognized_answer'], choice['is_correct'], choice['points']) == ('B', True, [])
     assert all(not r['usable'] for r in diagnoses['items'] if r['question_id'] in {'Q4', 'Q5', 'Q6'})
     q6 = next(r for r in diagnoses['items'] if r['question_id'] == 'Q6')
     confirmed_answer = client.post(f'/api/sessions/{session_id}/review/diagnoses/confirm', json={
@@ -1038,18 +1140,129 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert len(repository.list(session_id)['items']) == 4
     q6_after = next(r for r in repository.list(session_id)['items'] if r['question_id'] == 'Q6')
     assert q6_after['state'] == 'confirmed' and q6_after['teacher']['is_correct'] is True
-    interrupted = api_e2e.manager.store.create_job('import_diagnosis', {'session_id': session_id})
-    repository.prepare(session_id, student_c_id, 'Q6', 'fill_blank', q6_after['source_revision'],
-        q6_after['source'], q6_after['criteria'], retry=True)
-    assert repository.claim(session_id, student_c_id, 'Q6', interrupted.id)
-    active_page = repository.pages(session_id)[0]
-    during_request = client.put(f"/api/sessions/{session_id}/score-import/cards/{active_page['id']}", json={
-        'revision': active_page['revision'], 'student_id': student_c_id, 'regions': active_page['regions']})
-    assert during_request.status_code == 409
-    api_e2e.manager.store.fail_interrupted_jobs()
-    recovered = next(r for r in repository.list(session_id)['items'] if r['question_id'] == 'Q6')
-    assert recovered['state'] == 'unknown_result' and not recovered['usable']
-    assert recovered['teacher'] == q6_after['teacher']
+    before_failure_details = api_e2e.result_details(session_id)
+    with api_e2e.db._connect() as connection:
+        before_failure_locks = [tuple(row) for row in connection.execute(
+            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))]
+    with patch('backend.score_import.diagnosis.load_exam', return_value=frozen), \
+         patch('backend.jobs.import_diagnosis.load_exam', return_value=frozen), \
+         patch('backend.llm.llm_client._create_openai_client', return_value=fake_sdk), \
+         patch('backend.llm.api_profiles.get_objective_api_config', return_value=objective_config), \
+         patch('backend.scan_grading.objective_batch_recognition_service.LLMProtocolAdapter',
+               partial(LLMProtocolAdapter, client=fake_sdk, gateway_factory=make_gateway, diagnostic_sink_factory=lambda: journal)), \
+         patch('backend.jobs.import_diagnosis.save_diagnosis_response', side_effect=archive_or_fail), \
+         patch.object(ImportDiagnosisRepository, 'save_candidate', save_or_fail), \
+         patch.dict(api_e2e.manager._handlers, {'import_diagnosis': handle_diagnosis}):
+        q3 = repository.diagnosis(session_id, student_c_id, 'Q3')
+        solution_unavailable = True
+        local_job = start_diagnosis(retry=q3)
+        local_outcome = api_e2e.poll_job(local_job, 'succeeded')['result']
+        q3_failed = repository.diagnosis(session_id, student_c_id, 'Q3')
+        assert local_outcome['request_count'] == 0 and len(calls) == 4
+        assert q3_failed['state'] == 'failed' and '本题未发送' in q3_failed['review_reason']
+        assert q3_failed['candidate'] == q3['candidate']
+        solution_unavailable = False
+
+        fail_archive = True
+        archive_job = start_diagnosis(retry=q3_failed)
+        archive_outcome = api_e2e.poll_job(archive_job, 'succeeded')['result']
+        q3_archiving = repository.diagnosis(session_id, student_c_id, 'Q3')
+        assert archive_outcome['request_count'] == 1 and archive_outcome['unknown_results'] == 0
+        assert q3_archiving['state'] == 'failed' and '已返回' in q3_archiving['review_reason']
+        assert q3_archiving['candidate'] == q3['candidate'] and calls[-1] == 'Q3'
+        fail_archive = False
+        with patch('backend.score_import.diagnosis.JsonlDiagnosticJournal', return_value=journal):
+            recovered = client.post(f'{api_base}/recover', json={
+                'student_id': student_c_id, 'question_id': 'Q3', 'revision': q3_archiving['revision']})
+        assert recovered.status_code == 200 and recovered.json()['request_count'] == 0
+        assert repository.diagnosis(session_id, student_c_id, 'Q3')['candidate'] == q3['candidate']
+
+        # Pause at the real gateway's last stop check. Neither the prior
+        # teacher observation nor the acknowledged combined score may change.
+        previous_checks = repository.list(session_id)['checks']
+        assert next(check for check in previous_checks if check['scope_id'] == 'G4-6')['state'] == 'acknowledged'
+        observed = []
+        original_claim = ImportDiagnosisRepository.claim
+
+        def claim_then_cancel(repo, task, job_id):
+            recorded = original_claim(repo, task, job_id)
+            observed.append(repository.diagnosis(session_id, student_c_id, 'Q6')['state'])
+            assert store.request_cancel(job_id)
+            return recorded
+
+        with patch.object(ImportDiagnosisRepository, 'claim', claim_then_cancel):
+            cancelled_job = start_diagnosis(retry=q6_after)
+            cancelled = api_e2e.poll_job(cancelled_job, 'cancelled')['result']
+        assert observed == ['running'] and cancelled['request_count'] == 0 and len(calls) == 5
+        assert repository.diagnosis(session_id, student_c_id, 'Q6') == {
+            key: value for key, value in q6_after.items() if key not in {'student_name', 'class_name'}}
+        assert repository.list(session_id)['checks'] == previous_checks
+        assert client.post(f'{api_base}/preview', json={}).json()['request_count'] == 0
+
+        # A valid choice JSON fragment does not make a provider-truncated
+        # response eligible for online adoption or free recovery.
+        q4_before = repository.diagnosis(session_id, student_c_id, 'Q4')
+        group_peers = {qid: repository.diagnosis(session_id, student_c_id, qid) for qid in ('Q5', 'Q6')}
+        assert all(row['usable'] for row in group_peers.values())
+        truncated_question = 'Q4'
+        truncated_job = start_diagnosis(retry=q4_before)
+        truncated = api_e2e.poll_job(truncated_job, 'succeeded')['result']
+        q4_truncated = repository.diagnosis(session_id, student_c_id, 'Q4')
+        assert (truncated['request_count'], truncated['completed'], truncated['response_saved']) == (1, 0, 1)
+        assert q4_truncated['state'] == 'response_saved' and not q4_truncated['usable']
+        assert q4_truncated['candidate'] == q4_before['candidate']
+        group_check = next(check for check in repository.list(session_id, student_id=student_c_id)['checks']
+                           if check['scope_id'] == 'G4-6')
+        assert (group_check['state'], group_check['difference'], group_check['confirmed_revision']) == ('review', None, None)
+        for qid, previous in group_peers.items():
+            assert repository.diagnosis(session_id, student_c_id, qid) == {**previous, 'usable': 0}
+        replay_truncated = client.post(f'{api_base}/recover', json={
+            'student_id': student_c_id, 'question_id': 'Q4', 'revision': q4_truncated['revision']})
+        assert replay_truncated.status_code == 422
+        assert '输出上限' in replay_truncated.json()['error']['message']
+        assert calls == ['Q3', 'Q4', 'Q5', 'Q6', 'Q3', 'Q4']
+        truncated_question = None
+
+        disconnect = 'Q6'
+        disconnected_job = start_diagnosis(retry=q6_after)
+        assert api_e2e.poll_job(disconnected_job, 'succeeded')['result']['unknown_results'] == 1
+        unknown = repository.diagnosis(session_id, student_c_id, 'Q6')
+        assert unknown['state'] == 'unknown_result' and unknown['teacher'] == q6_after['teacher']
+        unknown_payload = {'student_id': student_c_id, 'question_id': 'Q6', 'revision': unknown['revision']}
+        with patch('backend.score_import.diagnosis.JsonlDiagnosticJournal', return_value=journal):
+            assert client.post(f'{api_base}/recover', json=unknown_payload).status_code == 422
+        assert calls == ['Q3', 'Q4', 'Q5', 'Q6', 'Q3', 'Q4', 'Q6']
+        disconnect = None
+
+        interrupt_after_return = 'Q6'
+        interrupted_job = start_diagnosis(retry=unknown)
+        api_e2e.poll_job(interrupted_job, 'failed')
+        running = repository.diagnosis(session_id, student_c_id, 'Q6')
+        assert running['state'] == 'running' and running['job_id'] == interrupted_job
+        with pytest.raises(DiagnosisConflict):
+            original_save(repository, session_id, student_c_id, 'Q6', running['source_revision'], running['revision'],
+                          disconnected_job, {'recognized_answer': 'late previous result'}, frozen[0])
+        api_e2e.manager.store.fail_interrupted_jobs()
+        interrupted = repository.diagnosis(session_id, student_c_id, 'Q6')
+        assert interrupted['state'] == 'response_saved' and interrupted['teacher'] == q6_after['teacher']
+        assert calls == ['Q3', 'Q4', 'Q5', 'Q6', 'Q3', 'Q4', 'Q6', 'Q6']
+        assert sum({gateway.governor_scope: gateway.governors.status(gateway.governor_scope)['physical_request_count']
+                    for gateway in gateways}.values()) == len(calls)
+        interrupt_after_return = None
+        interrupted_payload = {**unknown_payload, 'revision': interrupted['revision']}
+        stale_snapshots = {**snapshots, 'Q6': {**snapshots['Q6'], 'source_evidence_version_id': 'changed-version'}}
+        with patch('backend.score_import.diagnosis.load_exam', return_value=(frozen[0], frozen[1], stale_snapshots)):
+            assert client.post(f'{api_base}/recover', json=interrupted_payload).status_code == 409
+        confirmed = client.post(f'/api/sessions/{session_id}/review/diagnoses/confirm', json={'items': [
+            {**interrupted_payload, 'diagnosis': {'is_correct': True, 'recognized_answer': 'teacher checked'}}]})
+        assert confirmed.status_code == 200, confirmed.json()
+        assert client.post(f'{api_base}/recover', json=interrupted_payload).status_code == 409
+        assert repository.diagnosis(session_id, student_c_id, 'Q6')['teacher'] == q6_after['teacher']
+        assert len(calls) == 8
+    assert api_e2e.result_details(session_id) == before_failure_details
+    with api_e2e.db._connect() as connection:
+        assert [tuple(row) for row in connection.execute(
+            'SELECT * FROM teacher_score_locks WHERE session_id=? ORDER BY id', (session_id,))] == before_failure_locks
 
     # Saved imported cards remain readable and exportable without rewriting scores.
     from PIL import Image

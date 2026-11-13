@@ -11,6 +11,16 @@ export function safeError(error: unknown): string {
 function freshRecord(): ReturnRecord {
   return { assessment: null, feedback: null, loading: true, readError: false, waiting: false, queryPaused: false, busy: '', error: '', message: '', onlyPending: false, page: 1, view: 'points' }
 }
+
+interface BulkReturnAction {
+  kind: 'assess' | 'publish'
+  current: number
+  total: number
+  stop: boolean
+  submission: TrainingSubmission | null
+  pauseRequest: Promise<void> | null
+}
+
 export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, focus: Ref<InitialFocus | undefined>) {
   const batch = ref<TrainingScanBatch | null>(null)
   const batches = ref<TrainingScanBatchSummary[]>([])
@@ -21,7 +31,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   const historyLoaded = ref(false)
   const message = ref('')
   const errorMessage = ref('')
-  const bulk = ref<{ kind: 'assess' | 'publish'; current: number; total: number; stop: boolean } | null>(null)
+  const bulk = ref<BulkReturnAction | null>(null)
   const rows = computed(() => buildQueue(batch.value, records.value))
   const selected = computed(() => rows.value.find(r => r.id === selectedId.value))
   const paperBatchIds = computed(() => [...new Set(instances.value.map(p => p.paper_batch_id))].sort())
@@ -68,10 +78,9 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       if (f.status !== 'withdrawn' && f.source_review_revision === r.assessment?.review_revision) r.view = 'feedback'
     } catch (error) {
       if (!valid(v)) return
-      if (error instanceof ApiError && error.status === 404) records.value[key]!.feedback = null
-      else {
-        records.value[key]!.readError = true; records.value[key]!.error = safeError(error)
-      }
+      const r = records.value[key]!
+      if (error instanceof ApiError && error.status === 404) r.feedback = null
+      else r.error = '掌握度反馈暂时无法读取，请点击“刷新”后查看。'
     }
   }
   function follow(s: TrainingSubmission, v: number) {
@@ -85,7 +94,10 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   function accept(s: TrainingSubmission, a: TrainingAssessmentOutcome, v: number) {
     if (!valid(v)) return
     const r = records.value[submissionKey(s)]!
-    r.assessment = a; r.readError = false; r.waiting = a.status === 'running'; r.loading = false; r.error = ''; r.message = a.action_message || ''
+    const current = r.assessment
+    if (current && (a.review_revision < current.review_revision
+      || (a.review_revision === current.review_revision && current.status !== 'running' && a.status === 'running'))) return
+    r.assessment = a; r.readError = false; r.waiting = a.status === 'running'; r.loading = false; r.error = ''; r.message = ''
     follow(s, v)
   }
   async function queryResult(s: TrainingSubmission, v = version): Promise<void> {
@@ -96,7 +108,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       const a = await read(() => trainingApi.getTrainingAssessment(s.submission_id, s.revision))
       if (!valid(v)) return
       failures.set(key, 0); accept(s, a, v)
-      if (a.status !== 'running') { r.loading = true; await loadFeedback(s, v); if (valid(v)) r.loading = false }
+      if (a.status !== 'running') await loadFeedback(s, v)
     } catch {
       if (!valid(v)) return
       const n = (failures.get(key) ?? 0) + 1; failures.set(key, n)
@@ -114,7 +126,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       const a = await read(() => trainingApi.getTrainingAssessment(s.submission_id, s.revision))
       if (!valid(v)) return
       accept(s, a, v)
-      if (a.status !== 'running') { r.loading = true; await loadFeedback(s, v) }
+      if (a.status !== 'running') await loadFeedback(s, v)
     } catch (error) {
       if (!valid(v)) return
       if (error instanceof ApiError && error.status === 404 && error.code === 'training_assessment_not_found') r.assessment = null
@@ -228,11 +240,13 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       const a = action === 'assess' ? await trainingApi.startTrainingAssessment(s.submission_id, s.revision)
         : action === 'manual' ? await trainingApi.startManualAssessment(s.submission_id, s.revision)
         : r.assessment ? await trainingApi.controlTrainingAssessment(r.assessment, {
-          operation_token: requestToken(), action,
-          reason: action === 'retry' ? '教师确认失败后显式重试一次' : '教师确认接管中断的判定运行',
+          ...(action === 'retry' ? { operation_token: requestToken() } : {}),
+          action,
+          reason: action === 'retry' ? '教师确认失败后显式重试一次' : '教师恢复原判定返回',
         }) : null
       if (!a || !valid(v)) return false
       accept(s, a, v)
+      if (action === 'recover' && a.status === 'running') r.message = '原判定仍在运行，页面会继续查询。'
       if (a.status !== 'running') await loadFeedback(s, v)
       return !['failed', 'cancelled', 'running'].includes(a.status)
     } catch (error) {
@@ -279,27 +293,57 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   }
   async function runBulk(kind: 'assess' | 'publish', list: Array<{ submission_id: string; revision: number }>) {
     if (bulk.value || busy.value) return
-    const v = version, run = { kind, current: 0, total: list.length, stop: false }
-    bulk.value = run; message.value = ''
-    let succeeded = 0, failed = 0, skipped = 0
+    const v = version
+    bulk.value = { kind, current: 0, total: list.length, stop: false, submission: null, pauseRequest: null }
+    const run = bulk.value
+    message.value = ''; errorMessage.value = ''
+    let succeeded = 0, failed = 0, pending = 0
     for (const item of list) {
       if (!valid(v) || run.stop) break
       const row = rows.value.find(r => r.id === item.submission_id)
-      if (!row?.submission || row.submission.revision !== item.revision || row.stage !== (kind === 'assess' ? 'unjudged' : 'update') || row.record?.busy) { skipped++; continue }
-      bulk.value!.current++
+      if (!row?.submission || row.submission.revision !== item.revision || row.stage !== (kind === 'assess' ? 'unjudged' : 'update') || row.record?.busy) continue
+      run.current++
+      run.submission = row.submission
       const ok = kind === 'assess' ? await assess(row.submission) : await syncEvidence(row.submission)
-      if (ok) succeeded++; else failed++
+      if (run.pauseRequest) await run.pauseRequest
+      if (!valid(v)) return
+      run.submission = null
+      if (ok) succeeded++
+      else if (kind === 'assess' && row.record?.waiting) { pending++; break }
+      else if (kind === 'publish' || row.record?.assessment?.error_code !== 'paused_before_request') failed++
     }
     if (!valid(v)) return
-    skipped += list.length - succeeded - failed - skipped
-    if (kind === 'assess') message.value = [succeeded && `已判定 ${succeeded} 份`, failed && `${failed} 份未完成，不会自动重试`, skipped && `${skipped} 份已跳过`].filter(Boolean).join('；')
+    const skipped = list.length - succeeded - failed - pending
+    if (kind === 'assess') message.value = [succeeded && `已判定 ${succeeded} 份`, pending && `仍在查询 ${pending} 份的结果`, failed && `${failed} 份未完成`, skipped && `${skipped} 份已跳过`].filter(Boolean).join('，')
     else {
       const reviews = rows.value.filter(r => r.stage === 'review').length
       message.value = [succeeded && `已更新 ${succeeded} 份掌握度`, reviews && `另有 ${reviews} 份待复核，需逐份确认`, (failed + skipped) && `${failed + skipped} 份未完成，请重试`].filter(Boolean).join('；')
     }
     bulk.value = null
   }
-  function stopRemaining() { if (bulk.value) bulk.value.stop = true }
+  async function pauseAssessment(s: TrainingSubmission, v: number) {
+    const record = records.value[submissionKey(s)]!
+    try {
+      const outcome = await trainingApi.controlTrainingAssessment({
+        submission_id: s.submission_id,
+        submission_revision: s.revision,
+        review_revision: record.assessment?.review_revision ?? 1,
+      }, { action: 'pause', reason: '教师停止发送剩余答卷' })
+      accept(s, outcome, v)
+    } catch {
+      if (!valid(v)) return
+      await queryResult(s, v)
+      if (valid(v) && (!record.assessment || (record.assessment.status === 'running' && record.assessment.control_state === 'active'))) {
+        errorMessage.value = '已停止提交其余答卷。当前这份的暂停未确认，请查看这份答卷的状态。'
+      }
+    }
+  }
+  function stopRemaining() {
+    const run = bulk.value
+    if (!run || run.stop) return
+    run.stop = true
+    if (run.kind === 'assess' && run.submission) run.pauseRequest = pauseAssessment(run.submission, version)
+  }
   watch(() => paperBatchIds.value.join(','), restoreBatches, { immediate: true })
   onBeforeUnmount(() => { active = false; invalidate() })
   return { batch, batches, records, notes, rows, selectedId, selected, busy, historyLoaded, message, errorMessage, bulk,

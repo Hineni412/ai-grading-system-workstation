@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol
 
@@ -141,16 +141,26 @@ class AssessmentGatewayResponse:
         )
 
 
-class TrainingAssessmentGateway(Protocol):
+@dataclass(frozen=True, slots=True)
+class AssessmentRawResponse:
+    text: str
     model_name: str
+    usage: AssessmentUsage = AssessmentUsage()
+    latency_ms: int = 0
+    status: str = ""
+    finish_reason: str = ""
 
+
+class TrainingAssessmentGateway(Protocol):
     def assess(
         self,
         request: TrainingAssessmentRequest,
         *,
         operation_id: str,
         request_id: str,
-    ) -> AssessmentGatewayResponse:
+        should_stop: Callable[[], bool],
+        before_send_attempt: Callable[[int], Callable[[], None]],
+    ) -> AssessmentRawResponse:
         ...
 
 
@@ -201,13 +211,13 @@ class ReviewPointCommand:
 
 @dataclass(frozen=True, slots=True)
 class AssessmentActionCommand:
-    operation_token: str
+    operation_token: str | None
     expected_review_revision: int
     actor_ref: str
     reason: str
 
     def __post_init__(self) -> None:
-        token = _operation_token(self.operation_token)
+        token = None if self.operation_token is None else _operation_token(self.operation_token)
         revision = int(self.expected_review_revision)
         actor_ref = str(self.actor_ref or "").strip()
         reason = str(self.reason or "").strip()

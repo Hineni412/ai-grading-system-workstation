@@ -5,10 +5,12 @@ from collections.abc import Callable, Mapping
 from time import perf_counter
 from typing import Any
 
-from backend.llm import LLMRequestKind, usage_fields
-from backend.llm.json_repair import parse_json_object_locally
+from backend.llm import LLMRequestKind, response_diagnostics, usage_fields
+from backend.llm.diagnostics import response_text
+from backend.llm.errors import LLMRequestDeferred
+from backend.llm.trace import actual_model_label
 from backend.training_assessment.contracts import (
-    AssessmentGatewayResponse,
+    AssessmentRawResponse,
     AssessmentUsage,
     TrainingAssessmentRequest,
     assessment_response_format,
@@ -34,7 +36,9 @@ class OpenAITrainingAssessmentGateway:
         *,
         operation_id: str,
         request_id: str,
-    ) -> AssessmentGatewayResponse:
+        should_stop: Callable[[], bool],
+        before_send_attempt: Callable[[int], Callable[[], None]],
+    ) -> AssessmentRawResponse:
         started = perf_counter()
         response = self.protocol_adapter.responses(
             request_kind=LLMRequestKind.GRADING,
@@ -42,22 +46,18 @@ class OpenAITrainingAssessmentGateway:
             request_id=request_id,
             operation_id=operation_id,
             allow_retry=False,
+            should_stop=should_stop,
+            _record_attempt=before_send_attempt,
             kwargs={
                 "text": {"format": assessment_response_format()},
                 "input": _assessment_prompt(request),
             },
         )
-        payload = parse_json_object_locally(
-            str(getattr(response, "output_text", "") or "")
-        ).payload
-        if not isinstance(payload, Mapping):
-            raise ValueError(
-                "training assessment response must be an object"
-            )
         normalized_usage = usage_fields(response)
-        return AssessmentGatewayResponse.from_payload(
-            payload,
-            model_name=self.model_name,
+        status = response.get("status") if isinstance(response, Mapping) else getattr(response, "status", None)
+        return AssessmentRawResponse(
+            text=response_text(response),
+            model_name=actual_model_label(response, self.model_name),
             usage=AssessmentUsage(
                 prompt_tokens=int(
                     normalized_usage.get("prompt_tokens") or 0
@@ -70,6 +70,8 @@ class OpenAITrainingAssessmentGateway:
             latency_ms=int(
                 round(max(perf_counter() - started, 0.0) * 1000)
             ),
+            status=str(status or "").strip().lower(),
+            finish_reason=str(response_diagnostics(response)["finish_reason"]),
         )
 
 
@@ -95,8 +97,16 @@ class FakeTrainingAssessmentGateway:
         *,
         operation_id: str,
         request_id: str,
-    ) -> AssessmentGatewayResponse:
+        should_stop: Callable[[], bool],
+        before_send_attempt: Callable[[int], Callable[[], None]],
+    ) -> AssessmentRawResponse:
         del operation_id, request_id
+        if should_stop():
+            raise LLMRequestDeferred()
+        restore_attempt = before_send_attempt(1)
+        if should_stop():
+            restore_attempt()
+            raise LLMRequestDeferred()
         self.calls += 1
         self.requests.append(request)
         payload = (
@@ -104,8 +114,8 @@ class FakeTrainingAssessmentGateway:
             if callable(self.responder)
             else self.responder
         )
-        return AssessmentGatewayResponse.from_payload(
-            payload,
+        return AssessmentRawResponse(
+            text=json.dumps(payload, ensure_ascii=False),
             model_name=self.model_name,
         )
 

@@ -2434,7 +2434,7 @@ def control_training_assessment(
     ),
 ) -> TrainingAssessmentOutcomeResponse:
     command = AssessmentActionCommand(
-        operation_token=body.operation_token.lower(),
+        operation_token=body.operation_token.lower() if body.operation_token else None,
         expected_review_revision=body.expected_review_revision,
         actor_ref="local_teacher",
         reason=body.reason,

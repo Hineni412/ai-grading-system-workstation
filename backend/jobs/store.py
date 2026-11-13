@@ -1775,6 +1775,8 @@ class JobStore:
         return [(item.session_id, item.job_id) for item in interrupted]
 
     def fail_interrupted_jobs(self) -> int:
+        from backend.score_import.diagnosis_repository import settle_interrupted_diagnoses
+
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             interrupted_syncs = self._interrupted_question_bank_syncs(conn)
@@ -1800,9 +1802,7 @@ class JobStore:
                 WHERE status IN ('queued','running')
                 """
             )
-            conn.execute("UPDATE import_answer_diagnostics SET state='unknown_result',usable=0,"
-                "review_reason='程序中断，请核对请求结果；重新发送需要单独确认',revision=revision+1 "
-                "WHERE state='running' AND job_id IN (SELECT id FROM jobs WHERE job_type='import_diagnosis' AND status='failed')")
+            settle_interrupted_diagnoses(conn, self.db_path)
             for interrupted in interrupted_syncs:
                 failed_details = json.dumps(
                     {

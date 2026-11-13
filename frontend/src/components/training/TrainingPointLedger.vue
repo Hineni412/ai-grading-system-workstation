@@ -40,18 +40,9 @@ const staleFeedback = computed(() => feedback.value && feedback.value.status !==
 const questions = computed(() => (assessment.value?.questions ?? []).map(q => ({ ...q, review_points: q.review_points.filter(p => !props.row.record?.onlyPending || needsReview(p)) })).filter(q => q.review_points.length || !props.row.record?.onlyPending))
 const states: TrainingPointState[] = ['met', 'not_met', 'unreadable']
 const manualRun = computed(() => Boolean(assessment.value?.issue_codes?.includes('teacher_manual')))
-const FAILURE_REASONS: Record<string, string> = {
-  model_failure: '模型服务调用失败（可能未配置模型、密钥无效或网络中断）。',
-  timeout: '模型长时间没有返回。',
-  context_limit: '整卷内容超过模型一次能接收的长度。',
-  invalid_response: '模型返回的内容无法识别。',
-  storage_failure: '判定结果保存失败。',
-}
-const failureReason = computed(() => {
-  const code = assessment.value?.error_code
-  if (!code || assessment.value?.status !== 'failed') return ''
-  return `${FAILURE_REASONS[code] ?? `判定没有完成（错误代码：${code}）。`}可以直接在下方逐点人工判定，不再调用模型；也可以确认后重试一次模型判定。`
-})
+const recoverable = computed(() => assessment.value?.workflow_status === 'recoverable')
+const recoverLabel = computed(() => assessment.value?.error_code === 'response_saved' ? '恢复已保存返回' : '本地恢复判定')
+const canRetry = computed(() => !recoverable.value && assessment.value?.questions.every(q => !q.review_points.some(p => p.candidate_state)))
 function key(q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint) { return props.row.submission ? pointKey(props.row.submission, q, p) : '' }
 function pendingLabel(p: TrainingAssessmentPoint) { return manualRun.value ? '待判定' : p.candidate_state === 'unreadable' ? 'AI 无法辨认' : !p.candidate_state ? 'AI 未判定' : 'AI 拿不准' }
 function focusPending() {
@@ -80,13 +71,18 @@ defineExpose({ focusPending })
     <div ref="body" class="return-ledger__body"><FeedbackBanner v-if="staleFeedback" tone="warning" description="判定已修改，需重新确认并更新掌握度" />
       <TrainingScanIssueForm v-if="row.page" :key="row.id" :batch="batch" :page="row.page" :busy="busy" @resolve="(action, id, n) => emit('resolve', action, id, n)" />
       <div v-else-if="row.stage === 'scan_issue'"><p>{{ row.submission?.issue_codes.map(issueLabel).join('；') }}</p><p>补传扫描件，或在异常页中匹配到这一份</p><AppButton variant="ghost" :disabled="busy" @click="emit('cancel')">取消这份提交</AppButton></div>
-      <div v-else-if="row.stage === 'running'" class="ledger-running"><div v-for="n in 3" :key="n" class="ledger-skeleton" aria-hidden="true" /><p>后台正在判定，页面会自动查询结果</p><AppButton v-if="row.record?.queryPaused" variant="secondary" :disabled="Boolean(row.record?.busy) || busy" @click="emit('query')">重新查询</AppButton><AppButton variant="ghost" :disabled="Boolean(row.record?.busy) || busy" @click="emit('recover')">接管中断状态</AppButton></div>
+      <div v-else-if="row.stage === 'running'" class="ledger-running">
+        <div v-for="n in 3" :key="n" class="ledger-skeleton" aria-hidden="true" />
+        <p>{{ row.record?.message || assessment?.action_message || '正在查询判定结果' }}</p>
+        <AppButton v-if="row.record?.queryPaused" variant="secondary" :disabled="Boolean(row.record?.busy) || busy" @click="emit('query')">重新查询</AppButton>
+        <AppButton v-if="assessment" variant="ghost" :disabled="Boolean(row.record?.busy) || busy" @click="emit('recover')">本地恢复判定</AppButton>
+      </div>
       <p v-else-if="row.stage === 'cancelled'">这一份没有计入本次回收</p>
       <AppButton v-else-if="row.stage === 'unknown'" variant="secondary" :disabled="busy || row.record?.loading" @click="emit('query')">{{ row.record?.loading ? '正在读取…' : '重新读取' }}</AppButton>
       <template v-else-if="assessment">
-        <p v-if="row.stage === 'failed' && failureReason" class="ledger-action">{{ failureReason }}</p>
-        <p v-else-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
-        <AppButton v-if="['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
+        <p v-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
+        <AppButton v-if="recoverable && row.stage !== 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
+        <AppButton v-else-if="canRetry && ['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
         <TrainingFeedbackSheet v-if="feedback && row.record?.view === 'feedback'" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
         <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span><AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton></header>
           <QuestionContentRenderer v-if="itemBlocks(q)?.question_blocks?.length" :blocks="itemBlocks(q)!.question_blocks" compact dense class="ledger-stem" />
@@ -104,12 +100,13 @@ defineExpose({ focusPending })
           </article><p v-if="!q.review_points.length && q.review_status !== 'completed'" class="point-warning">本题缺少判定点，仍需教师处理。</p>
         </li></ol>
       </template>
-      <p v-if="row.record?.message" role="status" class="ledger-notice">{{ row.record.message }}</p><p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
+      <p v-if="row.record?.message && row.stage !== 'running'" role="status" class="ledger-notice">{{ row.record.message }}</p><p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
     </div>
     <footer v-if="['unjudged', 'failed', 'review', 'update'].includes(row.stage)" class="return-ledger__footer">
       <div v-if="row.stage === 'unjudged'"><AppButton variant="primary" :disabled="editingDisabled" @click="emit('assess', 'assess')">判定这一份（1 次模型请求）</AppButton><AppButton variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'manual')">人工判定（不调用模型）</AppButton></div>
-      <AppButton v-else-if="row.stage === 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
-      <template v-else><span>{{ totals.pending ? `本份待复核 ${totals.pending} 点` : '本份已全部确定' }}</span><div><AppButton variant="primary" :disabled="editingDisabled || !canPublish" @click="emit('publish')">{{ totals.pending ? `确认已完成的 ${totals.completed} 题并更新` : '确认并更新掌握度' }}</AppButton><AppButton variant="ghost" @click="emit('next')">下一份 ›</AppButton></div><small>J/K 切换学生 · Tab 下一个待复核点 · 1/2/3 达成/未达成/无法辨认</small></template>
+      <AppButton v-else-if="row.stage === 'failed' && recoverable" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
+      <AppButton v-else-if="row.stage === 'failed' && canRetry" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
+      <template v-else-if="['review', 'update'].includes(row.stage)"><span>{{ totals.pending ? `本份待复核 ${totals.pending} 点` : '本份已全部确定' }}</span><div><AppButton variant="primary" :disabled="editingDisabled || !canPublish" @click="emit('publish')">{{ totals.pending ? `确认已完成的 ${totals.completed} 题并更新` : '确认并更新掌握度' }}</AppButton><AppButton variant="ghost" @click="emit('next')">下一份 ›</AppButton></div><small>J/K 切换学生 · Tab 下一个待复核点 · 1/2/3 达成/未达成/无法辨认</small></template>
     </footer>
   </section>
 </template>

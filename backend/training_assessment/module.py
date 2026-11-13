@@ -5,14 +5,19 @@ import json
 import sqlite3
 import threading
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import CancelledError as FutureCancelledError
 from contextlib import closing
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from backend.llm.diagnostics import JsonlDiagnosticJournal, _call_id
+from backend.llm.errors import LLMErrorCategory, LLMRequestDeferred, classify_transport_error
+from backend.llm.json_repair import parse_json_object_locally
+from backend.llm.usage import is_truncation_finish_reason
 from backend.training_assessment.adapters import AssessmentContextExceeded
 from backend.training_assessment.contracts import (
     POINT_STATES,
@@ -20,6 +25,7 @@ from backend.training_assessment.contracts import (
     AssessmentGatewayResponse,
     AssessmentItem,
     AssessmentPage,
+    AssessmentRawResponse,
     AssessmentUsage,
     EvidenceSyncCommand,
     ModelPointResult,
@@ -30,11 +36,15 @@ from backend.training_assessment.contracts import (
     TrainingPaperOutcome,
     stable_hash,
 )
+from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect, initialize_database
 from question_bank.stored_json import load_stored_json, stored_json_text
 
 MAX_PAGE_BYTES = 20 * 1024 * 1024
 MAX_SUBMISSION_BYTES = 80 * 1024 * 1024
+RECOVERABLE_ERRORS = frozenset({
+    "response_saved", "storage_failure", "interrupted_after_request", "result_unknown", "timeout",
+})
 
 
 class TrainingAssessmentError(RuntimeError):
@@ -57,6 +67,12 @@ class AssessmentRevisionConflict(TrainingAssessmentError):
 
 class AssessmentInputInvalid(TrainingAssessmentError):
     pass
+
+
+class AssessmentResponseInvalid(TrainingAssessmentError):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class AssessmentReviewConflict(TrainingAssessmentError):
@@ -95,6 +111,7 @@ class TrainingAssessmentModule:
         self.artifact_root = (
             self.data_root / "question_bank" / "training_submissions"
         )
+        self.response_root = self.artifact_root / "assessment_responses"
 
     def assess(
         self,
@@ -107,36 +124,18 @@ class TrainingAssessmentModule:
             raise ValueError("expected_revision must be positive")
         initialize_database(self.db_path)
         existing = self._outcome_by_submission(clean_id, clean_revision)
-        if existing is not None and existing.status != "running":
+        if existing is not None:
             return existing
-        lock = _submission_lock(clean_id)
-        with lock:
-            existing = self._outcome_by_submission(
-                clean_id,
-                clean_revision,
-            )
-            if existing is not None:
-                return existing
-            request = self._load_request(clean_id, clean_revision)
-            run_id = stable_hash(
-                {
-                    "kind": "training-assessment-v1",
-                    "submission_id": clean_id,
-                    "submission_revision": clean_revision,
-                }
-            )
-            reserved = self._reserve_run(run_id, request)
-            if not reserved:
-                repeated = self._outcome_by_submission(
-                    clean_id,
-                    clean_revision,
-                )
-                if repeated is None:
-                    raise TrainingAssessmentError(
-                        "assessment run reservation did not converge"
-                    )
-                return repeated
-            return self._execute_attempt(run_id, run_id, request)
+        with _submission_lock(clean_id):
+            with connect(self.db_path) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                existing = self._find_run(connection, clean_id, clean_revision)
+                if existing is not None:
+                    return self._outcome(existing["run_id"], connection=connection)
+                request, page_rows = self._load_request(connection, clean_id, clean_revision)
+                run_id = _assessment_run_id(clean_id, clean_revision)
+                self._reserve_run(connection, run_id, request)
+            return self._execute_attempt(run_id, run_id, request, page_rows)
 
     def start_manual(
         self,
@@ -159,14 +158,10 @@ class TrainingAssessmentModule:
             )
             if existing is not None:
                 return existing
-            request = self._load_request(clean_id, clean_revision)
-            run_id = stable_hash(
-                {
-                    "kind": "training-assessment-v1",
-                    "submission_id": clean_id,
-                    "submission_revision": clean_revision,
-                }
-            )
+            with connect(self.db_path) as connection:
+                request, page_rows = self._load_request(connection, clean_id, clean_revision)
+            self._load_pages(page_rows)
+            run_id = _assessment_run_id(clean_id, clean_revision)
             reserved = self._reserve_manual_run(run_id, request)
             if not reserved:
                 repeated = self._outcome_by_submission(
@@ -185,66 +180,98 @@ class TrainingAssessmentModule:
         run_id: str,
         attempt_id: str,
         request: TrainingAssessmentRequest,
+        page_rows: Sequence[Mapping[str, Any]],
     ) -> TrainingPaperOutcome:
-        request_id = stable_hash(
-            {"run_id": run_id, "attempt_id": attempt_id}
-        )
+        request_id = _assessment_request_id(run_id, attempt_id)
+        sent = False
+
+        def before_send_attempt(number: int) -> Callable[[], None]:
+            nonlocal sent
+            if number != 1:
+                raise TrainingAssessmentError("training assessment allows one send per attempt")
+            restore = self._record_request_started(run_id, attempt_id, request)
+            sent = True
+
+            def undo() -> None:
+                nonlocal sent
+                restore()
+                sent = False
+
+            return undo
+
+        status = "failed"
         try:
-            self._record_request_started(
-                run_id,
-                request.submission_id,
-                attempt_id,
-            )
-        except TrainingAssessmentError:
-            outcome = self._require_outcome(run_id)
-            if (
-                outcome.status != "running"
-                or outcome.control_state != "active"
-            ):
-                return outcome
-            raise
-        try:
-            response = self.gateway.assess(
+            if self._should_stop(run_id):
+                raise LLMRequestDeferred()
+            request = replace(request, pages=self._load_pages(page_rows))
+            raw = self.gateway.assess(
                 request,
                 operation_id=run_id,
                 request_id=request_id,
+                should_stop=lambda: self._should_stop(run_id),
+                before_send_attempt=before_send_attempt,
             )
+        except LLMRequestDeferred:
+            status, error = "cancelled", "paused_before_request"
         except (asyncio.CancelledError, FutureCancelledError):
-            self._finish_failure(
-                run_id, "cancelled", "cancelled", attempt_id
-            )
-            return self._require_outcome(run_id)
+            status, error = "cancelled", "cancelled"
+        except AssessmentRevisionConflict:
+            error = "source_changed"
+        except (AssessmentInputInvalid, OSError) as exc:
+            error = "input_unavailable" if not sent else self._request_error(exc)
         except AssessmentContextExceeded:
-            self._finish_failure(
-                run_id, "failed", "context_limit", attempt_id
-            )
-            return self._require_outcome(run_id)
-        except TimeoutError:
-            self._finish_failure(run_id, "failed", "timeout", attempt_id)
-            return self._require_outcome(run_id)
-        except (json.JSONDecodeError, TypeError, ValueError):
-            self._finish_failure(
-                run_id, "failed", "invalid_response", attempt_id
-            )
-            return self._require_outcome(run_id)
-        except Exception:
-            self._finish_failure(
-                run_id, "failed", "model_failure", attempt_id
-            )
-            return self._require_outcome(run_id)
+            error = "context_limit"
+        except Exception as exc:
+            error = self._request_error(exc) if sent else "request_not_sent"
+        else:
+            return self._receive_response(run_id, attempt_id, request_id, request, raw)
+        self._finish_failure(run_id, status, error, attempt_id)
+        return self._require_outcome(run_id)
+
+    @staticmethod
+    def _request_error(exc: Exception) -> str:
+        category = classify_transport_error(exc)
+        if category in {
+            None, LLMErrorCategory.CONNECTION, LLMErrorCategory.TIMEOUT,
+            LLMErrorCategory.SERVER_TRANSIENT,
+        }:
+            return "result_unknown"
+        return "model_failure"
+
+    def _receive_response(
+        self,
+        run_id: str,
+        attempt_id: str,
+        request_id: str,
+        request: TrainingAssessmentRequest,
+        raw: AssessmentRawResponse,
+    ) -> TrainingPaperOutcome:
+        error = "storage_failure"
         try:
-            stored = self._store_candidates(
-                run_id,
-                attempt_id,
-                request,
-                response,
-            )
-            if not stored:
-                return self._require_outcome(run_id)
+            write_json_atomic(self.response_root / f"{request_id}.json", asdict(raw))
+            error = "response_saved"
+            response = _parse_assessment_response(raw)
+            with connect(self.db_path) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                run = self._reviewable_run(
+                    connection, request.submission_id, request.submission_revision
+                )
+                attempt = self._latest_attempt(connection, run_id)
+                if (
+                    run["run_id"] == run_id
+                    and run["status"] == "running"
+                    and attempt is not None
+                    and attempt["attempt_id"] == attempt_id
+                    and attempt["status"] == "running"
+                    and attempt["request_count"] == 1
+                ):
+                    self._store_candidates(connection, run, attempt_id, request.items, response)
+        except AssessmentRevisionConflict:
+            self._finish_failure(run_id, "failed", "source_changed", attempt_id)
+        except AssessmentResponseInvalid as exc:
+            self._finish_failure(run_id, "failed", exc.code, attempt_id)
         except Exception:
-            self._finish_failure(
-                run_id, "failed", "storage_failure", attempt_id
-            )
+            self._finish_failure(run_id, "failed", error, attempt_id)
         return self._require_outcome(run_id)
 
     def get_outcome(
@@ -876,9 +903,7 @@ class TrainingAssessmentModule:
         submission_revision: int,
         command: AssessmentActionCommand,
     ) -> TrainingPaperOutcome:
-        return self._change_control(
-            submission_id, submission_revision, "resume", command
-        )
+        return self.recover(submission_id, submission_revision, command)
 
     def cancel(
         self,
@@ -899,92 +924,139 @@ class TrainingAssessmentModule:
         clean_id = _identifier(submission_id)
         clean_revision = _positive_revision(submission_revision)
         initialize_database(self.db_path)
-        fingerprint = self._action_fingerprint(
-            "recover", clean_id, clean_revision, command
-        )
+        lock = _submission_lock(clean_id)
+        if not lock.acquire(blocking=False):
+            with connect(self.db_path) as connection:
+                run = self._reviewable_run(connection, clean_id, clean_revision)
+                return self._outcome(run["run_id"], connection=connection)
+        try:
+            return self._recover_attempt(clean_id, clean_revision, command)
+        finally:
+            lock.release()
+
+    def _recover_attempt(
+        self,
+        submission_id: str,
+        submission_revision: int,
+        command: AssessmentActionCommand,
+    ) -> TrainingPaperOutcome:
+        fingerprint = self._action_fingerprint("recover", submission_id, submission_revision, command)
+        run_id = _assessment_run_id(submission_id, submission_revision)
+        response = None
+        with connect(self.db_path) as lookup:
+            attempt = self._latest_attempt(lookup, run_id)
+        error = "interrupted_before_request"
+        if attempt is not None and attempt["request_count"] == 1:
+            error = "interrupted_after_request"
+            if attempt["status"] == "running" or attempt["error_code"] in RECOVERABLE_ERRORS:
+                try:
+                    raw = self._read_saved_response(run_id, attempt)
+                    if raw is not None:
+                        response = _parse_assessment_response(raw)
+                except AssessmentResponseInvalid as exc:
+                    error = exc.code
+
         now = self._now()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            repeated = self._repeated_event(
-                connection, command.operation_token, fingerprint
-            )
-            if repeated is not None:
+            if command.operation_token is not None:
+                repeated = self._repeated_event(connection, command.operation_token, fingerprint)
+                if repeated is not None:
+                    connection.commit()
+                    return self._require_outcome(repeated)
+                self._reject_attempt_token(connection, command.operation_token)
+            submission = self._current_submission(connection, submission_id, submission_revision)
+            run = self._find_run(connection, submission_id, submission_revision)
+            if run is None:
+                raise SubmissionAssessmentNotFound(submission_id)
+            run_id = str(run["run_id"])
+            if run["status"] != "running" and not (
+                run["status"] == "failed" and run["error_code"] in RECOVERABLE_ERRORS
+            ):
                 connection.commit()
-                return self._require_outcome(repeated)
-            self._reject_attempt_token(
-                connection, command.operation_token
-            )
-            run = self._reviewable_run(
-                connection, clean_id, clean_revision
-            )
+                return self._require_outcome(run_id)
             current_review_revision = int(run["review_revision"])
             if current_review_revision != command.expected_review_revision:
                 raise AssessmentReviewConflict(
                     command.expected_review_revision,
                     current_review_revision,
                 )
-            if str(run["status"]) != "running":
-                raise AssessmentInputInvalid(
-                    "只有仍显示运行中的判定才能执行退出恢复"
-                )
-            attempt = connection.execute(
-                """
-                SELECT * FROM training_assessment_attempts
-                WHERE run_id = ?
-                ORDER BY attempt_number DESC LIMIT 1
-                """,
-                (run["run_id"],),
-            ).fetchone()
-            if attempt is None:
+            latest = self._latest_attempt(connection, run_id)
+            if attempt is None or latest is None:
                 raise TrainingAssessmentError(
                     "assessment attempt ledger is missing"
                 )
-            error_code = (
-                "interrupted_after_request"
-                if int(attempt["request_count"]) == 1
-                else "interrupted_before_request"
-            )
+            if latest["attempt_id"] != attempt["attempt_id"]:
+                connection.commit()
+                return self._require_outcome(run_id)
+            if response is not None:
+                items = self._load_items(connection, str(submission["paper_instance_id"]))
+                self._store_candidates(connection, run, latest["attempt_id"], items, response)
+            else:
+                status = "failed"
+                if error == "interrupted_after_request":
+                    error = (
+                        "response_unavailable" if run["error_code"] in {"response_saved", "storage_failure"}
+                        else "unconfirmed_no_saved_response"
+                    )
+                elif run["control_state"] == "paused" and error == "interrupted_before_request":
+                    status, error = "cancelled", "paused_before_request"
+                self._write_failed_attempt(connection, run_id, latest["attempt_id"], status, error, now)
             next_revision = current_review_revision + 1
-            connection.execute(
-                """
-                UPDATE training_assessment_attempts
-                SET status = 'failed', error_code = ?, finished_at = ?,
-                    updated_at = ?
-                WHERE attempt_id = ?
-                """,
-                (error_code, now, now, attempt["attempt_id"]),
-            )
-            connection.execute(
-                """
-                UPDATE training_assessment_runs
-                SET status = 'failed', control_state = 'active',
-                    error_code = ?, finished_at = ?,
-                    review_revision = ?, updated_at = ?
-                WHERE run_id = ?
-                """,
-                (
-                    error_code,
-                    now,
-                    next_revision,
-                    now,
-                    run["run_id"],
-                ),
-            )
-            self._insert_event(
+            self._advance_review_revision(connection, run_id, current_review_revision, next_revision, now)
+            self._insert_action_event(
                 connection,
-                run_id=str(run["run_id"]),
-                token=command.operation_token,
+                run_id=run_id,
+                command=command,
                 fingerprint=fingerprint,
                 event_type="recover",
-                actor_ref=command.actor_ref,
                 from_revision=current_review_revision,
                 to_revision=next_revision,
-                detail={"error_code": error_code, "reason": command.reason},
+                detail={"error_code": error if response is None else None, "reason": command.reason},
                 now=now,
             )
             connection.commit()
             run_id = str(run["run_id"])
         return self._require_outcome(run_id)
+
+    def _read_saved_response(
+        self,
+        run_id: str,
+        attempt: Mapping[str, Any],
+    ) -> AssessmentRawResponse | None:
+        request_id = _assessment_request_id(run_id, str(attempt["attempt_id"]))
+        try:
+            payload = json.loads((self.response_root / f"{request_id}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            journal = JsonlDiagnosticJournal()
+            text = journal.saved_response(request_id, run_id)
+            if text is None:
+                return None
+            # A training request ID always denotes one physical attempt.
+            call = journal.get_call(_call_id(request_id, 1))
+            if not call or call["operation_id"] != run_id or call["raw_response"] != text:
+                return None
+            return AssessmentRawResponse(
+                text=text,
+                model_name=attempt["model_name"] or "未知模型",
+                status=str(call.get("response_status") or ""),
+                finish_reason=str(call.get("finish_reason") or (
+                    "length" if call.get("parse_status") == "truncated_json" else ""
+                )),
+            )
+        except ValueError:
+            raise AssessmentResponseInvalid("invalid_response") from None
+        try:
+            return AssessmentRawResponse(
+                text=payload["text"],
+                model_name=payload["model_name"],
+                usage=AssessmentUsage(**payload["usage"]),
+                latency_ms=payload["latency_ms"],
+                status=payload.get("status", ""),
+                finish_reason=payload.get("finish_reason", ""),
+            )
+        except (KeyError, TypeError, ValueError):
+            raise AssessmentResponseInvalid("invalid_response") from None
 
     def retry_failed(
         self,
@@ -993,27 +1065,21 @@ class TrainingAssessmentModule:
         command: AssessmentActionCommand,
     ) -> TrainingPaperOutcome:
         clean_id = _identifier(submission_id)
-        clean_revision = _positive_revision(submission_revision)
+        with _submission_lock(clean_id):
+            return self._retry_failed(clean_id, _positive_revision(submission_revision), command)
+
+    def _retry_failed(
+        self,
+        clean_id: str,
+        clean_revision: int,
+        command: AssessmentActionCommand,
+    ) -> TrainingPaperOutcome:
         initialize_database(self.db_path)
+        if command.operation_token is None:
+            raise AssessmentInputInvalid("重试判定需要确认请求费用")
         fingerprint = self._action_fingerprint(
             "retry", clean_id, clean_revision, command
         )
-        with connect(self.db_path) as connection:
-            existing_attempt = connection.execute(
-                """
-                SELECT run_id, request_fingerprint
-                FROM training_assessment_attempts
-                WHERE operation_token = ?
-                """,
-                (command.operation_token,),
-            ).fetchone()
-        if existing_attempt is not None:
-            if str(existing_attempt["request_fingerprint"]) != fingerprint:
-                raise AssessmentOperationConflict(
-                    "操作标识已被另一项判定操作使用"
-                )
-            return self._require_outcome(str(existing_attempt["run_id"]))
-        request = self._load_request(clean_id, clean_revision)
         now = self._now()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1050,6 +1116,8 @@ class TrainingAssessmentModule:
                 raise AssessmentInputInvalid(
                     "只有失败或已取消且没有候选结果的判定才能重试"
                 )
+            if run["error_code"] in RECOVERABLE_ERRORS:
+                raise AssessmentInputInvalid("已有模型返回，请先在本地恢复判定")
             result_count = connection.execute(
                 """
                 SELECT COUNT(*) AS total
@@ -1061,6 +1129,7 @@ class TrainingAssessmentModule:
                 raise AssessmentInputInvalid(
                     "已有候选结果，请直接本地复核，不能重新调用模型"
                 )
+            request, page_rows = self._load_request(connection, clean_id, clean_revision)
             attempt_number = int(
                 connection.execute(
                     """
@@ -1099,7 +1168,7 @@ class TrainingAssessmentModule:
                 """
                 UPDATE training_assessment_runs
                 SET status = 'running', control_state = 'active',
-                    error_code = NULL, finished_at = NULL,
+                    request_count = 0, error_code = NULL, finished_at = NULL,
                     review_revision = ?, updated_at = ?
                 WHERE run_id = ?
                 """,
@@ -1107,7 +1176,7 @@ class TrainingAssessmentModule:
             )
             connection.commit()
             run_id = str(run["run_id"])
-        return self._execute_attempt(run_id, attempt_id, request)
+        return self._execute_attempt(run_id, attempt_id, request, page_rows)
 
     def _change_control(
         self,
@@ -1118,7 +1187,7 @@ class TrainingAssessmentModule:
     ) -> TrainingPaperOutcome:
         clean_id = _identifier(submission_id)
         clean_revision = _positive_revision(submission_revision)
-        if action not in {"pause", "resume", "cancel"}:
+        if action not in {"pause", "cancel"}:
             raise ValueError("unsupported assessment control action")
         initialize_database(self.db_path)
         fingerprint = self._action_fingerprint(
@@ -1127,18 +1196,30 @@ class TrainingAssessmentModule:
         now = self._now()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            repeated = self._repeated_event(
-                connection, command.operation_token, fingerprint
-            )
-            if repeated is not None:
-                connection.commit()
-                return self._require_outcome(repeated)
-            self._reject_attempt_token(
-                connection, command.operation_token
-            )
-            run = self._reviewable_run(
-                connection, clean_id, clean_revision
-            )
+            if command.operation_token is not None:
+                repeated = self._repeated_event(connection, command.operation_token, fingerprint)
+                if repeated is not None:
+                    connection.commit()
+                    return self._require_outcome(repeated)
+                self._reject_attempt_token(connection, command.operation_token)
+            if action == "pause":
+                run = self._find_run(connection, clean_id, clean_revision)
+                if run is None:
+                    # The browser's stop can reach the server before its start.
+                    if command.expected_review_revision != 1:
+                        raise AssessmentReviewConflict(command.expected_review_revision, 1)
+                    request, _ = self._load_request(connection, clean_id, clean_revision)
+                    run_id = _assessment_run_id(clean_id, clean_revision)
+                    self._reserve_run(connection, run_id, request)
+                    self._write_failed_attempt(connection, run_id, run_id, "cancelled", "paused_before_request", now)
+                    run = self._find_run(connection, clean_id, clean_revision)
+                else:
+                    self._current_submission(connection, clean_id, clean_revision)
+                    if run["status"] != "running" or run["control_state"] == "paused":
+                        connection.commit()
+                        return self._require_outcome(str(run["run_id"]))
+            else:
+                run = self._reviewable_run(connection, clean_id, clean_revision)
             current_review_revision = int(run["review_revision"])
             if current_review_revision != command.expected_review_revision:
                 raise AssessmentReviewConflict(
@@ -1146,46 +1227,15 @@ class TrainingAssessmentModule:
                     current_review_revision,
                 )
             current_status = str(run["status"])
-            current_control = str(run["control_state"])
             if action == "pause":
-                if current_status != "running" or current_control != "active":
-                    raise AssessmentInputInvalid(
-                        "只有正在运行的判定可以暂停"
-                    )
-                latest_attempt = connection.execute(
-                    """
-                    SELECT request_count
-                    FROM training_assessment_attempts
-                    WHERE run_id = ?
-                    ORDER BY attempt_number DESC LIMIT 1
-                    """,
-                    (run["run_id"],),
-                ).fetchone()
-                if (
-                    latest_attempt is None
-                    or int(latest_attempt["request_count"]) != 1
-                ):
-                    raise AssessmentInputInvalid(
-                        "请求尚未发出，无需暂停"
-                    )
                 target_control = "paused"
-                target_status = current_status
-                error_code = run["error_code"]
-                finished_at = run["finished_at"]
-            elif action == "resume":
-                if current_status != "running" or current_control != "paused":
-                    raise AssessmentInputInvalid(
-                        "只有已暂停且仍运行中的判定可以恢复"
-                    )
-                target_control = "active"
                 target_status = current_status
                 error_code = run["error_code"]
                 finished_at = run["finished_at"]
             else:
                 if current_status != "running":
-                    raise AssessmentInputInvalid(
-                        "只有正在运行的判定可以取消"
-                    )
+                    connection.commit()
+                    return self._require_outcome(str(run["run_id"]))
                 target_control = "cancelled"
                 target_status = "cancelled"
                 error_code = "cancelled_by_teacher"
@@ -1209,22 +1259,15 @@ class TrainingAssessmentModule:
                 ),
             )
             if action == "cancel":
-                connection.execute(
-                    """
-                    UPDATE training_assessment_attempts
-                    SET status = 'cancelled', error_code = ?,
-                        finished_at = ?, updated_at = ?
-                    WHERE run_id = ? AND status IN ('pending', 'running')
-                    """,
-                    (error_code, now, now, run["run_id"]),
-                )
-            self._insert_event(
+                attempt = self._latest_attempt(connection, run["run_id"])
+                if attempt is not None and attempt["status"] in {"pending", "running"}:
+                    self._write_attempt_failure(connection, attempt["attempt_id"], target_status, error_code, now)
+            self._insert_action_event(
                 connection,
                 run_id=str(run["run_id"]),
-                token=command.operation_token,
+                command=command,
                 fingerprint=fingerprint,
                 event_type=action,
-                actor_ref=command.actor_ref,
                 from_revision=current_review_revision,
                 to_revision=next_revision,
                 detail={"reason": command.reason},
@@ -1234,60 +1277,47 @@ class TrainingAssessmentModule:
             run_id = str(run["run_id"])
         return self._require_outcome(run_id)
 
+    def _insert_action_event(
+        self,
+        connection: Any,
+        *,
+        run_id: str,
+        command: AssessmentActionCommand,
+        fingerprint: str,
+        event_type: str,
+        from_revision: int,
+        to_revision: int,
+        detail: Mapping[str, Any],
+        now: str,
+    ) -> None:
+        # The existing event table requires a token. Local actions use an event
+        # ID allocated on write, while legacy clients retain their audit IDs.
+        self._insert_event(
+            connection, run_id=run_id, token=command.operation_token or uuid4().hex,
+            fingerprint=fingerprint, event_type=event_type, actor_ref=command.actor_ref,
+            from_revision=from_revision, to_revision=to_revision, detail=detail, now=now,
+        )
+
     def _load_request(
         self,
+        connection: Any,
         submission_id: str,
         expected_revision: int,
-    ) -> TrainingAssessmentRequest:
-        with connect(self.db_path) as connection:
-            submission = connection.execute(
-                """
-                SELECT s.*, p.status AS paper_status,
-                       p.paper_instance_id AS frozen_paper_instance_id
-                FROM training_submissions s
-                JOIN personalized_paper_instances p
-                  ON p.paper_instance_id = s.paper_instance_id
-                WHERE s.submission_id = ?
-                """,
-                (submission_id,),
-            ).fetchone()
-            if submission is None:
-                raise SubmissionAssessmentNotFound(submission_id)
-            current_revision = int(submission["revision"])
-            if current_revision != expected_revision:
-                raise AssessmentRevisionConflict(
-                    expected_revision,
-                    current_revision,
-                )
-            if str(submission["status"]) != "ready":
-                raise AssessmentInputInvalid(
-                    "submission is not ready for assessment"
-                )
-            if str(submission["paper_status"]) != "frozen":
-                raise AssessmentInputInvalid(
-                    "personalized paper is not frozen"
-                )
-            page_rows = connection.execute(
-                """
-                SELECT scan_page_id, claimed_page_number, image_sha256,
-                       image_path, state, issue_code
-                FROM training_submission_pages
-                WHERE submission_id = ?
-                ORDER BY claimed_page_number
-                """,
-                (submission_id,),
-            ).fetchall()
-            item_rows = connection.execute(
-                """
-                SELECT item_order, task_item_code, criterion_version_id,
-                       criterion_hash, question_snapshot_json,
-                       criterion_snapshot_json
-                FROM personalized_paper_items
-                WHERE paper_instance_id = ?
-                ORDER BY item_order
-                """,
-                (submission["paper_instance_id"],),
-            ).fetchall()
+    ) -> tuple[TrainingAssessmentRequest, list[sqlite3.Row]]:
+        submission = self._current_submission(connection, submission_id, expected_revision)
+        if submission["status"] != "ready":
+            raise AssessmentInputInvalid("submission is not ready for assessment")
+        if submission["paper_status"] != "frozen":
+            raise AssessmentInputInvalid("personalized paper is not frozen")
+        page_rows = connection.execute(
+            """
+            SELECT claimed_page_number, image_sha256, image_path, state, issue_code
+            FROM training_submission_pages
+            WHERE submission_id = ?
+            ORDER BY claimed_page_number
+            """,
+            (submission_id,),
+        ).fetchall()
         expected_pages = int(submission["expected_total_pages"])
         if len(page_rows) != expected_pages:
             raise AssessmentInputInvalid("submission page set is incomplete")
@@ -1301,8 +1331,26 @@ class TrainingAssessmentModule:
             raise AssessmentInputInvalid(
                 "submission contains unresolved page issues"
             )
-        pages = self._load_pages(page_rows)
-        items = tuple(self._load_item(row) for row in item_rows)
+        items = self._load_items(connection, str(submission["paper_instance_id"]))
+        return TrainingAssessmentRequest(
+            submission_id=submission_id,
+            submission_revision=expected_revision,
+            paper_instance_id=str(submission["paper_instance_id"]),
+            items=items,
+            pages=(),
+        ), page_rows
+
+    def _load_items(self, connection: Any, paper_instance_id: str) -> tuple[AssessmentItem, ...]:
+        rows = connection.execute(
+            """
+            SELECT item_order, task_item_code, criterion_version_id,
+                   criterion_hash, question_snapshot_json, criterion_snapshot_json
+            FROM personalized_paper_items
+            WHERE paper_instance_id = ? ORDER BY item_order
+            """,
+            (paper_instance_id,),
+        )
+        items = tuple(self._load_item(row) for row in rows)
         if not items:
             raise AssessmentInputInvalid(
                 "personalized paper has no frozen items"
@@ -1311,13 +1359,7 @@ class TrainingAssessmentModule:
             raise AssessmentInputInvalid(
                 "personalized paper has no frozen criterion points"
             )
-        return TrainingAssessmentRequest(
-            submission_id=submission_id,
-            submission_revision=expected_revision,
-            paper_instance_id=str(submission["paper_instance_id"]),
-            items=items,
-            pages=pages,
-        )
+        return items
 
     def _load_pages(self, rows: Sequence[Mapping[str, Any]]) -> tuple[AssessmentPage, ...]:
         root = self.artifact_root.resolve()
@@ -1460,91 +1502,58 @@ class TrainingAssessmentModule:
 
     def _reserve_run(
         self,
+        connection: Any,
         run_id: str,
         request: TrainingAssessmentRequest,
-    ) -> bool:
+    ) -> None:
         now = self._now()
-        with connect(self.db_path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            current = connection.execute(
-                """
-                SELECT status, revision
-                FROM training_submissions
-                WHERE submission_id = ?
-                """,
-                (request.submission_id,),
-            ).fetchone()
-            if current is None:
-                raise SubmissionAssessmentNotFound(request.submission_id)
-            revision = int(current["revision"])
-            if revision != request.submission_revision:
-                raise AssessmentRevisionConflict(
-                    request.submission_revision,
-                    revision,
-                )
-            if str(current["status"]) != "ready":
-                raise AssessmentInputInvalid(
-                    "submission changed before assessment"
-                )
-            existing = connection.execute(
-                """
-                SELECT run_id FROM training_assessment_runs
-                WHERE submission_id = ? AND submission_revision = ?
-                """,
-                (request.submission_id, request.submission_revision),
-            ).fetchone()
-            if existing is not None:
-                connection.commit()
-                return False
-            connection.execute(
-                """
-                INSERT INTO training_assessment_runs (
-                    run_id, submission_id, submission_revision, status,
-                    request_count, expected_question_count,
-                    expected_point_count, issue_codes_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, 'running', 0, ?, ?, '[]', ?, ?)
-                """,
-                (
-                    run_id,
-                    request.submission_id,
-                    request.submission_revision,
-                    len(request.items),
-                    request.expected_point_count,
-                    now,
-                    now,
+        connection.execute(
+            """
+            INSERT INTO training_assessment_runs (
+                run_id, submission_id, submission_revision, status,
+                request_count, expected_question_count,
+                expected_point_count, issue_codes_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, 'running', 0, ?, ?, '[]', ?, ?)
+            """,
+            (
+                run_id,
+                request.submission_id,
+                request.submission_revision,
+                len(request.items),
+                request.expected_point_count,
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO training_assessment_attempts (
+                attempt_id, run_id, attempt_number, operation_token,
+                request_fingerprint, status, request_count,
+                created_at, updated_at
+            ) VALUES (?, ?, 1, ?, ?, 'pending', 0, ?, ?)
+            """,
+            (
+                run_id,
+                run_id,
+                run_id[:32],
+                run_id,
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE training_submissions
+            SET assessment_started_at = COALESCE(
+                    assessment_started_at, ?
                 ),
-            )
-            connection.execute(
-                """
-                INSERT INTO training_assessment_attempts (
-                    attempt_id, run_id, attempt_number, operation_token,
-                    request_fingerprint, status, request_count,
-                    created_at, updated_at
-                ) VALUES (?, ?, 1, ?, ?, 'pending', 0, ?, ?)
-                """,
-                (
-                    run_id,
-                    run_id,
-                    run_id[:32],
-                    run_id,
-                    now,
-                    now,
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE training_submissions
-                SET assessment_started_at = COALESCE(
-                        assessment_started_at, ?
-                    ),
-                    updated_at = ?
-                WHERE submission_id = ?
-                """,
-                (now, now, request.submission_id),
-            )
-            connection.commit()
-        return True
+                updated_at = ?
+            WHERE submission_id = ?
+            """,
+            (now, now, request.submission_id),
+        )
 
     def _reserve_manual_run(
         self,
@@ -1637,61 +1646,85 @@ class TrainingAssessmentModule:
     def _record_request_started(
         self,
         run_id: str,
-        submission_id: str,
         attempt_id: str,
-    ) -> None:
+        request: TrainingAssessmentRequest,
+    ) -> Callable[[], None]:
+        now = self._now()
+        with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._current_submission(connection, request.submission_id, request.submission_revision)
+            attempt = self._latest_attempt(connection, run_id)
+            if attempt is None or attempt["attempt_id"] != attempt_id or attempt["status"] != "pending":
+                raise LLMRequestDeferred()
+            run_cursor = connection.execute(
+                """
+                UPDATE training_assessment_runs
+                SET request_count = 1, started_at = COALESCE(started_at, ?), updated_at = ?
+                WHERE run_id = ? AND status = 'running' AND control_state = 'active'
+                """,
+                (now, now, run_id),
+            )
+            if run_cursor.rowcount != 1:
+                raise LLMRequestDeferred()
+            connection.execute(
+                """
+                UPDATE training_assessment_attempts
+                SET request_count = 1, status = 'running', started_at = ?, updated_at = ?
+                WHERE attempt_id = ?
+                """,
+                (now, now, attempt_id),
+            )
+        return lambda: self._undo_request_started(run_id, attempt_id)
+
+    def _should_stop(self, run_id: str) -> bool:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            run = connection.execute(
+                "SELECT status, control_state FROM training_assessment_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return run != ("running", "active")
+
+    def _undo_request_started(self, run_id: str, attempt_id: str) -> None:
         now = self._now()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 """
                 UPDATE training_assessment_attempts
-                SET request_count = 1, status = 'running',
-                    started_at = ?, updated_at = ?
-                WHERE attempt_id = ? AND run_id = ?
-                  AND status = 'pending' AND request_count = 0
+                SET request_count = 0, started_at = NULL, updated_at = ?,
+                    status = CASE WHEN status = 'running' THEN 'pending' ELSE status END
+                WHERE attempt_id = ? AND run_id = ? AND request_count = 1
+                  AND status IN ('running', 'cancelled')
                 """,
-                (now, now, attempt_id, run_id),
+                (now, attempt_id, run_id),
             )
-            if cursor.rowcount != 1:
-                raise TrainingAssessmentError(
-                    "assessment request was already started"
+            latest = self._latest_attempt(connection, run_id)
+            if cursor.rowcount and latest["attempt_id"] == attempt_id:
+                connection.execute(
+                    """
+                    UPDATE training_assessment_runs
+                    SET request_count = 0,
+                        started_at = (SELECT MIN(started_at) FROM training_assessment_attempts WHERE run_id = ?),
+                        updated_at = ?
+                    WHERE run_id = ?
+                    """,
+                    (run_id, now, run_id),
                 )
-            run_cursor = connection.execute(
-                """
-                UPDATE training_assessment_runs
-                SET request_count = 1,
-                    started_at = COALESCE(started_at, ?),
-                    updated_at = ?
-                WHERE run_id = ? AND status = 'running'
-                  AND control_state = 'active'
-                """,
-                (now, now, run_id),
-            )
-            if run_cursor.rowcount != 1:
-                raise TrainingAssessmentError(
-                    "assessment run is not active"
-                )
-            connection.execute(
-                """
-                UPDATE training_submissions
-                SET updated_at = ?
-                WHERE submission_id = ?
-                """,
-                (now, submission_id),
-            )
-            connection.commit()
 
     def _store_candidates(
         self,
-        run_id: str,
+        connection: Any,
+        run: Mapping[str, Any],
         attempt_id: str,
-        request: TrainingAssessmentRequest,
+        items: Sequence[AssessmentItem],
         response: AssessmentGatewayResponse,
-    ) -> bool:
+    ) -> None:
+        run_id = str(run["run_id"])
+        submission_id = str(run["submission_id"])
+        submission_revision = int(run["submission_revision"])
         now = self._now()
         expected_by_task = {
-            item.task_item_code: item for item in request.items
+            item.task_item_code: item for item in items
         }
         by_task: dict[str, list[ModelPointResult]] = defaultdict(list)
         global_issues: set[str] = set()
@@ -1701,7 +1734,7 @@ class TrainingAssessmentModule:
                 continue
             by_task[result.task_item_code].append(result)
         prepared: list[dict[str, Any]] = []
-        for item in request.items:
+        for item in items:
             results = by_task[item.task_item_code]
             expected_ids = set(item.point_ids)
             result_counts = Counter(result.point_id for result in results)
@@ -1741,175 +1774,136 @@ class TrainingAssessmentModule:
             and all(item["status"] == "candidate" for item in prepared)
             else "manual_review"
         )
-        with connect(self.db_path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            run = connection.execute(
-                """
-                SELECT status, request_count, control_state
-                FROM training_assessment_runs WHERE run_id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            if (
-                run is None
-                or str(run["status"]) != "running"
-                or int(run["request_count"]) != 1
-            ):
-                connection.commit()
-                return False
-            attempt = connection.execute(
-                """
-                SELECT status, request_count
-                FROM training_assessment_attempts
-                WHERE attempt_id = ? AND run_id = ?
-                """,
-                (attempt_id, run_id),
-            ).fetchone()
-            if (
-                attempt is None
-                or str(attempt["status"]) != "running"
-                or int(attempt["request_count"]) != 1
-            ):
-                connection.commit()
-                return False
-            connection.execute(
-                "DELETE FROM training_point_results WHERE run_id = ?",
-                (run_id,),
+        for prepared_item in prepared:
+            item = prepared_item["item"]
+            question_result_id = stable_hash(
+                {
+                    "run_id": run_id,
+                    "task_item_code": item.task_item_code,
+                }
             )
+            counts = prepared_item["counts"]
             connection.execute(
-                "DELETE FROM training_question_results WHERE run_id = ?",
-                (run_id,),
+                """
+                INSERT INTO training_question_results (
+                    question_result_id, run_id, submission_id,
+                    submission_revision, task_item_code, item_order,
+                    criterion_version_id, criterion_hash, status,
+                    met_count, not_met_count, uncertain_count,
+                    unreadable_count, total_count, issue_codes_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                          ?, ?, ?)
+                ON CONFLICT(run_id, task_item_code) DO NOTHING
+                """,
+                (
+                    question_result_id,
+                    run_id,
+                    submission_id,
+                    submission_revision,
+                    item.task_item_code,
+                    item.item_order,
+                    item.criterion_version_id,
+                    item.criterion_hash,
+                    prepared_item["status"],
+                    int(counts.get("met", 0)),
+                    int(counts.get("not_met", 0)),
+                    int(counts.get("uncertain", 0)),
+                    int(counts.get("unreadable", 0)),
+                    len(item.points),
+                    _json(prepared_item["issues"]),
+                    now,
+                    now,
+                ),
             )
-            for prepared_item in prepared:
-                item = prepared_item["item"]
-                question_result_id = stable_hash(
+            expected_points = {
+                str(point["point_id"]): point for point in item.points
+            }
+            for result in prepared_item["results"]:
+                point_result_id = stable_hash(
                     {
-                        "run_id": run_id,
+                        "submission_id": submission_id,
+                        "submission_revision": submission_revision,
                         "task_item_code": item.task_item_code,
+                        "point_id": result.point_id,
                     }
                 )
-                counts = prepared_item["counts"]
                 connection.execute(
                     """
-                    INSERT INTO training_question_results (
-                        question_result_id, run_id, submission_id,
-                        submission_revision, task_item_code, item_order,
-                        criterion_version_id, criterion_hash, status,
-                        met_count, not_met_count, uncertain_count,
-                        unreadable_count, total_count, issue_codes_json,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                              ?, ?, ?)
+                    INSERT INTO training_point_results (
+                        point_result_id, run_id, question_result_id,
+                        submission_id, submission_revision,
+                        task_item_code, point_id,
+                        criterion_version_id, criterion_hash,
+                        expected_point_json, candidate_state,
+                        model_evidence, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, task_item_code, point_id) DO NOTHING
                     """,
                     (
-                        question_result_id,
+                        point_result_id,
                         run_id,
-                        request.submission_id,
-                        request.submission_revision,
+                        question_result_id,
+                        submission_id,
+                        submission_revision,
                         item.task_item_code,
-                        item.item_order,
+                        result.point_id,
                         item.criterion_version_id,
                         item.criterion_hash,
-                        prepared_item["status"],
-                        int(counts.get("met", 0)),
-                        int(counts.get("not_met", 0)),
-                        int(counts.get("uncertain", 0)),
-                        int(counts.get("unreadable", 0)),
-                        len(item.points),
-                        _json(prepared_item["issues"]),
+                        _json({**expected_points[result.point_id], "result_metadata": {
+                            "learning_impact": (result.learning_impact
+                                if result.learning_impact in {"local", "method", "unknown"}
+                                and (result.learning_impact != "local" or result.evidence.strip()) else "unknown")
+                        }} if result.state == "not_met" else expected_points[result.point_id]),
+                        result.state,
+                        result.evidence,
                         now,
                         now,
                     ),
                 )
-                expected_points = {
-                    str(point["point_id"]): point for point in item.points
-                }
-                for result in prepared_item["results"]:
-                    point_result_id = stable_hash(
-                        {
-                            "submission_id": request.submission_id,
-                            "submission_revision": request.submission_revision,
-                            "task_item_code": item.task_item_code,
-                            "point_id": result.point_id,
-                        }
-                    )
-                    connection.execute(
-                        """
-                        INSERT INTO training_point_results (
-                            point_result_id, run_id, question_result_id,
-                            submission_id, submission_revision,
-                            task_item_code, point_id,
-                            criterion_version_id, criterion_hash,
-                            expected_point_json, candidate_state,
-                            model_evidence, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            point_result_id,
-                            run_id,
-                            question_result_id,
-                            request.submission_id,
-                            request.submission_revision,
-                            item.task_item_code,
-                            result.point_id,
-                            item.criterion_version_id,
-                            item.criterion_hash,
-                            _json({**expected_points[result.point_id], "result_metadata": {
-                                "learning_impact": (result.learning_impact
-                                    if result.learning_impact in {"local", "method", "unknown"}
-                                    and (result.learning_impact != "local" or result.evidence.strip()) else "unknown")
-                            }} if result.state == "not_met" else expected_points[result.point_id]),
-                            result.state,
-                            result.evidence,
-                            now,
-                            now,
-                        ),
-                    )
-            connection.execute(
-                """
-                UPDATE training_assessment_runs
-                SET status = ?, control_state = 'active', model_name = ?,
-                    prompt_tokens = ?, completion_tokens = ?,
-                    total_tokens = ?, latency_ms = ?,
-                    issue_codes_json = ?, error_code = NULL,
-                    finished_at = ?, updated_at = ?
-                WHERE run_id = ?
-                """,
-                (
-                    run_status,
-                    response.model_name,
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                    response.usage.total_tokens,
-                    response.latency_ms,
-                    _json(sorted(global_issues)),
-                    now,
-                    now,
-                    run_id,
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE training_assessment_attempts
-                SET status = 'succeeded', error_code = NULL,
-                    model_name = ?, prompt_tokens = ?,
-                    completion_tokens = ?, total_tokens = ?,
-                    latency_ms = ?, finished_at = ?, updated_at = ?
-                WHERE attempt_id = ? AND status = 'running'
-                """,
-                (
-                    response.model_name,
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                    response.usage.total_tokens,
-                    response.latency_ms,
-                    now,
-                    now,
-                    attempt_id,
-                ),
-            )
-            connection.commit()
-        return True
+        connection.execute(
+            """
+            UPDATE training_assessment_runs
+            SET status = ?, model_name = ?,
+                prompt_tokens = ?, completion_tokens = ?,
+                total_tokens = ?, latency_ms = ?,
+                issue_codes_json = ?, error_code = NULL,
+                finished_at = ?, updated_at = ?
+            WHERE run_id = ?
+            """,
+            (
+                run_status,
+                response.model_name,
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+                response.latency_ms,
+                _json(sorted(global_issues)),
+                now,
+                now,
+                run_id,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE training_assessment_attempts
+            SET status = 'succeeded', error_code = NULL,
+                model_name = ?, prompt_tokens = ?,
+                completion_tokens = ?, total_tokens = ?,
+                latency_ms = ?, finished_at = ?, updated_at = ?
+            WHERE attempt_id = ?
+            """,
+            (
+                response.model_name,
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+                response.latency_ms,
+                now,
+                now,
+                attempt_id,
+            ),
+        )
 
     def _finish_failure(
         self,
@@ -1921,45 +1915,61 @@ class TrainingAssessmentModule:
         now = self._now()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "DELETE FROM training_point_results WHERE run_id = ?",
-                (run_id,),
-            )
-            connection.execute(
-                "DELETE FROM training_question_results WHERE run_id = ?",
-                (run_id,),
-            )
-            connection.execute(
-                """
-                UPDATE training_assessment_runs
-                SET status = ?, error_code = ?, finished_at = ?,
-                    updated_at = ?
-                WHERE run_id = ? AND status = 'running'
-                """,
-                (status, error_code, now, now, run_id),
-            )
-            connection.execute(
-                """
-                UPDATE training_assessment_attempts
-                SET status = ?, error_code = ?, finished_at = ?,
-                    updated_at = ?
-                WHERE attempt_id = ?
-                  AND status IN ('pending', 'running')
-                """,
-                (status, error_code, now, now, attempt_id),
-            )
-            connection.commit()
+            latest = self._latest_attempt(connection, run_id)
+            if (
+                latest is not None
+                and latest["attempt_id"] == attempt_id
+                and latest["status"] in {"pending", "running"}
+            ):
+                self._write_failed_attempt(connection, run_id, attempt_id, status, error_code, now)
 
-    def _reviewable_run(
-        self,
+    @staticmethod
+    def _write_attempt_failure(
+        connection: Any, attempt_id: str, status: str, error_code: str, now: str,
+    ) -> None:
+        connection.execute(
+            """
+            UPDATE training_assessment_attempts
+            SET status = ?, error_code = ?, finished_at = ?, updated_at = ?
+            WHERE attempt_id = ?
+            """,
+            (status, error_code, now, now, attempt_id),
+        )
+
+    def _write_failed_attempt(
+        self, connection: Any, run_id: str, attempt_id: str, status: str, error_code: str, now: str,
+    ) -> None:
+        self._write_attempt_failure(connection, attempt_id, status, error_code, now)
+        connection.execute(
+            """
+            UPDATE training_assessment_runs
+            SET status = ?, error_code = ?, finished_at = ?, updated_at = ?
+            WHERE run_id = ?
+            """,
+            (status, error_code, now, now, run_id),
+        )
+
+    @staticmethod
+    def _latest_attempt(connection: Any, run_id: str) -> sqlite3.Row | None:
+        return connection.execute(
+            """
+            SELECT * FROM training_assessment_attempts
+            WHERE run_id = ? ORDER BY attempt_number DESC LIMIT 1
+            """,
+            (run_id,),
+        ).fetchone()
+
+    @staticmethod
+    def _current_submission(
         connection: Any,
         submission_id: str,
         submission_revision: int,
-    ) -> Mapping[str, Any]:
+    ) -> sqlite3.Row:
         submission = connection.execute(
             """
-            SELECT revision FROM training_submissions
-            WHERE submission_id = ?
+            SELECT s.*, p.status AS paper_status FROM training_submissions s
+            JOIN personalized_paper_instances p ON p.paper_instance_id = s.paper_instance_id
+            WHERE s.submission_id = ?
             """,
             (submission_id,),
         ).fetchone()
@@ -1970,13 +1980,26 @@ class TrainingAssessmentModule:
             raise AssessmentRevisionConflict(
                 submission_revision, current_revision
             )
-        run = connection.execute(
+        return submission
+
+    @staticmethod
+    def _find_run(connection: Any, submission_id: str, submission_revision: int) -> sqlite3.Row | None:
+        return connection.execute(
             """
             SELECT * FROM training_assessment_runs
             WHERE submission_id = ? AND submission_revision = ?
             """,
             (submission_id, submission_revision),
         ).fetchone()
+
+    def _reviewable_run(
+        self,
+        connection: Any,
+        submission_id: str,
+        submission_revision: int,
+    ) -> sqlite3.Row:
+        self._current_submission(connection, submission_id, submission_revision)
+        run = self._find_run(connection, submission_id, submission_revision)
         if run is None:
             raise AssessmentInputInvalid(
                 "该答卷版本还没有判定运行"
@@ -2406,6 +2429,7 @@ class TrainingAssessmentModule:
             ),
             completed_questions=completed_questions,
             expected_questions=len(item_rows),
+            attempt_sent=bool(attempts and attempts[-1]["request_count"]),
         )
         attempt_payloads = tuple(
             {
@@ -2478,6 +2502,36 @@ def _submission_lock(submission_id: str) -> threading.Lock:
         return _LOCKS.setdefault(submission_id, threading.Lock())
 
 
+def _assessment_run_id(submission_id: str, submission_revision: int) -> str:
+    return stable_hash({
+        "kind": "training-assessment-v1",
+        "submission_id": submission_id,
+        "submission_revision": submission_revision,
+    })
+
+
+def _assessment_request_id(run_id: str, attempt_id: str) -> str:
+    return stable_hash({"run_id": run_id, "attempt_id": attempt_id})
+
+
+def _parse_assessment_response(raw: AssessmentRawResponse) -> AssessmentGatewayResponse:
+    if (
+        raw.status not in {"", "completed"}
+        or raw.finish_reason in {"content_filter", "unknown"}
+        or is_truncation_finish_reason(raw.finish_reason)
+    ):
+        raise AssessmentResponseInvalid("incomplete_response")
+    try:
+        return AssessmentGatewayResponse.from_payload(
+            parse_json_object_locally(raw.text).payload,
+            model_name=raw.model_name,
+            usage=raw.usage,
+            latency_ms=raw.latency_ms,
+        )
+    except (TypeError, ValueError):
+        raise AssessmentResponseInvalid("invalid_response") from None
+
+
 def _identifier(value: object) -> str:
     clean = str(value or "").strip().casefold()
     if len(clean) != 64 or any(char not in "0123456789abcdef" for char in clean):
@@ -2541,7 +2595,27 @@ def _workflow_summary(
     error_code: str | None,
     completed_questions: int,
     expected_questions: int,
+    attempt_sent: bool,
 ) -> tuple[str, str]:
+    if run_status == "running":
+        if control_state == "paused":
+            return (
+                "paused",
+                "正在接收已发送请求的返回。" if attempt_sent else "正在停止发送这份答卷。",
+            )
+        return (
+            "running",
+            "请求已发送，正在等待返回。" if attempt_sent else "正在准备答卷或等待发送。",
+        )
+    if run_status == "cancelled" and error_code == "paused_before_request":
+        return "cancelled", "已停止发送这份答卷，本次模型请求为 0 次。"
+    if run_status == "failed" and error_code in RECOVERABLE_ERRORS:
+        return (
+            "recoverable",
+            "已保存模型原返回，可以在本地恢复判定。" if error_code == "response_saved" else (
+                "原请求结果待核对，可以在本地查找已保存的返回。"
+            ),
+        )
     if expected_questions > 0 and completed_questions == expected_questions:
         return (
             "completed",
@@ -2562,16 +2636,6 @@ def _workflow_summary(
             "partial_review",
             "部分题目已完成；请只复核仍标记待复核的判定点。",
         )
-    if run_status == "running" and control_state == "paused":
-        return (
-            "paused",
-            "判定已暂停；已发出的当前请求仍会安全收尾，可等待或取消。",
-        )
-    if run_status == "running":
-        return (
-            "running",
-            "判定正在进行；请等待当前请求完成，不要重复提交。",
-        )
     if run_status == "cancelled":
         return (
             "cancelled",
@@ -2579,23 +2643,21 @@ def _workflow_summary(
         )
     if run_status == "failed":
         messages = {
-            "interrupted_after_request": (
-                "应用在请求发出后中断，结果是否返回未知；系统不会自动再次"
-                "调用模型，请教师确认后再显式重试。"
-            ),
+            "unconfirmed_no_saved_response": "未找到已保存的原返回，原请求结果仍待核对。",
+            "response_unavailable": "原返回保存未完成，本地未找到可恢复的内容。",
             "interrupted_before_request": (
                 "应用在请求发出前中断，未产生模型调用；请教师显式重试。"
             ),
-            "timeout": "模型请求超时且未自动重试；请检查网络后显式重试。",
+            "input_unavailable": "读取答卷资料失败，本次模型请求为 0 次。",
+            "request_not_sent": "模型请求准备失败，本次模型请求为 0 次。请检查模型设置后重试。",
+            "source_changed": "答卷版本已变化。请打开当前答卷。",
             "context_limit": (
                 "整卷内容超过模型上下文限制；请核对答卷页后再决定是否重试。"
             ),
             "invalid_response": (
                 "模型返回格式无法核对，未保存候选；请教师显式重试。"
             ),
-            "storage_failure": (
-                "候选写入失败且未形成半份结果；请检查存储后显式重试。"
-            ),
+            "incomplete_response": "模型返回不完整。可以人工判定，或确认费用后重试。",
             "model_failure": (
                 "模型调用失败且未自动重试；请检查服务后显式重试。"
             ),

@@ -327,6 +327,8 @@ class LLMClient:
         dynamic_prompt: str | None = None,
         usage_callback=None,
         *,
+        request_id: str | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Make exactly one visual model request and parse JSON locally without AI repair."""
@@ -380,6 +382,8 @@ class LLMClient:
             single_request=True,
             allow_gateway_retry=allow_retry,
             gateway=active_gateway,
+            request_id=request_id,
+            _record_attempt=_record_attempt,
             should_stop=should_stop,
         )
         return _parse_single_request_json(completion)

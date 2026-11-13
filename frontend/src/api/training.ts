@@ -2537,9 +2537,9 @@ export const trainingApi = {
   },
 
   controlTrainingAssessment(
-    assessment: TrainingAssessmentOutcome,
+    assessment: Pick<TrainingAssessmentOutcome, 'submission_id' | 'submission_revision' | 'review_revision'>,
     body: {
-      operation_token: string
+      operation_token?: string
       action: 'pause' | 'resume' | 'cancel' | 'recover' | 'retry'
       reason: string
     },

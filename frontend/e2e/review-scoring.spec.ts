@@ -193,7 +193,10 @@ test('batch step confirmation saves complete teacher attribution and reopening r
 from pathlib import Path
 from PIL import Image
 from backend.score_import.cards import attach_cards
-from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
+from backend.repositories.grading_database import open_grading_repositories
+from backend.score_import.diagnosis import diagnosis_source_revision, load_exam
+from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, diagnosis_request_id, diagnosis_response_path, save_diagnosis_response
+from question_bank.solution_evidence.evidence_snapshot import SNAPSHOT_SCHEMA_VERSION, snapshot_path
 root=Path(os.environ['AI_GRADING_WORKTREE_DATA_DIR']).resolve()/'synthetic_data'
 assert '.test-runs' in root.parts
 repo=ImportDiagnosisRepository(root/'databases'/'grading_system.db')
@@ -203,9 +206,21 @@ b=io.BytesIO(); Image.new('RGB',(300,400),'white').save(b,format='PNG')
 page=attach_cards(root/'databases'/'grading_system.db',root,${importedId},'TEST-card.png',b.getvalue())[0]
 repo.update_page(${importedId},page['id'],page['revision'],student,[dict(question_id='Q1',x=0,y=0,w=200,h=200)])
 criteria={'evidence':{'parts':[{'part_id':'Q1','evidence_points':[{'evidence_point_id':'P1','target':'TEST visible step','depends_on':[]}]}]}}
-repo.prepare(${importedId},student,'Q1','calculation','TEST-browser',[dict(id=page['id'],width=300,height=400)],criteria)
-repo.claim(${importedId},student,'Q1',9999)
-repo.save_candidate(${importedId},student,'Q1','TEST-browser',dict(recognized_answer='TEST ambiguous writing',points=[dict(evidence_point_id='P1',state='uncertain',error_kind='none',depends_on=[],evidence='',page=1,bbox=[10,10,80,80])],needs_review=True,is_wrong=False))
+sid=${importedId}
+criteria.update(usable=True,source_evidence_version_id='TEST-browser')
+config_dir=root/'config'/'uploaded'
+snapshot_path(config_dir,sid).write_text(json.dumps({'schema_version': SNAPSHOT_SCHEMA_VERSION, 'questions': {'Q1': criteria}}),encoding='utf-8')
+db=open_grading_repositories(root/'databases'/'grading_system.db')
+rubric, answers, _ = load_exam(db,sid,root,config_dir)
+question=next(q for q in rubric['questions'] if q['question_id']=='Q1')
+source=repo.page(sid,page['id'])
+source_revision=diagnosis_source_revision([source],question,answers['Q1'],criteria)
+task=dict(session_id=sid,student_id=student,question_id='Q1',question_type=question['question_type'],source_revision=source_revision,sources=[source],criteria=criteria,expected_revision=None)
+revision,_=repo.claim(task,9999)
+request_id=diagnosis_request_id(sid,student,'Q1',source_revision,9999)
+body=dict(answer_state='uncertain',recognized_answer='TEST ambiguous writing',points=[dict(evidence_point_id='P1',state='uncertain',error_kind='none',depends_on=[],evidence='',page=1,bbox=[10,10,80,80])])
+save_diagnosis_response(diagnosis_response_path(root,sid,request_id),request_id,json.dumps(body),'stop',None)
+repo.finish_request(sid,student,'Q1',source_revision,revision,9999,state='response_saved',reason='原返回已保存')
 uploads=[]
 for shade in (250,245,240,235):
     b=io.BytesIO(); Image.new('RGB',(300,400),(shade,shade,shade)).save(b,format='PNG')
@@ -223,6 +238,23 @@ print(json.dumps(uploads))
     await expect(page.getByRole('button', { name: '开始作答诊断', exact: true })).toHaveCount(0)
     await page.goto(`/grading?session=${importedId}`)
     await expect(page.getByRole('heading', { name: '作答诊断复核' })).toBeVisible()
+    await expect(page.getByText('返回已保存，待接收', { exact: false })).toBeVisible()
+    const recoveryButton = page.getByRole('button', { name: '接收已有返回（免费）' })
+    const recoveryStatus = page.locator('.import-diagnosis [role="status"]')
+    const recoveryAlert = page.locator('.import-diagnosis [role="alert"]')
+    const recoveryUrl = `**/api/sessions/${importedId}/score-import/diagnosis/recover`
+    const diagnosesUrl = `**/api/sessions/${importedId}/score-import/diagnoses?*`
+    await page.route(diagnosesUrl, route => route.abort())
+    await page.route(recoveryUrl, route => route.abort(), { times: 1 })
+    await recoveryButton.click()
+    await expect(recoveryStatus).toContainText('接收结果待核对')
+    await expect(recoveryAlert).toContainText('诊断列表刷新失败')
+    await recoveryButton.click()
+    await expect(recoveryStatus).toContainText('已在本机接收原返回，模型请求 0 次')
+    await expect(recoveryAlert).toContainText('诊断列表刷新失败')
+    await page.unroute(diagnosesUrl)
+    await page.getByRole('button', { name: '刷新结果', exact: true }).click()
+    await expect(page.getByLabel('识别作答')).toHaveValue('TEST ambiguous writing')
     await page.getByLabel('达成状态').click()
     await page.locator('.t-select__dropdown:visible').getByText('未达成', { exact: true }).click()
     await page.getByLabel('错误类型').click()

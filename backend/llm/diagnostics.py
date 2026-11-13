@@ -715,6 +715,11 @@ class JsonlDiagnosticJournal:
     ) -> None:
         raw_text = _sanitize_text(response_text(response))
         diagnostics = response_diagnostics(response)
+        response_status = (
+            response.get("status")
+            if isinstance(response, Mapping)
+            else getattr(response, "status", None)
+        )
         provider_truncated = is_truncation_finish_reason(
             diagnostics["finish_reason"]
         )
@@ -744,6 +749,8 @@ class JsonlDiagnosticJournal:
                 "outcome": "success",
                 "elapsed_ms": max(0, int(elapsed_ms)),
                 "raw_response": raw_text,
+                "response_status": safe_trace_label(response_status).lower(),
+                "finish_reason": safe_trace_label(diagnostics["finish_reason"]).lower(),
                 "response_chars": len(raw_text),
                 "response_sha256": (
                     hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
@@ -800,6 +807,8 @@ class JsonlDiagnosticJournal:
                 "raw_response": "",
                 "response_chars": 0,
                 "response_sha256": "",
+                "response_status": "",
+                "finish_reason": "",
                 "parse_status": "not_available",
                 "parse_operations": [],
                 "parse_error": "",
@@ -1228,6 +1237,8 @@ def _merge_events(
                 "raw_response": "",
                 "response_chars": 0,
                 "response_sha256": "",
+                "response_status": "",
+                "finish_reason": "",
                 "parse_status": "not_available",
                 "parse_operations": [],
                 "parse_error": "",
@@ -1275,6 +1286,8 @@ def _merge_events(
                 "error",
             ):
                 current[key] = event.get(key)
+            current["response_status"] = str(event.get("response_status") or "")
+            current["finish_reason"] = str(event.get("finish_reason") or "")
             if include_bodies:
                 current["raw_response"] = event.get("raw_response")
                 current["parsed_result"] = event.get("parsed_result")

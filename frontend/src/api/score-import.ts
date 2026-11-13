@@ -192,7 +192,7 @@ export interface ImportDiagnosisValue {
 }
 export interface ImportDiagnosis {
   student_id: number; student_name: string; class_name: string; question_id: string; question_type: string
-  revision: number; state: string; usable: number; review_reason: string
+  revision: number; state: string; usable: number; review_reason: string; job_id: number | null
   candidate: ImportDiagnosisValue | null; teacher: ImportDiagnosisValue | null
   source: { id: number; width: number; height: number }[]
   criteria: { evidence: { parts: { evidence_points: { evidence_point_id: string; target: string; depends_on?: string[] }[] }[] } }
@@ -228,6 +228,9 @@ export const importCards = {
   preview: (id: number, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<ImportDiagnosisPreview>(`/api/sessions/${id}/score-import/diagnosis/preview`, { method: 'POST', body: { retry_items } }),
   start: (id: number, plan: ImportDiagnosisPreview, retry_items: { student_id: number; question_id: string; revision: number }[] = []) => importRequest<{ job_id: number }>(`/api/sessions/${id}/score-import/diagnosis/start`, {
     method: 'POST', body: { confirmed: true, fingerprint: plan.fingerprint, request_limit: plan.request_count, retry_items },
+  }),
+  recover: (id: number, row: Pick<ImportDiagnosis, 'student_id' | 'question_id' | 'revision'>) => importRequest<{ status: string; request_count: number }>(`/api/sessions/${id}/score-import/diagnosis/recover`, {
+    method: 'POST', body: { student_id: row.student_id, question_id: row.question_id, revision: row.revision },
   }),
   diagnoses: (id: number, offset = 0) => importRequest<ImportDiagnosisList>(`/api/sessions/${id}/score-import/diagnoses?offset=${offset}`),
   confirm: (id: number, items: object[], checks: object[] = []) => importRequest(`/api/sessions/${id}/review/diagnoses/confirm`, { method: 'POST', body: { items, checks } }),
