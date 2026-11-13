@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.scan_grading.grading_service import GradingService
+from backend.scan_grading.grading_run_store import grading_run_outcome
 from path_manager import resolve_stored_file_path
 
 
@@ -53,8 +54,9 @@ def run_grading_job(
 
     session_work_dir = Path(session_work_dir)
     analysis_path = session_work_dir / "scan_analysis_latest.json"
-    scan_analysis = None if failed_only else _read_required_json(analysis_path)
-    manual_decisions = None if failed_only else _read_current_manual_decisions(session_work_dir, analysis_path)
+    needs_preflight = not failed_only and resume_run_id is None
+    scan_analysis = _read_required_json(analysis_path) if needs_preflight else None
+    manual_decisions = _read_current_manual_decisions(session_work_dir, analysis_path) if needs_preflight else None
 
     service = service_factory(db, llm_client_factory(), question_bank_db_path=question_bank_db_path)
     summary = {
@@ -64,6 +66,7 @@ def run_grading_job(
         "conflicts": 0,
         "scan_issues": 0,
         "unmatched": 0,
+        "review": 0,
     }
     state = "running"
     last_event: dict[str, Any] = {}
@@ -97,6 +100,7 @@ def run_grading_job(
         last_event = dict(event)
         if event_type == "graded":
             summary["graded"] += 1
+            summary["review"] += bool(event.get("needs_human_review"))
             _report_saving_progress(report, event)
         elif event_type == "grading_failed":
             summary["failed"] += 1
@@ -121,11 +125,10 @@ def run_grading_job(
             _report(report, 1.0, "grading_paused", "本次批改已安全暂停")
         elif event_type == "session_completed":
             state = "completed"
-            _report(report, 1.0, "grading_completed", "本次批改已完成")
+            _report(report, 1.0, "grading_completed", "本次批改处理已结束")
         elif event_type == "session_cancelled":
             state = "cancelled"
             _report(report, 1.0, "grading_cancelled", "本次批改已取消")
-            _check_cancelled(raise_if_cancelled)
         elif event_type == "batch_grading_config":
             total = int(event.get("total") or 0)
             _report(
@@ -139,10 +142,30 @@ def run_grading_job(
         state = "finished"
         _report(report, 1.0, "grading_finished", "本次批改处理已结束")
 
+    counts = last_event.get("run_counts")
+    progress = last_event.get("progress") or {}
+    if isinstance(counts, dict):
+        summary["pending"] = int(counts["pending"])
+    summary["incomplete"] = int(last_event.get("incomplete_result_count") or 0)
+    remaining = {
+        "failed": max(
+            summary["failed"],
+            int(progress.get("failed_papers") or 0),
+            int(counts["failed"]) if isinstance(counts, dict) else 0,
+        ),
+        "conflicts": max(summary["conflicts"], int(counts["conflict"]) if isinstance(counts, dict) else 0),
+        "scan_issues": max(summary["scan_issues"], int(progress.get("scan_issue_students") or 0)),
+        "unmatched": max(summary["unmatched"], int(progress.get("unmatched_papers") or 0)),
+        "review": int(progress.get("needs_human_review") or 0),
+        "incomplete": summary["incomplete"],
+    }
+
     return {
         "session_id": session_id,
         "state": state,
+        "outcome": grading_run_outcome(state, remaining) or ("complete" if state == "completed" else None),
         "summary": summary,
+        "remaining": remaining,
         "last_event": last_event,
         # 账本（附加层）写入失败不影响成绩；这里把警告透传给任务结果。
         "run_record_write_failed": bool(

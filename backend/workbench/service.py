@@ -10,6 +10,7 @@ from backend.repositories.access import GradingRepositoryAccess, as_grading_repo
 from backend.review.service import ReviewApplicationService
 from backend.review.manual_context import current_manual_context
 from backend.scan_grading.workspace import ScanGradingWorkspace
+from backend.scan_grading.grading_run_store import exam_grading_states
 from backend.session_analysis import infer_data_root
 from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import _session_error_file_state
@@ -47,10 +48,15 @@ class WorkbenchService:
             sessions = [session for session in sessions
                         if session.get("curriculum_volume_id") == curriculum_volume_id
                         or session["id"] == session_id]
-        for session in sessions[: int(recent_limit)]:
+        recent = sessions[: int(recent_limit)]
+        relevant_ids = {int(session["id"]) for session in recent}
+        if session_id is not None:
+            relevant_ids.add(int(session_id))
+        grading_states = exam_grading_states(self.db.db_path, list(relevant_ids))
+        for session in recent:
             recent_sessions.append(
                 {
-                    "session": _session_summary(session, data_root),
+                    "session": _session_summary(session, data_root, grading_states.get(session["id"])),
                     "progress": self.db.papers.get_session_progress(int(session["id"])),
                     "review": self._review_summary(int(session["id"]), session, workspace),
                 }
@@ -72,7 +78,7 @@ class WorkbenchService:
                     progress = current["progress"]
                     review = current["review"]
                 else:
-                    current_session = _session_summary(session, data_root)
+                    current_session = _session_summary(session, data_root, grading_states.get(session_id))
                     progress = self.db.papers.get_session_progress(int(session_id))
                     review = self._review_summary(int(session_id), session, workspace)
                 anomalies = {
@@ -129,7 +135,9 @@ class WorkbenchService:
         return items
 
 
-def _session_summary(row: dict[str, Any], data_root: Path | None = None) -> dict[str, Any]:
+def _session_summary(
+    row: dict[str, Any], data_root: Path | None = None, grading_state: str | None = None,
+) -> dict[str, Any]:
     kind = "scan"
     exam_date = None
     if data_root is not None:
@@ -143,6 +151,7 @@ def _session_summary(row: dict[str, Any], data_root: Path | None = None) -> dict
         "id": int(row["id"]),
         "name": str(row["session_name"]),
         "status": str(row["status"]),
+        "grading_state": grading_state if kind == "scan" else None,
         "curriculum_volume_id": row.get("curriculum_volume_id"),
         "is_deleted": bool(int(row.get("is_deleted") or 0)),
         "deleted_at": row.get("deleted_at"),

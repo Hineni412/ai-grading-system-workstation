@@ -338,33 +338,179 @@ def test_scan_failure_can_be_retried_without_half_published_state(
 
 
 def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
-    api_e2e, scanned_session_id,
+    api_e2e, monkeypatch,
 ) -> None:
     from collections import Counter
+    from copy import deepcopy
+    import json
+    import threading
+    from tests.api_e2e.harness import FakeLLM
 
-    sid = scanned_session_id
-    api_e2e.controls.failed_grading_students.add((sid, 2))
+    config = api_e2e.config_payload()
+    for index in (1, 2):
+        rubric = config["rubric"]["questions"][index - 1]
+        answer = config["answer_key"]["questions"][index - 1]
+        first_part = rubric["parts"][0]
+        first_part.update(part_id=f"Q{index}(P1)", part_score=8)
+        first_part["steps"][0]["step_score"] = 8
+        second_part = deepcopy(first_part)
+        second_part.update(part_id=f"Q{index}(P2)", part_score=9)
+        second_part["steps"][0]["step_score"] = 9
+        rubric["parts"] = [first_part, second_part]
+        first_answer = answer["parts"][0]
+        answer["parts"] = [{**first_answer, "part_id": part["part_id"]} for part in rubric["parts"]]
+    monkeypatch.setattr(api_e2e, "config_payload", lambda: config)
+    sid = api_e2e.create_configured_session()
+    client = api_e2e.client
+    base = f"/api/sessions/{sid}"
+    api_e2e.scan(sid)
+
+    phase = "initial"
+    first_retry_reply = threading.Event()
+    release = threading.Event()
+    reply = FakeLLM.json_from_images_once
+
+    def reply_with_partial_results(self, prompt, images, **kwargs):
+        result = reply(self, prompt, images, **kwargs)
+        question_id = result.get("question_id")
+        if question_id not in ("Q1", "Q2"):
+            return result
+        item = result["items"][0]
+        if item["student_id"] == 2 and phase == "continue" and question_id == "Q2":
+            raise OSError("synthetic Q2 continuation failed")
+        manifest = json.JSONDecoder().raw_decode(
+            kwargs["dynamic_prompt"].split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n", 1)[1]
+        )[0]
+        targets = manifest["items"][0]["target_detail_question_ids"]
+        item["grading_details"] = [
+            {**item["grading_details"][0], "question_id": target,
+             "score_awarded": 3 if phase == "initial" else 6,
+             "observed_answer": f"synthetic {phase} {target}"}
+            for target in targets
+        ]
+        if phase == "initial" and item["student_id"] == 2:
+            item["grading_details"][-1]["score_awarded"] = 99
+        if phase == "pause" and question_id == "Q1":
+            first_retry_reply.set()
+            assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(FakeLLM, "json_from_images_once", reply_with_partial_results)
+    original_init = FakeLLM.__init__
+
+    def single_worker_model(self, controls):
+        original_init(self, controls)
+        self.settings.policy_profile = {
+            "request_speed_mode": "custom", "max_concurrent_requests": 1, "requests_per_minute": 10000,
+        }
+
+    monkeypatch.setattr(FakeLLM, "__init__", single_worker_model)
+    monkeypatch.setattr("backend.scan_grading.config_fingerprint.active_grading_model", lambda: "")
     first = api_e2e.grade(sid)
     assert first["result"]["state"] == "completed"
-    assert api_e2e.result_scores(sid) == {"SYN-001": 85.0, "SYN-002": 0.0}
-    assert api_e2e.result_details(sid) == {"SYN-001": [
-        ("Q1", 12), ("Q2", 17), ("Q3", 17), ("Q4", 16), ("Q5", 16), ("Q6", 7)]}
-    # A missing model return is ungraded, not a zero for each question.
-    center = api_e2e.client.get(f"/api/sessions/{sid}/results-center").json()
-    missing = next(row for row in center["students"] if row["student_code"] == "SYN-002")
-    assert all(item["score_awarded"] is None for item in missing["items"])
+    assert first["result"]["outcome"] == "partial"
+    assert first["result"]["remaining"]["incomplete"] == 1
+    db = api_e2e.db
+    initial = db.results.get_student_result_for_retry(sid, 2)
+    rows = {row["question_id"]: row for row in initial["details"]}
+    assert rows["Q1(P1)"]["score_awarded"] == rows["Q2(P1)"]["score_awarded"] == 3
+    assert "Q1(P2)" not in rows and "Q2(P2)" not in rows
+    # Simulate scores saved with supported historical question IDs.
+    replaced_old_id = "Q1(1)"
+    locked_old_id = "Q2(1)"
+    locked_question_id = "Q2(P1)"
+    with db._connect() as conn:
+        raw = initial["raw_json"]
+        for current_id, old_id in (("Q1(P1)", replaced_old_id), (locked_question_id, locked_old_id)):
+            raw["detail_metadata"][old_id] = raw["detail_metadata"].pop(current_id)
+            conn.execute("UPDATE session_details SET question_id = ? WHERE id = ?", (old_id, rows[current_id]["detail_id"]))
+        for issue in raw["hybrid_batch_fallback"]["items"]:
+            if issue["question_id"] == "Q1":
+                issue["target_detail_question_ids"] = ["Q1(2)"]
+        conn.execute("UPDATE session_results SET raw_json = ? WHERE id = ?", (json.dumps(raw), initial["result_id"]))
+
+    locked_detail_id = rows[locked_question_id]["detail_id"]
+    confirmed = client.post(base + f"/review/questions/{locked_question_id}/confirm", json={"items": [{
+        "result_id": initial["result_id"], "detail_id": locked_detail_id, "score_awarded": 5,
+        "deduction_reason": "synthetic teacher final",
+        "step_scores": [{"part_id": locked_question_id, "step_id": "S1", "score_awarded": 5,
+                         "teacher_note": "synthetic teacher step"}],
+    }]})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["updated_details"] == 1
+    batch_id = client.get(base + "/grading-workspace").json()["upload_batch"]["batch_id"]
+    locks = db.reviews.list_teacher_score_locks(sid, batch_id)
+    assert [(lock["question_id"], lock["score_awarded"]) for lock in locks] == [(locked_question_id, 5)]
+    reviewed = db.results.get_student_result_for_retry(sid, 2)
+    teacher_reviews = reviewed["raw_json"]["teacher_reviews"]
+    assert teacher_reviews[locked_old_id]["steps"][0]["score_awarded"] == 5
     before_ids = api_e2e.result_ids(sid)
     before_calls = Counter(api_e2e.controls.fake_llm_calls)
-    api_e2e.controls.failed_grading_students.clear()
+    first_run = client.get(base + "/grading-workspace").json()["grading_run"]
+    phase = "pause"
+    retry = client.post(base + f"/grading/runs/{first_run['run_id']}/retry-failed")
+    assert retry.status_code == 202, retry.text
+    try:
+        assert first_retry_reply.wait(10)
+        retry_run = client.get(base + "/grading-workspace").json()["grading_run"]
+        paused = client.post(base + f"/grading/runs/{retry_run['run_id']}/pause")
+        assert paused.status_code == 200, paused.text
+    finally:
+        release.set()
+    pause_job = api_e2e.poll_job(retry.json()["id"], "succeeded", timeout=15)
+    assert pause_job["result"]["state"] == "paused"
+    saved = db.results.get_student_result_for_retry(sid, 2)
+    saved_rows = {row["question_id"]: row for row in saved["details"]}
+    assert saved["student_score"] == 65.0
+    assert saved_rows["Q1(P1)"]["score_awarded"] == 6
+    assert saved_rows["Q1(P2)"]["score_awarded"] == 6
+    metadata = saved["raw_json"]["detail_metadata"]
+    assert replaced_old_id not in saved_rows and replaced_old_id not in metadata
+    assert locked_question_id not in saved_rows and locked_question_id not in metadata
+    assert saved_rows[locked_old_id]["detail_id"] == locked_detail_id
+    assert saved_rows[locked_old_id]["score_awarded"] == 5
+    assert saved_rows[locked_old_id]["ai_score_awarded"] == 3
+    assert metadata[locked_old_id] == reviewed["raw_json"]["detail_metadata"][locked_old_id]
+    assert saved["raw_json"]["teacher_reviews"] == teacher_reviews
+    assert saved["raw_json"]["deferred_question_ids"] == ["Q2(P1)", "Q2(P2)"]
+    assert [issue["question_id"] for issue in saved["raw_json"]["hybrid_batch_fallback"]["items"]] == ["Q2"]
+    assert db.reviews.list_teacher_score_locks(sid, batch_id) == locks
+
+    phase = "continue"
+    resumed = client.post(base + f"/grading/runs/{retry_run['run_id']}/resume")
+    assert resumed.status_code == 202, resumed.text
+    continued = api_e2e.poll_job(resumed.json()["id"], "succeeded", timeout=15)
+    assert continued["result"]["outcome"] == "partial"
+    after = db.results.get_student_result_for_retry(sid, 2)
+    assert after["student_score"] == 65.0
+    assert after["details"] == saved["details"]
+    assert after["raw_json"]["detail_metadata"] == saved["raw_json"]["detail_metadata"]
+    assert after["raw_json"]["teacher_reviews"] == teacher_reviews
+    assert "deferred_question_ids" not in after["raw_json"]
+
+    phase = "recover"
     recovered = api_e2e.grade(sid, failed_only=True)
     assert recovered["result"]["state"] == "completed"
     assert recovered["result"]["summary"]["graded"] == 1
-    assert api_e2e.result_scores(sid) == {"SYN-001": 85.0, "SYN-002": 70.0}
+    assert recovered["result"]["remaining"]["incomplete"] == 0
     assert api_e2e.result_ids(sid) == before_ids
-    assert api_e2e.result_details(sid)["SYN-002"] == [
-        ("Q1", 10), ("Q2", 12), ("Q3", 12), ("Q4", 12), ("Q5", 11), ("Q6", 13)]
+    final = db.results.get_student_result_for_retry(sid, 2)
+    final_rows = {row["question_id"]: row for row in final["details"]}
+    assert final["student_score"] == 71.0
+    assert {qid: row["score_awarded"] for qid, row in final_rows.items()} == {
+        "Q1(P1)": 6, "Q1(P2)": 6, locked_old_id: 5, "Q2(P2)": 6,
+        "Q3": 12, "Q4": 12, "Q5": 11, "Q6": 13,
+    }
+    assert final_rows[locked_old_id]["detail_id"] == locked_detail_id
+    assert final_rows[locked_old_id]["ai_score_awarded"] == 6
+    assert final["raw_json"]["teacher_reviews"] == teacher_reviews
+    final_metadata = final["raw_json"]["detail_metadata"]
+    assert locked_question_id not in final_metadata
+    assert final_metadata[locked_old_id]["question_id"] == locked_old_id
+    assert final_metadata[locked_old_id]["observed_answer"] == f"synthetic recover {locked_question_id}"
+    assert db.reviews.list_teacher_score_locks(sid, batch_id) == locks
     assert Counter(api_e2e.controls.fake_llm_calls) - before_calls == Counter(
-        {f"grading:{sid}:2:Q{number}": 1 for number in range(1, 7)})
+        {f"grading:{sid}:2:Q1": 1, f"grading:{sid}:2:Q2": 2})
 
 
 def test_restart_marks_inflight_jobs_failed_and_preserves_terminal(

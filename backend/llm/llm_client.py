@@ -328,6 +328,8 @@ class LLMClient:
         static_image_blobs: list[bytes] | None = None,
         dynamic_prompt: str | None = None,
         usage_callback=None,
+        *,
+        should_stop: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Make exactly one visual model request and parse JSON locally without AI repair."""
         active_client = self.config_client if use_config_client else self.client
@@ -380,6 +382,7 @@ class LLMClient:
             single_request=True,
             allow_gateway_retry=allow_retry,
             gateway=active_gateway,
+            should_stop=should_stop,
         )
         return _parse_single_request_json(completion)
 
@@ -432,6 +435,7 @@ class LLMClient:
         _next_attempt: Callable[[], int] | None = None,
         allow_gateway_retry: bool = False,
         gateway: Any = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "model": model,
@@ -493,6 +497,7 @@ class LLMClient:
                 planned_parameter_fallback=planned_parameter_fallback,
                 timeout_override_seconds=timeout_override_seconds,
                 _next_attempt=next_attempt,
+                **({"should_stop": should_stop} if should_stop is not None else {}),
             )
             if usage_callback:
                 try:

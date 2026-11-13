@@ -31,7 +31,9 @@ class ActiveJobExistsError(RuntimeError):
 
 
 class JobCancellationRequested(RuntimeError):
-    pass
+    def __init__(self, message: str, *, result: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.result = result
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,7 +595,7 @@ class JobManager:
         try:
             result = handler(context)
         except JobCancellationRequested as exc:
-            if not self.store.confirm_cancelled(job_id):
+            if not self.store.confirm_cancelled(job_id, result=exc.result):
                 self.store.finish(job_id, "failed", error=str(exc))
             return
         except Exception as exc:

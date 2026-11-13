@@ -23,6 +23,7 @@ from backend.domain_models import (
 )
 from backend.grading_workflow import preflight_match_status, rubric_scoring_item_scores
 from backend.llm.execution import execution_snapshot_from_profile
+from backend.question_id_contract import QuestionIdCatalog
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.scan_grading.grading_completeness import (
     audit_grading_details,
@@ -44,6 +45,13 @@ from backend.scan_grading.grading_limits import (
     OBJECTIVE_BATCH_SIZE_MIN,
     bounded_int,
 )
+from backend.scan_grading.grading_run_store import (
+    GradingRun,
+    GradingRunConflictError,
+    GradingRunResumeMismatchError,
+    GradingRunStore,
+    RunEnd,
+)
 from backend.media.image_preprocessor import enhance_image_file
 from integration.question_tag_projection_service import QuestionTagProjectionService
 from backend.llm.llm_client import LLMClient
@@ -57,6 +65,7 @@ from backend.scan_grading.scanner import (
 )
 
 logger = logging.getLogger(__name__)
+ASSIGNMENT_CHANGED = "paper assignment changed while grading was running"
 
 
 def _detail_from_row(row: dict[str, Any]) -> QuestionGradingDetail:
@@ -113,6 +122,15 @@ def _failed_retry_attempt(exc: Exception, affected_major_ids: set[str]) -> dict[
         "affected_major_question_ids": sorted(affected_major_ids),
         "attempted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
+
+
+def _fallback_was_replaced(item: dict, returned_ids: set[str], catalog: QuestionIdCatalog) -> bool:
+    targets = set(item.get("target_detail_question_ids") or ())
+    if targets:
+        return all((catalog.resolve_detail(target) or target) in returned_ids for target in targets)
+    question_id = str(item.get("question_id") or "")
+    expected = catalog.expand(question_id)
+    return bool(expected) and set(expected) <= returned_ids
 
 
 def _rubric_major_question_ids(rubric: dict) -> set[str]:
@@ -175,7 +193,7 @@ class GradingService:
         supplement_run_id: int | None = None,
         should_cancel: Any | None = None,
     ) -> Iterable[dict]:
-        if resume_run_id is not None and supplement_run_id is not None:
+        if resume_run_id is not None and (supplement_run_id is not None or failed_only):
             raise ValueError("resume and supplement cannot target the same job")
         if bool(supplement_only) != (supplement_run_id is not None):
             raise ValueError("supplement run identity is incomplete")
@@ -194,7 +212,8 @@ class GradingService:
         resolved_grading_mode = "ai"
         from backend.scan_grading.paper_assignment import graded_paper_assignments, corrected_scan_decisions
         saved_assignments = graded_paper_assignments(self.db, session_id)
-        if not failed_only and not supplement_only and any(row["student_id"] is None for row in saved_assignments):
+        starts_fresh = not failed_only and not supplement_only and resume_run_id is None
+        if starts_fresh and any(row["student_id"] is None for row in saved_assignments):
             raise ValueError("本场有保留批改结果的待认领答卷，请先认领或使用补批，不能清空重批。")
         teacher_locks = (
             self.db.reviews.list_teacher_score_locks(
@@ -254,15 +273,14 @@ class GradingService:
             question_tag_context=self._question_tag_context(session_id, rubric),
         )
 
-        # 批改运行账本（附加层）：支持安全暂停/恢复与跨运行三元幂等。
+        # 批改运行账本保存本次队列和安全暂停的续批范围。
         # 账本写入失败不丢弃成绩、不影响批改主流程，但会在日志留痕并在
         # 任务结果中给出 run_record_write_failed 警告。
-        run_store = None
-        run = None
+        run_store: GradingRunStore | None = None
+        run: GradingRun | None = None
         config_fingerprint = ""
         run_record_write_failed = False
         strict_existing_run = resume_run_id is not None or supplement_run_id is not None
-        from backend.scan_grading.grading_run_store import GradingRunResumeMismatchError
 
         def _record_run_write_failure(action: str, exc: BaseException) -> None:
             nonlocal run_record_write_failed
@@ -282,7 +300,6 @@ class GradingService:
 
         try:
             from backend.scan_grading.grading_run_identity import grading_config_fingerprint
-            from backend.scan_grading.grading_run_store import GradingRunStore
 
             config_fingerprint = grading_config_fingerprint(
                 rubric=grader.rubric,
@@ -321,9 +338,8 @@ class GradingService:
                     resolved_grading_mode,
                 )
             else:
-                run_store.fail_active_runs(session_id)
                 run = run_store.begin(session_id, config_fingerprint, resolved_grading_mode)
-        except GradingRunResumeMismatchError:
+        except (GradingRunResumeMismatchError, GradingRunConflictError):
             raise
         except Exception as exc:
             if strict_existing_run:
@@ -350,58 +366,70 @@ class GradingService:
             except Exception:
                 return False
 
-        def _finish_cancelled_run(*, release_session: bool) -> dict[str, Any]:
+        def _finish_run(outcome: RunEnd, *, release_session: bool = True) -> dict[str, Any]:
+            counts = None
             if run_store is not None and run is not None:
-                # The ledger schema predates a dedicated cancelled state.
-                # Store cancellation as terminal failed; the workspace
-                # projects the persisted cancellation control as cancelled.
                 _try_run_record_write(
-                    "run_finish_cancelled",
-                    lambda: run_store.finish(run.run_token, "failed"),
+                    f"run_finish_{outcome}",
+                    lambda: run_store.finish(run.run_token, outcome),
                 )
+                try:
+                    counts = run_store.counts(run.id)
+                except Exception as exc:
+                    _record_run_write_failure("run_finish_counts", exc)
             if release_session:
-                self.db.sessions.finish_session_run(session_id, "completed")
+                self.db.sessions.finish_session_run(
+                    session_id, "failed" if outcome == "failed" else "completed",
+                )
+            progress = self.db.papers.get_session_progress(session_id)
             return {
-                "event": "session_cancelled",
+                "event": f"session_{outcome}",
                 "run_id": run.id if run is not None else None,
-                "progress": self.db.papers.get_session_progress(session_id),
+                "progress": progress,
+                "run_counts": counts,
+                "incomplete_result_count": len(self.db.results.list_incomplete_results(session_id, rubric=grader.rubric))
+                if outcome == "completed" else 0,
                 "run_record_write_failed": run_record_write_failed,
             }
 
         paper_cancel_restore_state: dict[int, tuple[str, str | None]] = {}
 
-        def _restore_paper_after_cancel(
-            paper_id: int,
-            run_item_id: int | None = None,
-        ) -> None:
+        def _record_item(paper_id: int, status: str, *, result_id=None, reason=None) -> None:
+            run_item_id = batch_run_item_by_paper.get(paper_id)
+            if run_store is not None and run_item_id is not None:
+                _try_run_record_write(
+                    f"run_item_{status}",
+                    lambda: run_store.set_item_status(
+                        run_item_id, status, result_id=result_id, disposition_reason=reason,
+                    ),
+                )
+
+        def _restore_paper(paper_id: int, student_id: int) -> None:
             restore_status, restore_error = paper_cancel_restore_state.get(
                 paper_id,
                 ("pending", None),
             )
-            self.papers.update_exam_paper_status(
-                paper_id,
-                restore_status,
-                restore_error,
+            assignment_is_current = self.papers.update_exam_paper_status_if_current_assignment(
+                paper_id, student_id, restore_status, restore_error,
             )
-            if run_store is not None and run_item_id is not None:
-                _try_run_record_write(
-                    "run_item_restore",
-                    lambda: run_store.set_item_status(run_item_id, "pending"),
-                )
+            if assignment_is_current:
+                _record_item(paper_id, "pending")
+            else:
+                _record_item(paper_id, "conflict", reason=ASSIGNMENT_CHANGED)
 
         if _cancel_requested():
-            yield _finish_cancelled_run(release_session=False)
+            yield _finish_run("cancelled", release_session=False)
             return
 
         if not self.db.sessions.try_start_session_run(session_id):
             raise RuntimeError("当前考试批改已有运行中的批改任务，请等待完成后再启动")
         if _cancel_requested():
-            yield _finish_cancelled_run(release_session=True)
+            yield _finish_run("cancelled")
             return
-        if not failed_only and not supplement_only:
+        if starts_fresh:
             self.db.sessions.clear_session_run_data(session_id)
         if _cancel_requested():
-            yield _finish_cancelled_run(release_session=True)
+            yield _finish_run("cancelled")
             return
 
         matched_records: list[tuple[int, ExamPaperGroup, int]] = []
@@ -412,7 +440,27 @@ class GradingService:
                 self._existing_supplement_identities(session_id)
             )
 
-        if failed_only:
+        resumed_items = run_store.pending_items(run.id) if resume_run_id is not None and run_store and run else []
+        batch_run_item_by_paper: dict[int, int] = {}
+        pause_checkpoints: dict[int, dict[str, Any]] = {}
+        targets_by_student: dict[int, set[str]] = {}
+        if resume_run_id is not None:
+            for item in resumed_items:
+                if item["paper_id"] is None:
+                    continue
+                paper_id, student_id = int(item["paper_id"]), int(item["student_id"])
+                group = ExamPaperGroup(
+                    front_image=Path(item["front_image"]),
+                    back_image=Path(item["back_image"]) if item["back_image"] else None,
+                    student_name=item["student_name"],
+                    student_id=student_id,
+                    detected_name=item["ocr_name"],
+                    source_label=item["source_label"],
+                )
+                matched_records.append((paper_id, group, student_id))
+                batch_run_item_by_paper[paper_id] = int(item["id"])
+                paper_cancel_restore_state[paper_id] = (item["processing_status"], item["error_message"])
+        elif failed_only:
             failed_detailed = self.db.papers.list_failed_papers_detailed(session_id)
             failed_paper_ids = [
                 int(item["paper_id"])
@@ -472,7 +520,7 @@ class GradingService:
             with track_storage_paths(self.db.db_path.parent.parent, self.db.db_path.parent.parent / "exams" / f"session_{session_id}"):
                 for group in scanned_groups:
                     if _cancel_requested():
-                        yield _finish_cancelled_run(release_session=True)
+                        yield _finish_run("cancelled")
                         return
                     source_fingerprint = ""
                     if supplement_only:
@@ -511,7 +559,7 @@ class GradingService:
                             "message": "OCR 姓名未匹配到学生名单，已跳过",
                         }
                         if _cancel_requested():
-                            yield _finish_cancelled_run(release_session=True)
+                            yield _finish_run("cancelled")
                             return
                         continue
 
@@ -540,14 +588,14 @@ class GradingService:
                         supplement_student_ids.add(int(student["id"]))
 
                     if _cancel_requested():
-                        yield _finish_cancelled_run(release_session=True)
+                        yield _finish_run("cancelled")
                         return
 
         if _cancel_requested():
-            yield _finish_cancelled_run(release_session=True)
+            yield _finish_run("cancelled")
             return
 
-        if failed_only and enhance_images:
+        if (failed_only or resume_run_id is not None) and enhance_images:
             _attach_enhanced_paths(ScanAnalysis(groups=[group for _paper_id, group, _student_id in matched_records]), exams_dir / "_enhanced")
 
         total = len(matched_records)
@@ -596,30 +644,48 @@ class GradingService:
                 "grading_mode": resolved_grading_mode,
             }
 
-        matched_records, batch_run_item_by_paper = yield from (
-            self._classify_grading_candidates(
+        if resume_run_id is None:
+            matched_records, batch_run_item_by_paper = yield from self._classify_grading_candidates(
                 matched_records,
                 run_store=run_store,
                 run=run,
-                session_id=session_id,
                 config_fingerprint=config_fingerprint,
-                resume_run_id=resume_run_id or supplement_run_id,
                 on_write_failure=_record_run_write_failure,
             )
-        )
         total = len(matched_records)
         existing_results_by_student = {}
+        completed_on_resume: set[int] = set()
         # Teacher-locked questions are graded by the AI like everything
         # else; locks only win when results are merged and persisted.
         # This map is reserved for the failed_only retry path below.
         skipped_questions_by_student: dict[int, set[str]] = {}
-        if failed_only:
+        if failed_only or resume_run_id is not None:
             for paper_id, group, student_id in matched_records:
                 stored_result = self.results.get_student_result_for_retry(
                     session_id,
                     student_id,
                 )
-                if stored_result:
+                if stored_result and stored_result["paper_id"] == paper_id:
+                    if resume_run_id is not None and (deferred := stored_result["raw_json"].get("deferred_question_ids")):
+                        pause_checkpoints[paper_id] = stored_result
+                        targets_by_student[student_id] = set(deferred)
+                        continue
+                    stored_audit = stored_result["raw_json"].get("grading_completeness")
+                    if (
+                        resume_run_id is not None and isinstance(stored_audit, dict)
+                        and stored_audit.get("status") == "complete"
+                        and not stored_result["raw_json"].get("hybrid_batch_fallback")
+                    ):
+                        completed_on_resume.add(paper_id)
+                        _record_item(paper_id, "graded", result_id=stored_result["result_id"])
+                        yield {
+                            "event": "paper_skipped",
+                            "paper_id": paper_id,
+                            "student_name": group.student_name,
+                            "reason": "已保存完整成绩",
+                            "kind": "existing",
+                        }
+                        continue
                     existing_results_by_student[student_id] = stored_result
                     details_rows = stored_result["details"]
                     completeness = audit_grading_details(
@@ -629,11 +695,8 @@ class GradingService:
                     affected_major_ids = set(
                         major_question_ids_for_issues(completeness)
                     )
-                    raw_completeness = existing_results_by_student[
-                        student_id
-                    ]["raw_json"].get("grading_completeness")
                     has_structured_audit = isinstance(
-                        raw_completeness,
+                        stored_audit,
                         dict,
                     )
                     has_unmapped_unexpected = (
@@ -684,23 +747,32 @@ class GradingService:
                             not in affected_major_ids
                         })
 
-        marked_paper_ids: list[int] = []
+        def _cancel_batch(records: list[tuple[int, ExamPaperGroup, int]]) -> dict[str, Any]:
+            for paper_id, _, student_id in records:
+                _restore_paper(paper_id, student_id)
+            return _finish_run("cancelled")
+
+        def _assignment_conflict(paper_id: int, group: ExamPaperGroup) -> dict:
+            _record_item(paper_id, "conflict", reason=ASSIGNMENT_CHANGED)
+            return {"event": "paper_conflict", "paper_id": paper_id,
+                    "student_name": group.student_name, "reason": ASSIGNMENT_CHANGED}
+
+        current_records = []
         for idx, (paper_id, group, student_id) in enumerate(matched_records, start=1):
+            if paper_id in completed_on_resume:
+                continue
             if _cancel_requested():
-                for marked_paper_id in marked_paper_ids:
-                    _restore_paper_after_cancel(
-                        marked_paper_id,
-                        batch_run_item_by_paper.get(marked_paper_id),
-                    )
-                yield _finish_cancelled_run(release_session=True)
+                yield _cancel_batch(current_records)
                 return
-            self.papers.update_exam_paper_status(paper_id, "grading")
             if paper_id in batch_run_item_by_paper:
                 _try_run_record_write(
                     "run_item_mark_grading",
                     lambda: run_store.mark_grading(batch_run_item_by_paper[paper_id]),
                 )
-            marked_paper_ids.append(paper_id)
+            if not self.papers.update_exam_paper_status_if_current_assignment(paper_id, student_id, "grading"):
+                yield _assignment_conflict(paper_id, group)
+                continue
+            current_records.append((paper_id, group, student_id))
             yield {
                 "event": "grading_started",
                 "paper_id": paper_id,
@@ -708,14 +780,33 @@ class GradingService:
                 "current": idx,
                 "total": total,
             }
-            if _cancel_requested():
-                for marked_paper_id in marked_paper_ids:
-                    _restore_paper_after_cancel(
-                        marked_paper_id,
-                        batch_run_item_by_paper.get(marked_paper_id),
-                    )
-                yield _finish_cancelled_run(release_session=True)
-                return
+
+        def _fail_paper(paper_id: int, group: ExamPaperGroup, student_id: int, exc: Exception) -> dict:
+            reason = str(exc)
+            if not self.papers.update_exam_paper_status_if_current_assignment(
+                paper_id, student_id, "failed", reason,
+            ):
+                return _assignment_conflict(paper_id, group)
+            retry_existing = existing_results_by_student.get(student_id)
+            if retry_existing and retry_existing.get("atomic_retry"):
+                self.results.record_result_retry_failure(
+                    retry_existing["result_id"],
+                    _failed_retry_attempt(exc, retry_existing["affected_major_ids"]),
+                )
+            _record_item(paper_id, "failed", reason=reason)
+            return {"event": "grading_failed", "paper_id": paper_id,
+                    "student_name": group.student_name, "error": reason,
+                    "current": completed, "total": total}
+
+        matched_records = current_records
+        total = len(matched_records)
+        if _cancel_requested():
+            yield _cancel_batch(matched_records)
+            return
+
+        if not matched_records:
+            yield _finish_run("completed")
+            return
 
         completed = 0
         try:
@@ -802,6 +893,7 @@ class GradingService:
                     progress_callback=_batch_progress,
                     rubric_images_dir=get_path_manager().templates_dir / f"session_{session_id}" / "rubric_images",
                     skipped_questions_by_student=skipped_questions_by_student,
+                    target_questions_by_student=targets_by_student,
                     question_tag_context=grader.question_tag_context,
                     should_pause=lambda: _pause_requested() or _cancel_requested(),
                 )
@@ -814,12 +906,7 @@ class GradingService:
                     time.sleep(0.1)
                 batch_run = future.result()
             if _cancel_requested():
-                for marked_paper_id in marked_paper_ids:
-                    _restore_paper_after_cancel(
-                        marked_paper_id,
-                        batch_run_item_by_paper.get(marked_paper_id),
-                    )
-                yield _finish_cancelled_run(release_session=True)
+                yield _cancel_batch(matched_records)
                 return
             fallback_items_by_key = _fallback_items_by_paper_key(batch_run.fallback_items)
             paper_key_by_paper_id = {
@@ -828,84 +915,36 @@ class GradingService:
             }
         except Exception as exc:
             if _cancel_requested():
-                for marked_paper_id in marked_paper_ids:
-                    _restore_paper_after_cancel(
-                        marked_paper_id,
-                        batch_run_item_by_paper.get(marked_paper_id),
-                    )
-                yield _finish_cancelled_run(release_session=True)
+                yield _cancel_batch(matched_records)
                 return
-            for _, (paper_id, group, student_id) in enumerate(matched_records, start=1):
+            for paper_id, group, student_id in matched_records:
                 completed += 1
-                retry_existing = existing_results_by_student.get(student_id) if failed_only else None
-                if retry_existing and retry_existing.get("atomic_retry"):
-                    self.results.record_result_retry_failure(
-                        retry_existing["result_id"],
-                        _failed_retry_attempt(exc, retry_existing["affected_major_ids"]),
-                    )
-                assignment_is_current = (
-                    self.papers.update_exam_paper_status_if_current_assignment(
-                        paper_id,
-                        student_id,
-                        "failed",
-                        str(exc),
-                    )
-                )
-                if not assignment_is_current:
-                    yield {
-                        "event": "paper_skipped",
-                        "paper_id": paper_id,
-                        "student_name": group.student_name,
-                        "reason": "paper assignment changed while grading was running",
-                        "kind": "assignment_changed",
-                    }
-                    continue
-                if paper_id in batch_run_item_by_paper:
-                    _try_run_record_write(
-                        "run_item_failed",
-                        lambda failure_reason=str(exc): run_store.set_item_status(
-                            batch_run_item_by_paper[paper_id],
-                            "failed",
-                            disposition_reason=failure_reason,
-                        ),
-                    )
-                yield {
-                    "event": "grading_failed",
-                    "paper_id": paper_id,
-                    "student_name": group.student_name,
-                    "error": str(exc),
-                    "current": completed,
-                    "total": total,
-                }
-            if run_store is not None and run is not None:
-                _try_run_record_write(
-                    "run_finish_completed",
-                    lambda: run_store.finish(run.run_token, "completed"),
-                )
-            self.db.sessions.finish_session_run(session_id, "completed")
-            progress = self.db.papers.get_session_progress(session_id)
-            yield {
-                "event": "session_completed",
-                "progress": progress,
-                "run_record_write_failed": run_record_write_failed,
-            }
+                yield _fail_paper(paper_id, group, student_id, exc)
+            yield _finish_run("completed")
             return
 
+        has_pending_work = False
         for result_index, (paper_id, group, student_id) in enumerate(matched_records):
             if _cancel_requested():
-                for pending_paper_id, _, _ in matched_records[result_index:]:
-                    _restore_paper_after_cancel(
-                        pending_paper_id,
-                        batch_run_item_by_paper.get(pending_paper_id),
-                    )
-                yield _finish_cancelled_run(release_session=True)
+                yield _cancel_batch(matched_records[result_index:])
                 return
             completed += 1
-            retry_existing = existing_results_by_student.get(student_id) if failed_only else None
+            retry_existing = existing_results_by_student.get(student_id)
             try:
                 paper_key = paper_key_by_paper_id.get(paper_id, "")
                 fallback_items = fallback_items_by_key.get(paper_key, [])
+                if batch_run.paused and paper_key not in batch_run.results_by_paper_key:
+                    _restore_paper(paper_id, student_id)
+                    has_pending_work = True
+                    continue
                 result = batch_run.results_by_paper_key[paper_key]
+                checkpoint = pause_checkpoints.get(paper_id)
+                deferred = batch_run.deferred_questions.get(paper_key)
+                if deferred and not result.grading_details and not fallback_items:
+                    _restore_paper(paper_id, student_id)
+                    has_pending_work = True
+                    continue
+                returned_ids = {detail.question_id for detail in result.grading_details}
                 _merge_teacher_score_locks_into_result(
                     result,
                     teacher_score_locks_by_student.get(student_id, {}),
@@ -914,7 +953,41 @@ class GradingService:
                 )
 
                 atomic_major_retry = bool(retry_existing and retry_existing["atomic_retry"])
-                if atomic_major_retry:
+                partial_update = bool(checkpoint or (deferred and retry_existing))
+                if partial_update:
+                    existing = checkpoint or retry_existing
+                    old_raw = existing["raw_json"]
+                    catalog = QuestionIdCatalog.from_document(grader.rubric)
+                    returned_identities = {catalog.resolve_detail(qid) or qid for qid in returned_ids}
+                    old_fallback = (old_raw.get("hybrid_batch_fallback") or {}).get("items", [])
+                    fallback_items = [
+                        *[item for item in old_fallback if not _fallback_was_replaced(item, returned_identities, catalog)],
+                        *fallback_items,
+                    ]
+                    incoming = dict(result.raw_json or {})
+                    incoming["detail_metadata"] = {
+                        key: value for key, value in (incoming.get("detail_metadata") or {}).items()
+                        if (catalog.resolve_detail(key) or key) in returned_identities
+                    }
+                    result.raw_json = {**old_raw, **incoming}
+                    result.raw_json.pop("deferred_question_ids", None)
+                    result.raw_json.pop("hybrid_batch_fallback", None)
+                    replacement_details = [detail for detail in result.grading_details if detail.question_id in returned_ids]
+                    remove_question_ids = [
+                        detail["question_id"] for detail in existing["details"]
+                        if (catalog.resolve_detail(detail["question_id"]) or detail["question_id"]) in returned_identities
+                    ]
+                    replaced = set(remove_question_ids)
+                    preserved = [
+                        _detail_from_row(detail) for detail in existing["details"]
+                        if detail["question_id"] not in replaced
+                    ]
+                    result.grading_details = [*preserved, *replacement_details]
+                    result.total_score = existing["total_score"]
+                    result.student_score = sum(detail.score_awarded for detail in result.grading_details)
+                    result.raw_json["grading_completeness"] = audit_grading_details(grader.rubric, result.grading_details)
+                    result.needs_human_review = details_require_review(result.grading_details, result.raw_json)
+                elif atomic_major_retry:
                     existing = retry_existing
                     affected_major_ids = existing["affected_major_ids"]
                     if existing["replace_all_details"] and not affected_major_ids:
@@ -949,7 +1022,7 @@ class GradingService:
                     result.grading_details = merged_details
                     result.raw_json = merged_raw_json
 
-                elif failed_only and retry_existing:
+                elif retry_existing:
                     existing = retry_existing
                     merged_raw_json = dict(existing["raw_json"])
                     merged_raw_json.pop("hybrid_batch_fallback", None)
@@ -978,6 +1051,9 @@ class GradingService:
                         "mode": "partial_failure",
                         "items": fallback_items,
                     }
+                if deferred:
+                    result.raw_json = dict(result.raw_json or {}, deferred_question_ids=deferred)
+                    result.needs_human_review = True
 
                 try:
                     while True:
@@ -986,30 +1062,24 @@ class GradingService:
                     pass
 
                 if _cancel_requested():
-                    for pending_paper_id, _, _ in matched_records[result_index:]:
-                        _restore_paper_after_cancel(
-                            pending_paper_id,
-                            batch_run_item_by_paper.get(pending_paper_id),
-                        )
-                    yield _finish_cancelled_run(release_session=True)
+                    yield _cancel_batch(matched_records[result_index:])
                     return
 
-                if atomic_major_retry:
-                    remove_question_ids = [
-                        detail["question_id"]
-                        for detail in retry_existing["details"]
-                        if retry_existing["replace_all_details"]
-                        or major_question_id(grader.rubric, detail["question_id"])
-                        in retry_existing["affected_major_ids"]
-                    ]
-                    replacement_details = [
-                        detail
-                        for detail in result.grading_details
-                        if major_question_id(grader.rubric, detail.question_id)
-                        in retry_existing["affected_major_ids"]
-                    ]
-                    result_id = retry_existing["result_id"]
-                    self.results.replace_result_details_atomic(
+                if atomic_major_retry or partial_update:
+                    existing = checkpoint or retry_existing
+                    if not partial_update:
+                        affected = retry_existing["affected_major_ids"]
+                        remove_question_ids = [
+                            detail["question_id"] for detail in existing["details"]
+                            if retry_existing["replace_all_details"]
+                            or major_question_id(grader.rubric, detail["question_id"]) in affected
+                        ]
+                        replacement_details = [
+                            detail for detail in result.grading_details
+                            if major_question_id(grader.rubric, detail.question_id) in affected
+                        ]
+                    result_id = existing["result_id"]
+                    assignment_is_current = self.results.replace_result_details_atomic(
                         result_id,
                         remove_question_ids,
                         replacement_details,
@@ -1018,13 +1088,8 @@ class GradingService:
                         needs_human_review=result.needs_human_review,
                         raw_json=result.raw_json,
                         scan_batch_id=scan_batch_id,
-                    )
-                    assignment_is_current = (
-                        self.papers.update_exam_paper_status_if_current_assignment(
-                            paper_id,
-                            student_id,
-                            "graded",
-                        )
+                        expected_assignment=(session_id, student_id, paper_id),
+                        require_complete=not partial_update,
                     )
                 else:
                     result_id = (
@@ -1038,23 +1103,13 @@ class GradingService:
                     )
                     assignment_is_current = result_id is not None
                 if not assignment_is_current:
-                    yield {
-                        "event": "paper_skipped",
-                        "paper_id": paper_id,
-                        "student_name": group.student_name,
-                        "reason": "paper assignment changed while grading was running",
-                        "kind": "assignment_changed",
-                    }
+                    yield _assignment_conflict(paper_id, group)
                     continue
-                if paper_id in batch_run_item_by_paper:
-                    _try_run_record_write(
-                        "run_item_graded",
-                        lambda: run_store.set_item_status(
-                            batch_run_item_by_paper[paper_id],
-                            "graded",
-                            result_id=result_id,
-                        ),
-                    )
+                if deferred:
+                    _record_item(paper_id, "pending", result_id=result_id)
+                    has_pending_work = True
+                    continue
+                _record_item(paper_id, "graded", result_id=result_id)
                 yield {
                     "event": "graded",
                     "paper_id": paper_id,
@@ -1067,71 +1122,12 @@ class GradingService:
                     "total": total,
                 }
             except Exception as exc:
-                if retry_existing and retry_existing.get("atomic_retry"):
-                    self.results.record_result_retry_failure(
-                        retry_existing["result_id"],
-                        _failed_retry_attempt(exc, retry_existing["affected_major_ids"]),
-                    )
-                assignment_is_current = (
-                    self.papers.update_exam_paper_status_if_current_assignment(
-                        paper_id,
-                        student_id,
-                        "failed",
-                        str(exc),
-                    )
-                )
-                if not assignment_is_current:
-                    yield {
-                        "event": "paper_skipped",
-                        "paper_id": paper_id,
-                        "student_name": group.student_name,
-                        "reason": "paper assignment changed while grading was running",
-                        "kind": "assignment_changed",
-                    }
-                    continue
-                if paper_id in batch_run_item_by_paper:
-                    _try_run_record_write(
-                        "run_item_failed",
-                        lambda failure_reason=str(exc): run_store.set_item_status(
-                            batch_run_item_by_paper[paper_id],
-                            "failed",
-                            disposition_reason=failure_reason,
-                        ),
-                    )
-                yield {
-                    "event": "grading_failed",
-                    "paper_id": paper_id,
-                    "student_name": group.student_name,
-                    "error": str(exc),
-                    "current": completed,
-                    "total": total,
-                }
+                yield _fail_paper(paper_id, group, student_id, exc)
 
-        run_paused = bool(getattr(batch_run, "paused", False))
-        if run_store is not None and run is not None:
-            _try_run_record_write(
-                "run_finish",
-                lambda: run_store.finish(
-                    run.run_token,
-                    "paused" if run_paused else "completed",
-                ),
-            )
-        self.db.sessions.finish_session_run(session_id, "completed")
-        progress = self.db.papers.get_session_progress(session_id)
-        if run_paused:
-            yield {
-                "event": "session_paused",
-                "run_id": run.id if run is not None else None,
-                "progress": progress,
-                "run_record_write_failed": run_record_write_failed,
-            }
+        if _cancel_requested():
+            yield _finish_run("cancelled")
         else:
-            yield {
-                "event": "session_completed",
-                "progress": progress,
-                "run_record_write_failed": run_record_write_failed,
-            }
-        return
+            yield _finish_run("paused" if has_pending_work else "completed")
 
     def _existing_supplement_identities(
         self,
@@ -1158,17 +1154,14 @@ class GradingService:
         self,
         matched_records: list[tuple[int, ExamPaperGroup, int]],
         *,
-        run_store: Any,
-        run: Any,
-        session_id: int,
+        run_store: GradingRunStore | None,
+        run: GradingRun | None,
         config_fingerprint: str,
-        resume_run_id: int | None,
         on_write_failure: Callable[[str, BaseException], None] | None = None,
     ) -> Any:
         """判定候选答卷（去重/冲突/跳过已批），发出对应事件，返回待批改集合与账本项映射。
 
-        账本不可用时退回全部批改（与旧行为一致）。跳过已批仅在"恢复运行"时启用，
-        避免全新运行（已清空成绩）误跳导致学生漏批。生成器语义：用 ``yield from`` 调用。
+        恢复直接使用原运行项；这里登记新收到的候选答卷。
         """
         run_item_by_paper: dict[int, int] = {}
         if run_store is None or run is None or not matched_records:
@@ -1176,7 +1169,6 @@ class GradingService:
 
         from backend.scan_grading.grading_run_identity import (
             CandidatePaper,
-            CompletedIdentity,
             classify_student_candidates,
             paper_fingerprint,
         )
@@ -1195,19 +1187,7 @@ class GradingService:
                 )
             )
 
-        completed_identities: list[CompletedIdentity] = []
-        if resume_run_id is not None:
-            for row in run_store.graded_identities(session_id):
-                completed_identities.append(
-                    CompletedIdentity(
-                        int(row["student_id"]),
-                        str(row["paper_fingerprint"]),
-                        str(row["config_fingerprint"]),
-                        True,
-                    )
-                )
-
-        decisions = classify_student_candidates(candidates, completed_identities, config_fingerprint)
+        decisions = classify_student_candidates(candidates)
         decision_by_paper = {
             int(item.paper_id): item for item in decisions if item.paper_id is not None
         }
@@ -1268,15 +1248,6 @@ class GradingService:
                     "reason": reason,
                     "kind": "duplicate",
                 }
-            else:  # skipped_existing
-                yield {
-                    "event": "paper_skipped",
-                    "paper_id": paper_id,
-                    "student_name": group.student_name,
-                    "reason": reason,
-                    "kind": "existing",
-                }
-
         return grade_records, run_item_by_paper
 
     def _record_attendance(

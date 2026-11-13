@@ -57,6 +57,7 @@ export interface GradingRunSummary {
   updated_at?: string | null
   mode: AutomatedGradingMode
   state: string
+  outcome?: string | null
   counts: Record<'graded' | 'grading' | 'pending' | 'skipped' | 'failed' | 'conflict' | 'total', number>
   allowed_actions: string[]
   incomplete_result_count?: number
@@ -72,7 +73,9 @@ export interface ScanAnalysisJobSummary {
   scan_batch_id: string
 }
 
-export type GradingJobSummary = ScanAnalysisJobSummary
+export interface GradingJobSummary extends ScanAnalysisJobSummary {
+  run_state?: string | null
+}
 
 export interface GradingWorkspace {
   session_id: number
@@ -204,11 +207,12 @@ function decodeUploadBatch(value: unknown): ScanUploadBatch {
 function decodeRun(value: unknown): GradingRunSummary {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     'run_id', 'job_id', 'job_status', 'progress', 'started_at', 'updated_at',
-    'mode', 'state', 'counts', 'allowed_actions',
+    'mode', 'state', 'outcome', 'counts', 'allowed_actions',
     'incomplete_result_count', 'incomplete_item_count',
   ]) || !finiteInteger(value.run_id, 1)
     || (value.mode !== 'ai' && value.mode !== 'full_paper' && value.mode !== 'hybrid_batch')
     || typeof value.state !== 'string' || !isRecord(value.counts)
+    || !(value.outcome === undefined || value.outcome === null || typeof value.outcome === 'string')
     || !Array.isArray(value.allowed_actions) || !value.allowed_actions.every((item) => typeof item === 'string')) {
     throw new Error('Invalid grading run')
   }
@@ -238,6 +242,14 @@ function decodeScanAnalysisJob(value: unknown): ScanAnalysisJobSummary {
   return value as unknown as ScanAnalysisJobSummary
 }
 
+function decodeGradingJob(value: Record<string, unknown>): GradingJobSummary {
+  const { run_state, ...job } = value
+  if (run_state !== undefined && run_state !== null && typeof run_state !== 'string') {
+    throw new Error('Invalid grading job result')
+  }
+  return { ...decodeScanAnalysisJob(job), run_state }
+}
+
 export function decodeGradingWorkspace(value: unknown): GradingWorkspace {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     'session_id', 'upload_batch', 'replacement_batch', 'grading_run', 'grading_job', 'scan_analysis_job',
@@ -255,7 +267,7 @@ export function decodeGradingWorkspace(value: unknown): GradingWorkspace {
       ? null : decodeUploadBatch(value.replacement_batch),
     grading_run: value.grading_run === null ? null : decodeRun(value.grading_run),
     grading_job: value.grading_job === undefined || value.grading_job === null
-      ? null : decodeScanAnalysisJob(value.grading_job),
+      ? null : decodeGradingJob(value.grading_job),
     scan_analysis_job: value.scan_analysis_job === undefined || value.scan_analysis_job === null
       ? null : decodeScanAnalysisJob(value.scan_analysis_job),
   }

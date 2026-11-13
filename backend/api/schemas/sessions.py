@@ -163,6 +163,7 @@ class SessionSummary(BaseModel):
     id: int
     name: str
     status: str
+    grading_state: str | None = None
     curriculum_volume_id: str | None = None
     is_deleted: bool = False
     deleted_at: str | None = None

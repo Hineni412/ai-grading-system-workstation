@@ -9,7 +9,7 @@ import { Check, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 import { sessionRouteDefinition } from '../../navigation'
 import { curriculumVolumeAbbrev } from '../../lib/curriculum-label'
 import { formatSessionDate } from '../../lib/session-date'
-import { sessionStatusLabel, sessionStatusTone } from '../../lib/session-status'
+import { examStatusLabel, examStatusTone } from '../../lib/session-status'
 import { useSessionDeletion } from '../../composables/useSessionDeletion'
 import { useSessionSwitch } from '../../composables/useSessionSwitch'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -124,6 +124,7 @@ async function saveRename(session: SessionSummary): Promise<void> {
 
 onMounted(() => {
   if (sessionStore.loadState === 'idle') void sessionStore.initialize()
+  else void sessionStore.refreshList().catch(() => {})
   void curriculumScope.initialize()
 })
 </script>
@@ -234,10 +235,10 @@ onMounted(() => {
           >{{ volumeAbbrev(session) }}</span>
           <span class="session-manager__date">{{ formatSessionDate(session.created_at) }}</span>
           <span
-            v-if="sessionStatusTone(session.status)"
+            v-if="examStatusTone(session)"
             class="session-manager__state"
-            :data-tone="sessionStatusTone(session.status)"
-          >{{ sessionStatusLabel(session.status) }}</span>
+            :data-tone="examStatusTone(session)"
+          >{{ examStatusLabel(session) }}</span>
           <span class="session-manager__actions">
             <AppIconButton size="small"
               v-if="session.id !== sessionStore.selectedSessionId"

@@ -4,6 +4,7 @@ export interface SessionSummary {
   id: number
   name: string
   status: string
+  grading_state?: string | null
   curriculum_volume_id?: string | null
   is_deleted: boolean
   deleted_at: string | null
@@ -88,7 +89,7 @@ export class SessionReadError extends Error {
 export function isSessionSummary(value: unknown): value is SessionSummary {
   if (!isRecord(value)) return false
 
-  if (!hasExactKeys(Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'has_results')), [
+  if (!hasExactKeys(Object.fromEntries(Object.entries(value).filter(([key]) => !sessionSummaryOptionalKeys.has(key))), [
     'id', 'name', 'status', 'curriculum_volume_id', 'is_deleted', 'deleted_at',
     'created_at', 'updated_at', 'kind', 'exam_date',
   ])) return false
@@ -99,6 +100,7 @@ export function isSessionSummary(value: unknown): value is SessionSummary {
     (value.has_results === undefined || value.has_results === null || typeof value.has_results === 'boolean') &&
     typeof value.name === 'string' &&
     typeof value.status === 'string' &&
+    (value.grading_state === undefined || isNullableString(value.grading_state)) &&
     isNullableString(value.curriculum_volume_id) &&
     typeof value.is_deleted === 'boolean' &&
     isNullableString(value.deleted_at) &&
@@ -113,6 +115,7 @@ const sessionSummaryKeys = [
   'id', 'name', 'status', 'curriculum_volume_id', 'is_deleted', 'deleted_at',
   'created_at', 'updated_at', 'kind', 'exam_date',
 ] as const
+const sessionSummaryOptionalKeys = new Set(['has_results', 'grading_state'])
 
 const legacySessionDetailKeys = [
   ...sessionSummaryKeys,
@@ -130,7 +133,7 @@ const legacySessionDetailKeys = [
 function projectRenameResponse(value: unknown): SessionSummary {
   if (!isRecord(value)) throw new Error('invalid session rename response')
 
-  const shape = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'has_results'))
+  const shape = Object.fromEntries(Object.entries(value).filter(([key]) => !sessionSummaryOptionalKeys.has(key)))
   const hasSupportedShape = hasExactKeys(shape, sessionSummaryKeys)
     || hasExactKeys(shape, legacySessionDetailKeys)
   if (!hasSupportedShape) throw new Error('invalid session rename response')
@@ -139,6 +142,7 @@ function projectRenameResponse(value: unknown): SessionSummary {
     id: value.id,
     name: value.name,
     status: value.status,
+    grading_state: value.grading_state,
     curriculum_volume_id: value.curriculum_volume_id,
     is_deleted: value.is_deleted,
     deleted_at: value.deleted_at,
@@ -227,6 +231,10 @@ async function fetchSessionList(includeArchived: boolean): Promise<SessionSummar
 
 export async function fetchSessions(): Promise<SessionSummary[]> {
   return (await fetchSessionList(false)).filter((session) => !session.is_deleted)
+}
+
+export async function fetchSessionSummary(id: number): Promise<SessionSummary> {
+  return apiClient.request(`/api/sessions/${id}`, { decode: projectRenameResponse })
 }
 
 export async function fetchArchivedSessions(): Promise<SessionSummary[]> {

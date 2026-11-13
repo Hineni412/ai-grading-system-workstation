@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from backend.schema_migrations import ensure_schema_current
@@ -21,6 +24,97 @@ ITEM_STATUSES = (
     "skipped_duplicate",
     "conflict",
 )
+ACTIVE_RUN_STATES = ("running", "pause_requested")
+FINISHED_RUN_STATES = ("completed", "failed")
+RunEnd = Literal["paused", "completed", "failed", "cancelled"]
+
+
+def grading_run_outcome(state: str, summary: dict) -> str | None:
+    if state != "completed":
+        return None
+    if summary.get("failed") or summary.get("incomplete"):
+        return "partial"
+    if any(summary.get(key) for key in ("conflicts", "scan_issues", "unmatched", "review")):
+        return "review_required"
+    return None
+
+
+def grading_state_for_display(
+    run_state: str | None, job_status: str | None, *,
+    cancel_requested: bool = False, cancelled: bool = False, job_state: str | None = None,
+) -> str | None:
+    if job_status in {"queued", "running"}:
+        if cancel_requested:
+            return "cancel_requested"
+        return run_state if run_state in ACTIVE_RUN_STATES else "starting"
+    if cancelled:
+        return "cancelled"
+    if run_state in ACTIVE_RUN_STATES:
+        return "interrupted"
+    if run_state:
+        return run_state
+    if job_status == "succeeded":
+        return job_state or "finished"
+    return job_status if job_status in {"failed", "cancelled"} else None
+
+
+def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]:
+    """Read latest run and job scalar facts together, without loading job bodies."""
+    if not session_ids:
+        return {}
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            WITH requested AS (SELECT value AS id FROM json_each(?)),
+            latest_jobs AS (
+                SELECT json_extract(payload_json, '$.session_id') AS session_id, MAX(id) AS id
+                FROM jobs
+                WHERE job_type = 'grading_run'
+                  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.session_id') END
+                      IN (SELECT id FROM requested)
+                GROUP BY session_id
+            )
+            SELECT s.id, s.status AS session_status, r.id AS run_id, r.state AS run_state,
+                   j.status AS job_status, j.cancel_requested,
+                   json_extract(j.result_json, '$.state') AS job_state,
+                   json_extract(j.result_json, '$.outcome') AS outcome,
+                   json_extract(j.result_json, '$.last_event.run_id') AS job_run_id,
+                   json_extract(j.result_json, '$.summary.failed') AS failed,
+                   json_extract(j.result_json, '$.summary.incomplete') AS incomplete,
+                   json_extract(j.result_json, '$.summary.conflicts') AS conflicts,
+                   json_extract(j.result_json, '$.summary.scan_issues') AS scan_issues,
+                   json_extract(j.result_json, '$.summary.unmatched') AS unmatched,
+                   json_extract(j.result_json, '$.summary.review') AS review,
+                   json_extract(j.result_json, '$.cancelled_run_id') AS cancelled_run_id
+            FROM requested q JOIN grading_sessions s ON s.id = q.id
+            LEFT JOIN grading_runs r ON r.id = (
+                SELECT MAX(id) FROM grading_runs WHERE session_id = s.id
+            )
+            LEFT JOIN latest_jobs l ON l.session_id = s.id
+            LEFT JOIN jobs j ON j.id = l.id
+            WHERE r.id IS NOT NULL OR j.id IS NOT NULL OR s.status = 'running'
+            """,
+            (json.dumps(session_ids),),
+        )
+        states = {}
+        for row in rows:
+            state = grading_state_for_display(
+                row["run_state"], row["job_status"], cancel_requested=bool(row["cancel_requested"]),
+                cancelled=row["run_id"] is not None and (
+                    row["cancelled_run_id"] == row["run_id"]
+                    or (row["job_status"] == "cancelled" and row["job_run_id"] == row["run_id"])
+                ),
+                job_state=row["job_state"],
+            )
+            if state in {"completed", "finished"} and row["job_status"] == "succeeded":
+                if row["outcome"] != "complete":
+                    state = row["outcome"] or grading_run_outcome(row["job_state"], dict(row)) or state
+            if state is None and row["session_status"] == "running":
+                state = "interrupted"
+            if state is not None:
+                states[row["id"]] = state
+        return states
 
 
 class GradingRunConflictError(RuntimeError):
@@ -99,68 +193,79 @@ class GradingRunStore:
             ).fetchone()
         return row["state"] if row is not None else None
 
-    def fail_active_runs(self, session_id: int) -> int:
-        """把该会话遗留的 running/pause_requested 运行标为 failed（进程崩溃后的清理）。
-
-        不触碰 paused 运行，避免影响正常的暂停-恢复。返回被清理的数量。
-        """
-        with self._connect() as conn:
-            cursor = conn.execute(
-                "UPDATE grading_runs SET state = 'failed', "
-                "finished_at = datetime('now','localtime'), "
-                "updated_at = datetime('now','localtime') "
-                "WHERE session_id = ? AND state IN ('running','pause_requested')",
-                (session_id,),
-            )
-            return cursor.rowcount
-
-    def request_pause(self, session_id: int) -> bool:
+    def request_pause(self, session_id: int, run_id: int | None = None) -> bool:
         with self._connect() as conn:
             cursor = conn.execute(
                 "UPDATE grading_runs SET state = 'pause_requested', "
                 "updated_at = datetime('now','localtime') "
-                "WHERE session_id = ? AND state = 'running'",
-                (session_id,),
+                "WHERE session_id = ? AND state = 'running' "
+                "AND id = (SELECT MAX(id) FROM grading_runs WHERE session_id = ?) "
+                "AND (? IS NULL OR id = ?)",
+                (session_id, session_id, run_id, run_id),
             )
             return cursor.rowcount > 0
 
-    def finish(self, run_token: str, state: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
+    def finish(self, run_token: str, outcome: RunEnd, *, job_id: int | None = None) -> bool:
+        # The schema stores cancelled runs as failed. A waiting run can record
+        # the cancellation against its last Job in the same transaction.
+        state = "failed" if outcome == "cancelled" else outcome
+        sources = (*ACTIVE_RUN_STATES, "paused") if outcome == "cancelled" else ACTIVE_RUN_STATES
+        placeholders = ", ".join("?" for _ in sources)
+        with closing(self._connect()) as conn, conn:
+            if job_id is not None:
+                conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
                 "UPDATE grading_runs SET state = ?, "
                 "finished_at = datetime('now','localtime'), "
                 "updated_at = datetime('now','localtime') "
-                "WHERE run_token = ?",
-                (state, run_token),
+                f"WHERE run_token = ? AND state IN ({placeholders})",
+                (state, run_token, *sources),
             )
+            if cursor.rowcount == 1 and job_id is not None:
+                conn.execute(
+                    "UPDATE jobs SET result_json = json_set(result_json, '$.cancelled_run_id', "
+                    "(SELECT id FROM grading_runs WHERE run_token = ?)), "
+                    "updated_at = datetime('now','localtime') WHERE id = ?",
+                    (run_token, job_id),
+                )
+            return cursor.rowcount == 1
 
-    def resume(self, session_id: int, config_fingerprint: str, grading_mode: str) -> GradingRun | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM grading_runs WHERE session_id = ? AND state = 'paused' "
-                "ORDER BY id DESC LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                return None
-            if (
-                row["config_fingerprint"] != config_fingerprint
-                or row["grading_mode"] != str(grading_mode)
-            ):
-                return None
-            conn.execute(
-                "UPDATE grading_runs SET state = 'running', "
-                "updated_at = datetime('now','localtime') WHERE id = ?",
-                (int(row["id"]),),
-            )
-        return GradingRun(
-            int(row["id"]),
-            row["run_token"],
-            session_id,
-            row["config_fingerprint"],
-            row["grading_mode"],
-            "running",
-        )
+    def recover_interrupted(self, run: GradingRun, *, cancelled: bool = False) -> None:
+        """Release the abandoned session. Unknown work requires explicit retry."""
+        status = "pending" if cancelled else "failed"
+        reason = None if cancelled else "批改中途被异常中断，请核对后重试"
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    UPDATE exam_papers
+                    SET processing_status = CASE
+                            WHEN EXISTS(SELECT 1 FROM session_results r WHERE r.paper_id = exam_papers.id)
+                            THEN 'graded' ELSE ? END,
+                        error_message = ?
+                    WHERE session_id = ? AND processing_status = 'grading' AND match_status = 'matched'
+                      AND id IN (SELECT paper_id FROM grading_run_items WHERE run_id = ? AND status = 'grading')
+                    """,
+                    (status, reason, run.session_id, run.id),
+                )
+                conn.execute(
+                    """
+                    UPDATE grading_run_items SET status = ?, disposition_reason = ?,
+                        updated_at = datetime('now','localtime')
+                    WHERE run_id = ? AND status = 'grading'
+                    """,
+                    (status, reason, run.id),
+                )
+                conn.execute(
+                    "UPDATE grading_sessions SET status = ?, updated_at = datetime('now','localtime') "
+                    "WHERE id = ? AND status = 'running'",
+                    ("completed" if cancelled else "failed", run.session_id),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
 
     def resume_exact(
         self,
@@ -189,7 +294,7 @@ class GradingRunStore:
             session_id=session_id,
             config_fingerprint=config_fingerprint,
             grading_mode=grading_mode,
-            allowed_states=("completed", "failed"),
+            allowed_states=FINISHED_RUN_STATES,
         )
 
     def _activate_exact(
@@ -205,25 +310,34 @@ class GradingRunStore:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 row = conn.execute(
-                    "SELECT * FROM grading_runs WHERE id = ?",
-                    (int(run_id),),
-                ).fetchone()
-                latest = conn.execute(
-                    "SELECT id FROM grading_runs WHERE session_id = ? "
-                    "ORDER BY id DESC LIMIT 1",
+                    "SELECT * FROM grading_runs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
                     (int(session_id),),
                 ).fetchone()
                 if (
                     row is None
-                    or int(row["session_id"]) != int(session_id)
-                    or latest is None
-                    or int(latest["id"]) != int(run_id)
+                    or int(row["id"]) != int(run_id)
                     or str(row["state"]) not in allowed_states
                     or str(row["config_fingerprint"]) != str(config_fingerprint)
                     or str(row["grading_mode"]) != str(grading_mode)
                 ):
                     raise GradingRunResumeMismatchError(
                         "grading run configuration or state does not match"
+                    )
+                if allowed_states == ("paused",):
+                    conn.execute(
+                        """
+                        UPDATE grading_run_items
+                        SET status = 'pending', result_id = (
+                            SELECT id FROM session_results r WHERE r.paper_id = grading_run_items.paper_id
+                        ), disposition_reason = NULL
+                        WHERE run_id = ? AND status = 'grading'
+                          AND EXISTS (
+                              SELECT 1 FROM session_results r WHERE r.paper_id = grading_run_items.paper_id
+                              AND json_valid(r.raw_json)
+                              AND json_array_length(r.raw_json, '$.deferred_question_ids') > 0
+                          )
+                        """,
+                        (run_id,),
                     )
                 active = conn.execute(
                     "SELECT id FROM grading_runs WHERE session_id = ? "
@@ -322,7 +436,7 @@ class GradingRunStore:
             conn.execute(
                 "UPDATE grading_run_items SET status = 'grading', "
                 "attempt_count = attempt_count + 1, "
-                "updated_at = datetime('now','localtime') WHERE id = ?",
+                "updated_at = datetime('now','localtime') WHERE id = ? AND status = 'pending'",
                 (run_item_id,),
             )
 
@@ -334,12 +448,12 @@ class GradingRunStore:
         result_id: int | None = None,
         disposition_reason: str | None = None,
     ) -> None:
+        # The grade may be saved even if the optional start update failed.
         with self._connect() as conn:
             conn.execute(
                 "UPDATE grading_run_items SET status = ?, "
-                "result_id = COALESCE(?, result_id), "
-                "disposition_reason = COALESCE(?, disposition_reason), "
-                "updated_at = datetime('now','localtime') WHERE id = ?",
+                "result_id = COALESCE(?, result_id), disposition_reason = ?, "
+                "updated_at = datetime('now','localtime') WHERE id = ? AND status IN ('pending', 'grading')",
                 (status, result_id, disposition_reason, run_item_id),
             )
 
@@ -347,40 +461,35 @@ class GradingRunStore:
         result = {status: 0 for status in ITEM_STATUSES}
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT status, COUNT(*) AS c FROM grading_run_items "
-                "WHERE run_id = ? GROUP BY status",
+                """
+                SELECT CASE WHEN i.status = 'grading' AND r.state = 'paused' AND EXISTS (
+                    SELECT 1 FROM session_results sr WHERE sr.paper_id = i.paper_id
+                    AND json_valid(sr.raw_json)
+                    AND json_array_length(sr.raw_json, '$.deferred_question_ids') > 0
+                ) THEN 'pending' ELSE i.status END AS item_status, COUNT(*) AS c
+                FROM grading_run_items i JOIN grading_runs r ON r.id = i.run_id
+                WHERE i.run_id = ? GROUP BY item_status
+                """,
                 (run_id,),
             ).fetchall()
         for row in rows:
-            result[row["status"]] = int(row["c"])
+            result[row["item_status"]] = int(row["c"])
         result["skipped"] = result["skipped_existing"] + result["skipped_duplicate"]
+        result["total"] = sum(result[status] for status in ITEM_STATUSES)
         return result
 
     def pending_items(self, run_id: int) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM grading_run_items WHERE run_id = ? AND status = 'pending' "
-                "ORDER BY id ASC",
+                """
+                SELECT i.*, p.front_image, p.back_image, p.ocr_name, p.processing_status, p.error_message,
+                       COALESCE(s.name, p.ocr_name, i.source_label) AS student_name
+                FROM grading_run_items i
+                LEFT JOIN exam_papers p ON p.id = i.paper_id
+                LEFT JOIN students s ON s.id = i.student_id
+                WHERE i.run_id = ? AND i.status = 'pending'
+                ORDER BY i.id ASC
+                """,
                 (run_id,),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def conflict_items(self, run_id: int) -> list[dict]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM grading_run_items WHERE run_id = ? AND status = 'conflict' "
-                "ORDER BY id ASC",
-                (run_id,),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def graded_identities(self, session_id: int) -> list[dict]:
-        """返回该会话历史上已成功批改的三元身份，供跨运行自动跳过判断。"""
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT i.student_id, i.paper_fingerprint, i.config_fingerprint, i.result_id "
-                "FROM grading_run_items i JOIN grading_runs r ON r.id = i.run_id "
-                "WHERE r.session_id = ? AND i.status = 'graded'",
-                (session_id,),
             ).fetchall()
         return [dict(row) for row in rows]

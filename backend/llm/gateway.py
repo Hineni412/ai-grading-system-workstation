@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from itertools import count
 
 from .diagnostics import JsonlDiagnosticJournal
-from .errors import LLMErrorCategory, classify_llm_error, is_retryable_error
+from .errors import LLMErrorCategory, LLMRequestDeferred, classify_llm_error, is_retryable_error
 from .execution import (
     execution_scope_key,
     execution_snapshot_from_profile,
@@ -148,6 +148,7 @@ class LLMGateway:
         planned_parameter_fallback: bool = False,
         timeout_override_seconds: float | None = None,
         _next_attempt: Callable[[], int] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> object:
         return self._execute(
             protocol=LLMProtocol.CHAT_COMPLETIONS,
@@ -162,6 +163,7 @@ class LLMGateway:
             planned_parameter_fallback=planned_parameter_fallback,
             timeout_override_seconds=timeout_override_seconds,
             next_attempt=_next_attempt,
+            should_stop=should_stop,
         )
 
     def responses(
@@ -209,6 +211,7 @@ class LLMGateway:
         planned_parameter_fallback: bool,
         timeout_override_seconds: float | None,
         next_attempt: Callable[[], int] | None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> object:
         kind = LLMRequestKind(request_kind)
         logical_request_id = str(
@@ -247,15 +250,21 @@ class LLMGateway:
         for retry_index in range(retry_limit + 1):
             attempt = attempt_counter()
             pacing_started = self.clock()
+            stop_options = {"should_stop": should_stop} if should_stop is not None else {}
             self.pacers.acquire(
                 self.pacing_scope,
                 kind,
                 policy.requests_per_minute,
+                **stop_options,
             )
             execution_permit = self.governors.acquire(
                 self.governor_scope,
                 self.execution_snapshot,
+                **stop_options,
             )
+            if should_stop is not None and should_stop():
+                execution_permit.complete(sent=False)
+                raise LLMRequestDeferred()
             pacer_wait_ms = self._latency_ms(pacing_started)
             payload = dict(kwargs)
             payload["model"] = model
@@ -291,7 +300,17 @@ class LLMGateway:
             )
             started = self.clock()
             try:
+                if should_stop is not None and should_stop():
+                    raise LLMRequestDeferred()
                 response = self._invoke(protocol, client, payload)
+            except LLMRequestDeferred as exc:
+                execution_permit.complete(sent=False)
+                self._record_diagnostic_failure(
+                    operation_id=logical_operation_id, request_id=logical_request_id,
+                    attempt=attempt, request_kind=kind, protocol=protocol, model=model,
+                    latency_ms=0, error=exc, will_retry=False, retry_delay=0,
+                )
+                raise
             except Exception as exc:
                 try:
                     category = classify_llm_error(exc)

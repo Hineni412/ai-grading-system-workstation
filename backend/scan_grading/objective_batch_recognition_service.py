@@ -5,8 +5,8 @@ import io
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,8 @@ from backend.scan_grading.answer_normalizer import (
 )
 from backend.domain_models import ExamPaperGroup, QuestionGradingDetail
 from backend.llm import LLMProtocolAdapter, LLMRequestKind
+from backend.llm.errors import LLMRequestDeferred
+from backend.llm.request_pacer import RequestPacer
 from backend.llm.usage_logger import extract_usage_fields
 
 OBJECTIVE_BATCH_TYPES = {"choice", "fill_blank"}
@@ -132,6 +134,51 @@ class ObjectiveBatchRunResult:
     review_items: list[dict[str, Any]]
     usage_records: list[dict[str, Any]]
     metadata_by_paper_key: dict[str, list[dict[str, Any]]]
+    deferred_questions: dict[str, list[str]]
+
+
+def run_until_paused(tasks, execute, worker_count: int, should_pause: Callable[[], bool] | None = None):
+    """Collect returned results and the work stopped before sending."""
+    pending = iter(tasks)
+    results = []
+    deferred = []
+
+    def collect(task, result):
+        try:
+            results.append(result())
+        except LLMRequestDeferred:
+            deferred.append(task)
+
+    if worker_count == 1:
+        for task in pending:
+            if should_pause is not None and should_pause():
+                deferred.extend((task, *pending))
+                break
+            collect(task, lambda: execute(task))
+        return results, deferred
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        inflight = {}
+        for task in pending:
+            if should_pause is not None and should_pause():
+                deferred.extend((task, *pending))
+                break
+            inflight[executor.submit(execute, task)] = task
+            if len(inflight) == worker_count:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    collect(inflight.pop(future), future.result)
+        for future, task in inflight.items():
+            collect(task, future.result)
+    return results, deferred
+
+
+def wait_to_send_grading_request(rate_limiter, should_pause: Callable[[], bool] | None) -> None:
+    if isinstance(rate_limiter, RequestPacer):
+        rate_limiter.acquire(should_stop=should_pause)
+    elif rate_limiter is not None:
+        rate_limiter.acquire()
+    if should_pause is not None and should_pause():
+        raise LLMRequestDeferred()
 
 
 def run_objective_batch_recognition(
@@ -152,6 +199,7 @@ def run_objective_batch_recognition(
     rate_limiter: Any | None = None,
     skipped_questions_by_student: dict[int, set[str]] | None = None,
     target_questions_by_student: Mapping[Any, Sequence[str] | set[str]] | None = None,
+    should_pause: Callable[[], bool] | None = None,
 ) -> ObjectiveBatchRunResult:
     entries = build_objective_paper_entries(paper_groups)
     specs = build_objective_question_specs(str(session_id), rubric, answer_key)
@@ -257,15 +305,17 @@ def run_objective_batch_recognition(
 
         image_bytes = atlas["atlas_bytes"]
         try:
-            if rate_limiter is not None:
-                rate_limiter.acquire()
+            wait_to_send_grading_request(rate_limiter, should_pause)
             response = _json_from_images_once(
                 client,
                 prompt,
                 [*atlas.get("focus_images", []), image_bytes],
                 model=recognition_model,
                 usage_callback=_usage_callback,
+                should_stop=should_pause,
             )
+        except LLMRequestDeferred:
+            raise
         except Exception as exc:
             if progress_callback is not None:
                 progress_callback(
@@ -318,12 +368,7 @@ def run_objective_batch_recognition(
         }
 
     worker_count = max(1, min(int(batch_workers or 1), len(paper_tasks) or 1))
-    if worker_count == 1:
-        paper_results = [_run_paper(task) for task in paper_tasks]
-    else:
-        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="objective-paper") as executor:
-            futures = [executor.submit(_run_paper, task) for task in paper_tasks]
-            paper_results = [future.result() for future in as_completed(futures)]
+    paper_results, deferred = run_until_paused(paper_tasks, _run_paper, worker_count, should_pause)
 
     for paper_result in paper_results:
         usage = paper_result.get("usage")
@@ -368,6 +413,10 @@ def run_objective_batch_recognition(
         review_items=review_items,
         usage_records=usage_records,
         metadata_by_paper_key=metadata_by_key,
+        deferred_questions={
+            entry.paper_key: [spec.question_id for spec in target_specs]
+            for _, entry, target_specs in deferred
+        },
     )
 
 
@@ -743,6 +792,8 @@ class ObjectiveBatchRecognitionClient:
         images: list[bytes],
         model: str | None = None,
         usage_callback: Any = None,
+        *,
+        should_stop: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         from backend.llm.api_profiles import get_objective_api_config
 
@@ -772,6 +823,7 @@ class ObjectiveBatchRecognitionClient:
             model=selected_model,
             kwargs=kwargs,
             allow_retry=False,
+            should_stop=should_stop,
         )
         if usage_callback is not None:
             usage_callback(completion, {"model": selected_model})
@@ -785,9 +837,17 @@ def _json_from_images_once(
     *,
     model: str | None,
     usage_callback: Any,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Invoke one visual request, preferring the strict no-repair client seam."""
 
+    from backend.llm.llm_client import LLMClient
+
+    stop_options = (
+        {"should_stop": should_stop}
+        if should_stop is not None and isinstance(client, (LLMClient, ObjectiveBatchRecognitionClient))
+        else {}
+    )
     strict_method = getattr(client, "json_from_images_once", None)
     if callable(strict_method):
         return strict_method(
@@ -795,12 +855,14 @@ def _json_from_images_once(
             images,
             model=model,
             usage_callback=usage_callback,
+            **stop_options,
         )
     return client.json_from_images(
         prompt,
         images,
         model=model,
         usage_callback=usage_callback,
+        **stop_options,
     )
 
 

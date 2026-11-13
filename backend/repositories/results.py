@@ -13,6 +13,7 @@ from backend.domain_models import (
     QuestionGradingDetail,
     detail_ai_score,
 )
+from backend.question_id_contract import QuestionIdCatalog
 from backend.repositories.base import RepositorySession, RepositorySessionProvider
 from backend.repositories.papers import (
     PaperRepository,
@@ -880,6 +881,7 @@ class ResultRepository:
         raw_json: dict[str, Any],
         rubric: dict[str, Any] | None = None,
         scan_batch_id: str | None = None,
+        require_complete: bool = True,
     ) -> None:
         _validate_new_ai_details(replacement_details, raw_json)
         owner = self.session.connection.execute(
@@ -890,12 +892,10 @@ class ResultRepository:
             raise ValueError(f"Unknown session result: {result_id}")
 
         locked_rows: list[Any] = []
-        locked_question_ids: set[str] = set()
         if scan_batch_id:
             locked_rows = self.session.connection.execute(
                 """
-                SELECT
-                    question_id, score_awarded, deduction_reason, revision
+                SELECT question_id, score_awarded, deduction_reason
                 FROM teacher_score_locks
                 WHERE session_id = ?
                   AND scan_batch_id = ?
@@ -908,14 +908,40 @@ class ResultRepository:
                     int(owner["student_id"]),
                 ),
             ).fetchall()
-            locked_question_ids = {
-                str(row["question_id"]) for row in locked_rows
-            }
+        catalog = QuestionIdCatalog.from_document(rubric) if locked_rows and rubric is not None else None
+
+        def detail_identity(question_id: str) -> str:
+            if catalog is None:
+                return question_id
+            return catalog.resolve_detail(question_id) or question_id
+
+        lock_ids = {
+            detail_identity(str(row["question_id"])): str(row["question_id"])
+            for row in locked_rows
+        }
+        stored_lock_ids: dict[str, str] = {}
+        if catalog is not None:
+            # A lock uses the current question ID, while its detail and
+            # teacher step evidence may still use a historical spelling.
+            for row in self.session.connection.execute(
+                "SELECT question_id FROM session_details WHERE result_id = ? ORDER BY id",
+                (result_id,),
+            ):
+                question_id = str(row["question_id"])
+                identity = detail_identity(question_id)
+                if identity not in lock_ids:
+                    continue
+                if question_id == lock_ids[identity]:
+                    stored_lock_ids[identity] = question_id
+                else:
+                    stored_lock_ids.setdefault(identity, question_id)
+        locked_storage_ids = {**lock_ids, **stored_lock_ids}
+        protected_question_ids = set(locked_storage_ids.values())
         question_ids = list(
             dict.fromkeys(
                 str(value)
                 for value in remove_question_ids
-                if str(value) not in locked_question_ids
+                if str(value) not in protected_question_ids
             )
         )
         if question_ids:
@@ -927,77 +953,63 @@ class ResultRepository:
                 """,
                 (result_id, *question_ids),
             )
-        locked_replacement_ai_scores = {
-            str(detail.question_id): detail_ai_score(detail)
-            for detail in replacement_details
-            if str(detail.question_id) in locked_question_ids
-        }
+        replaced_question_ids = question_ids.copy()
+        metadata = raw_json.get("detail_metadata")
+        if isinstance(metadata, dict):
+            metadata = dict(metadata)
+            raw_json = {**raw_json, "detail_metadata": metadata}
+        locked_replacement_ai_scores: dict[str, float] = {}
         for detail in replacement_details:
-            if str(detail.question_id) in locked_question_ids:
+            question_id = str(detail.question_id)
+            identity = detail_identity(question_id)
+            stored_question_id = locked_storage_ids.get(identity)
+            if stored_question_id is None:
+                replaced_question_ids.append(question_id)
+                self._insert_detail(result_id, detail)
                 continue
-            self._insert_detail(result_id, detail)
+            ai_score = detail_ai_score(detail)
+            if ai_score is None:
+                continue
+            locked_replacement_ai_scores[identity] = ai_score
+            replaced_question_ids.append(question_id)
+            if stored_question_id != question_id:
+                replaced_question_ids.append(stored_question_id)
+                if isinstance(metadata, dict) and question_id in metadata:
+                    evidence = metadata.pop(question_id)
+                    if isinstance(evidence, dict):
+                        metadata[stored_question_id] = {**evidence, "question_id": stored_question_id}
 
-        # A teacher can confirm an item that was missing from an incomplete AI
-        # result.  Preserve/update existing locked rows and materialize a
-        # missing detail before the completeness audit, so an explicit retry
-        # cannot fail merely because it correctly skipped the teacher's item.
-        # Locked rows keep the teacher score as final; a fresh AI score from
-        # this run is still recorded in ai_score_awarded.
+        # Preserve existing locked details and materialize missing ones before
+        # the completeness audit. Only a new AI score replaces the old one.
         for lock in locked_rows:
-            question_id = str(lock["question_id"])
-            ai_score = locked_replacement_ai_scores.get(question_id)
-            if ai_score is not None:
-                cursor = self.session.connection.execute(
-                    """
-                    UPDATE session_details
-                    SET score_awarded = ?,
-                        deduction_reason = ?,
-                        error_category = '教师已确认',
-                        error_summary = 'teacher_score_locked',
-                        ai_score_awarded = ?
-                    WHERE result_id = ? AND question_id = ?
-                    """,
-                    (
-                        float(lock["score_awarded"]),
-                        lock["deduction_reason"]
-                        or "教师人工批改已确认",
-                        ai_score,
-                        result_id,
-                        question_id,
-                    ),
-                )
-            else:
-                cursor = self.session.connection.execute(
-                    """
-                    UPDATE session_details
-                    SET score_awarded = ?,
-                        deduction_reason = ?,
-                        error_category = '教师已确认',
-                        error_summary = 'teacher_score_locked'
-                    WHERE result_id = ? AND question_id = ?
-                    """,
-                    (
-                        float(lock["score_awarded"]),
-                        lock["deduction_reason"]
-                        or "教师人工批改已确认",
-                        result_id,
-                        question_id,
-                    ),
-                )
+            identity = detail_identity(str(lock["question_id"]))
+            question_id = locked_storage_ids[identity]
+            score = float(lock["score_awarded"])
+            reason = str(lock["deduction_reason"] or "教师人工批改已确认")
+            ai_score = locked_replacement_ai_scores.get(identity)
+            cursor = self.session.connection.execute(
+                """
+                UPDATE session_details
+                SET score_awarded = ?,
+                    deduction_reason = ?,
+                    error_category = '教师已确认',
+                    error_summary = 'teacher_score_locked',
+                    ai_score_awarded = COALESCE(?, ai_score_awarded)
+                WHERE result_id = ? AND question_id = ?
+                """,
+                (score, reason, ai_score, result_id, question_id),
+            )
             if cursor.rowcount:
                 continue
             self._insert_detail(
                 result_id,
                 QuestionGradingDetail(
                     question_id=question_id,
-                    score_awarded=float(lock["score_awarded"]),
-                    deduction_reason=(
-                        str(lock["deduction_reason"])
-                        if lock["deduction_reason"] is not None
-                        else "教师人工批改已确认"
-                    ),
+                    score_awarded=score,
+                    deduction_reason=reason,
                     error_category="教师已确认",
                     error_summary="teacher_score_locked",
+                    ai_score_awarded=ai_score,
                 ),
             )
 
@@ -1016,9 +1028,8 @@ class ResultRepository:
                 (result_id,),
             ).fetchall()
         ]
-        persisted_raw_json = merge_detail_metadata(owner["raw_json"], raw_json,
-            [*question_ids, *(str(d.question_id) for d in replacement_details)])
         old_payload = safe_json_loads(owner["raw_json"])
+        persisted_raw_json = merge_detail_metadata(old_payload, raw_json, replaced_question_ids)
         # 部分明细替换不重建合并给分；沿用结果里已有的组总分。
         if (
             isinstance(old_payload, dict)
@@ -1059,7 +1070,7 @@ class ResultRepository:
                     else None
                 ),
             )
-            if completeness["status"] != "complete":
+            if require_complete and completeness["status"] != "complete":
                 raise ValueError(
                     "Atomic replacement must leave a complete grading result; "
                     f"got {completeness['status']}"
@@ -1146,7 +1157,7 @@ class ResultRepository:
         row = self.session.connection.execute(
             """
             SELECT
-                id AS result_id,
+                id AS result_id, paper_id,
                 total_score,
                 student_score,
                 needs_human_review,
@@ -1374,11 +1385,18 @@ class ResultRepositoryGateway:
         raw_json: dict[str, Any],
         rubric: dict[str, Any] | None = None,
         scan_batch_id: str | None = None,
-    ) -> None:
+        expected_assignment: tuple[int, int, int] | None = None,
+        require_complete: bool = True,
+    ) -> bool:
         del student_score
         with self._sessions.session() as session:
             with session.transaction(immediate=True):
-                ResultRepository(session).replace_result_details_atomic(
+                repository = ResultRepository(session)
+                if expected_assignment is not None:
+                    session_id, student_id, paper_id = expected_assignment
+                    if not repository.current_assignment_matches(session_id, student_id, paper_id):
+                        return False
+                repository.replace_result_details_atomic(
                     result_id,
                     remove_question_ids,
                     replacement_details,
@@ -1386,7 +1404,11 @@ class ResultRepositoryGateway:
                     raw_json=raw_json,
                     rubric=rubric,
                     scan_batch_id=scan_batch_id,
+                    require_complete=require_complete,
                 )
+                if expected_assignment is not None:
+                    PaperRepository(session).update_exam_paper_status(paper_id, "graded")
+                return True
 
     def record_result_retry_failure(
         self,
@@ -1411,8 +1433,11 @@ class ResultRepositoryGateway:
                 student_id,
             )
 
-    def list_incomplete_results(self, session_id: int) -> list[dict[str, Any]]:
-        rubric = self._load_session_rubric(session_id)
+    def list_incomplete_results(
+        self, session_id: int, *, rubric: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if rubric is None:
+            rubric = self._load_session_rubric(session_id)
         result_rows, details_by_result = self.get_session_completeness_source(
             session_id, candidates_only=True
         )

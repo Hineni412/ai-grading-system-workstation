@@ -1652,6 +1652,7 @@ class JobStore:
         error: str | None = None,
         result: dict[str, Any] | None = None,
     ) -> None:
+        """Finish background execution and persist the handler's business result."""
         clean_status = str(status or "").strip()
         if clean_status not in TERMINAL_STATUSES:
             raise ValueError(f"unsupported terminal job status: {status}")
@@ -1702,19 +1703,22 @@ class JobStore:
             )
             return cursor.rowcount == 1
 
-    def confirm_cancelled(self, job_id: int) -> bool:
+    def confirm_cancelled(self, job_id: int, *, result: dict[str, Any] | None = None) -> bool:
+        """Finish a running cancellation after its handler has settled business data."""
+        result_json = json.dumps(result, ensure_ascii=False, sort_keys=True) if result is not None else None
         with self._connect() as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs
                 SET status = 'cancelled',
+                    result_json = COALESCE(?, result_json),
                     updated_at = datetime('now','localtime'),
                     finished_at = COALESCE(finished_at, datetime('now','localtime'))
                 WHERE id = ?
                   AND status = 'running'
                   AND cancel_requested = 1
                 """,
-                (int(job_id),),
+                (result_json, int(job_id)),
             )
             return cursor.rowcount == 1
 

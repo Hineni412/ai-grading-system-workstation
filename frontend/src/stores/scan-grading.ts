@@ -34,6 +34,8 @@ import { ApiError, isAmbiguousWriteError } from '../api/errors'
 import { whenApiRequestsIdle } from '../api/client'
 import { useJobStore } from './jobs'
 import { useResultsCenterStore } from './results-center'
+import { useSessionStore } from './session'
+import { gradingRunState } from '../components/scan-grading/scan-stage'
 
 export const useScanGradingStore = defineStore('scan-grading', () => {
   const jobStore = useJobStore()
@@ -68,6 +70,21 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   const canChooseEnhancement = computed(() => batchEnhancement.value === null)
   const imageSourceLabel = computed(() => (batchEnhancement.value ?? enhanceImages.value) ? '增强卷' : '原卷')
   const gradingRun = computed(() => workspace.value?.grading_run ?? null)
+  const gradingState = computed(() => {
+    if (gradingRun.value) return gradingRun.value.outcome ?? gradingRun.value.state
+    const summary = workspace.value?.grading_job
+    if (summary?.scan_batch_id !== uploadBatch.value?.batch_id) return ''
+    if (!summary) return ''
+    if (summary.status === 'succeeded') return summary.run_state ?? 'finished'
+    if (!TERMINAL_JOB_STATUSES.has(summary.status)) return summary.cancel_requested ? 'cancel_requested' : 'starting'
+    return summary.status
+  })
+  const gradingPresentation = computed(() => gradingRunState(gradingState.value))
+  watch(gradingState, (state) => {
+    if (sessionId.value && workspace.value) {
+      useSessionStore().updateGradingState(sessionId.value, state)
+    }
+  })
   const preflightJob = computed(() => (
     preflightJobId.value === null ? null : jobStore.jobs[preflightJobId.value] ?? null
   ))
@@ -153,7 +170,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       id: job.id,
       job_type: 'grading_run',
       payload: { session_id: next.session_id, scan_batch_id: job.scan_batch_id },
-      result: {},
+      result: job.run_state ? { state: job.run_state } : {},
       status: job.status,
       progress: job.progress,
       stage: job.status,
@@ -172,7 +189,10 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     workspace.value = next
     const gradingJob = projectedGradingJob(next)
     if (next.grading_run === null) {
-      if (gradingJob) jobStore.track(gradingJob)
+      if (gradingJob && !jobStore.jobs[gradingJob.id]) {
+        jobStore.track(gradingJob)
+        if (TERMINAL_JOB_STATUSES.has(gradingJob.status)) void jobStore.refresh(gradingJob.id)
+      }
       if (gradingJob && !TERMINAL_JOB_STATUSES.has(gradingJob.status)) {
         activeJobId.value = gradingJob.id
       } else {
@@ -181,10 +201,13 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
           errorMessage.value = '批改任务未能建立运行记录，可以重新提交。'
         }
       }
-    } else if (next.grading_run.job_id) {
-      activeJobId.value = next.grading_run.job_id
+    } else {
+      activeJobId.value = next.grading_run.job_id ?? null
+      if (gradingJob?.id === activeJobId.value && !jobStore.jobs[gradingJob.id]) {
+        jobStore.track(gradingJob)
+      }
       if (next.grading_run.job_status && next.grading_run.updated_at
-        && !jobStore.jobs[next.grading_run.job_id]) {
+        && next.grading_run.job_id && !jobStore.jobs[next.grading_run.job_id]) {
         jobStore.track({
           id: next.grading_run.job_id,
           job_type: 'grading_run',
@@ -361,7 +384,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
         .catch(() => {})
     }
     if (sessionId.value === id
-      && ['completed', 'failed', 'cancelled'].includes(gradingRun.value?.state ?? '')) {
+      && gradingPresentation.value.finished) {
       const results = useResultsCenterStore()
       if (results.sessionId !== id || !results.results) void results.load(id)
     }
@@ -621,8 +644,12 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     const id = sessionId.value; const run = gradingRun.value; const current = generation
     if (!id || !run) return
     await runAction('cancel', id, current, async () => {
+      const jobId = activeJobId.value ?? workspace.value?.grading_job?.id
       const result = await cancelGrading(id, run.run_id, activeJobId.value)
-      if (isCurrent(id, current) && workspace.value) workspace.value.grading_run = result
+      if (isCurrent(id, current) && workspace.value) {
+        workspace.value.grading_run = result
+        if (jobId !== undefined) await jobStore.refresh(jobId)
+      }
     })
   }
 
@@ -705,7 +732,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   return { sessionId, workspace, preflight, students, loadState, busyAction, errorMessage, decisionConflicts,
     activeJobId, preflightJobId, selectedMode, gradingPlan, planState, planErrorMessage,
-    uploadBatch, replacementBatch, gradingRun, preflightJob, gradingJob,
+    uploadBatch, replacementBatch, gradingRun, gradingState, gradingPresentation, preflightJob, gradingJob,
     enhanceImages, canChooseEnhancement, imageSourceLabel,
     load, prefetch, cachedInterventionSummary, rememberInterventionSummary,
     addFiles, appendFiles, beginReplacement, remove, clear, analyze, refreshPreflight,

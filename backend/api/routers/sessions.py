@@ -70,6 +70,7 @@ from backend.repositories.sessions import (
     SessionNameConflict,
     SessionRepositoryGateway,
 )
+from backend.scan_grading.grading_run_store import exam_grading_states
 from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_volume,
@@ -332,6 +333,7 @@ def _require_active_session(
 def _session_summary(
     row: dict[str, Any],
     templates_dir: Path | None = None,
+    grading_state: str | None = None,
 ) -> SessionSummary:
     kind: str = "scan"
     exam_date: str | None = None
@@ -346,6 +348,7 @@ def _session_summary(
         id=int(row["id"]),
         name=str(row["session_name"]),
         status=str(row["status"]),
+        grading_state=grading_state if kind == "scan" else None,
         curriculum_volume_id=(
             str(row.get("curriculum_volume_id") or "").strip() or None
         ),
@@ -362,8 +365,9 @@ def _session_summary(
 def _session_detail(
     row: dict[str, Any],
     templates_dir: Path | None = None,
+    grading_state: str | None = None,
 ) -> SessionDetail:
-    summary = _session_summary(row, templates_dir).model_dump()
+    summary = _session_summary(row, templates_dir, grading_state).model_dump()
     return SessionDetail(
         **summary,
         rubric_path=str(row.get("rubric_path") or ""),
@@ -622,10 +626,13 @@ def list_sessions(
     include_deleted: bool = False,
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     templates_dir: Path = Depends(get_templates_dir),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> SessionListResponse:
+    rows = sessions.list_grading_sessions(include_deleted)
+    states = exam_grading_states(db.db_path, [row["id"] for row in rows])
     items = [
-        _session_summary(row, templates_dir)
-        for row in sessions.list_grading_sessions(include_deleted)
+        _session_summary(row, templates_dir, states.get(row["id"]))
+        for row in rows
     ]
     return SessionListResponse(items=items, total=len(items))
 
@@ -650,8 +657,10 @@ def get_session(
     session_id: int,
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     templates_dir: Path = Depends(get_templates_dir),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> SessionDetail:
-    return _session_detail(_require_session(sessions, session_id), templates_dir)
+    return _session_detail(_require_session(sessions, session_id), templates_dir,
+                           exam_grading_states(db.db_path, [session_id]).get(session_id))
 
 
 @router.get("/sessions/{session_id}/progress", response_model=SessionProgress)

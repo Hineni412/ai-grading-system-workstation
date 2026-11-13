@@ -34,7 +34,7 @@ from .criterion_backfill import run_criterion_backfill_job
 from .grading_run import run_grading_job
 from .knowledge_link_job import build_knowledge_link_gateway, run_knowledge_link_job
 from .question_bank_repair import run_question_bank_repair_job
-from .manager import JobContext, JobManager
+from .manager import JobCancellationRequested, JobContext, JobManager
 from .question_bank_sync import run_session_question_bank_sync_job
 from .question_import import run_question_import_job
 from .scan_analysis import run_scan_analysis
@@ -929,10 +929,8 @@ def _build_grading_run_handler(
             raise_if_cancelled=context.raise_if_cancelled,
             should_cancel=context.is_cancel_requested,
         )
-        summary = result.get("summary") if isinstance(result, dict) else {}
-        detail = "grading run complete"
-        if isinstance(summary, dict):
-            detail = f"graded={summary.get('graded', 0)} failed={summary.get('failed', 0)}"
+        if result.get("state") == "cancelled":
+            raise JobCancellationRequested(f"job {context.job_id} cancellation requested", result=result)
         # 阅卷完成（session_completed）是班级分析自动生成的挂钩点；
         # 触发失败不影响批改任务本身的结果。
         if (
@@ -944,7 +942,6 @@ def _build_grading_run_handler(
                 class_analysis_completed_trigger(session_id)
             except Exception:
                 pass
-        context.report(0.98, "grading_run", detail)
         return result
 
     return handler

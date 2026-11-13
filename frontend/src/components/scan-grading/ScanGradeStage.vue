@@ -21,12 +21,11 @@ import {
   invalidatePipelineStatus,
   requestPipelineStatus,
 } from '../results-center/pipeline-status-cache'
-import type { InterventionSummary, ScanStageId } from './scan-stage'
+import { processedGradingPapers, type ScanStageId } from './scan-stage'
 
 const props = defineProps<{
   sessionId: number
   gradingStarting: boolean
-  interventionSummary: InterventionSummary
 }>()
 const emit = defineEmits<{
   'select-stage': [id: ScanStageId]
@@ -153,15 +152,11 @@ const invalidCount = computed(() => store.preflight?.decisions
   .filter((item) => item.action === 'invalid').length ?? 0)
 const missingBackCount = computed(() => store.preflight?.issues
   .filter((item) => item.issue_type === 'missing_back' || item.issue_type === 'orphan_page').length ?? 0)
-const runTerminal = computed(() => Boolean(
-  store.gradingRun && ['completed', 'failed', 'cancelled'].includes(store.gradingRun.state),
-))
-const gradingCompletedWithoutRun = computed(() => !store.gradingRun
-  && store.workspace?.grading_job?.status === 'succeeded'
-  && store.workspace.grading_job.scan_batch_id === store.uploadBatch?.batch_id)
+const runTerminal = computed(() => store.gradingPresentation.finished)
+const gradingCanRestart = computed(() => !store.gradingRun && ['failed', 'cancelled'].includes(store.gradingState))
 
 const canPreviewPlan = computed(() => Boolean(store.preflight)
-  && !store.gradingRun && !props.gradingStarting && !gradingCompletedWithoutRun.value
+  && (!store.gradingState || gradingCanRestart.value) && !props.gradingStarting
   && !store.busyAction && store.planState !== 'loading')
 const canConfirmPlan = computed(() => Boolean(
   store.gradingPlan
@@ -174,23 +169,20 @@ const canConfirmPlan = computed(() => Boolean(
   && !props.gradingStarting,
 ))
 const runProcessed = computed(() => {
-  const counts = store.gradingRun?.counts
-  if (!counts) return 0
-  return Math.max(0, counts.total - counts.pending - counts.grading)
+  return store.gradingRun ? processedGradingPapers(store.gradingRun) : 0
 })
 const runProgress = computed(() => {
-  const total = store.gradingRun?.counts.total ?? 0
-  const savedPaperProgress = total > 0 ? Math.round((runProcessed.value / total) * 100) : 0
-  const durableJobProgress = Math.round((store.gradingJob?.progress ?? 0) * 100)
-  return Math.min(100, Math.max(savedPaperProgress, durableJobProgress))
+  return Math.round((store.gradingRun?.progress ?? 0) * 100)
 })
 const runProgressText = computed(() => {
   const total = store.gradingRun?.counts.total ?? 0
-  if (total > 0 && runProcessed.value > 0) return `已保存 ${runProcessed.value} / ${total} 份答卷结果`
-  if (store.gradingJob) return `后台批改进度 ${runProgress.value}%`
-  return runProgressDetail.value
+  if (total > 0) return `已处理 ${runProcessed.value} / ${total} 份答卷`
+  return store.gradingPresentation.label
 })
 const runProgressDetail = computed(() => {
+  if (!store.gradingPresentation.active || store.gradingState.endsWith('_requested')) {
+    return store.gradingPresentation.label
+  }
   const job = store.gradingJob
   const detail = job?.detail.trim() ?? ''
   const legacyTotal = detail.match(/^total=(\d+)$/i)
@@ -202,43 +194,19 @@ const runProgressDetail = computed(() => {
     grading_objective: '正在识别客观题作答',
     grading_subjective: '正在批改主观题',
     grading_saving: '正在保存批改成绩',
-    grading_paused: '本次批改已安全暂停',
-    grading_completed: '本次批改已完成',
-    grading_cancelled: '本次批改已取消',
-    grading_finished: '本次批改处理已结束',
   }
   if (stageLabels[stage]) return stageLabels[stage]
-  if (!job && runTerminal.value) {
-    return {
-      completed: '本次批改已完成',
-      failed: '本次运行有失败项',
-      cancelled: '本次运行已取消',
-    }[store.gradingRun?.state ?? ''] ?? '本次批改处理已结束'
-  }
   if (/[\u3400-\u9fff]/u.test(detail)) return detail
   return '正在处理本次批改任务'
 })
 const hybridPhase = computed(() => {
+  if (runTerminal.value) return 5
   const stage = store.gradingJob?.stage ?? ''
-  if (['grading_saving', 'grading_completed', 'grading_finished'].includes(stage)) return 4
+  if (stage === 'grading_saving') return 4
   if (stage === 'grading_subjective') return 3
   if (stage === 'grading_objective') return 2
-  if (!store.gradingJob && runTerminal.value) return 5
   return 1
 })
-const hybridAiPending = computed(() => (
-  props.interventionSummary.ungraded + props.interventionSummary.failed
-))
-const runStateLabel = computed(() => ({
-  running: '批改运行中', pause_requested: '正在安全暂停', paused: '已安全暂停',
-  starting: '批改任务正在启动',
-  interrupted: '上次运行已中断', cancel_requested: '正在安全取消', cancelled: '本次运行已取消',
-  completed: '本次运行已完成', failed: '本次运行有失败项',
-}[store.gradingRun?.state ?? ''] ?? store.gradingRun?.state ?? ''))
-// 边框流光只在批改实际运行（含启动与安全收尾）时显示，暂停、中断和终态立即消失。
-const gradingRunActive = computed(() => (
-  ['running', 'starting', 'pause_requested', 'cancel_requested'].includes(store.gradingRun?.state ?? '')
-))
 const selectedModeOption = computed(() => gradingModes.find((item) => item.mode === store.selectedMode) ?? null)
 const confirmPlanLabel = computed(() => {
   if (store.selectedMode === 'manual') return '进入人工批改'
@@ -355,12 +323,11 @@ watch(
   <section class="scan-stage" aria-labelledby="grade-title">
     <div class="scan-stage__heading">
       <h2 id="grade-title">批改</h2>
-      <strong v-if="store.gradingRun">{{ runStateLabel }}</strong>
-      <strong v-else-if="gradingCompletedWithoutRun">批改处理已结束</strong>
+      <strong v-if="store.gradingState">{{ store.gradingPresentation.label }}</strong>
     </div>
     <div v-if="store.gradingRun" class="run-console">
       <div class="scan-progress scan-progress--run" role="status" aria-live="polite">
-        <BorderBeam v-if="gradingRunActive" :size="120" :duration="4" />
+        <BorderBeam v-if="store.gradingPresentation.active" :size="120" :duration="4" />
         <div class="scan-progress__copy">
           <div>
             <strong>{{ runProgressText }}（{{ runProgress }}%）</strong>
@@ -381,7 +348,7 @@ watch(
       >
         <header>
           <strong>AI 批改流水</strong>
-          <b>{{ runStateLabel }}</b>
+          <b>{{ store.gradingPresentation.label }}</b>
         </header>
         <ol class="hybrid-run-board__phases">
           <li v-for="(label, index) in ['答卷入队', '客观题识别', '解答题分批', '教师交接']" :key="label" :class="{ 'is-current': hybridPhase === index + 1, 'is-done': hybridPhase > index + 1 }">
@@ -390,8 +357,10 @@ watch(
         </ol>
         <div class="hybrid-run-board__metrics">
           <span>本轮答卷 <strong>{{ store.gradingRun.counts.total }}</strong></span>
-          <span>已完成 <strong>{{ store.gradingRun.counts.graded }}</strong> 个批改单元</span>
-          <span>等待 AI <strong>{{ hybridAiPending }}</strong></span>
+          <span>已保存 <strong>{{ store.gradingRun.counts.graded }}</strong> 份答卷结果</span>
+          <span v-if="store.gradingRun.counts.pending">待批改 <strong>{{ store.gradingRun.counts.pending }}</strong> 份答卷</span>
+          <span v-if="store.gradingRun.counts.failed">失败 <strong>{{ store.gradingRun.counts.failed }}</strong> 份答卷</span>
+          <span v-if="store.gradingRun.counts.skipped">跳过 <strong>{{ store.gradingRun.counts.skipped }}</strong> 份答卷</span>
         </div>
       </section>
       <div v-else class="run-counts">
@@ -438,7 +407,7 @@ watch(
       </div>
     </div>
     <StatePanel v-else-if="gradingStarting" data-grading-starting kind="loading" title="启动请求已接收" description="正在建立本次批改进度。可以留在本页等待，刷新后也会自动恢复。" />
-    <StatePanel v-else-if="gradingCompletedWithoutRun" data-grading-completed-without-run kind="empty" title="批改已结束，但进度记录未生成" description="请先核对完成与失败数量。">
+    <StatePanel v-else-if="store.gradingState && !gradingCanRestart" data-grading-completed-without-run kind="empty" :title="store.gradingPresentation.label" description="本次未生成完整的运行记录，请查看已保存的成绩。">
       <template #actions><AppButton variant="primary" data-open-grading-results @click="openResults">查看成绩</AppButton></template>
     </StatePanel>
     <div v-else class="scan-grade-start" :class="{ 'scan-grade-start--split': Boolean(store.selectedMode) }">

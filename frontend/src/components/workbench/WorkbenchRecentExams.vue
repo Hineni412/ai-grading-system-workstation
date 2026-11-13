@@ -3,11 +3,13 @@ import AppButton from '../design-system/AppButton.vue'
 import StatusBadge, { type StatusTone } from '../design-system/StatusBadge.vue'
 import type { RecentSessionSummary } from '../../api/workbench'
 import { formatSessionDate } from '../../lib/session-date'
-import { sessionStatusLabel } from '../../lib/session-status'
+import { examStatusLabel, examStatusTone } from '../../lib/session-status'
+import type { SessionSummary } from '../../api/sessions'
 defineProps<{ items: RecentSessionSummary[]; sessionId: number | null; loading: boolean; error: boolean }>()
 defineEmits<{ select: [id: number, results: boolean]; create: [] }>()
-function tone(status: string): StatusTone {
-  return status === 'completed' ? 'success' : status === 'grading' ? 'info' : status === 'failed' ? 'danger' : 'neutral'
+function tone(session: SessionSummary): StatusTone {
+  const status = examStatusTone(session)
+  return status === 'done' ? 'success' : status === 'danger' ? 'danger' : status === 'run' ? 'info' : 'neutral'
 }
 </script>
 <template>
@@ -24,12 +26,15 @@ function tone(status: string): StatusTone {
         <td><div class="workbench-prog-cell">
           <template v-if="item.progress.total_papers === 0">
             <span class="workbench-prog-none">—</span>
-            <StatusBadge :tone="tone(item.session.status)" :label="sessionStatusLabel(item.session.status)" />
+            <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
           </template>
-          <span v-else-if="item.session.status === 'completed' && item.review.item_count === 0" class="workbench-prog-ok">✓ 已完成</span>
+          <span v-else-if="(item.session.grading_state ?? item.session.status) === 'completed'
+            && item.progress.graded_papers === item.progress.matched_papers
+            && item.progress.unmatched_papers === 0 && item.progress.scan_issue_students === 0
+            && item.review.item_count === 0" class="workbench-prog-ok">✓ 已完成</span>
           <template v-else>
             <span class="workbench-table-progress"><span class="workbench-bar" aria-hidden="true"><i :style="{ width: `${item.progress.matched_papers ? Math.min(100, item.progress.graded_papers / item.progress.matched_papers * 100) : 0}%` }" /></span><span>{{ item.progress.graded_papers }}/{{ item.progress.matched_papers }}</span></span>
-            <StatusBadge :tone="tone(item.session.status)" :label="sessionStatusLabel(item.session.status)" />
+            <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
           </template>
           <StatusBadge v-if="item.review.item_count > 0" tone="warning" :label="`待复核 ${item.review.item_count}`" />
         </div></td>

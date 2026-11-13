@@ -59,6 +59,7 @@ class GradingJobSummaryResponse(BaseModel):
     updated_at: str
     cancel_requested: bool
     scan_batch_id: str = Field(min_length=1)
+    run_state: str | None = None
 
 
 class ScanAnalysisJobSummaryResponse(BaseModel):
@@ -89,6 +90,7 @@ class GradingRunSummaryResponse(BaseModel):
     updated_at: str | None = None
     mode: Literal["ai", "full_paper", "hybrid_batch"]
     state: str
+    outcome: str | None = None
     counts: GradingRunCountsResponse
     allowed_actions: list[str]
     incomplete_result_count: int = Field(default=0, ge=0)

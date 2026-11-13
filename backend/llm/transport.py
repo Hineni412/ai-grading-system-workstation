@@ -111,6 +111,7 @@ class LLMProtocolAdapter:
         operation_id: object | None = None,
         allow_retry: bool = True,
         timeout_override_seconds: float | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> object:
         return self.gateway.chat_completions(
             request_kind=request_kind,
@@ -121,6 +122,7 @@ class LLMProtocolAdapter:
             operation_id=operation_id,
             allow_retry=allow_retry,
             timeout_override_seconds=timeout_override_seconds,
+            **({"should_stop": should_stop} if should_stop is not None else {}),
         )
 
     def responses(

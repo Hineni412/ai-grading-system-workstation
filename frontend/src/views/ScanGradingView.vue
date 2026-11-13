@@ -57,21 +57,15 @@ const gradingStarting = computed(() => !store.gradingRun && (
   || store.busyAction === 'grading'
   || store.activeJobId !== null
 ))
-const gradingCompletedWithoutRun = computed(() => !store.gradingRun
-  && store.workspace?.grading_job?.status === 'succeeded'
-  && store.workspace.grading_job.scan_batch_id === store.uploadBatch?.batch_id)
-const runTerminal = computed(() => Boolean(
-  store.gradingRun && ['completed', 'failed', 'cancelled'].includes(store.gradingRun.state),
-))
-
 const activeStage = ref<ScanStageId>('prepare')
 const stageTransition = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
 const interventionSummary = computed(() => summarizeIntervention(interventionQuestions.value))
 // defaultStage 只按真实进度计算；activeStage 跟随它，也允许用户手动切换面板。
 const defaultStage = computed<ScanStageId>(() => {
   if (store.replacementBatch) return 'prepare'
-  if (runTerminal.value || gradingCompletedWithoutRun.value) return 'review'
-  if (store.gradingRun || gradingStarting.value) return 'grade'
+  if (store.gradingPresentation.finished
+    && (store.gradingRun || !['failed', 'cancelled'].includes(store.gradingState))) return 'review'
+  if (store.gradingState || gradingStarting.value) return 'grade'
   if (preflight.preflightActive.value) return 'prepare'
   if (store.preflight) return (preflight.matchConflicts.value.length || preflight.pendingCount.value) ? 'prepare' : 'grade'
   return 'prepare'
@@ -94,8 +88,8 @@ const stageSteps = computed<StepProgressStep[]>(() => {
   const prepareStatus = store.preflight && !preflight.matchConflicts.value.length && !preflight.pendingCount.value ? 'done'
     : preparing || (store.preflight && (preflight.matchConflicts.value.length || preflight.pendingCount.value))
       ? 'in_progress' : 'todo'
-  const gradeStatus = runTerminal.value || gradingCompletedWithoutRun.value ? 'done'
-    : store.gradingRun || gradingStarting.value ? 'in_progress' : 'todo'
+  const gradeStatus = store.gradingPresentation.finished ? 'done'
+    : store.gradingState || gradingStarting.value ? 'in_progress' : 'todo'
   const reviewStatus = interventionState.value !== 'ready' ? 'todo'
     : interventionPending.value > 0 ? 'in_progress'
       : interventionSummary.value.total > 0 ? 'done' : 'todo'
@@ -111,7 +105,7 @@ const stageSteps = computed<StepProgressStep[]>(() => {
       id: 'grade', label: '批改',
       status: gradeStatus,
       available: Boolean(store.preflight),
-      hint: gradeStatus === 'done' ? '已结束' : gradeStatus === 'in_progress' ? '进行中' : '待发起',
+      hint: gradingStarting.value ? '正在启动批改' : store.gradingPresentation.label,
     },
     {
       id: 'review', label: '复核',
@@ -177,16 +171,15 @@ watch(() => store.workspace?.grading_job?.status ?? null, (status) => {
   }
 })
 watch(
-  () => `${store.gradingRun?.state ?? ''}:${store.preflight?.revision ?? -1}`,
+  () => `${store.gradingState}:${store.preflight?.revision ?? -1}`,
   (marker, previous) => {
-    const runState = store.gradingRun?.state ?? ''
     if (
       marker !== previous
       && store.preflight
       && sessionId.value > 0
       && (
         previous === undefined
-        || ['completed', 'failed', 'cancelled'].includes(runState)
+        || store.gradingPresentation.finished
         || marker.split(':').slice(-1)[0] !== previous.split(':').slice(-1)[0]
       )
     ) {
@@ -246,7 +239,6 @@ watch(
         v-else-if="activeStage === 'grade'" key="grade"
         :session-id="sessionId"
         :grading-starting="gradingStarting"
-        :intervention-summary="interventionSummary"
         @select-stage="selectStage"
         @submission-pending="gradingSubmissionPending = true"
         @submission-failed="gradingSubmissionPending = false"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 from backend.llm.request_pacer import RequestPacer
 
@@ -26,6 +27,8 @@ class LLMPacerRegistry:
         config_key: str,
         kind: LLMRequestKind,
         requests_per_minute: int,
+        *,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         # All request kinds using one configured profile share one RPM budget.
         # ``kind`` remains in the compatibility interface for existing callers.
@@ -39,7 +42,10 @@ class LLMPacerRegistry:
             elif key not in self._configured_keys and rpm != entry[0]:
                 self._apply_rpm(key, rpm)
             pacer = self._entries[key][1]
-        pacer.acquire()
+        if should_stop is None:
+            pacer.acquire()
+        else:
+            pacer.acquire(should_stop=should_stop)
 
     def _apply_rpm(self, key: str, rpm: int) -> None:
         entry = self._entries.get(key)

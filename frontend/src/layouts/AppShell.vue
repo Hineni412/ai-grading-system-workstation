@@ -139,6 +139,18 @@ watch(
 
 watch(() => route.path, () => { void hydrateConfigWorkspace() })
 
+watch(
+  () => Object.values(jobs.jobs)
+    .filter(job => job.job_type === 'grading_run')
+    .map(job => `${job.id}:${job.status}:${job.cancel_requested}`).join('|'),
+  () => {
+    const id = sessionStore.selectedSessionId
+    if (id !== null && route.name !== gradingRunRouteDefinition.id) {
+      void sessionStore.refreshGradingState(id).catch(() => {})
+    }
+  },
+)
+
 /* 空闲时预取考试批改工作区与页面块：首次进入按已加载数据处理，不再闪恢复横幅。
    每次选场变化只排一次，不做轮询。 */
 let scanPrefetchIdleId: number | null = null

@@ -6,6 +6,7 @@ import { PAPER_STAGES, paperWorkItem } from '../../features/training/training-pa
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import type { StatusTone } from '../design-system/StatusBadge.vue'
+import { gradingRunState } from '../scan-grading/scan-stage'
 
 export interface HomeInputs {
   sessionId: number | null
@@ -79,7 +80,10 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   }
   const gradingActive = activeJobs(jobs).some(job => ['grading_run', 'grading'].includes(job.job_type)
     && Number(job.payload.session_id ?? job.result.session_id) === sessionId)
-  if (!isImport && p && p.matched_papers > 0 && p.graded_papers + p.failed_papers < p.matched_papers && !gradingActive) {
+  const runState = overview.current_session.grading_state
+  const resumable = runState === 'paused' || runState === 'interrupted'
+  if (!isImport && p && !gradingActive && (resumable
+    || (!runState && p.matched_papers > 0 && p.graded_papers + p.failed_papers < p.matched_papers))) {
     need.push(row('grade', '继续批改', `已批改 ${p.graded_papers}/${p.matched_papers} 份`, '继续批改', gradingPath))
   }
   if (!isImport && r && r.item_count > 0) {
@@ -96,7 +100,8 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     reports = row('reports', `个人报告：${personalReports.stale} 人需重新生成`,
       `${personalReports.current} 人已是最新`, '去查看', '/results?tab=details')
   }
-  if (p && p.matched_papers > 0 && p.graded_papers + p.failed_papers === p.matched_papers && r?.item_count === 0) {
+  if (p && (!runState || runState === 'completed') && p.matched_papers > 0
+    && p.graded_papers + p.failed_papers === p.matched_papers && r?.item_count === 0) {
     suggestions.push(row('assembly', '按失分题组讲义', '班级组卷默认依据最近两场考试，列出得分率低于 70% 的题',
       '去组卷', '/question-assembly?mode=assistant', '组卷', 'ai'))
   }
@@ -122,15 +127,18 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
     ].map(step => ({ ...step, status: step.status as StepProgressStep['status'], available }))
   }
   const prepareDone = !!p && p.total_papers > 0 && p.unmatched_papers === 0 && p.scan_issue_students === 0
-  const gradeDone = !!p && p.matched_papers > 0 && p.graded_papers + p.failed_papers === p.matched_papers && p.failed_papers === 0
+  const runState = overview?.current_session?.grading_state
+  const gradeDone = (!runState || runState === 'completed') && !!p
+    && p.matched_papers > 0 && p.graded_papers === p.matched_papers
+    && p.failed_papers === 0 && p.unmatched_papers === 0 && p.scan_issue_students === 0
   const reviewDone = gradeDone && r?.item_count === 0
   return [
     { id: 'setup', label: '考试配置', status: setupDone ? 'done' : readiness ? 'in_progress' : 'todo',
       hint: readiness ? setupHint(readiness) : '状态未读取' },
     { id: 'prepare', label: '答卷与预检', status: prepareDone ? 'done' : p && p.total_papers > 0 ? 'in_progress' : 'todo',
       hint: !p ? '状态未读取' : !p.total_papers ? '待上传' : prepareDone ? `${p.matched_papers} 份已匹配` : `${p.matched_papers}/${p.total_papers} 份已匹配` },
-    { id: 'grade', label: '批改', status: gradeDone ? 'done' : p && (p.matched_papers > 0 || p.failed_papers > 0) ? 'in_progress' : 'todo',
-      hint: !p || !p.matched_papers ? '—' : `${p.graded_papers}/${p.matched_papers}${p.failed_papers ? ` · 失败 ${p.failed_papers}` : ''}` },
+    { id: 'grade', label: '批改', status: gradeDone ? 'done' : runState || (p && p.matched_papers > 0) ? 'in_progress' : 'todo',
+      hint: runState ? gradingRunState(runState).label : !p || !p.matched_papers ? '—' : `${p.graded_papers}/${p.matched_papers}${p.failed_papers ? ` · 失败 ${p.failed_papers}` : ''}` },
     { id: 'review', label: '复核', status: reviewDone ? 'done' : r && r.item_count > 0 ? 'in_progress' : 'todo',
       hint: !r ? '状态未读取' : r.item_count > 0 ? `${r.item_count} 项待复核` : reviewDone ? '0 项' : '等待批改' },
     { id: 'results', label: '成绩与讲评', status: gradeDone && reviewDone ? 'done' : 'todo',

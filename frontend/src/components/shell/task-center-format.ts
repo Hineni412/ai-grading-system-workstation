@@ -2,6 +2,7 @@ import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { reportTypeLabel } from '../file-center/report-format'
 import type { RouteLocationRaw } from 'vue-router'
 import type { WorkspaceRouteId } from '../../navigation'
+import { gradingOutcome } from '../scan-grading/scan-stage'
 
 const names: Record<string, string> = {
   review_lesson_export: '导出课堂讲评 HTML', review_lesson_ai: 'AI 辅助讲评备课',
@@ -46,6 +47,9 @@ function mapping(value: unknown): Record<string, unknown> {
 export interface TaskOutcome { label: string; tone: 'neutral' | 'success' | 'warning' | 'error'; note: string }
 
 export function taskOutcome(job: JobResponse): TaskOutcome {
+  if (job.job_type === 'grading_run' && count(job.result.cancelled_run_id)) {
+    return { label: '已取消', tone: 'neutral', note: '本次批改已取消，已保存的成绩仍可查看。' }
+  }
   if (job.cancel_requested && !TERMINAL_JOB_STATUSES.has(job.status)) {
     return { label: '正在取消', tone: 'neutral', note: '已请求取消，等待当前处理阶段停止。' }
   }
@@ -54,6 +58,14 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label, tone: job.status === 'failed' ? 'error' : 'neutral', note: '' }
   }
   const result = job.result
+  if (job.job_type === 'grading_run') {
+    const summary = { ...mapping(result.summary), ...mapping(result.remaining) }
+    return gradingOutcome(String(result.outcome === 'complete' ? 'completed' : result.outcome ?? result.state ?? 'finished'), {
+      failed: count(summary.failed), incomplete: count(summary.incomplete),
+      conflicts: count(summary.conflicts), pending: count(summary.pending),
+      needsReview: count(summary.scan_issues) + count(summary.unmatched) + count(summary.review) > 0,
+    })
+  }
   const notSent = count(result.channel_paused_count) || items(result.not_sent_question_ids)
     || (result.stop_category === 'channel_paused' ? items(result.not_sent) : 0)
   if (notSent > 0) return { label: '渠道已暂停', tone: 'warning',
@@ -124,8 +136,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '部分完成', tone: 'warning', note: `${reason}${review > 0 ? '另有结果需要教师核对。' : ''}请返回原操作页面处理。` }
   }
   if (review > 0 || result.needs_teacher_resolution === true
-    || (job.job_type === 'scan_analysis' && count(summary.issues) > 0)
-    || (job.job_type === 'grading_run' && (count(summary.conflicts) + count(summary.scan_issues) + count(summary.unmatched) > 0))) {
+    || (job.job_type === 'scan_analysis' && count(summary.issues) > 0)) {
     return { label: '等待教师核对', tone: 'warning', note: '本次处理已结束，仍有结果需要教师核对；请返回原操作页面查看。' }
   }
   if (result.outcome === 'prepared_restart_required') {
@@ -198,7 +209,7 @@ export function taskScope(job: JobResponse, examNames: Map<number, string>, pape
 
 export function needsAttention(job: JobResponse): boolean {
   return TERMINAL_JOB_STATUSES.has(job.status)
-    && (job.status === 'failed' || ['部分完成', '等待教师核对', '未完成'].includes(taskOutcome(job).label))
+    && ['部分完成', '等待教师核对', '未完成', '已安全暂停'].includes(taskOutcome(job).label)
 }
 
 export interface TaskTarget {
@@ -244,7 +255,8 @@ export function taskTarget(job: JobResponse, paperId?: number): TaskTarget | nul
   }
   if (['scan_analysis', 'grading_run', 'grading'].includes(job.job_type)) {
     return sessionId === null ? null : {
-      route: taskOutcome(job).label === '等待教师核对' ? '/grading' : `/sessions/${sessionId}/grading-run`,
+      route: job.job_type !== 'grading_run' && taskOutcome(job).label === '等待教师核对'
+        ? '/grading' : `/sessions/${sessionId}/grading-run`,
       source: 'grading-run', sessionId,
     }
   }

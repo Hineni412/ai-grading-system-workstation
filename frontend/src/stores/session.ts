@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 
 import {
   createSessionDraft,
+  fetchSessionSummary,
   fetchSessions,
   renameSession,
   updateSessionMetadata,
@@ -44,6 +45,22 @@ export const useSessionStore = defineStore('session', () => {
     () =>
       sessions.value.find((session) => session.id === selectedSessionId.value) ?? null,
   )
+
+  async function refreshGradingState(id: number): Promise<void> {
+    const session = await fetchSessionSummary(id)
+    updateGradingState(id, session.grading_state)
+  }
+
+  async function refreshList(): Promise<void> {
+    const request = loadRequest
+    const loaded = await fetchSessions()
+    if (request === loadRequest) sessions.value = loaded
+  }
+
+  function updateGradingState(id: number, state: string | null | undefined): void {
+    const session = sessions.value.find((item) => item.id === id)
+    if (session) session.grading_state = state || null
+  }
 
   async function initialize(loader: SessionLoader = fetchSessions): Promise<void> {
     const request = ++loadRequest
@@ -223,7 +240,7 @@ export const useSessionStore = defineStore('session', () => {
     renameSelected,
     renameSessionById,
     saveSelectedMetadata,
-    selectSession,
+    selectSession, refreshGradingState, updateGradingState, refreshList,
     clearSelection,
   }
 })

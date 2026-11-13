@@ -1,11 +1,4 @@
-"""批改运行的稳定指纹与同学生候选答卷判定（纯函数，不依赖数据库/UI/模型）。
-
-三元幂等键 = (学生, 试卷内容指纹, 批改配置指纹)。据此在开始批改前决定每份候选答卷：
-- ``grade``：需要批改。
-- ``skipped_existing``：与已完成成绩三元完全一致，跳过。
-- ``skipped_duplicate``：本批次内同学生同一份试卷的重复项。
-- ``conflict``：同一学生出现多份不同内容的答卷，全部标冲突交人工。
-"""
+"""批改配置指纹、答卷内容指纹和同一批次的答卷去重。"""
 
 from __future__ import annotations
 
@@ -23,14 +16,6 @@ class CandidatePaper:
     student_id: int
     paper_fingerprint: str
     paper_id: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class CompletedIdentity:
-    student_id: int
-    paper_fingerprint: str
-    config_fingerprint: str
-    complete: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,15 +86,7 @@ def grading_config_fingerprint(
 
 def classify_student_candidates(
     candidates: Sequence[CandidatePaper],
-    completed: Sequence[CompletedIdentity],
-    config_fingerprint: str,
 ) -> list[CandidateDecision]:
-    completed_keys = {
-        (item.student_id, item.paper_fingerprint)
-        for item in completed
-        if item.complete and item.config_fingerprint == config_fingerprint
-    }
-
     fingerprints_by_student: dict[int, set[str]] = {}
     for candidate in candidates:
         fingerprints_by_student.setdefault(candidate.student_id, set()).add(
@@ -124,18 +101,11 @@ def classify_student_candidates(
 
         if len(distinct) > 1:
             action, reason = "conflict", "同一学生出现多份不同内容的答卷"
-        elif key in completed_keys:
-            if key not in primary_emitted:
-                primary_emitted.add(key)
-                action, reason = "skipped_existing", "已存在相同学生/试卷/配置的完整成绩"
-            else:
-                action, reason = "skipped_duplicate", "本批次内重复的同一份答卷"
+        elif key in primary_emitted:
+            action, reason = "skipped_duplicate", "本批次内重复的同一份答卷"
         else:
-            if key not in primary_emitted:
-                primary_emitted.add(key)
-                action, reason = "grade", ""
-            else:
-                action, reason = "skipped_duplicate", "本批次内重复的同一份答卷"
+            primary_emitted.add(key)
+            action, reason = "grade", ""
 
         decisions.append(
             CandidateDecision(

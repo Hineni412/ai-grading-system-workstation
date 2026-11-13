@@ -15,6 +15,10 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from backend.grading_workflow import effective_preflight_papers, preflight_match_status
+from backend.scan_grading.grading_run_store import (
+    ACTIVE_RUN_STATES, FINISHED_RUN_STATES, GradingRun, GradingRunStore,
+    grading_run_outcome, grading_state_for_display,
+)
 
 
 class ScanGradingWorkspaceError(RuntimeError):
@@ -67,6 +71,10 @@ class ScanReplacementCleanupIncompleteError(ScanGradingWorkspaceError):
 
 class LegacyGradingModeError(ScanGradingWorkspaceError):
     """旧批改方式的历史运行只能查看，不能继续执行。"""
+
+
+class GradingJobRunMismatchError(ScanGradingWorkspaceError):
+    """The requested Job is no longer the one executing the current run."""
 
 
 LEGACY_GRADING_MODE_MESSAGE = "旧批改方式已停用，请用 AI 批改重新开始未完成的部分"
@@ -123,124 +131,96 @@ class ScanGradingWorkspace:
             self._recover_replacement_commit(session_id)
             manifest = self._load_or_create_manifest(session_id)
             scan_batch_id = str(manifest["batch_id"])
+            grading_job = self._grading_job(session_id, scan_batch_id)
             return {
                 "session_id": int(session_id),
                 "upload_batch": self._public_batch(manifest),
                 "replacement_batch": self._public_batch(
                     self._load_replacement_manifest(session_id)
                 ) if self._replacement_manifest_path(session_id).exists() else None,
-                "grading_run": self.get_grading_run(session_id),
-                "grading_job": self._grading_job_summary(
-                    session_id,
-                    scan_batch_id,
-                ),
+                "grading_run": self.get_grading_run(session_id, manifest=manifest, latest_job=grading_job),
+                "grading_job": self._grading_job_summary(grading_job, scan_batch_id),
                 "scan_analysis_job": self._scan_analysis_job_summary(
                     session_id,
                     scan_batch_id,
                 ),
             }
 
-    def get_grading_run(self, session_id: int) -> dict[str, Any] | None:
+    def get_grading_run(
+        self, session_id: int, *, manifest: dict[str, Any] | None = None, latest_job=None,
+    ) -> dict[str, Any] | None:
         if self.grading_db_path is None:
             return None
-        from backend.scan_grading.grading_run_store import GradingRunStore
-
         store = GradingRunStore(self.grading_db_path)
         run = store.latest(int(session_id))
         if run is None:
             return None
-        manifest = self._load_or_create_manifest(session_id)
-        if run.id <= int(manifest.get("run_floor_id") or 0):
+        if manifest is None:
+            manifest = self._load_or_create_manifest(session_id)
+            latest_job = self._grading_job(session_id, str(manifest["batch_id"]))
+        if not self._run_in_batch(run, manifest):
             return None
         raw = store.counts(run.id)
-        counts = {
-            "graded": int(raw.get("graded", 0)),
-            "grading": int(raw.get("grading", 0)),
-            "pending": int(raw.get("pending", 0)),
-            "skipped": int(raw.get("skipped", 0)),
-            "failed": int(raw.get("failed", 0)),
-            "conflict": int(raw.get("conflict", 0)),
+        counts = {key: raw[key] for key in ("graded", "grading", "pending", "skipped", "failed", "conflict", "total")}
+        active_job = self._active_grading_job(session_id, latest_job)
+        projected_state = self._run_state(run, active_job, latest_job=latest_job)
+        incomplete = self._incomplete_result_summary(session_id) if projected_state in FINISHED_RUN_STATES else {
+            "incomplete_result_count": 0, "incomplete_item_count": 0,
         }
-        counts["total"] = sum(
-            int(raw.get(status, 0))
-            for status in (
-                "pending",
-                "grading",
-                "graded",
-                "failed",
-                "skipped_existing",
-                "skipped_duplicate",
-                "conflict",
-            )
-        )
-        actions = {
-            "running": ["pause", "cancel"],
-            "pause_requested": ["cancel"],
-            "paused": ["resume", "cancel"],
-        }.get(run.state, [])
-        if run.state in {"completed", "failed"} and (
-            counts["failed"] > 0 or self._has_retryable_incomplete_results(session_id)
-        ):
-            actions.append("retry_failed")
-        if run.state in {"completed", "failed"}:
-            actions.append("supplement_new_matches")
-        projected_state = run.state
-        active_job = self._active_grading_job(session_id)
-        if run.state in {"running", "pause_requested"} and active_job is None:
-            projected_state = "interrupted"
-            actions = ["resume", "cancel"]
-        elif run.state in {"completed", "failed"} and active_job is not None:
-            projected_state = "starting"
-            actions = []
-        control = self._read_grading_control(session_id)
-        if int(control.get("run_id") or 0) == run.id and control.get("cancel_requested"):
-            control_job = self._grading_control_job(control)
-            if control.get("cancel_confirmed") or (
-                control_job is not None and control_job.status == "cancelled"
-            ):
-                projected_state = "cancelled"
-                actions = []
-            elif run.state in {"completed", "failed"}:
-                pass
-            elif (
-                active_job is not None
-                and control_job is not None
-                and active_job.id == control_job.id
-                and control_job.cancel_requested
-            ):
-                projected_state = "cancel_requested"
-                actions = []
-            elif (
-                run.state in {"running", "pause_requested"}
-                and active_job is None
-            ):
-                projected_state = "interrupted"
-                actions = ["resume", "cancel"]
+        actions = self._run_actions(projected_state, counts, incomplete["incomplete_result_count"])
         if str(run.grading_mode) != "ai":
             actions = [action for action in actions if action == "cancel"]
         result: dict[str, Any] = {
             "run_id": run.id,
             "mode": run.grading_mode,
             "state": projected_state,
+            "outcome": self._job_grading_outcome(latest_job) if projected_state == "completed" else None,
             "counts": counts,
             "allowed_actions": actions,
-            "incomplete_result_count": 0,
-            "incomplete_item_count": 0,
+            **incomplete,
         }
-        if run.state in {"completed", "failed"}:
-            result.update(self._incomplete_result_summary(session_id))
         if active_job is not None:
             job = active_job
             result.update(
                 {
                     "job_id": job.id,
                     "job_status": job.status,
-                    "progress": job.progress,
                     "started_at": job.started_at,
                     "updated_at": job.updated_at,
                 }
             )
+        if counts["total"]:
+            result["progress"] = (counts["total"] - counts["pending"] - counts["grading"]) / counts["total"]
         return result
+
+    @staticmethod
+    def _run_in_batch(run: GradingRun, manifest: dict[str, Any]) -> bool:
+        return run.id > int(manifest.get("run_floor_id") or 0)
+
+    def _run_state(self, run: GradingRun, active_job, *, latest_job) -> str:
+        return grading_state_for_display(
+            run.state, active_job.status if active_job else None,
+            cancel_requested=bool(active_job and active_job.cancel_requested),
+            cancelled=active_job is None and self._run_was_cancelled(run.session_id, run.id, latest_job),
+        ) or run.state
+
+    @staticmethod
+    def _job_grading_outcome(job) -> str | None:
+        if job and job.status == "succeeded" and job.result.get("state") == "completed":
+            outcome = job.result.get("outcome")
+            if outcome == "complete":
+                return None
+            return outcome or grading_run_outcome("completed", job.result.get("summary") or {})
+        return None
+
+    @staticmethod
+    def _run_actions(state: str, counts: dict[str, int], incomplete_count: int) -> list[str]:
+        if state in FINISHED_RUN_STATES:
+            actions = ["retry_failed"] if counts["failed"] or incomplete_count else []
+            return [*actions, "supplement_new_matches"]
+        if state in {"paused", "interrupted"}:
+            return ["resume", "cancel"] if counts["pending"] else ["cancel"]
+        return {"running": ["pause", "cancel"], "pause_requested": ["cancel"]}.get(state, [])
 
     def _grading_control_job(self, control: dict[str, Any]):
         if self.job_manager is None:
@@ -251,7 +231,9 @@ class ScanGradingWorkspace:
             return None
         return self.job_manager.get(job_id) if job_id > 0 else None
 
-    def _active_grading_job(self, session_id: int):
+    def _active_grading_job(self, session_id: int, latest_job=None):
+        if latest_job is not None and latest_job.status in {"queued", "running"}:
+            return latest_job
         if self.job_manager is None:
             return None
         jobs, _total = self.job_manager.list(
@@ -274,17 +256,13 @@ class ScanGradingWorkspace:
             (
                 job
                 for job in jobs
-                if str(job.payload.get("scan_batch_id") or "") == str(batch_id)
+                if str(job.payload.get("scan_batch_id") or "") == batch_id
             ),
             None,
         )
 
-    def _grading_job_summary(
-        self,
-        session_id: int,
-        batch_id: str,
-    ) -> dict[str, Any] | None:
-        job = self._grading_job(session_id, batch_id)
+    @staticmethod
+    def _grading_job_summary(job, batch_id: str) -> dict[str, Any] | None:
         if job is None:
             return None
         return {
@@ -294,6 +272,10 @@ class ScanGradingWorkspace:
             "updated_at": job.updated_at,
             "cancel_requested": job.cancel_requested,
             "scan_batch_id": str(batch_id),
+            "run_state": (
+                ScanGradingWorkspace._job_grading_outcome(job) or job.result.get("state")
+                if job.status == "succeeded" else None
+            ),
         }
 
     def _scan_analysis_job(self, session_id: int, batch_id: str, *, active_only: bool = False):
@@ -399,86 +381,65 @@ class ScanGradingWorkspace:
     def pause_grading_run(self, session_id: int, run_id: int) -> dict[str, Any]:
         if self.grading_db_path is None:
             raise ScanGradingWorkspaceError("grading run store is unavailable")
-        from backend.scan_grading.grading_run_store import GradingRunStore
 
-        store = GradingRunStore(self.grading_db_path)
-        run = store.get_run(int(run_id))
-        if run is None or run.session_id != int(session_id):
-            raise ScanGradingWorkspaceError("grading run was not found")
-        if run.state != "running" or not store.request_pause(int(session_id)):
-            raise ScanGradingWorkspaceError("grading run cannot be paused")
-        summary = self.get_grading_run(session_id)
-        if summary is None:
-            raise ScanGradingWorkspaceError("grading run was not found")
-        return summary
+        with self._lock(session_id):
+            manifest = self._load_or_create_manifest(session_id)
+            job = self._active_grading_job(session_id)
+            if run_id <= int(manifest.get("run_floor_id") or 0) or job is None or job.cancel_requested:
+                raise ScanGradingWorkspaceError("grading run cannot be paused")
+            store = GradingRunStore(self.grading_db_path)
+            if not store.request_pause(int(session_id), int(run_id)):
+                raise ScanGradingWorkspaceError("grading run cannot be paused")
+            return self.get_grading_run(session_id)
 
-    def record_cancel_request(
+    def cancel_grading_run(
         self,
         session_id: int,
         run_id: int,
         job_id: int | None,
-        *,
-        confirmed: bool,
     ) -> dict[str, Any]:
-        if self.grading_db_path is None:
-            raise ScanGradingWorkspaceError("grading run store is unavailable")
-        from backend.scan_grading.grading_run_store import GradingRunStore
-
-        store = GradingRunStore(self.grading_db_path)
-        run = store.get_run(int(run_id))
-        if run is None or run.session_id != int(session_id):
-            raise ScanGradingWorkspaceError("grading run was not found")
-        if run.state in {"completed", "failed"}:
-            summary = self.get_grading_run(session_id)
-            if summary is None:
-                raise ScanGradingWorkspaceError("grading run was not found")
-            return summary
-        if run.state not in {"running", "pause_requested", "paused"}:
-            raise ScanGradingWorkspaceError("grading run cannot be cancelled")
-        if confirmed:
-            store.finish(run.run_token, "failed")
-        self._atomic_write_json(
-            self._grading_control_path(session_id),
-            {
-                "run_id": int(run_id),
-                "job_id": int(job_id) if job_id is not None else None,
-                "cancel_requested": True,
-                "cancel_confirmed": bool(confirmed),
-                "updated_at": self._now(),
-            },
-        )
-        summary = self.get_grading_run(session_id)
-        if summary is None:
-            raise ScanGradingWorkspaceError("grading run was not found")
-        return summary
+        with self._lock(session_id):
+            run, _ = self._require_run(session_id, run_id)
+            active_job = self._active_grading_job(session_id)
+            batch_id = str(self._load_or_create_manifest(session_id)["batch_id"])
+            latest_job = self._grading_job(session_id, batch_id)
+            state = self._run_state(run, active_job, latest_job=latest_job)
+            if state in (*ACTIVE_RUN_STATES, "cancel_requested"):
+                if active_job.id != job_id:
+                    raise GradingJobRunMismatchError("grading job does not belong to this run")
+                self.job_manager.cancel(active_job.id)
+            elif state in {"paused", "interrupted"}:
+                store = GradingRunStore(self.grading_db_path)
+                if state == "interrupted":
+                    store.recover_interrupted(run, cancelled=True)
+                receipt_job_id = latest_job.id if latest_job is not None else None
+                if receipt_job_id is not None:
+                    store.finish(run.run_token, "cancelled", job_id=receipt_job_id)
+                else:
+                    store.finish(run.run_token, "cancelled")
+                    self._atomic_write_json(self._grading_control_path(session_id), {
+                        "run_id": run.id, "job_id": None, "cancel_requested": True,
+                        "cancel_confirmed": True, "updated_at": self._now(),
+                    })
+            elif state != "cancelled":
+                raise ScanGradingWorkspaceError("grading run cannot be cancelled")
+            return self.get_grading_run(session_id)
 
     def prepare_resume(self, session_id: int, run_id: int) -> dict[str, Any]:
         self._require_original_pages(session_id)
         run, counts = self._require_run(session_id, run_id)
         if str(run.grading_mode) != "ai":
             raise LegacyGradingModeError(LEGACY_GRADING_MODE_MESSAGE)
-        control = self._read_grading_control(session_id)
-        if (
-            int(control.get("run_id") or 0) == run.id
-            and control.get("cancel_requested")
-            and (
-                control.get("cancel_confirmed")
-                or (
-                    (control_job := self._grading_control_job(control)) is not None
-                    and control_job.status == "cancelled"
-                )
-            )
-        ):
-            raise ScanGradingWorkspaceError("cancelled grading run cannot resume")
+        batch_id = str(self._load_or_create_manifest(session_id)["batch_id"])
+        state = self._run_state(run, self._active_grading_job(session_id),
+                                latest_job=self._grading_job(session_id, batch_id))
+        if "resume" not in self._run_actions(state, counts, 0):
+            raise ScanGradingWorkspaceError("grading run cannot resume")
         self._require_current_config(session_id, run)
-        if run.state in {"running", "pause_requested"} and self._active_grading_job(session_id) is None:
-            from backend.scan_grading.grading_run_store import GradingRunStore
-
-            GradingRunStore(self.grading_db_path).finish(run.run_token, "paused")
-        elif run.state != "paused":
-            raise ScanGradingWorkspaceError("grading run cannot resume")
-        if counts.get("pending", 0) <= 0:
-            raise ScanGradingWorkspaceError("grading run cannot resume")
+        if state == "interrupted":
+            store = GradingRunStore(self.grading_db_path)
+            store.recover_interrupted(run)
+            store.finish(run.run_token, "paused")
         payload = {
             "session_id": int(session_id),
             "grading_mode": run.grading_mode,
@@ -529,12 +490,13 @@ class ScanGradingWorkspace:
         run, counts = self._require_run(session_id, run_id)
         if str(run.grading_mode) != "ai":
             raise LegacyGradingModeError(LEGACY_GRADING_MODE_MESSAGE)
-        if self._run_was_cancelled(session_id, run.id):
-            raise ScanGradingWorkspaceError("cancelled grading run cannot retry")
-        if run.state not in {"completed", "failed"} or (
-            counts.get("failed", 0) <= 0
-            and not self._has_retryable_incomplete_results(session_id)
-        ):
+        batch_id = str(self._load_or_create_manifest(session_id)["batch_id"])
+        state = self._run_state(run, self._active_grading_job(session_id),
+                                latest_job=self._grading_job(session_id, batch_id))
+        incomplete_count = int(
+            state in FINISHED_RUN_STATES and not counts["failed"] and self._has_retryable_incomplete_results(session_id)
+        )
+        if "retry_failed" not in self._run_actions(state, counts, incomplete_count):
             raise ScanGradingWorkspaceError("grading run has no retryable failures")
         payload = {
             "session_id": int(session_id),
@@ -547,15 +509,15 @@ class ScanGradingWorkspace:
 
     def prepare_supplement(self, session_id: int, run_id: int) -> dict[str, Any]:
         self._require_original_pages(session_id)
-        run, _counts = self._require_run(session_id, run_id)
+        run, counts = self._require_run(session_id, run_id)
         if str(run.grading_mode) != "ai":
             raise LegacyGradingModeError(LEGACY_GRADING_MODE_MESSAGE)
-        if self._run_was_cancelled(session_id, run.id):
-            raise ScanGradingWorkspaceError("cancelled grading run cannot supplement")
-        if run.state not in {"completed", "failed"}:
+        manifest = self._load_or_create_manifest(session_id)
+        state = self._run_state(run, self._active_grading_job(session_id),
+                                latest_job=self._grading_job(session_id, str(manifest["batch_id"])))
+        if "supplement_new_matches" not in self._run_actions(state, counts, 0):
             raise ScanGradingWorkspaceError("grading run cannot be supplemented")
         self._require_current_config(session_id, run)
-        manifest = self._load_or_create_manifest(session_id)
         if manifest.get("state") != "frozen":
             raise ScanGradingWorkspaceError("scan upload batch is not frozen")
         if self._active_scan_analysis_job(session_id, str(manifest["batch_id"])) is not None:
@@ -1665,12 +1627,15 @@ class ScanGradingWorkspace:
 
     def _load_or_create_manifest(self, session_id: int) -> dict[str, Any]:
         self._recover_batch_transition(session_id)
+        return self._read_manifest(session_id) or self._new_manifest()
+
+    def _read_manifest(self, session_id: int) -> dict[str, Any]:
         path = self._manifest_path(session_id)
         if path.exists():
             payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 return payload
-        return self._new_manifest()
+        return {}
 
     def _new_manifest(self) -> dict[str, Any]:
         return {
@@ -1856,17 +1821,18 @@ class ScanGradingWorkspace:
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _run_was_cancelled(self, session_id: int, run_id: int) -> bool:
-        control = self._read_grading_control(session_id)
-        if (
-            int(control.get("run_id") or 0) != int(run_id)
-            or not control.get("cancel_requested")
-        ):
-            return False
-        if control.get("cancel_confirmed"):
+    def _run_was_cancelled(self, session_id: int, run_id: int, job) -> bool:
+        if job is not None and job.result.get("cancelled_run_id") == run_id:
             return True
-        control_job = self._grading_control_job(control)
-        return control_job is not None and control_job.status == "cancelled"
+        control = self._read_grading_control(session_id)
+        if int(control.get("run_id") or 0) == run_id and control.get("cancel_requested"):
+            if control.get("cancel_confirmed"):
+                return True
+            control_job = self._grading_control_job(control)
+            if control_job is not None and control_job.status == "cancelled":
+                return True
+        last_event = job.result.get("last_event") if job and job.status == "cancelled" else None
+        return isinstance(last_event, dict) and last_event.get("run_id") == run_id
 
     def _clear_grading_control(self, session_id: int, run_id: int) -> None:
         path = self._grading_control_path(session_id)

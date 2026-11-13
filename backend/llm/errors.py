@@ -14,6 +14,10 @@ class LLMErrorCategory(str, Enum):
     UNKNOWN = "unknown"
 
 
+class LLMRequestDeferred(RuntimeError):
+    """The caller stopped a request before it was sent."""
+
+
 _PARAMETER_MARKERS = (
     "max_tokens",
     "max_completion_tokens",

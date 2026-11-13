@@ -19,7 +19,7 @@ import { Check, ChevronDown, ClipboardList, Plus, Search, Settings2 } from '@luc
 import { sessionRouteDefinition } from '../../navigation'
 import { curriculumVolumeAbbrev } from '../../lib/curriculum-label'
 import { formatSessionDate } from '../../lib/session-date'
-import { sessionStatusLabel, sessionStatusTone } from '../../lib/session-status'
+import { examStatusLabel, examStatusTone } from '../../lib/session-status'
 import { useConfigWorkspaceStore } from '../../stores/config-workspace'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useSessionStore } from '../../stores/session'
@@ -86,13 +86,11 @@ const iconAriaLabel = computed(() =>
   currentSession.value ? `当前考试：${currentSession.value.name}` : '当前考试：未选择',
 )
 const currentStatusTone = computed(() => {
-  const status = currentSession.value?.status
-  return status ? sessionStatusTone(status) : null
+  return currentSession.value ? examStatusTone(currentSession.value) : null
 })
 const currentStatusLabel = computed(() => {
-  const status = currentSession.value?.status
   // 侧栏不渲染未知状态；最近考试表仍使用状态标签的兼容显示。
-  return status && currentStatusTone.value ? sessionStatusLabel(status) : null
+  return currentSession.value && currentStatusTone.value ? examStatusLabel(currentSession.value) : null
 })
 const volumeLabelById = computed(() => {
   const map = new Map<string, string>()

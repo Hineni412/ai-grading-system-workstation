@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import logging
-
 import io
 import json
 import re
-from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +22,8 @@ from backend.scan_grading.objective_batch_recognition_service import (
     OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE,
     build_focus_image,
     run_objective_batch_recognition,
+    run_until_paused,
+    wait_to_send_grading_request,
 )
 from backend.question_id_contract import canonical_parent_id, question_id_coordinates
 from backend.scan_grading.scoring_prompt_rules import SHARED_GRADING_RULES
@@ -42,6 +41,8 @@ from backend.scan_grading.solution_answer_guard import (
     validate_step_assessments,
 )
 from backend.llm.usage_logger import extract_usage_fields
+from backend.llm.errors import LLMRequestDeferred
+from backend.llm.llm_client import LLMClient
 
 OBJECTIVE_TYPES = {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}
 
@@ -83,6 +84,7 @@ class AIBatchRunResult:
     usage_records: list[dict[str, Any]]
     usage_summary: dict[str, int]
     paused: bool = False
+    deferred_questions: dict[str, list[str]] = field(default_factory=dict)
 
 
 def run_ai_batch_grading(
@@ -104,7 +106,7 @@ def run_ai_batch_grading(
     skipped_questions_by_student: dict[int, set[str]] | None = None,
     target_questions_by_student: Mapping[Any, Sequence[str] | set[str]] | None = None,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    should_pause: Any | None = None,
+    should_pause: Callable[[], bool] | None = None,
 ) -> AIBatchRunResult:
     entries = build_paper_entries(paper_groups)
     specs = build_major_question_specs(rubric, answer_key)
@@ -112,6 +114,7 @@ def run_ai_batch_grading(
     metadata_by_key: dict[str, list[dict[str, Any]]] = {entry.paper_key: [] for entry in entries}
     fallback_items: list[dict[str, Any]] = []
     usage_records: list[dict[str, Any]] = []
+    deferred_questions: dict[str, list[str]] = {}
 
     if include_objective_local:
         objective_run = run_objective_batch_recognition(
@@ -129,7 +132,9 @@ def run_ai_batch_grading(
             rate_limiter=rate_limiter,
             skipped_questions_by_student=skipped_questions_by_student,
             target_questions_by_student=target_questions_by_student,
+            should_pause=should_pause,
         )
+        deferred_questions.update(objective_run.deferred_questions)
         for paper_key, details in objective_run.details_by_paper_key.items():
             details_by_key.setdefault(paper_key, []).extend(details)
         for paper_key, metadata in objective_run.metadata_by_paper_key.items():
@@ -228,7 +233,10 @@ def run_ai_batch_grading(
                     rate_limiter=rate_limiter,
                     question_tag_context=question_tag_context,
                     target_detail_question_ids_by_paper_key=targets_by_paper_key,
+                    should_pause=should_pause,
                 )
+            except LLMRequestDeferred:
+                raise
             except Exception as exc:
                 if progress_callback is not None:
                     progress_callback(
@@ -269,6 +277,8 @@ def run_ai_batch_grading(
                     }
                 )
             return result
+        except LLMRequestDeferred:
+            raise
         except Exception as exc:
             return {
                 "usage": None,
@@ -288,47 +298,11 @@ def run_ai_batch_grading(
                 ],
             }
 
-    def _pause_now() -> bool:
-        try:
-            return should_pause is not None and bool(should_pause())
-        except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "optional operation unavailable: _pause_now (%s)", type(exc).__name__,
-            )
-            return False
-
-    # 安全暂停：在提交每个大题批次前检查；已提交批次照常完成并合并，
-    # 未提交批次不派发、不记为失败，恢复时按现有缺失题集合补齐。
     worker_count = max(1, min(int(batch_workers or 1), len(major_tasks) or 1))
-    paused = False
-    major_results = []
-    if worker_count == 1:
-        for task in major_tasks:
-            if _pause_now():
-                paused = True
-                break
-            major_results.append(_run_major_task(task))
-    else:
-        pending_tasks = iter(major_tasks)
-        inflight: set[Any] = set()
-        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="ai-major") as executor:
-            while True:
-                while len(inflight) < worker_count and not paused:
-                    if _pause_now():
-                        paused = True
-                        break
-                    try:
-                        task = next(pending_tasks)
-                    except StopIteration:
-                        break
-                    inflight.add(executor.submit(_run_major_task, task))
-                if not inflight:
-                    break
-                done, inflight = wait(inflight, timeout=0.1, return_when=FIRST_COMPLETED)
-                major_results.extend(future.result() for future in done)
-                inflight = set(inflight)
-                if paused and not inflight:
-                    break
+    major_results, deferred = run_until_paused(major_tasks, _run_major_task, worker_count, should_pause)
+    for _, _, _, targets_by_paper_key in deferred:
+        for paper_key, question_ids in targets_by_paper_key.items():
+            deferred_questions.setdefault(paper_key, []).extend(question_ids)
 
     for result in major_results:
         if result.get("usage"):
@@ -365,7 +339,8 @@ def run_ai_batch_grading(
         fallback_items=fallback_items,
         usage_records=usage_records,
         usage_summary=summarize_usage_records(usage_records),
-        paused=paused,
+        paused=bool(deferred_questions),
+        deferred_questions=deferred_questions,
     )
 
 
@@ -757,6 +732,7 @@ def grade_major_question_batch(
         Sequence[str],
     ] | None = None,
     validation_retry_limit: int = 1,
+    should_pause: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     atlas_builder = builder or FullPageEvidenceBuilder()
     atlas = atlas_builder.build(
@@ -836,8 +812,7 @@ def grade_major_question_batch(
 
     dynamic_images = [*atlas.get("focus_images", []), image_bytes]
 
-    if rate_limiter is not None:
-        rate_limiter.acquire()
+    wait_to_send_grading_request(rate_limiter, should_pause)
     json_from_images_once = getattr(
         llm_client,
         "json_from_images_once",
@@ -850,6 +825,8 @@ def grade_major_question_batch(
     )
 
     def _call_model(prompt_text: str) -> dict[str, Any]:
+        if should_pause is not None and should_pause():
+            raise LLMRequestDeferred()
         if callable(json_from_images_once):
             return json_from_images_once(
                 static_prompt,
@@ -860,6 +837,7 @@ def grade_major_question_batch(
                 extra_kwargs={"timeout": None},
                 static_image_blobs=static_images,
                 dynamic_prompt=prompt_text,
+                **({"should_stop": should_pause} if should_pause is not None and isinstance(llm_client, LLMClient) else {}),
             )
         if callable(json_from_images_with_options):
             # Compatibility seam for test/custom clients.  This module invokes it
@@ -898,20 +876,23 @@ def grade_major_question_batch(
     if failed and validation_retry_limit > 0 and not any(
         str(item.get("reason") or "").startswith("score_contract_error") for item in failed
     ):
-        retry_response = _call_model(
-            dynamic_prompt + _validation_retry_hint(failed, spec)
-        )
-        retry_accepted, retry_failed = validate_ai_major_response(
-            retry_response,
-            atlas["manifest"],
-            spec,
-            min_confidence=min_confidence,
-            question_tag_context=question_tag_context,
-        )
-        accepted, failed = _merge_validation_attempts(
-            (accepted, failed),
-            (retry_accepted, retry_failed),
-        )
+        try:
+            retry_response = _call_model(dynamic_prompt + _validation_retry_hint(failed, spec))
+        except LLMRequestDeferred:
+            # This question has already been sent. Keep the first attempt's result.
+            pass
+        else:
+            retry_accepted, retry_failed = validate_ai_major_response(
+                retry_response,
+                atlas["manifest"],
+                spec,
+                min_confidence=min_confidence,
+                question_tag_context=question_tag_context,
+            )
+            accepted, failed = _merge_validation_attempts(
+                (accepted, failed),
+                (retry_accepted, retry_failed),
+            )
     usage = _merge_usage_attempts(usage_attempts)
     usage["question_id"] = spec.question_id
     usage["batch_index"] = int(batch_index)

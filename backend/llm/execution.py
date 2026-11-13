@@ -4,10 +4,10 @@ import hashlib
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from .errors import LLMErrorCategory
+from .errors import LLMErrorCategory, LLMRequestDeferred
 
 REQUEST_SPEED_MODES = frozenset({"automatic", "conservative", "custom"})
 MAX_CONCURRENT_REQUESTS_MIN = 1
@@ -140,6 +140,7 @@ class LLMExecutionPermit:
         *,
         error_category: LLMErrorCategory | None = None,
         retry_after_seconds: float = 0.0,
+        sent: bool = True,
     ) -> None:
         with self._lock:
             if self._completed:
@@ -149,6 +150,7 @@ class LLMExecutionPermit:
             self.scope_key,
             error_category=error_category,
             retry_after_seconds=retry_after_seconds,
+            sent=sent,
         )
 
 
@@ -197,6 +199,8 @@ class LLMExecutionGovernorRegistry:
         self,
         scope_key: str,
         snapshot: LLMExecutionSnapshot,
+        *,
+        should_stop: Callable[[], bool] | None = None,
     ) -> LLMExecutionPermit:
         key = str(scope_key)
         with self._lock:
@@ -207,6 +211,8 @@ class LLMExecutionGovernorRegistry:
             state.queued += 1
             try:
                 while True:
+                    if should_stop is not None and should_stop():
+                        raise LLMRequestDeferred()
                     now = self._clock()
                     cooldown_remaining = max(0.0, state.cooldown_until - now)
                     if (
@@ -272,13 +278,16 @@ class LLMExecutionGovernorRegistry:
         *,
         error_category: LLMErrorCategory | None,
         retry_after_seconds: float,
+        sent: bool,
     ) -> None:
         with self._lock:
             state = self._entries.get(str(scope_key))
             if state is None:
                 return
             state.active = max(0, state.active - 1)
-            if error_category in _OVERLOAD_CATEGORIES:
+            if not sent:
+                state.physical_request_count -= 1
+            elif error_category in _OVERLOAD_CATEGORIES:
                 state.effective_max_in_flight = max(
                     1,
                     state.effective_max_in_flight // 2,

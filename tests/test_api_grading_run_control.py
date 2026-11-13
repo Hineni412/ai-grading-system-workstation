@@ -664,9 +664,11 @@ def grading_pause_resume__service(db) -> Any:
 
 
 def test_pause_stops_batch_and_marks_run_paused(grading_pause_resume_patched, tmp_path, monkeypatch):
-    db, session_id = grading_pause_resume__seed(tmp_path, [(i, f"stu{i}") for i in range(1, 6)])
+    from backend.domain_models import QuestionGradingDetail
+
+    db, session_id = grading_pause_resume__seed(tmp_path, [(1, "stu1"), (2, "stu2")])
     groups = [
-        grading_pause_resume__make_group(tmp_path, f"stu{i}", i, f"paper-{i}".encode()) for i in range(1, 6)
+        grading_pause_resume__make_group(tmp_path, f"stu{i}", i, f"paper-{i}".encode()) for i in (1, 2)
     ]
     # 让服务把这些 group 当作已匹配答卷
     monkeypatch.setattr(
@@ -684,15 +686,38 @@ def test_pause_stops_batch_and_marks_run_paused(grading_pause_resume_patched, tm
     service = grading_pause_resume__service(db)
     store = GradingRunStore(db.db_path)
 
+    grading_pause_resume_patched.rubric = {
+        "total_score": 2,
+        "questions": [
+            {"question_id": "Q1", "question_type": "choice", "max_score": 1},
+            {"question_id": "Q2", "question_type": "essay", "max_score": 1},
+        ],
+    }
+    model_requests: list[tuple[int, str]] = []
+
     def pausing_batch(**kwargs: Any) -> AIBatchRunResult:
-        # 暂停请求在 grading_started 事件后到达；批次遵循 should_pause 返回 paused。
-        assert kwargs["should_pause"]()
-        return grading_pause_resume__batch_result_for_groups(kwargs["paper_groups"], paused=True)
+        paused = kwargs["should_pause"]()
+        batch = grading_pause_resume__batch_result_for_groups(kwargs["paper_groups"], paused=paused)
+        for entry in batch.paper_entries:
+            targets = kwargs["target_questions_by_student"].get(entry.student_id, {"Q1", "Q2"})
+            if paused and entry.student_id == 2:
+                batch.deferred_questions[entry.paper_key] = ["Q2"]
+                targets = {"Q1"}
+            result = batch.results_by_paper_key[entry.paper_key]
+            result.total_score = 2
+            result.grading_details = []
+            for question_id in sorted(targets):
+                model_requests.append((entry.student_id, question_id))
+                result.grading_details.append(QuestionGradingDetail(question_id, 1.0, None))
+            result.student_score = len(result.grading_details)
+            result.raw_json["grading_completeness"] = grading_service.audit_grading_details(
+                grading_pause_resume_patched.rubric, result.grading_details,
+            )
+        return batch
 
     monkeypatch.setattr(grading_service, "run_ai_batch_grading", pausing_batch)
 
-    events = []
-    gen = service.run_session_grading(
+    inputs = dict(
         session_id=session_id,
         exams_dir=tmp_path,
         rubric_path=tmp_path / "rubric.json",
@@ -701,17 +726,70 @@ def test_pause_stops_batch_and_marks_run_paused(grading_pause_resume_patched, tm
         max_workers=2,
         grading_mode="ai",
         enhance_images=False,
+        scan_batch_id="TEST-pause-batch",
     )
-    for event in gen:
+    events = []
+    write_item = GradingRunStore.set_item_status
+    mark_grading = GradingRunStore.mark_grading
+    mark_failed = False
+
+    def fail_first_mark(self, item_id):
+        nonlocal mark_failed
+        if not mark_failed:
+            mark_failed = True
+            raise OSError("synthetic run item start write failure")
+        return mark_grading(self, item_id)
+
+    def fail_pending_ledger_write(self, item_id, status, **kwargs):
+        if status == "pending" and kwargs.get("result_id") is not None:
+            raise OSError("synthetic grading ledger write failure")
+        return write_item(self, item_id, status, **kwargs)
+
+    monkeypatch.setattr(GradingRunStore, "set_item_status", fail_pending_ledger_write)
+    monkeypatch.setattr(GradingRunStore, "mark_grading", fail_first_mark)
+    for event in service.run_session_grading(**inputs):
         events.append(event)
-        if event.get("event") == "grading_started":
-            store.request_pause(session_id)
+        if event.get("event") == "grading_started" and event["current"] == 1:
+            assert store.request_pause(session_id)
+            assert store.latest(session_id).state == "pause_requested"
 
     run = store.latest(session_id)
     assert run.state == "paused"
-    counts = store.counts(run.id)
-    assert counts["graded"] == 5
-    assert any(e.get("event") == "session_paused" for e in events)
+    assert events[-1]["event"] == "session_paused"
+    assert events[-1]["run_record_write_failed"] is True
+    paused_counts = store.counts(run.id)
+    partial = db.results.get_student_result_for_retry(session_id, 2)
+    assert partial["raw_json"]["deferred_question_ids"] == ["Q2"]
+    assert [(row["question_id"], row["score_awarded"]) for row in partial["details"]] == [("Q1", 1.0)]
+    first = db.results.get_student_result_for_retry(session_id, 1)
+    detail_id = db.results.get_result_details(first["result_id"])[0]["detail_id"]
+    db.reviews.confirm_teacher_score_locks(session_id, "TEST-pause-batch", [{
+        "student_id": 1, "question_id": "Q1", "score_awarded": 0.0, "max_score": 1.0,
+        "deduction_reason": "测试教师最终分", "source_target_type": "session_detail",
+        "source_target_id": detail_id, "expected_revision": 0,
+    }])
+    locks = db.reviews.list_teacher_score_locks(session_id, "TEST-pause-batch")
+
+    monkeypatch.setattr(GradingRunStore, "set_item_status", write_item)
+    resumed_events = list(service.run_session_grading(**inputs, resume_run_id=run.id))
+
+    assert {key: paused_counts[key] for key in ("graded", "pending", "failed")} == {
+        "graded": 1, "pending": 1, "failed": 0,
+    }
+    assert resumed_events[-1]["event"] == "session_completed"
+    assert model_requests == [(1, "Q1"), (1, "Q2"), (2, "Q1"), (2, "Q2")]
+    assert store.latest(session_id).id == run.id
+    assert store.counts(run.id)["graded"] == 2
+    assert db.reviews.list_teacher_score_locks(session_id, "TEST-pause-batch") == locks
+    preserved = db.results.get_student_result_for_retry(session_id, 1)
+    assert (preserved["result_id"], preserved["paper_id"]) == (first["result_id"], first["paper_id"])
+    scores = {row["student_id"]: row for row in db.results.get_session_results(session_id)}
+    assert {student_id: row["student_score"] for student_id, row in scores.items()} == {1: 1.0, 2: 2.0}
+    assert scores[2]["result_id"] == partial["result_id"]
+    assert "deferred_question_ids" not in scores[2]["raw_json"]
+    assert [(row["question_id"], row["score_awarded"]) for row in db.results.get_result_details(scores[2]["result_id"])] == [
+        ("Q1", 1.0), ("Q2", 1.0),
+    ]
 
 
 def test_cancel_discards_unpublished_batch_results(grading_pause_resume_patched, tmp_path, monkeypatch):
