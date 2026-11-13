@@ -31,11 +31,13 @@ export function useSessionDeletion() {
   const deletionRecordTotal = computed(() => Object.values(impact.value?.permanent_counts ?? {})
     .reduce((total, count) => total + count, 0))
 
-  async function refreshPendingCleanups(): Promise<void> {
+  async function refreshPendingCleanups(): Promise<SessionPendingCleanup[] | null> {
     try {
-      pendingCleanups.value = await fetchPendingSessionCleanups()
+      const items = await fetchPendingSessionCleanups()
+      pendingCleanups.value = items
+      return items
     } catch {
-      pendingCleanups.value = []
+      return null
     }
   }
 
@@ -44,6 +46,23 @@ export function useSessionDeletion() {
     impact.value = null
     rowMessage.value = ''
     state.value = 'idle'
+  }
+
+  async function finishDeletion(
+    session: SessionDeletionImpact['session'],
+    reportedCleanupPending: boolean | null,
+  ): Promise<void> {
+    collapse()
+    state.value = 'done'
+    const cleanups = reportedCleanupPending === false ? null : await refreshPendingCleanups()
+    const cleanupPending = reportedCleanupPending ?? cleanups?.some(item => item.session_id === session.id)
+    if (cleanupPending === false) {
+      notice.value = `“${session.name}”已彻底删除。`
+    } else if (cleanupPending === true) {
+      notice.value = `“${session.name}”的考试记录已删除。仍有文件待清理。关闭占用文件后可重试。`
+    } else {
+      notice.value = `“${session.name}”的考试记录已删除。文件清理结果尚未核实。请重新打开考试管理查看。`
+    }
   }
 
   function errorMessage(error: unknown): string {
@@ -104,26 +123,14 @@ export function useSessionDeletion() {
         sessionStore.clearSelection()
       }
       await sessionStore.initialize()
-      collapse()
-      state.value = 'done'
-      if (result.storage_cleanup_pending) {
-        await refreshPendingCleanups()
-        notice.value = '主要数据已永久删除；文件清理尚未完成，关闭占用文件后可重试。'
-      } else {
-        notice.value = `“${reviewed.session.name}”已彻底删除。`
-      }
+      await finishDeletion(reviewed.session, result.storage_cleanup_pending)
     } catch (error) {
       if (isAmbiguousWriteError(error)) {
         await sessionStore.initialize()
         if (sessionStore.loadState === 'ready') {
           impact.value = null
           if (!sessionStore.sessions.some(item => item.id === reviewed.session.id)) {
-            collapse()
-            state.value = 'done'
-            try {
-              pendingCleanups.value = await fetchPendingSessionCleanups()
-            } catch { /* 列表可在下次打开时重试 */ }
-            notice.value = `已重新核对：“${reviewed.session.name}”已彻底删除。`
+            await finishDeletion(reviewed.session, null)
           } else {
             state.value = 'error'
             rowMessage.value = '已重新核对：考试尚未删除，可以再次查看影响后重试。'
