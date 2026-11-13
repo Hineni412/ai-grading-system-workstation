@@ -132,6 +132,8 @@ def test_rate_limit_retries_are_bounded_and_share_request_id():
     assert {event.request_id for event in sink.events} == {"req-fixed"}
     assert [event.attempt for event in sink.events] == [1, 2, 3]
     assert [event.success for event in sink.events] == [False, False, True]
+    assert [event.error_category for event in sink.events[:2]] == ["rate_limit", "rate_limit"]
+    assert gateway.governors.status(gateway.governor_scope)["physical_request_count"] == 3
 
 
 def test_retry_budget_exhaustion_reraises_last_error():
@@ -171,6 +173,7 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     assert raised.value is error
     assert len(operation.calls) == 1
     assert sleeper_calls == []
+    assert gateway.governors.status(gateway.governor_scope)["physical_request_count"] == 1
 
     # The external channel answers this same single-request workflow. Replaying
     # its transport or reply must not ask the paid model to solve it twice.

@@ -101,11 +101,13 @@ from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.question_bank_repair import repair_preview, stored_repair_rows
 from backend.jobs.store import (
     JobRecord,
+    QuestionRepairPlanConflictError,
     SkillCandidateJobBusyError,
     SkillCandidateJobRequestConflictError,
     TaggingSyncJobRequestConflictError,
     TaxonomySuggestionJobBusyError,
     TaxonomySuggestionJobRequestConflictError,
+    repair_request_kind,
 )
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
@@ -1783,6 +1785,21 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
     return _display_response(json_bytes(preview_data), False)
 
 
+@router.get('/submitted-job', response_model=JobResponse,
+            responses={404: {"model": ErrorResponse, "description": "Submitted job not found"}})
+def find_submitted_question_bank_job(
+        job_type: Literal['question_bank_repair', 'question_type_pool'],
+        client_request_token: Annotated[str, Query(pattern=r'^[0-9a-f]{32}$')],
+        response: Response, manager: JobManager = Depends(get_job_manager)) -> JobResponse:
+    job = manager.store.find_latest_job_by_payload(
+        job_type=job_type, payload_equals={'client_request_token': client_request_token})
+    if job is None:
+        raise ApiError(404, 'submitted_question_bank_job_not_found', '暂未查到原任务',
+                       headers=NO_STORE_HEADERS)
+    response.headers.update(NO_STORE_HEADERS)
+    return _job_response(job)
+
+
 @router.post('/repair-jobs', response_model=JobResponse, status_code=202, responses=QUESTION_JOB_RESPONSES)
 def submit_question_repair(body: QuestionRepairJobRequest,
         service: QuestionBankReadService = Depends(get_question_bank_read_service),
@@ -1793,7 +1810,8 @@ def submit_question_repair(body: QuestionRepairJobRequest,
     if existing:
         if (sorted(existing.payload.get('question_ids', [])) != ids
             or existing.payload.get('revisions') != revisions
-            or existing.payload.get('kind') != body.kind):
+            or repair_request_kind(existing.payload, body.client_request_token) != body.kind
+            or (body.request_plan is not None and existing.payload.get('request_plan') != body.request_plan)):
             raise ApiError(409, 'repair_request_conflict', '本次请求编号已用于其他补齐清单')
         return _job_response(existing)
     # 提交时只核对已保存的逐题结论；付费前任务再按题现场核对。
@@ -1815,6 +1833,8 @@ def submit_question_repair(body: QuestionRepairJobRequest,
                'fingerprint': sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()}
     try:
         job, _ = manager.submit_idempotent_question_repair(payload)
+    except QuestionRepairPlanConflictError as exc:
+        raise ApiError(409, 'repair_plan_conflict', '相同题目正在按另一费用计划补齐，请等原任务结束后重新统计') from exc
     except TaggingSyncJobRequestConflictError as exc:
         raise ApiError(409, 'repair_request_conflict', '本次请求编号已用于其他补齐清单') from exc
     except UnsupportedJobTypeError as exc:

@@ -289,7 +289,7 @@ def run_criterion_backfill_job(
 
     result = criterion_module.complete_backfill(run_id)
     link_job_queued = False
-    if link_job_submitter is not None and any(
+    if not context.is_cancel_requested() and link_job_submitter is not None and any(
         item["status"] == "succeeded" for item in result["items"]
     ):
         # §4.4：新版本成为可用版本后，由链接任务 missing_only 补链接。

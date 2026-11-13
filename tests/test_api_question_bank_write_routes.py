@@ -156,6 +156,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     no_match = {'primary_type_id': '', 'secondary_type_ids': [],
                 'proposed_type_name': '', 'reason': 'TEST-当前候选不覆盖本题核心任务'}
     model_calls = []
+    from backend.jobs.store import JobStore
+    recovery_store = JobStore(service.data_root / 'TEST-recovery-jobs.db')
+    source_job = recovery_store.create_job('question_bank_repair', {'question_ids': [qid]})
+    root_operation = f'tagging-sync:{source_job.id}'
+    volume_operation = f"{root_operation}:volume:{volume['id']}"
 
     def analyze_type_response(payload, operation_id, work_question=None):
         from question_bank.training_criteria.repository import AnalysisResponseArchive
@@ -171,7 +176,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
                 protocol_adapter=SimpleNamespace(responses=respond), model_name='TEST-model',
                 response_archive=archive, type_only_question_ids=[qid], max_auto_retries=3),
             tag_writer=tag_writer, repair_missing_only=True)
-        if operation_id == 'TEST-no-match':
+        if operation_id == volume_operation:
             import sqlite3
             finish = module.repository.record_request_finished
             def fail_after_return(**kwargs):
@@ -207,11 +212,9 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             from backend.api.routers.question_bank import recover_tagging_job
             from backend.api.schemas.question_bank import QuestionJobRetryRequest
             from backend.api.app import ApiError
-            from backend.jobs.store import JobStore
             from backend.jobs.manager import JobContext
             from backend.jobs.default_handlers import _build_tagging_sync_handler
-            recovery_store = JobStore(service.data_root / 'TEST-recovery-jobs.db')
-            source_job = recovery_store.create_job('tagging_sync', {'question_ids': [qid]})
+            assert module.repository.operation_ids(root_operation) == [operation_id + ':tag']
             route_manager = SimpleNamespace(store=recovery_store, submit=recovery_store.create_job)
             with pytest.raises(ApiError):
                 recover_tagging_job(source_job.id, QuestionJobRetryRequest(), manager=route_manager)
@@ -237,14 +240,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     outcome = analyze_type_response([{'question_id': qid, 'result': {'tag_analysis': {
         'question_type_labels': {**no_match, 'primary_type_id': None, 'proposed_type_name': None,
                                  'confidence': 0.91}}}}],
-        'TEST-no-match')
+        volume_operation)
     assert outcome['items'][0]['tag_status'] == 'succeeded'
     assert len(model_calls) == 1
     with connect(service.db_path, data_root=service.data_root) as conn:
         saved = json.loads(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status'", (qid,)).fetchone()[0])
         assert saved['reason'] == no_match['reason']
         assert saved['review_source'] == 'model_result'
-        assert saved['operation_id'] == 'TEST-no-match:tag'
+        assert saved['operation_id'] == volume_operation + ':tag'
         saved['release_id'] = 'TEST-previous-release-with-same-types'
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
     evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [

@@ -20,6 +20,7 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _REQUEST_TOKEN = re.compile(r"^[0-9a-f]{32}$")
 _SCAN_BATCH_ID = re.compile(r"^[0-9a-f]{32}$")
 _JSON_FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_REPAIR_REQUEST_KINDS = "repair_request_kinds"
 _QUESTION_BANK_SYNC_STATES = {
     "not_started",
     "running",
@@ -69,6 +70,10 @@ class TaggingSyncJobRequestConflictError(RuntimeError):
     pass
 
 
+class QuestionRepairPlanConflictError(TaggingSyncJobRequestConflictError):
+    pass
+
+
 class GradingSessionBusyError(RuntimeError):
     pass
 
@@ -93,6 +98,12 @@ class JobRecord:
     started_at: str | None
     updated_at: str
     finished_at: str | None
+
+
+def repair_request_kind(payload: Mapping[str, Any], token: str) -> str | None:
+    if payload.get('client_request_token') == token:
+        return payload.get('kind')
+    return (payload.get(_REPAIR_REQUEST_KINDS) or {}).get(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +425,10 @@ class JobStore:
         else:
             clean_payload.pop("source_job_id", None)
         clean_payload["client_request_token"] = token
+        is_repair = job_type == 'question_bank_repair'
+        request_plan = clean_payload.get('request_plan')
+        if is_repair:
+            clean_payload.pop(_REPAIR_REQUEST_KINDS, None)
         signature = (
             question_ids,
             force_retag_question_ids,
@@ -431,23 +446,26 @@ class JobStore:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 if job_type != 'classification_organize':
+                    token_match = """
+                        CASE WHEN json_valid(payload_json) = 1 THEN
+                          json_extract(payload_json, '$.client_request_token') = :token
+                          OR (:job_type = 'question_bank_repair'
+                              AND json_type(payload_json, :repair_request_path) = 'text')
+                        ELSE 0 END
+                    """
                     rows = conn.execute(
-                        """
+                        f"""
                         SELECT *
                         FROM jobs
-                        WHERE job_type = ?
+                        WHERE job_type = :job_type
                           AND (
                             status IN ('queued', 'running', 'paused')
-                            OR (
-                              json_valid(payload_json) = 1
-                              AND json_extract(
-                                payload_json, '$.client_request_token'
-                              ) = ?
-                            )
+                            OR ({token_match})
                           )
-                        ORDER BY id DESC
+                        ORDER BY ({token_match}) DESC, id DESC
                         """,
-                        (job_type, token),
+                        {"job_type": job_type, "token": token,
+                         "repair_request_path": _repair_request_kind_path(token)},
                     ).fetchall()
                 if job_type == 'classification_organize':
                     rows = conn.execute(
@@ -463,6 +481,7 @@ class JobStore:
                         continue
                     if not isinstance(existing_payload, dict):
                         continue
+                    request_kind = repair_request_kind(existing_payload, token) if job_type == 'question_bank_repair' else None
                     existing_signature = (
                         sorted(
                             {
@@ -487,8 +506,11 @@ class JobStore:
                         existing_payload.get('chapter_type_authorization'),
                         existing_payload.get('link_authorization'),
                     )
-                    if existing_payload.get("client_request_token") == token:
-                        if existing_signature != signature:
+                    if existing_payload.get("client_request_token") == token or request_kind is not None:
+                        if existing_signature != signature or (
+                            is_repair and (request_kind != clean_payload.get('kind')
+                                           or existing_payload.get('request_plan') != request_plan)
+                        ):
                             raise TaggingSyncJobRequestConflictError(
                                 "tagging request token was reused"
                             )
@@ -498,6 +520,16 @@ class JobStore:
                         existing_signature == signature
                         and (job_type == 'classification_organize' or str(row["status"]) in {"queued", "running", "paused"})
                     ):
+                        if is_repair:
+                            if existing_payload.get('request_plan') != request_plan:
+                                raise QuestionRepairPlanConflictError(
+                                    "active repair job has a different request plan"
+                                )
+                            # Keep the job's execution input and record this confirmation with it.
+                            row = conn.execute(
+                                "UPDATE jobs SET payload_json = json_set(payload_json, ?, ?) WHERE id = ? RETURNING *",
+                                (_repair_request_kind_path(token), clean_payload['kind'], row["id"]),
+                            ).fetchone()
                         conn.commit()
                         return _job_record(row), False
                 cursor = conn.execute(
@@ -1495,7 +1527,7 @@ class JobStore:
         payload_equals: Mapping[str, str | int],
         statuses: tuple[str, ...] = (),
     ) -> JobRecord | None:
-        """Return the newest valid-JSON job matching exact scalar payload fields."""
+        """Return the newest job matching the payload fields or a recorded repair request token."""
 
         clean_type = _nonblank_text(job_type, "job_type")
         clean_statuses = _clean_job_statuses(statuses)
@@ -1503,8 +1535,13 @@ class JobStore:
         values: list[object] = [clean_type]
         for key, expected in payload_equals.items():
             path = _json_field_path(key)
-            conditions.append("json_extract(payload_json, ?) = ?")
+            condition = "json_extract(payload_json, ?) = ?"
             values.extend((path, expected))
+            if (clean_type == 'question_bank_repair' and key == 'client_request_token'
+                    and isinstance(expected, str) and _REQUEST_TOKEN.fullmatch(expected)):
+                condition = f"({condition} OR json_type(payload_json, ?) = 'text')"
+                values.append(_repair_request_kind_path(expected))
+            conditions.append(condition)
         if clean_statuses:
             placeholders = ",".join("?" for _ in clean_statuses)
             conditions.append(f"status IN ({placeholders})")
@@ -2616,6 +2653,10 @@ def _clean_request_token(value: object) -> str:
     if not _REQUEST_TOKEN.fullmatch(clean):
         raise ValueError("client request token must be 32 lowercase hex characters")
     return clean
+
+
+def _repair_request_kind_path(token: str) -> str:
+    return f'$."{_REPAIR_REQUEST_KINDS}"."{_clean_request_token(token)}"'
 
 
 def _clean_request_fingerprint(value: object) -> str:

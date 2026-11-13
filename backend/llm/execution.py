@@ -132,15 +132,21 @@ class LLMExecutionPermit:
     ) -> None:
         self._registry = registry
         self.scope_key = scope_key
+        self._sent = False
         self._completed = False
         self._lock = threading.Lock()
+
+    def mark_sent(self) -> None:
+        with self._lock:
+            if not self._sent and not self._completed:
+                self._registry._mark_sent(self.scope_key)
+                self._sent = True
 
     def complete(
         self,
         *,
         error_category: LLMErrorCategory | None = None,
         retry_after_seconds: float = 0.0,
-        sent: bool = True,
     ) -> None:
         with self._lock:
             if self._completed:
@@ -150,7 +156,7 @@ class LLMExecutionPermit:
             self.scope_key,
             error_category=error_category,
             retry_after_seconds=retry_after_seconds,
-            sent=sent,
+            sent=self._sent,
         )
 
 
@@ -221,7 +227,6 @@ class LLMExecutionGovernorRegistry:
                     ):
                         state.active += 1
                         state.peak_active = max(state.peak_active, state.active)
-                        state.physical_request_count += 1
                         break
                     state.condition.wait(
                         timeout=(
@@ -272,6 +277,10 @@ class LLMExecutionGovernorRegistry:
         state.limiting_reason = "configured"
         state.condition.notify_all()
 
+    def _mark_sent(self, scope_key: str) -> None:
+        with self._lock:
+            self._entries[scope_key].physical_request_count += 1
+
     def _complete(
         self,
         scope_key: str,
@@ -286,7 +295,8 @@ class LLMExecutionGovernorRegistry:
                 return
             state.active = max(0, state.active - 1)
             if not sent:
-                state.physical_request_count -= 1
+                state.condition.notify_all()
+                return
             elif error_category in _OVERLOAD_CATEGORIES:
                 state.effective_max_in_flight = max(
                     1,

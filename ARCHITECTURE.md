@@ -116,7 +116,7 @@ API 通过 `backend/api/` 的路由、契约和服务连接领域模块。旧页
 
 ## 模型与文档通道
 
-`backend/llm/policy.py` 是请求种类、超时、限速和有限重试的代码权威，`backend/llm/errors.py` 统一失败分类。模型配置保存本机服务目标、密钥和执行参数；密钥不进入业务导出、文档或 Git。
+`backend/llm/policy.py` 是请求种类、超时、限速和有限重试的代码权威。`backend/llm/gateway.py` 共用发送前停止检查和实际尝试编号，按 `backend/llm/errors.py` 的失败分类执行已授权重试。题库分析的原返回由业务回执保存，逐题资料的采用结果由题库记录。模型配置保存本机服务目标、密钥和执行参数；密钥不进入业务导出、文档或 Git。
 
 外部对话式助手使用 `backend/llm/external_assistant.py` 的本机通道；`tools/assistant_tasks.py` 提供接题与回填。通道不启动模型、不登录账号、不转发真实 API；请求和回执保存在受控任务目录，结果回到原题库分析或阅卷流程校验。操作见[外部助手说明](docs/maintenance/assistant-operations.md)。
 

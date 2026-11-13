@@ -11,7 +11,12 @@ class LLMErrorCategory(str, Enum):
     PARAMETER_INCOMPATIBLE = "parameter_incompatible"
     AUTHENTICATION = "authentication"
     INVALID_REQUEST = "invalid_request"
+    NOT_SENT = "not_sent"
     UNKNOWN = "unknown"
+
+    @property
+    def retryable(self) -> bool:
+        return self in _RETRYABLE_CATEGORIES
 
 
 class LLMRequestDeferred(RuntimeError):
@@ -76,7 +81,7 @@ def classify_llm_error(error: BaseException) -> LLMErrorCategory:
 
 
 def is_retryable_error(error: BaseException) -> bool:
-    return classify_llm_error(error) in _RETRYABLE_CATEGORIES
+    return classify_llm_error(error).retryable
 
 
 def classify_transport_error(error: BaseException) -> LLMErrorCategory | None:

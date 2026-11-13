@@ -162,6 +162,8 @@ def register_default_job_handlers(
         lambda: build_knowledge_link_gateway(resolved_tagging_factory(), data_root=base_data_root)
     )
     def submit_chapter_types(context, result):
+        if context.is_cancel_requested():
+            return result
         authorization = context.payload.get('chapter_type_authorization')
         if not isinstance(authorization, dict) or authorization.get('confirmed') is not True:
             return result
@@ -183,8 +185,11 @@ def register_default_job_handlers(
     def tagging_with_type_completion(**kwargs):
         context = kwargs['context']
         result = dict(tagging_sync_runner(**kwargs) or {})
-        if any(row.get('category') == 'local_storage' for row in result.get('failures', [])):
-            result['link_state'] = 'local_storage'
+        stop_category = result.get('stop_category') or next(
+            (row['category'] for row in result.get('failures', [])
+             if row.get('category') in {'local_storage', 'response_archive', 'outcome_unknown'}), '')
+        if context.is_cancel_requested() or stop_category:
+            result['link_state'] = stop_category or 'cancelled'
             return result
         authorization = context.payload.get('link_authorization')
         ids = sorted({int(qid) for qid in result.get('successful_question_ids', [])})
@@ -541,13 +546,16 @@ def _build_tagging_sync_handler(
             return recover_tagging_sync_job(context=context, source_job=source,
                 question_bank_db_path=question_bank_db_path, data_root=data_root,
                 taxonomy_governance=taxonomy_governance)
-        return tagging_sync_runner(
+        result = tagging_sync_runner(
             context=context,
             question_bank_db_path=question_bank_db_path,
             ai_service_factory=ai_service_factory,
             taxonomy_governance=taxonomy_governance,
             data_root=data_root,
         )
+        if context.is_cancel_requested():
+            raise JobCancellationRequested(f"job {context.job_id} cancellation requested", result=result)
+        return result
 
     return handler
 
@@ -581,7 +589,7 @@ def _build_knowledge_link_handler(
     taxonomy_governance: Any,
 ):
     def handler(context: JobContext) -> dict[str, object]:
-        return knowledge_link_runner(
+        result = knowledge_link_runner(
             context=context,
             question_bank_db_path=question_bank_db_path,
             data_root=data_root,
@@ -590,6 +598,9 @@ def _build_knowledge_link_handler(
             ),
             taxonomy_governance=taxonomy_governance,
         )
+        if context.is_cancel_requested():
+            raise JobCancellationRequested(f"job {context.job_id} cancellation requested", result=result)
+        return result
 
     return handler
 

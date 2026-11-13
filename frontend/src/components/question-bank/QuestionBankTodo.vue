@@ -93,7 +93,6 @@ const dialogLabel = ref('题型')
 const reviewJobId = ref<number | null>(null)
 const typeDialogOpen = ref(false)
 const typeReviewId = ref<number | null>(null)
-const typePreview = computed(() => repairPreview.value ? { ...repairPreview.value, pool_review_job_id: typeReviewId.value } : null)
 function organizeField() {
   if (!reserveField.value) return
   dialogField.value = reserveField.value.key; dialogLabel.value = reserveField.value.label
@@ -166,7 +165,7 @@ onBeforeUnmount(() => { sequence++; pageController?.abort() })
 
 <template>
   <section class="qb-workflow qb-todo-v3" :class="{ 'is-question-review': mode === 'manual' && manualMode === 'questions' }">
-    <header class="qb-workflow-heading"><h2>题目处理结果 · 全部试卷</h2><span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span></header>
+    <header class="qb-workflow-heading"><h2>题目处理结果 · 全部试卷</h2><span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span><PoolTypeDialog :open="typeDialogOpen" :preview="repairPreview" :review-job-id="typeReviewId" @close="typeDialogOpen = false" @refreshed="afterChanged" /></header>
     <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
     <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
     <template v-if="repairPreview">
@@ -225,6 +224,5 @@ onBeforeUnmount(() => { sequence++; pageController?.abort() })
     <p class="qb-workflow-footnote"><CircleHelp :size="15" />查看清单、核对题目和确认建议不调用模型。AI 整理会先列出范围，确认后开始。</p>
     <ClassificationReserveDialog :open="dialogOpen" :field="dialogField" :label="dialogLabel" :review-job-id="reviewJobId" :model-name="repairPreview?.model_name" :question-meta="overview?.question_meta" @open-question="id => { dialogOpen = false; emit('openQuestion', { questionId: id, paperId: null }) }" @close="dialogOpen = false" @refreshed="afterChanged" />
     <SkillCandidateReview v-if="legacyVolume" :open="!!legacyVolume" :volume-id="legacyVolume" :index="index" @close="legacyVolume = null" @changed="afterChanged" @open-question="emit('openQuestion', $event)" />
-    <PoolTypeDialog :open="typeDialogOpen" :preview="typePreview" @close="typeDialogOpen = false" @refreshed="afterChanged" />
   </section>
 </template>

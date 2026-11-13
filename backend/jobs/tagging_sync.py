@@ -60,6 +60,9 @@ _RETRYABLE_CATEGORIES = {
 }
 _PUBLIC_FAILURE_MESSAGES = {
     'local_storage': '本地保存或资料状态异常，已停止后续请求；保留原返回供免费接收。',
+    'response_archive': '原请求存档失败，后续请求已停止。请保留原任务核对。',
+    'outcome_unknown': '原请求已发送，结果待核对。可从原任务本地恢复已有返回。',
+    'cancelled': '已取消，未发送本题剩余资料的请求。',
     'channel_paused': '渠道连续出错，已暂停；本题未发送，可稍后重新分析，不会重复收费。',
     "rate_limit": "模型请求过于频繁，请稍后再试。",
     "timeout": "分析超时，可稍后补齐未完成题目。",
@@ -163,15 +166,48 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         type_remaining = {int(row['question_id']) for operation in operations
                           for row in repository.operation_summary(operation)['items']
                           if int(row['question_id']) in type_pending and row['tag_status'] not in {'succeeded', 'not_requested'}}
-        complete = [q for q in ids if q in after_tags and after.get(q, {}).get("evidence_ready")
-                    and after.get(q, {}).get("criteria_ready") and q not in type_remaining]
-        remaining = [q for q in ids if q not in complete]
-        recovered = [q for q in complete if q in initial_pending]
+        from .knowledge_link_job import recover_knowledge_links
         from question_bank.services.intake_classification import recover_completion
-        classification_recovery = recover_completion(db, data_root, ids, job_id=context.job_id)
+        from question_bank.training_criteria.analysis import AnalysisRecoveryError
+        link_job_id = source_job.id
+        link_scope = set(ids) if source_job.job_type == 'question_bank_repair' else set()
+        if source_job.job_type == 'tagging_sync':
+            link_job = context.store.find_latest_job_by_payload(
+                job_type='knowledge_link', payload_equals={'source_job_id': source_job.id, 'mode': 'missing_links'},
+            )
+            if link_job is not None:
+                link_job_id = link_job.id
+                link_scope = set(ids) & set(link_job.payload.get('question_ids', ()))
+            elif (source_job.payload.get('link_authorization') or {}).get('confirmed') is True:
+                link_scope = set(ids)
+        try:
+            link_recovery = recover_knowledge_links(context=context, source_job_id=link_job_id,
+                question_bank_db_path=db, data_root=data_root, taxonomy_governance=taxonomy_governance)
+            classification_recovery = recover_completion(db, data_root, ids, source_job_id=link_job_id,
+                taxonomy_governance=taxonomy_governance)
+        except AnalysisRecoveryError as exc:
+            link_recovery = {"requests_sent": 0, "reused_saved_response": 0, "receive_failures": [],
+                             "recovered_question_ids": []}
+            classification_recovery = {"model_calls": 0, "results": [],
+                "remaining": [{"question_id": qid, "reason": str(exc)} for qid in ids]}
+        recovered_parts.update(link_recovery['recovered_question_ids'])
+        recovered_parts.update(row['question_id'] for row in classification_recovery['results']
+                               if row['state'] in {'matched', 'no_match'})
+        for row in [*link_recovery['receive_failures'], *classification_recovery['remaining']]:
+            reasons.setdefault(row['question_id'], row['reason'])
         completion = repair_preview(QuestionBankReadService(db, data_root=data_root), 'all', ids)
-        remaining_details = [{"question_id": q, "reason": reasons.get(q,
-            "未找到可接收的完整原返回；本次未调用模型。")} for q in remaining]
+        complete = [q for q in ids if q in after_tags and after.get(q, {}).get("evidence_ready")
+                    and after.get(q, {}).get("criteria_ready") and q not in type_remaining
+                    and (q not in link_scope or completion['completion_by_question'].get(q, {}).get('workflow')
+                         in {'complete', 'awaiting_classification'})]
+        remaining = [q for q in ids if q not in complete]
+        recovered = [q for q in complete if q in initial_pending or q in recovered_parts]
+        for item in completion['items']:
+            if item['id'] in remaining:
+                reasons.setdefault(item['id'], item.get('attention_reason') or item.get('blocked_reason')
+                                   or '题目仍有待处理资料。')
+        remaining_details = [{"question_id": q, "reason": reasons.get(q) or
+            "未找到可接收的完整原返回；本次未调用模型。"} for q in remaining]
         context.report(1, "本地恢复结束", f"本地恢复 {len(recovered)} 道，仍有 {len(remaining)} 道待处理；模型请求 0 次。")
         return {"outcome": "partial" if remaining else "complete", "model_calls": 0,
                 "requested_count": len(ids), "recovered_count": len(recovered),
@@ -182,7 +218,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                 "failed_count": len(remaining), "remaining": remaining_details,
                 "failures": [{"question_id": row['question_id'], 'category': 'local_recovery',
                               'message': row['reason']} for row in remaining_details],
-                "classification_recovery": classification_recovery, "retryable": False}
+                "link_recovery": link_recovery, "classification_recovery": classification_recovery, "retryable": False}
 
 
 def run_tagging_sync_job(
@@ -290,7 +326,6 @@ def _run_tagging_sync_job_locked(**kwargs: Any) -> dict[str, object]:
     result = _run_distinct_tagging_sync_job_locked(**distinct)
     successful = set(result.get("successful_question_ids", []))
     for target, source in copies.items():
-        kwargs["context"].raise_if_cancelled()
         if source in successful:
             if target in type_only_copies:
                 _copy_question_type_labels(database, source=source, target=target, data_root=root)
@@ -910,6 +945,8 @@ def _run_unified_tagging_analysis(
         )
 
     operation_id = f"tagging-sync:{context.job_id}"
+    if context.job_type == "question_bank_repair":
+        operation_id += f":volume:{curriculum_volume_id or 'unassigned'}"
     tag_request_ids = [
         item.question.question_id for item in work_items if item.analyze_tag
     ]
@@ -930,7 +967,6 @@ def _run_unified_tagging_analysis(
             work_items=work_items,
             progress_callback=analysis_progress,
         )
-        context.raise_if_cancelled()
     items = {
         int(item["question_id"]): item
         for item in workflow.get("items", [])
@@ -976,7 +1012,7 @@ def _run_unified_tagging_analysis(
                     _record_successful_observation(
                         taxonomy_governance or ai_service.taxonomy_governance,
                         question_id=question_id,
-                        generation_id=f"tagging-sync:{context.job_id}",
+                        generation_id=operation_id,
                         proposal_ids=[
                             proposal_id
                             for proposal in question_audit.get("proposals", [])
@@ -1025,13 +1061,12 @@ def _run_unified_tagging_analysis(
                     int(entry["question_id"]) == question_id
                     for entry in failures
                 ):
-                    failures.append(
-                        _failure(
-                            question_id,
-                            'local_storage' if item.get('criteria_error_category') == 'local_storage' else "evidence",
-                            detail=str(item.get("criteria_error_detail") or ""),
-                        )
-                    )
+                    category = str(item.get("criteria_error_category") or "")
+                    failures.append(_failure(
+                        question_id,
+                        category if category in _PUBLIC_FAILURE_MESSAGES else "evidence",
+                        detail=str(item.get("criteria_error_detail") or ""),
+                    ))
         criterion_status = str(
             criterion_audit_by_id.get(question_id, {}).get("status")
             or "not_requested"
@@ -1195,6 +1230,7 @@ def _run_unified_tagging_analysis(
         "analysis_contract": "combined-v3",
         'channel_paused_count': len(not_sent),
         'not_sent_question_ids': not_sent,
+        'stop_category': workflow.get('stop_category', ''),
         "notes": notes,
         "retryable": bool(
             failures or evidence_failed or criterion_failed
@@ -1210,7 +1246,7 @@ def _combined_public_category(category: str) -> str:
         return "missing_image"
     if normalized in {"training_criteria", "criterionqualityerror"}:
         return "training_criteria"
-    if normalized in {"timeout", "parse", "channel_paused", "local_storage"}:
+    if normalized in _PUBLIC_FAILURE_MESSAGES:
         return normalized
     return "unknown"
 

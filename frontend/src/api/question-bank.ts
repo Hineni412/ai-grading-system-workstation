@@ -25,6 +25,7 @@ export const QUESTION_BANK_TAG_TYPES = [
 export type QuestionBankTagType = (typeof QUESTION_BANK_TAG_TYPES)[number]
 
 export type QuestionRepairKind = 'skills' | 'analysis' | 'all'
+export type QuestionBankSubmittedJobType = 'question_bank_repair' | 'question_type_pool'
 export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points' | 'attributes'
 export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match' | 'type_pool'
 export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills' | 'attributes'
@@ -2820,13 +2821,17 @@ export const questionBankApi = {
     return apiClient.request(`/api/question-bank/repair-preview?${query}`,
       { decode: decodeRepairPreview, signal })
   },
-  submitRepair(preview: QuestionRepairPreview, ids: number[], token: string): Promise<JobResponse> {
+  findSubmittedJob(jobType: QuestionBankSubmittedJobType, token: string, signal?: AbortSignal): Promise<JobResponse> {
+    const query = new URLSearchParams({ job_type: jobType, client_request_token: token })
+    return apiClient.request(`/api/question-bank/submitted-job?${query}`, { decode: decodeJobResponse, signal })
+  },
+  submitRepair(preview: QuestionRepairPreview, ids: number[], token: string, requestPlan: AnalysisRequestPlan): Promise<JobResponse> {
     const questionIds = normalizedQuestionIds(ids)
     const revisions = Object.fromEntries(preview.items
       .filter(item => questionIds.includes(item.id)).map(item => [String(item.id), item.revision]))
     return apiClient.request('/api/question-bank/repair-jobs', { method: 'POST', decode: decodeJobResponse,
       body: { kind: preview.kind, question_ids: questionIds, revisions, client_request_token: token,
-        request_plan: repairRequestPlan(preview.items.filter(item => questionIds.includes(item.id))) } })
+        request_plan: requestPlan } })
   },
   submitPoolType(ids: number[], fingerprint: string, token: string): Promise<JobResponse> {
     return apiClient.request('/api/question-bank/pool-type-jobs', { method: 'POST', decode: decodeJobResponse,

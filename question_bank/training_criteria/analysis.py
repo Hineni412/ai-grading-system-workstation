@@ -20,7 +20,7 @@ from dataclasses import fields as dataclass_fields
 from dataclasses import replace as dataclass_replace
 from typing import Any, Literal, Protocol
 
-from backend.llm.errors import classify_transport_error
+from backend.llm.errors import LLMRequestDeferred, classify_transport_error
 from integration.result_cache import ResultCache
 from question_bank.models.tag_schema import (
     MAX_ABILITY_TAGS,
@@ -117,17 +117,24 @@ class AnalysisRecoveryError(RuntimeError):
 
 
 class ProjectionValidationError(ValueError):
-    pass
+    response: GatewayBatchResponse | None = None
 
 
 class GatewayResponseParseError(ValueError):
     """A physical model response arrived but its payload was unusable."""
 
-    def __init__(self, message: str, *, raw_text: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_text: str = "",
+        response: GatewayBatchResponse | None = None,
+    ) -> None:
         super().__init__(message)
         # Raw model output kept for repair-feedback retries; the caller must
         # treat it as untrusted model text and never as local instructions.
         self.raw_text = str(raw_text or "")
+        self.response = response
 
 
 class TaxonomyProjectionReviewRequired(ValueError):
@@ -875,63 +882,86 @@ class CombinedQuestionAnalysisModule:
         inputs = {q.question_id: q for q in questions if q.question_id in original}
         remaining: dict[int, str] = {}
         recovered: set[int] = set()
-        attempted: set[int] = set()
         selected: dict[int, set[str]] = {}
         for qid, question in inputs.items():
             row = original[qid]
-            selected[qid] = (set(needed.get(qid, ())) if needed is not None else {
+            saved_gaps = {
                 name for name, column in (("tag", "tag_status"), ("training_criteria", "criteria_status"))
-                if row[column] not in {"succeeded", "not_requested"}})
+                if row[column] not in {"succeeded", "not_requested"}}
+            selected[qid] = saved_gaps if needed is None else saved_gaps.intersection(needed.get(qid, ()))
             if not selected[qid]:
                 continue
             if row["source_content_hash"] not in compatible_source_content_hashes(question, kind="tag"):
                 remaining[qid] = "题目内容已变化，不能采用原分析返回。"
+                selected[qid].clear()
         records = response_archive.records(operation_id)
+        attempted: dict[int, set[str]] = {}
+        unsent: set[int] = set()
         for record in reversed(records):
-            members = set(int(qid) for qid in record.get("question_sources", {}))
-            ids = (members & set(inputs)) - attempted - set(remaining)
-            ids = {qid for qid in ids if selected[qid]}
-            if not ids:
+            sources = record.get("question_sources", {})
+            members = {int(qid) for qid in sources}
+            requested_parts = _saved_request_projections(record)
+            scopes = {qid: (selected[qid] & requested_parts.get(str(qid), frozenset())) - attempted.get(qid, set())
+                      for qid in sorted(members & inputs.keys())}
+            scopes = {qid: parts for qid, parts in scopes.items() if parts}
+            if not scopes:
                 continue
-            attempted.update(ids)
-            if record.get("state") != "received":
-                remaining.update({qid: "原请求已发送但没有可靠返回；本地恢复不会重发。" for qid in ids})
+            state = response_archive.state(record)
+            if state == "not_sent":
+                unsent.update(scopes)
+                continue
+            for qid, parts in scopes.items():
+                attempted.setdefault(qid, set()).update(parts)
+            if state != "received":
+                for qid in scopes:
+                    remaining.setdefault(qid, "原请求已发送，结果待核对；本地恢复不会重发。")
                 continue
             try:
                 raw = parse_combined_response(str(record.get("raw_response") or ""))
                 items, errors, _ = receive_analysis_results(raw, tuple(sorted(members)))
             except (ValueError, TypeError) as exc:
                 self.repository.reconcile_request_return(record, accepted=False)
-                remaining.update({qid: f"原返回仍不能接收：{_projection_error_detail(exc)}" for qid in ids})
+                for qid in scopes:
+                    remaining.setdefault(qid, f"原返回仍不能接收：{_projection_error_detail(exc)}")
                 continue
             self.repository.reconcile_request_return(record, accepted=True)
-            projection = str(record.get("projection") or "both")
-            for qid in sorted(ids):
+            for qid, parts in scopes.items():
                 question = inputs[qid]
+                if sources[str(qid)] not in compatible_source_content_hashes(question, kind="tag"):
+                    remaining.setdefault(qid, "原返回的题目内容已变化，不能采用。")
+                    continue
                 snapshot = record.get("taxonomy_contracts", {}).get(str(qid))
                 if snapshot != question.taxonomy_snapshot.to_dict():
-                    remaining[qid] = "原候选快照与当前候选不同，请核对后再采用；本次不请求模型。"
+                    remaining.setdefault(qid, "原候选快照与当前候选不同，请核对后再采用；本次不请求模型。")
                     continue
                 if qid not in items:
-                    remaining[qid] = str(errors.get(qid) or "原返回缺少本题完整结果。")
+                    remaining.setdefault(qid, str(errors.get(qid) or "原返回缺少本题完整结果。"))
                     continue
                 if qid in type_only_question_ids or qid in record.get('type_only_question_ids', ()):
                     self._type_only_items.add((operation_id, qid))
                 details = []
-                for part in _selected_projections(projection):
-                    if part not in selected[qid]:
-                        continue
+                for part in sorted(parts):
                     save = self._save_tag if part == "tag" else self._save_criteria
                     detail = save(operation_id, question, items[qid], str(record.get("model_name") or "unknown"))
                     if detail:
                         details.append(detail.detail)
                     else:
                         recovered.add(qid)
+                        selected[qid].discard(part)
                 if details:
                     remaining[qid] = "；".join(details)
         for qid in inputs:
-            if selected[qid] and qid not in attempted and qid not in remaining:
-                remaining[qid] = "未找到持久保存的原始返回；本次未请求模型。"
+            if not selected[qid]:
+                # Keep the reason for an input mismatch, otherwise a recovered
+                # question has no remaining projection to report.
+                if qid in recovered:
+                    remaining.pop(qid, None)
+                continue
+            if qid not in remaining:
+                remaining[qid] = (
+                    "原请求尚未发送；本地恢复没有调用模型。" if qid in unsent
+                    else "未找到持久保存的原始返回；本次未请求模型。"
+                )
         return {**self._summary_with_annotations(operation_id), "model_calls": 0,
                 "recovered_question_ids": sorted(recovered),
                 "remaining": [{"question_id": qid, "reason": reason} for qid, reason in sorted(remaining.items())]}
@@ -1120,6 +1150,7 @@ class CombinedQuestionAnalysisModule:
                 question_ids,
             ),
             "operation_ids": operation_ids,
+            "stop_category": channel_state.get("stop_category", ""),
         }
 
     def criterion_audit_summary(
@@ -1277,10 +1308,8 @@ class CombinedQuestionAnalysisModule:
                 )
                 for item in selected
             }
-            if retry:
-                if not any(status in {"failed", "cancelled"} for status in statuses.values()):
-                    continue
-            elif any(status == "succeeded" for status in statuses.values()):
+            eligible_statuses = {"failed", "cancelled"} if retry else {"pending"}
+            if not any(status in eligible_statuses for status in statuses.values()):
                 continue
             ready.append(question)
 
@@ -1317,11 +1346,25 @@ class CombinedQuestionAnalysisModule:
         processed_batches = 0
         processed_questions = 0
         channel_state = channel_state if channel_state is not None else {}
-        stop_scheduling = bool(channel_state.get('paused'))
-        stop_category = str(channel_state.get('stop_category') or 'channel_paused') if stop_scheduling else 'cancelled'
+        stop_category = str(channel_state.get("stop_category") or "")
         consecutive_channel_failures = int(channel_state.get('failures', 0))
         canary_succeeded = False
         feedback_budget = _gateway_feedback_limit(self.gateway)
+        should_stop = getattr(self.gateway, "should_stop", None)
+
+        def may_dispatch() -> bool:
+            nonlocal stop_category
+            if not stop_category and stop_before_send():
+                stop_category = "cancelled"
+            return not stop_category
+
+        def stop_before_send() -> bool:
+            return bool(stop_category) or (callable(should_stop) and should_stop())
+
+        def stop_after_failure(category: str) -> None:
+            nonlocal stop_category
+            if not stop_category and stops_batch_scheduling(category):
+                stop_category = category
 
         def issue_request(
             executor: ThreadPoolExecutor,
@@ -1352,6 +1395,7 @@ class CombinedQuestionAnalysisModule:
                 projection=projection,
                 operation_id=operation_id,
                 request_id=request_id,
+                **({"should_stop": stop_before_send} if callable(should_stop) else {}),
             )
             future_map[future] = _BatchAttempt(
                 batch=request_batch,
@@ -1410,9 +1454,9 @@ class CombinedQuestionAnalysisModule:
         ) -> None:
             active_limit = worker_count if canary_succeeded else 1
             while (
-                not stop_scheduling
-                and next_batch_index < len(batches)
+                next_batch_index < len(batches)
                 and len(future_map) < active_limit
+                and may_dispatch()
             ):
                 submit_next(executor)
 
@@ -1453,8 +1497,9 @@ class CombinedQuestionAnalysisModule:
                         request_id=attempt.request_id,
                         status="failed",
                         error_category=category,
+                        response=exc.response,
                     )
-                    if attempt.feedback_left > 0 and not stop_scheduling:
+                    if attempt.feedback_left > 0 and may_dispatch():
                         submit_repair(
                             executor,
                             questions=tuple(
@@ -1477,39 +1522,36 @@ class CombinedQuestionAnalysisModule:
                         operation_id=operation_id,
                         batch=batch,
                         projection=projection,
-                        retry=retry,
                         category=category,
                         detail=_projection_error_detail(exc),
+                        repair_scopes=attempt.repair_scopes,
                     )
-                    if stops_batch_scheduling(category):
-                        stop_scheduling = True
-                        stop_category = category
+                    stop_after_failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
                 except Exception as exc:
-                    category = _error_category(exc)
+                    deferred = isinstance(exc, LLMRequestDeferred)
+                    category = (stop_category or "cancelled") if deferred else _error_category(exc)
                     if category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
                         consecutive_channel_failures += 1
-                        if consecutive_channel_failures >= 3:
-                            stop_scheduling = True
+                        if consecutive_channel_failures >= 3 and not stop_category:
                             stop_category = 'channel_paused'
                     self.repository.record_request_finished(
                         request_id=attempt.request_id,
                         status="failed",
-                        error_category=category,
+                        error_category="not_sent" if deferred else category,
+                        response=exc.response if isinstance(exc, ProjectionValidationError) else None,
                     )
                     self._fail_batch(
                         operation_id=operation_id,
                         batch=batch,
                         projection=projection,
-                        retry=retry,
                         category=category,
                         detail=_projection_error_detail(exc),
+                        repair_scopes=attempt.repair_scopes,
                     )
-                    if stops_batch_scheduling(category):
-                        stop_scheduling = True
-                        stop_category = category
+                    stop_after_failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
@@ -1526,8 +1568,9 @@ class CombinedQuestionAnalysisModule:
                         request_id=attempt.request_id,
                         status="failed",
                         error_category=category,
+                        response=response,
                     )
-                    if attempt.feedback_left > 0 and not stop_scheduling:
+                    if attempt.feedback_left > 0 and may_dispatch():
                         submit_repair(
                             executor,
                             questions=tuple(
@@ -1550,13 +1593,11 @@ class CombinedQuestionAnalysisModule:
                         operation_id=operation_id,
                         batch=batch,
                         projection=projection,
-                        retry=retry,
                         category=category,
                         detail=_projection_error_detail(exc),
+                        repair_scopes=attempt.repair_scopes,
                     )
-                    if stops_batch_scheduling(category):
-                        stop_scheduling = True
-                        stop_category = category
+                    stop_after_failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
@@ -1566,18 +1607,17 @@ class CombinedQuestionAnalysisModule:
                         request_id=attempt.request_id,
                         status="failed",
                         error_category=category,
+                        response=response,
                     )
                     self._fail_batch(
                         operation_id=operation_id,
                         batch=batch,
                         projection=projection,
-                        retry=retry,
                         category=category,
                         detail=_projection_error_detail(exc),
+                        repair_scopes=attempt.repair_scopes,
                     )
-                    if stops_batch_scheduling(category):
-                        stop_scheduling = True
-                        stop_category = category
+                    stop_after_failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
@@ -1601,44 +1641,33 @@ class CombinedQuestionAnalysisModule:
                 ] = {}
                 repair_scopes = attempt.repair_scopes
                 for question in batch.questions:
+                    scopes = repair_scopes[question.question_id] if repair_scopes is not None else selected
                     raw = items.get(question.question_id)
                     if raw is None:
                         detail = item_errors[question.question_id]
-                        for selected_projection in selected:
+                        for selected_projection in scopes:
                             note = "tag_error_detail" if selected_projection == "tag" else "criteria_error_detail"
                             self._record_projection_note(operation_id, question.question_id, note, detail)
                         self._fail_question(
                             operation_id=operation_id,
                             question=question,
-                            projection=projection,
-                            retry=retry,
+                            scopes=scopes,
                             category="missing_result",
                         )
                         failed_feedback[question.question_id] = (
                             detail,
                             {},
-                            frozenset(selected),
+                            frozenset(scopes),
                         )
                         continue
-                    scopes = (
-                        repair_scopes.get(question.question_id)
-                        if repair_scopes is not None
-                        else None
-                    )
                     failures: dict[str, _ProjectionFailure] = {}
-                    if "tag" in selected and (
-                        scopes is None or "tag" in scopes
-                    ):
+                    if "tag" in scopes:
                         status = self.repository.projection_status(
                             operation_id,
                             question.question_id,
                             "tag",
                         )
-                        if not retry or status in {
-                            "failed",
-                            "cancelled",
-                            "pending",
-                        }:
+                        if status not in {"succeeded", "not_requested"}:
                             failure = self._save_tag(
                                 operation_id,
                                 question,
@@ -1647,19 +1676,13 @@ class CombinedQuestionAnalysisModule:
                             )
                             if failure:
                                 failures['tag'] = failure
-                    if "training_criteria" in selected and (
-                        scopes is None or "training_criteria" in scopes
-                    ):
+                    if "training_criteria" in scopes:
                         status = self.repository.projection_status(
                             operation_id,
                             question.question_id,
                             "training_criteria",
                         )
-                        if not retry or status in {
-                            "failed",
-                            "cancelled",
-                            "pending",
-                        }:
+                        if status not in {"succeeded", "not_requested"}:
                             failure = self._save_criteria(
                                 operation_id,
                                 question,
@@ -1673,9 +1696,7 @@ class CombinedQuestionAnalysisModule:
                         failed_here = {part for part, failure in failures.items()
                             if failure.category in {'tag_validation', 'evidence_validation', 'criteria_validation'}}
                     for failure in failures.values():
-                        if stops_batch_scheduling(failure.category):
-                            stop_scheduling = True
-                            stop_category = failure.category
+                        stop_after_failure(failure.category)
                     if failed_here:
                         failed_feedback[question.question_id] = (
                             next(failure.detail for part, failure in failures.items() if part in failed_here),
@@ -1685,7 +1706,7 @@ class CombinedQuestionAnalysisModule:
                 if (
                     failed_feedback
                     and attempt.feedback_left > 0
-                    and not stop_scheduling
+                    and may_dispatch()
                 ):
                     submit_repair(
                         executor,
@@ -1714,16 +1735,14 @@ class CombinedQuestionAnalysisModule:
                 finalize(attempt.question_count)
                 fill_available_slots(executor)
 
-        channel_state.update(failures=consecutive_channel_failures,
-                             paused=stop_scheduling and stop_category in {'channel_paused', 'local_storage'},
-                             stop_category=stop_category)
-        if stop_scheduling and next_batch_index < len(batches):
+        may_dispatch()
+        channel_state.update(failures=consecutive_channel_failures, stop_category=stop_category)
+        if stop_category and next_batch_index < len(batches):
             for remaining in batches[next_batch_index:]:
                 self._fail_batch(
                     operation_id=operation_id,
                     batch=remaining,
                     projection=projection,
-                    retry=retry,
                     category=stop_category,
                 )
                 processed_batches += 1
@@ -2096,6 +2115,15 @@ class CombinedQuestionAnalysisModule:
             self._criterion_audits[(str(operation_id), question.question_id)] = (
                 criterion_audit
             )
+        if criterion_audit["status"] == "failed":
+            category = str(criterion_audit.get("category") or "training_criteria")
+            detail = f"训练判定资料未能保存（{criterion_audit.get('error_category') or category}）"
+            self.repository.save_projection(
+                operation_id=operation_id, question_id=question.question_id,
+                projection="training_criteria", status="failed",
+                payload={"validation_error": detail}, error_category=category,
+            )
+            return _ProjectionFailure(detail, category)
         payload = draft.to_dict()
         if question.taxonomy_contract.get("question_type_mode") is True:
             payload["question_type_labels"] = raw["question_type_labels"]
@@ -2304,6 +2332,7 @@ class CombinedQuestionAnalysisModule:
             return {
                 "status": "failed",
                 "error_category": type(exc).__name__,
+                "category": "local_storage" if _error_category(exc) == "local_storage" else "training_criteria",
             }
 
     def _fail_batch(
@@ -2312,20 +2341,20 @@ class CombinedQuestionAnalysisModule:
         operation_id: str,
         batch: PlannedAnalysisBatch,
         projection: AnalysisProjection,
-        retry: bool,
         category: str,
         detail: str = "",
+        repair_scopes: Mapping[int, frozenset[str]] | None = None,
     ) -> None:
         for question in batch.questions:
+            scopes = repair_scopes[question.question_id] if repair_scopes is not None else _selected_projections(projection)
             if detail:
-                for selected in _selected_projections(projection):
+                for selected in scopes:
                     note = "tag_error_detail" if selected == "tag" else "criteria_error_detail"
                     self._record_projection_note(operation_id, question.question_id, note, detail)
             self._fail_question(
                 operation_id=operation_id,
                 question=question,
-                projection=projection,
-                retry=retry,
+                scopes=scopes,
                 category=category,
             )
 
@@ -2334,17 +2363,16 @@ class CombinedQuestionAnalysisModule:
         *,
         operation_id: str,
         question: QuestionAnalysisInput,
-        projection: AnalysisProjection,
-        retry: bool,
+        scopes: Collection[str],
         category: str,
     ) -> None:
-        for item in _selected_projections(projection):
+        for item in scopes:
             status = self.repository.projection_status(
                 operation_id,
                 question.question_id,
                 item,
             )
-            if retry and status not in {"failed", "cancelled"}:
+            if status in {"succeeded", "not_requested"}:
                 continue
             self.repository.save_projection(
                 operation_id=operation_id,
@@ -4358,6 +4386,29 @@ def _selected_projections(
     return (projection,)
 
 
+def _saved_request_projections(record: Mapping[str, Any]) -> dict[str, frozenset[str]]:
+    parts = frozenset(_selected_projections(_projection(record.get("projection") or "both")))
+    result = {qid: parts for qid in record.get("question_sources", {})}
+    # Directional repairs already carry their per-question scope in the
+    # archived prompt. Old receipts retain that input in the same format.
+    messages = record.get("request", {}).get("input", [])
+    try:
+        questions = json.loads(messages[1]["content"][0]["text"])["questions"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return result
+    if not isinstance(questions, list):
+        return result
+    for question in questions:
+        if not isinstance(question, Mapping):
+            continue
+        qid = str(question.get("question_id"))
+        context = question.get("repair_context")
+        scopes = context.get("scopes") if isinstance(context, Mapping) else None
+        if qid in result and isinstance(scopes, list) and scopes:
+            result[qid] = parts.intersection(scopes)
+    return result
+
+
 def gateway_parallel_limit(gateway: QuestionAnalysisGateway) -> int:
     """Use the channel parallelism, bounded to 1..100 for every analysis entry."""
     value = getattr(gateway, "max_parallel_requests", 1)
@@ -4479,6 +4530,8 @@ def _required_text(value: object, field_name: str) -> str:
 
 
 def _error_category(exc: BaseException) -> str:
+    if isinstance(exc, LLMRequestDeferred):
+        return "cancelled"
     if isinstance(exc, AnalysisRecoveryError):
         return exc.category
     from backend.schema_migrations import SchemaVersionError

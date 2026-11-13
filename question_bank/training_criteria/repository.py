@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from question_bank.stored_json import encode_stored_json, load_stored_json
+from question_bank.stored_json import encode_stored_json, load_stored_json, stored_json_text
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
@@ -26,6 +26,17 @@ from question_bank.training_criteria.analysis import (
 class AnalysisResponseArchive:
     """Durable paid inputs/returns; reading a receipt never sends a request."""
 
+    @staticmethod
+    def state(record: Mapping[str, Any]) -> Literal["not_sent", "received", "outcome_unknown"]:
+        state = record.get("state")
+        if state == "received":
+            return "received"
+        if state == "not_sent" and record.get("attempt") == 0:
+            return "not_sent"
+        # Old writers counted at different boundaries. In particular, an old
+        # sending/0 record cannot reliably establish that nothing was sent.
+        return "outcome_unknown"
+
     def __init__(self, data_root: Path) -> None:
         self.root = Path(data_root) / "question_bank" / "analysis_responses"
 
@@ -34,6 +45,52 @@ class AnalysisResponseArchive:
 
     def _path(self, operation_id: str, request_id: str) -> Path:
         return self._directory(operation_id) / (hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:24] + ".json")
+
+    @staticmethod
+    def _link_job_operation(job_id: int) -> str:
+        return f"knowledge-link-job:{int(job_id)}"
+
+    def associate_link_request(self, job_id: int, request_id: str,
+                               question_sources: Mapping[str, str], *,
+                               reused: bool = False) -> None:
+        path = self._path(self._link_job_operation(job_id), request_id)
+        if not path.is_file():
+            self._write_json(path, {"request_id": request_id, "question_sources": dict(question_sources),
+                                   "reused": reused})
+
+    def _read_link_reference(self, operation: str, path: Path) -> dict[str, Any]:
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            request_id, sources = row["request_id"], row["question_sources"]
+            if self._path(operation, request_id) != path or not isinstance(sources, dict):
+                raise ValueError("paid request reference differs")
+            return row
+        except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
+            raise AnalysisRecoveryError("原任务的关联回执索引无法读取；本地恢复不会请求模型。") from exc
+
+    def load_link_reference(self, job_id: int, request_id: str) -> dict[str, Any] | None:
+        operation = self._link_job_operation(job_id)
+        path = self._path(operation, request_id)
+        return self._read_link_reference(operation, path) if path.is_file() else None
+
+    def link_requests(self, job_id: int) -> dict[str, dict[str, Any]]:
+        operation = self._link_job_operation(job_id)
+        references = {}
+        for path in sorted(self._directory(operation).glob("*.json")):
+            row = self._read_link_reference(operation, path)
+            references[row["request_id"]] = row
+        return references
+
+    def load_link_return(self, job_id: int, reference: Mapping[str, Any]) -> dict[str, Any]:
+        request_id = reference["request_id"]
+        record = self.load(request_id, request_id)
+        if record is None:
+            return {"request_id": request_id}
+        if (reference.get("reused") is True or record.get("job_id") == job_id):
+            return record
+        # This task prepared the input but never sent it. A later task may
+        # have since sent the same deterministic request under its own ID.
+        return {"request_id": request_id, "state": "not_sent", "attempt": 0}
 
     def load(self, operation_id: str, request_id: str) -> dict[str, Any] | None:
         path = self._path(operation_id, request_id)
@@ -75,18 +132,30 @@ class AnalysisResponseArchive:
     def prepare_request(self, *, operation_id: str, request_id: str, model_name: str,
                         projection: str, request: Mapping[str, Any],
                         question_sources: Mapping[str, str], taxonomy_contracts: Mapping[str, Any],
-                        type_only_question_ids: Sequence[int] = ()) -> dict[str, Any] | None:
+                        type_only_question_ids: Sequence[int] = (),
+                        normalize_saved_input: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+                        ) -> dict[str, Any] | None:
         existing = self.load(operation_id, request_id)
         sources = dict(question_sources)
         if existing is not None:
             if existing.get("question_sources") != sources or existing.get("projection") != projection:
                 raise AnalysisRecoveryError("原请求的题目版本或分析范围不同，不能采用旧返回。")
-            if existing.get("state") != "received":
+            state = self.state(existing)
+            if state == "received":
+                return existing
+            if state != "not_sent":
                 raise AnalysisRecoveryError("原请求已发送但结果未知；本次不会自动重发。")
-            return existing
+            saved_input = existing.get("request") or {}
+            if normalize_saved_input is not None:
+                saved_input = normalize_saved_input(saved_input)
+            if (existing.get("taxonomy_contracts") != dict(taxonomy_contracts)
+                    or existing.get("requested_model_name") != model_name
+                    or saved_input != dict(request)):
+                raise AnalysisRecoveryError("原请求输入已变化，请重新确认。", category="local_storage")
+            return None
         self._write({
             "operation_id": operation_id, "request_id": request_id,
-            "created_at_ns": time.time_ns(), "state": "sending",
+            "created_at_ns": time.time_ns(), "state": "not_sent",
             "model_name": model_name, "projection": projection,
             "requested_model_name": model_name,
             "question_sources": sources,
@@ -96,13 +165,17 @@ class AnalysisResponseArchive:
         })
         return None
 
-    def record_attempt(self, operation_id: str, request_id: str, attempt: int) -> None:
+    def record_attempt(self, operation_id: str, request_id: str, attempt: int, *,
+                       job_id: int | None = None) -> Callable[[], None]:
         record = self.load(operation_id, request_id)
         if record is None:
             raise AnalysisRecoveryError("请求回执缺失，本次不再发送。")
-        record["attempt"] = attempt
-        record['call_id'] = hashlib.sha256(f'{request_id}\0{attempt}'.encode('utf-8')).hexdigest()[:24]
-        self._write(record)
+        started = {**record, "state": "sending", "attempt": attempt,
+                   "call_id": hashlib.sha256(f'{request_id}\0{attempt}'.encode('utf-8')).hexdigest()[:24]}
+        if job_id is not None:
+            started["job_id"] = job_id
+        self._write(started)
+        return lambda: self._write(record)
 
     def receive(self, operation_id: str, request_id: str, *, raw_text: str,
                 model_name: str, usage: Mapping[str, Any], latency_ms: int) -> dict[str, Any]:
@@ -119,13 +192,17 @@ class AnalysisResponseArchive:
 
     def mark_unknown(self, operation_id: str, request_id: str) -> None:
         record = self.load(operation_id, request_id)
-        if record is not None and record.get("state") != "received":
+        if record is not None and record.get("state") == "sending":
             record["state"] = "outcome_unknown"
             self._write(record)
 
     def _write(self, record: Mapping[str, Any]) -> None:
+        self._write_json(self._path(str(record["operation_id"]), str(record["request_id"])), record)
+
+    @staticmethod
+    def _write_json(path: Path, record: Mapping[str, Any]) -> None:
         try:
-            write_json_atomic(self._path(str(record["operation_id"]), str(record["request_id"])), record)
+            write_json_atomic(path, record)
         except OSError as exc:
             raise AnalysisRecoveryError("模型输入或返回存档失败，已停止后续发送；请保留原任务。", category="response_archive") from exc
 
@@ -139,8 +216,10 @@ class CombinedAnalysisRepository:
     def operation_ids(self, root_operation: str) -> list[str]:
         with connect(self.db_path) as connection:
             return [str(row[0]) for row in connection.execute(
-                "SELECT operation_id FROM question_analysis_operations WHERE operation_id IN (?,?,?) ORDER BY created_at,operation_id",
-                (root_operation, root_operation + ":tag", root_operation + ":evidence"))]
+                "SELECT operation_id FROM question_analysis_operations "
+                "WHERE operation_id IN (?,?,?) OR operation_id GLOB ? ORDER BY created_at,operation_id",
+                (root_operation, root_operation + ":tag", root_operation + ":evidence",
+                 root_operation + ":volume:*"))]
 
     def reconcile_request_return(self, record: Mapping[str, Any], *, accepted: bool) -> None:
         usage = record.get("usage") or {}
@@ -375,9 +454,12 @@ class CombinedAnalysisRepository:
                 raise KeyError((operation_id, question_id))
             current = str(row["projection_status"])
             if current == "succeeded":
+                current_payload = row["projection_payload"]
+                if projection != "tag" and current_payload is not None:
+                    current_payload = stored_json_text(current_payload)
                 if (
                     status == "succeeded"
-                    and row["projection_payload"] == stored_payload
+                    and current_payload == stored_payload
                 ):
                     return
                 raise AnalysisConflictError(

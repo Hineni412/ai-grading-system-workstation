@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
@@ -92,6 +93,31 @@ def valid_marker(record, *, source_hash=None, evidence_version_id=None, release_
         and (taxonomy_revision is None or scope.get('taxonomy_revision') == taxonomy_revision)
         and (candidate_fingerprint is None or scope.get('candidate_fingerprint') == candidate_fingerprint))
 
+def reconcile_marker_sends(saved, data_root):
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    from question_bank.training_criteria.analysis import AnalysisRecoveryError
+
+    archive = AnalysisResponseArchive(data_root)
+    requests = {(row['request_id'], row.get('job_id')) for rows in saved.values() for row in rows.values()
+                if row.get('state') == 'sending' and row.get('request_id')}
+    unsent = set()
+    for request_id, job_id in requests:
+        try:
+            reference = archive.load_link_reference(job_id, request_id) if isinstance(job_id, int) else None
+            record = (archive.load_link_return(job_id, reference) if reference is not None
+                      else archive.load(request_id, request_id))
+            if record is not None and (archive.state(record) == 'not_sent'
+                    or (reference is None and record.get('job_id') not in (None, job_id))):
+                unsent.add((request_id, job_id))
+        except AnalysisRecoveryError:
+            # An unreadable archive cannot establish that the request was unsent.
+            continue
+    if not unsent:
+        return saved
+    return {qid: {key: ({**row, 'state': 'not_sent'} if row.get('state') == 'sending'
+                        and (row.get('request_id'), row.get('job_id')) in unsent else row) for key, row in rows.items()}
+            for qid, rows in saved.items()}
+
 
 def initial_no_match(connection, question, field, reason, candidates, *, point_id='', evidence_version_id=''):
     """Freeze the exact first-round scope; it is not yet a reserve decision."""
@@ -119,7 +145,7 @@ def build_completion_work(db_path, data_root, ids, governance):
     with connect(db_path, data_root=data_root) as conn:
         profiles = load_profiles(db_path, list(inputs), connection=conn, data_root=data_root,
             question_inputs=inputs, verify_source=True)
-        saved = markers(conn, inputs)
+        saved = reconcile_marker_sends(markers(conn, inputs), data_root)
         reviews = reviewed_skill_points(conn, inputs)
         links = load_point_links(db_path, [p['evidence_version_id'] for p in profiles.values()
             if p.get('available')], release.release_id, connection=conn)
@@ -231,7 +257,8 @@ def receive_completion(parsed):
     return {qid: ([] if qid in duplicates else rows) for qid, rows in result.items()}
 
 
-def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxonomy_governance=None):
+def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxonomy_governance=None,
+                     recovery_job_id=None):
     """One write boundary. Merge only still-missing fields and preserve all other data."""
     from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
     from question_bank.solution_evidence.part_assessments import load_profiles
@@ -274,9 +301,19 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
         effective = load_point_links(db_path, [version], release, connection=conn).get(version, {})
         reviews = reviewed_skill_points(conn, [qid]).get(version, {})
         teacher = any(link.source_kind == 'teacher' for rows in effective.values() for link in rows)
+        saved = (reconcile_marker_sends(markers(conn, [qid]), data_root).get(qid, {})
+                 if recovery_job_id is not None else {})
         pending_links = {}
         for unit in item['units']:
             field, pid = unit['field'], unit['point_id']
+            prior = saved.get((field, pid))
+            if prior and prior.get('source_hash') == item['source_hash'] and prior.get('evidence_version_id') == version:
+                if prior.get('state') in {'matched', 'no_match'}:
+                    continue
+                if (prior.get('request_id') and prior.get('state') != 'not_sent'
+                        and (prior.get('job_id') != recovery_job_id
+                             or prior.get('request_id') != item.get('request_id'))):
+                    continue
             row = by_unit.get((field, pid))
             record = {key: value for key, value in unit.items() if key not in {'point', 'initial', 'part_id'}}
             record.update(source_hash=item['source_hash'], evidence_version_id=version,
@@ -320,6 +357,8 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                             'evidence_point_id': pid, 'links': []})
                         bucket['links'].extend({'term_id': key, 'stable_key': key, 'role': role} for key in ids)
                     record.update(state='matched', reason=reason, full_scope=True)
+            if prior == {'status': MARKER, **record}:
+                continue
             save_marker(conn, qid, record)
             results.append({'question_id': qid, 'field': field, 'point_id': pid,
                 'state': record['state'], 'reason': record['reason']})
@@ -344,28 +383,54 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
     return results
 
 
-def recover_completion(db_path, data_root, ids, *, job_id):
+def recover_completion(db_path, data_root, ids, *, source_job_id, taxonomy_governance=None):
     """Adopt only the exact paid return. Never construct a model service."""
+    from question_bank.training_criteria.analysis import AnalysisRecoveryError
     from question_bank.training_criteria.repository import AnalysisResponseArchive
     from backend.llm.json_repair import parse_json_object_locally
     archive = AnalysisResponseArchive(data_root)
     with connect(db_path, data_root=data_root) as conn:
         saved = markers(conn, ids)
-    requests = {m['request_id'] for rows in saved.values() for m in rows.values()
-                if m.get('request_id') and m.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}}
+    ids = set(ids)
+    references = archive.link_requests(source_job_id)
+    requests = {request_id: ids & set(map(int, reference['question_sources']))
+                for request_id, reference in references.items() if request_id.startswith('intake-completion:')}
+    for qid, rows in saved.items():
+        for marker in rows.values():
+            if (marker.get('job_id') == source_job_id and marker.get('request_id')
+                    and marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}):
+                requests.setdefault(marker['request_id'], set()).add(qid)
     summary = {'model_calls': 0, 'results': [], 'remaining': []}
-    for request_id in sorted(requests):
-        record = archive.load(request_id, request_id)
-        if record is None or record.get('state') != 'received':
-            summary['remaining'].append('原六册请求没有可靠返回；本地恢复不会重发')
+    for request_id, question_ids in sorted(requests.items()):
+        if not question_ids:
             continue
-        request = record['request']
         try:
+            reference = references.get(request_id)
+            record = (archive.load_link_return(source_job_id, reference) if reference is not None
+                      else archive.load(request_id, request_id))
+        except AnalysisRecoveryError:
+            record = None
+        state = archive.state(record) if record is not None else 'outcome_unknown'
+        if state != 'received':
+            reason = '原六册请求尚未发送' if state == 'not_sent' else '原六册请求没有可靠返回'
+            summary['remaining'].extend({'question_id': qid, 'reason': reason} for qid in sorted(question_ids))
+            continue
+        try:
+            request = record['request']
+            if request.get('mode') != 'intake_completion':
+                raise ValueError('原回执不是六册补打请求')
             response = receive_completion(parse_json_object_locally(record['raw_response']).payload)
-            for item in request['completion_items']:
-                if item['question_id'] in ids:
-                    summary['results'].extend(apply_completion(db_path, data_root, item,
-                        response.get(item['question_id']), request['candidate_catalogs'], job_id=job_id))
         except (ValueError, KeyError, TypeError) as exc:
-            summary['remaining'].append(str(exc))
+            summary['remaining'].extend({'question_id': qid, 'reason': str(exc)} for qid in sorted(question_ids))
+            continue
+        for item in request.get('completion_items', ()):
+            qid = item['question_id']
+            if qid not in question_ids:
+                continue
+            try:
+                summary['results'].extend(apply_completion(db_path, data_root, item,
+                    response.get(qid), request['candidate_catalogs'], job_id=source_job_id,
+                    taxonomy_governance=taxonomy_governance, recovery_job_id=source_job_id))
+            except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+                summary['remaining'].append({'question_id': qid, 'reason': str(exc)})
     return summary

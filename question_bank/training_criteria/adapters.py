@@ -5,14 +5,16 @@ import mimetypes
 import re
 import sqlite3
 import threading
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
 from backend.llm import LLMRequestKind, usage_fields
+from backend.llm.errors import LLMRequestDeferred
 from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.policy import policy_from_profile
 from question_bank.database.schema import connect
@@ -492,6 +494,7 @@ class OpenAICombinedAnalysisGateway:
         projection: AnalysisProjection,
         operation_id: str,
         request_id: str,
+        should_stop: Callable[[], bool] | None = None,
     ) -> GatewayBatchResponse:
         started = perf_counter()
         allowed_ids = controlled_term_ids_from_questions(batch.questions)
@@ -523,25 +526,33 @@ class OpenAICombinedAnalysisGateway:
             normalized_usage = dict(saved.get("usage") or {})
             latency_ms = int(saved.get("latency_ms") or 0)
         else:
-            attempt = 0
+            from backend.llm.transport import LLMProtocolAdapter
 
-            def next_attempt() -> int:
-                nonlocal attempt
-                attempt += 1
-                archive.record_attempt(operation_id, request_id, attempt)
-                return attempt
+            def record_attempt(attempt: int) -> Callable[[], None]:
+                return archive.record_attempt(operation_id, request_id, attempt)
 
             options = {}
-            if archive is not None:
-                from backend.llm.transport import LLMProtocolAdapter
-                if isinstance(self.protocol_adapter, LLMProtocolAdapter):
-                    options["_next_attempt"] = next_attempt
+            if isinstance(self.protocol_adapter, LLMProtocolAdapter):
+                if should_stop is not None:
+                    options["should_stop"] = should_stop
+                if archive is not None:
+                    options["_record_attempt"] = record_attempt
+            else:
+                if should_stop is not None and should_stop():
+                    raise LLMRequestDeferred()
+                if archive is not None:
+                    restore_attempt = record_attempt(1)
+                    if should_stop is not None and should_stop():
+                        restore_attempt()
+                        raise LLMRequestDeferred()
             try:
                 response = self.protocol_adapter.responses(
                     request_kind=LLMRequestKind.TAGGING, model=self.model_name,
                     request_id=request_id, operation_id=operation_id,
                     allow_retry=self.max_auto_retries > 0, kwargs=request, **options,
                 )
+            except LLMRequestDeferred:
+                raise
             except Exception:
                 if archive is not None:
                     archive.mark_unknown(operation_id, request_id)
@@ -553,17 +564,8 @@ class OpenAICombinedAnalysisGateway:
             if archive is not None:
                 archive.receive(operation_id, request_id, raw_text=output_text,
                                 model_name=response_model, usage=normalized_usage, latency_ms=latency_ms)
-        try:
-            payload = parse_combined_response(output_text)
-        except ProjectionValidationError:
-            raise
-        except (TypeError, ValueError) as exc:
-            raise GatewayResponseParseError(
-                "combined model response JSON parsing failed",
-                raw_text=output_text,
-            ) from exc
-        return GatewayBatchResponse(
-            payload=dict(payload),
+        received = GatewayBatchResponse(
+            payload={},
             model_name=response_model,
             usage=GatewayUsage(
                 prompt_tokens=int(
@@ -578,6 +580,17 @@ class OpenAICombinedAnalysisGateway:
             ),
             latency_ms=latency_ms,
         )
+        try:
+            payload = parse_combined_response(output_text)
+        except ProjectionValidationError as exc:
+            exc.response = received
+            raise
+        except (TypeError, ValueError) as exc:
+            raise GatewayResponseParseError(
+                "combined model response JSON parsing failed",
+                raw_text=output_text, response=received,
+            ) from exc
+        return replace(received, payload=dict(payload))
 
 
 def parse_combined_response(output_text: str) -> Mapping[str, Any]:

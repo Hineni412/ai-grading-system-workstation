@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
-import { questionBankApi, analysisIntakeCostNote, repairRequestPlan, type QuestionRepairKind, type QuestionRepairPart, type QuestionRepairPreview } from '../../api/question-bank'
-import { ApiError, isAmbiguousWriteError } from '../../api/errors'
+import { questionBankApi, analysisIntakeCostNote, repairRequestPlan, type AnalysisRequestPlan, type QuestionRepairKind, type QuestionRepairPart, type QuestionRepairPreview } from '../../api/question-bank'
+import { ApiError } from '../../api/errors'
+import { isRecord } from '../../api/validation'
 import { useJobStore } from '../../stores/jobs'
 import { useQuestionBankStore } from '../../stores/question-bank'
-import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
+import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
+import { isQuestionIdList, matchesSubmittedQuestionIds, usePaidQuestionBankJob } from './use-paid-question-bank-job'
 import {
   itemRepairSteps, processingCounts, repairReason, repairStepMeta, repairStepParts, repairStepsForKind, todoLane,
   type RepairItem, type RepairStepKey,
@@ -17,7 +19,7 @@ const emit = defineEmits<{ close: []; refreshed: []; openQuestion: [ref: { quest
 const jobs = useJobStore()
 const bank = useQuestionBankStore()
 const preview = ref<QuestionRepairPreview | null>(null)
-const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | 'running'>('loading')
+const state = ref<'loading' | 'ready' | 'error' | 'running'>('loading')
 const revalidating = ref(false)
 const refreshFailed = ref(false)
 const recoveryBusy = ref(false)
@@ -25,21 +27,21 @@ const message = ref('')
 const activeJobId = ref<number | null>(null)
 const job = computed(() => activeJobId.value ? jobs.jobs[activeJobId.value] : undefined)
 const criteriaIds = computed(() => new Set((preview.value?.criteria_review ?? []).map(row => row.id)))
-const ambiguousIds = ref<number[] | null>(null)
-const frozenTotal = ref<number | null>(null)
+const frozenIds = ref<number[] | null>(null)
 const openStep = ref<RepairStepKey | null>(null)
 const afterPreview = ref<QuestionRepairPreview | null>(null)
 
 /* 提交集合 = AI 泳道题：未阻断且不在判定点退回清单，仍限 500 题。 */
 const eligibleItems = computed(() => preview.value?.items.filter(item => !item.blocked_reason && !criteriaIds.value.has(item.id)) ?? [])
 const targetIds = computed(() => eligibleItems.value.slice(0, 500).map(item => item.id))
-const targetItems = computed(() => eligibleItems.value.slice(0, 500))
+const targetItems = computed(() => {
+  const ids = frozenIds.value
+  if (!ids) return eligibleItems.value.slice(0, 500)
+  const original = new Set(ids)
+  return preview.value?.items.filter(item => original.has(item.id)) ?? []
+})
 const costNote = computed(() => analysisIntakeCostNote(repairRequestPlan(targetItems.value)))
-const titleCount = computed(() => (
-  state.value === 'ambiguous' && ambiguousIds.value
-    ? ambiguousIds.value.length
-    : (frozenTotal.value ?? targetIds.value.length)
-))
+const titleCount = computed(() => frozenIds.value?.length ?? targetIds.value.length)
 const stepKeys = computed(() => repairStepsForKind(props.kind))
 const steps = computed(() => stepKeys.value
   .map(key => ({ key, meta: repairStepMeta[key], items: targetItems.value.filter(item => itemRepairSteps(item).includes(key)) }))
@@ -129,9 +131,72 @@ function toggleStep(key: RepairStepKey) { openStep.value = key }
 watch(steps, value => { if (!value.some(step => step.key === openStep.value)) openStep.value = value[0]?.key ?? null })
 
 let controller: AbortController | undefined
+let resultController: AbortController | undefined
 let returnTarget: HTMLElement | null = null
-let token = ''
-const storageKey = computed(() => `question-bank-repair:all:${props.kind}`)
+
+interface RepairInput {
+  preview: QuestionRepairPreview
+  ids: number[] | null
+  requestPlan?: AnalysisRequestPlan
+}
+
+function repairRequestMatches(result: JobResponse, input: RepairInput, token: string) {
+  const aliases = result.payload.repair_request_kinds
+  const confirmedKind = result.payload.client_request_token === token
+    ? result.payload.kind
+    : isRecord(aliases) ? aliases[token] : undefined
+  if (confirmedKind !== input.preview.kind) return false
+  if (input.requestPlan) {
+    const plan = result.payload.request_plan
+    const fields = Object.entries(input.requestPlan)
+    if (!isRecord(plan) || Object.keys(plan).length !== fields.length
+      || !fields.every(([key, value]) => plan[key] === value)) return false
+  }
+  const ids = input.ids ?? result.payload.question_ids
+  const revisions = result.payload.revisions
+  if (!isQuestionIdList(ids) || !matchesSubmittedQuestionIds(result, ids) || !isRecord(revisions)) return false
+  const original = new Map(input.preview.items.map(item => [item.id, item.revision]))
+  return ids.every(id => original.has(id) && revisions[String(id)] === original.get(id))
+}
+
+const paid = usePaidQuestionBankJob<RepairInput>({
+  storageKey: () => `question-bank-repair:all:${props.kind}`,
+  jobType: 'question_bank_repair',
+  readInput(saved) {
+    if (!isRecord(saved.preview) || saved.preview.kind !== props.kind || !Array.isArray(saved.preview.items)) return null
+    const ids = saved.ids === undefined ? null : saved.ids
+    if (ids !== null && !isQuestionIdList(ids)) return null
+    return {
+      preview: saved.preview as unknown as QuestionRepairPreview,
+      ids,
+      ...(isRecord(saved.requestPlan) ? { requestPlan: saved.requestPlan as unknown as AnalysisRequestPlan } : {}),
+    }
+  },
+  submit: (input, token) => questionBankApi.submitRepair(input.preview, input.ids!, token, input.requestPlan!),
+  matchesRequest: repairRequestMatches,
+  onJob(result, input) {
+    preview.value = input.preview
+    frozenIds.value = input.ids ?? (isQuestionIdList(result.payload.question_ids) ? result.payload.question_ids : null)
+    activeJobId.value = result.id
+    state.value = 'running'
+  },
+  onRejection(error) {
+    state.value = 'error'
+    if (error instanceof ApiError && error.code === 'repair_plan_conflict') {
+      message.value = error.message
+      return
+    }
+    message.value = error instanceof ApiError && error.status === 409
+      ? '缺失清单已变化，请重新统计后确认。'
+      : '补齐任务未能提交，请重新统计后重试。'
+  },
+  onSettledElsewhere() {
+    state.value = 'error'
+    message.value = '上次确认已结束，请重新统计后查看。'
+  },
+})
+const { pending, action: paidAction, notice: paidNotice } = paid
+
 function cachedPreview(): QuestionRepairPreview | null {
   const exact = bank.repairPreviews.get(props.kind)
   if (exact) return exact
@@ -198,92 +263,88 @@ watch(() => bank.repairPreviews.get('all'), () => {
   state.value = 'ready'
   revalidating.value = true
 })
-watch(() => props.open, (open, previous) => {
-  if (!open) {
-    if (previous && job.value && !TERMINAL_JOB_STATUSES.has(job.value.status)) jobs.announce(job.value.id)
-    controller?.abort()
-    return
-  }
-  returnTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  frozenTotal.value = null
+watch([() => props.open, () => props.kind], ([open], [previousOpen]) => {
+  if (previousOpen && job.value && !TERMINAL_JOB_STATUSES.has(job.value.status)) jobs.announce(job.value.id)
+  controller?.abort()
+  resultController?.abort()
+  const restoredRequest = paid.reset(open)
+  if (!open) return
+  if (!previousOpen) returnTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  message.value = ''
+  recoveryBusy.value = false
+  revalidating.value = false
+  refreshFailed.value = false
+  preview.value = null
+  frozenIds.value = null
   openStep.value = null
   afterPreview.value = null
+  activeJobId.value = null
+  if (restoredRequest) {
+    state.value = 'ready'
+    return
+  }
   const restored = Object.values(jobs.jobs).filter(j => j.job_type === 'question_bank_repair'
     && j.payload.kind === props.kind).sort((a, b) => b.id - a.id)[0]
   activeJobId.value = restored?.id ?? null
-  const pending = localStorage.getItem(storageKey.value)
-  if (pending) {
-    try {
-      const saved = JSON.parse(pending) as { preview: QuestionRepairPreview; token: string; ids?: unknown }
-      if (!/^[0-9a-f]{32}$/.test(saved.token) || saved.preview.kind !== props.kind) throw new Error()
-      ambiguousIds.value = Array.isArray(saved.ids)
-        && saved.ids.every(id => Number.isSafeInteger(id) && Number(id) > 0)
-        ? saved.ids as number[] : null
-      preview.value = saved.preview; token = saved.token; state.value = 'ambiguous'
-      message.value = '上次提交结果尚未确认；请找回原任务，避免重复请求。'
-      return
-    } catch { localStorage.removeItem(storageKey.value) }
-  }
   if (restored && !TERMINAL_JOB_STATUSES.has(restored.status)) { state.value = 'running'; return }
   void load()
 }, { immediate: true })
-async function start() {
+function start() {
   if (!preview.value || !targetIds.value.length || revalidating.value || refreshFailed.value
-    || (state.value !== 'ready' && state.value !== 'ambiguous')) return
-  const original = preview.value
-  const ids = state.value === 'ambiguous' && ambiguousIds.value ? ambiguousIds.value : targetIds.value
-  if (!ids.length) return
-  if (state.value !== 'ambiguous') token = crypto.randomUUID().replace(/-/g, '')
-  frozenTotal.value = ids.length
-  localStorage.setItem(storageKey.value, JSON.stringify({ preview: original, token, ids }))
-  state.value = 'submitting'; message.value = ''
-  try {
-    const result = await questionBankApi.submitRepair(original, ids, token)
-    activeJobId.value = result.id; jobs.track(result, { announce: false }); state.value = 'running'
-    localStorage.removeItem(storageKey.value)
-  } catch (error) {
-    if (isAmbiguousWriteError(error)) { state.value = 'ambiguous'; message.value = '提交结果尚未确认。找回本次任务会沿用原请求编号。'; return }
-    localStorage.removeItem(storageKey.value)
-    state.value = 'error'
-    message.value = error instanceof ApiError && error.status === 409 ? '缺失清单已变化，请重新统计后确认。' : '补齐任务未能提交，请重新统计后重试。'
-  }
+    || state.value !== 'ready') return
+  void paid.submit({ preview: preview.value, ids: targetIds.value, requestPlan: repairRequestPlan(targetItems.value) })
 }
 async function recoverSaved() {
   if (!job.value || recoveryBusy.value || !TERMINAL_JOB_STATUSES.has(job.value.status)) return
+  const signal = paid.viewSignal()
+  const jobId = job.value.id
+  const isCurrent = () => signal?.aborted === false && activeJobId.value === jobId
   recoveryBusy.value = true
   try {
-    const restored = await questionBankApi.recoverTagging(job.value.id)
+    const restored = await questionBankApi.recoverTagging(jobId)
     jobs.track(restored)
     bank.invalidateRepairPreviews()
-    message.value = '本地恢复已提交，可在任务中心查看；只补原返回可恢复的缺项，模型请求为 0 次。'
+    if (isCurrent()) message.value = '本地恢复已提交，可在任务中心查看；只补原返回可恢复的缺项，模型请求为 0 次。'
   } catch {
-    message.value = '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
+    if (isCurrent()) message.value = '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
   } finally {
-    recoveryBusy.value = false
+    if (isCurrent()) recoveryBusy.value = false
   }
 }
-watch(() => job.value?.status, (status, previous) => {
-  if (status && TERMINAL_JOB_STATUSES.has(status) && status !== previous) {
-    bank.invalidateRepairPreviews()
-    emit('refreshed')
-    void bank.loadRepairPreview('all')
-      .then(value => { afterPreview.value = value })
-      .catch(() => {})
-  }
+watch([activeJobId, () => job.value?.status], ([jobId, status]) => {
+  resultController?.abort()
+  if (!props.open || state.value !== 'running' || !jobId || !status || !TERMINAL_JOB_STATUSES.has(status)) return
+  bank.invalidateRepairPreviews()
+  emit('refreshed')
+  const requestController = new AbortController()
+  resultController = requestController
+  void bank.loadRepairPreview('all', requestController.signal)
+    .then(value => {
+      if (!requestController.signal.aborted && activeJobId.value === jobId) afterPreview.value = value
+    })
+    .catch(() => {})
 })
+function showRemaining() {
+  activeJobId.value = null
+  afterPreview.value = null
+  recoveryBusy.value = false
+  frozenIds.value = null
+  void load()
+}
 function restoreFocus(event: Event) { event.preventDefault(); returnTarget?.focus({ preventScroll: true }) }
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => { controller?.abort(); resultController?.abort() })
 </script>
 
 <template>
   <AppDialog :open="open" :title="'AI 整理 · 题库资料'" description="全部试卷 · 只补缺失资料" width="wide" class="qb-repair-dialog qb-repair-dialog-v3" @update:open="value => { if (!value) emit('close') }" @close-auto-focus="restoreFocus">
-    <p v-if="state === 'loading'" role="status">正在统计题目和缺失部分…</p>
-    <p v-if="message" role="alert">{{ message }}</p>
-    <div v-if="completion" class="qb-focus-muted" aria-label="分析完成范围">
+    <p v-if="!pending && state === 'loading'" role="status">正在统计题目和缺失部分…</p>
+    <p v-if="paidNotice || message" role="alert">{{ paidNotice || message }}</p>
+    <div v-if="completion && (!pending || paidAction === 'submitting')" class="qb-focus-muted" aria-label="分析完成范围">
       <p>全部 {{ completion.question_count }} 道去重题：完成 {{ results.complete }} 道 · 完成·待归类 {{ results.awaiting }} 道 · 需处理 {{ results.attention }} 道。</p>
       <p>本次只补缺少的资料。已有前置技能、明确无匹配的分类保留，不要求重打。</p>
     </div>
-    <template v-if="state === 'running' && job">
+    <p v-if="pending && paidAction !== 'submitting'">上次确认范围{{ pending.input.ids ? `为 ${pending.input.ids.length} 道题` : '已保存' }}。找回任务只查询进度。</p>
+    <template v-else-if="state === 'running' && job">
       <template v-if="jobDone && preview">
         <p class="qb-repair-lead">{{ doneSummary }}</p>
         <div v-if="doneSteps.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="整理结果"><button v-for="step in doneSteps" :key="step.key" :class="{ 'is-active': openStep === step.key }" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>补上 {{ step.counts.ok }} / {{ step.count }} 题</small></button></nav><section v-if="stepPanelDone" class="qb-focus-detail"><h3>{{ stepPanelDone.step.meta.title }}</h3><p class="qb-focus-muted">{{ stepPanelDone.header }}</p><ul class="qb-evidence-list"><template v-for="group in stepPanelDone.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="entry in group.items" :key="entry.item.id"><div><b>第 {{ entry.item.question_number }} 题</b><span>{{ entry.item.stem_preview }}</span></div><small>{{ entry.dest === 'ok' ? '补上' : doneDestMeta[entry.dest] }}{{ entry.note ? '：'+entry.note : '' }}</small></li></template></ul></section></div>
@@ -292,7 +353,7 @@ onBeforeUnmount(() => controller?.abort())
       <p v-if="jobs.syncErrors[job.id]" role="alert">进度暂时无法更新，任务可能仍在进行。<AppButton variant="ghost" size="small" @click="jobs.refresh(job.id)">更新进度</AppButton></p>
       <ul v-if="remaining.length && !jobDone" class="qb-repair-results"><li v-for="item in remaining" :key="item.id">第 {{ item.question_number }} 题：{{ item.reason }}</li></ul>
       <ul v-if="notes.length" class="qb-repair-results"><li v-for="item in notes" :key="item.id">第 {{ item.question_number }} 题：{{ item.message }}</li></ul>
-      <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" @click="activeJobId = null; frozenTotal = null; load()">重新查看剩余缺失</AppButton>
+      <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" @click="showRemaining">重新查看剩余缺失</AppButton>
       <AppButton v-if="TERMINAL_JOB_STATUSES.has(job.status)" variant="secondary" :disabled="recoveryBusy" @click="recoverSaved">本地恢复已有结果 · 不调用模型</AppButton>
     </template>
     <template v-else-if="preview">
@@ -307,10 +368,11 @@ onBeforeUnmount(() => controller?.abort())
       </template>
       <p v-else>当前没有可由 AI 补齐的题目。分类储备积累后可以统一整理，资料待核对的题目需要你确认。</p>
     </template>
-    <AppButton v-if="state === 'error' || refreshFailed" variant="secondary" @click="load">重新统计</AppButton>
+    <AppButton v-if="!pending && (state === 'error' || refreshFailed)" variant="secondary" @click="load">重新统计</AppButton>
     <template #footer>
       <AppButton variant="secondary" @click="emit('close')">{{ state === 'running' && job && !TERMINAL_JOB_STATUSES.has(job.status) ? '转到后台' : '关闭' }}</AppButton>
-      <AppButton v-if="targetIds.length && (state === 'ready' || state === 'submitting' || state === 'ambiguous')" variant="primary" :disabled="revalidating || refreshFailed || state === 'submitting'" @click="start">{{ state === 'ambiguous' ? '找回本次任务' : state === 'submitting' ? '正在提交…' : '确认补齐 · '+titleCount+' 题' }}</AppButton>
+      <AppButton v-if="pending" variant="primary" :disabled="!!paidAction" @click="paid.find">{{ paidAction === 'submitting' ? '正在提交…' : paidAction === 'checking' ? '正在找回…' : '找回本次任务' }}</AppButton>
+      <AppButton v-else-if="targetIds.length && state === 'ready'" variant="primary" :disabled="revalidating || refreshFailed" @click="start">确认补齐 · {{ titleCount }} 题</AppButton>
     </template>
   </AppDialog>
 </template>

@@ -5,10 +5,9 @@ import math
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from itertools import count
 
 from .diagnostics import JsonlDiagnosticJournal
-from .errors import LLMErrorCategory, LLMRequestDeferred, classify_llm_error, is_retryable_error
+from .errors import LLMErrorCategory, LLMRequestDeferred, classify_llm_error
 from .execution import (
     execution_scope_key,
     execution_snapshot_from_profile,
@@ -147,7 +146,7 @@ class LLMGateway:
         compatibility_fallback: str = "",
         planned_parameter_fallback: bool = False,
         timeout_override_seconds: float | None = None,
-        _next_attempt: Callable[[], int] | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> object:
         return self._execute(
@@ -160,9 +159,8 @@ class LLMGateway:
             operation_id=operation_id,
             allow_retry=allow_retry,
             compatibility_fallback=compatibility_fallback,
-            planned_parameter_fallback=planned_parameter_fallback,
             timeout_override_seconds=timeout_override_seconds,
-            next_attempt=_next_attempt,
+            record_attempt=_record_attempt,
             should_stop=should_stop,
         )
 
@@ -179,7 +177,8 @@ class LLMGateway:
         compatibility_fallback: str = "",
         planned_parameter_fallback: bool = False,
         timeout_override_seconds: float | None = None,
-        _next_attempt: Callable[[], int] | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> object:
         return self._execute(
             protocol=LLMProtocol.RESPONSES,
@@ -191,9 +190,9 @@ class LLMGateway:
             operation_id=operation_id,
             allow_retry=allow_retry,
             compatibility_fallback=compatibility_fallback,
-            planned_parameter_fallback=planned_parameter_fallback,
             timeout_override_seconds=timeout_override_seconds,
-            next_attempt=_next_attempt,
+            record_attempt=_record_attempt,
+            should_stop=should_stop,
         )
 
     def _execute(
@@ -208,10 +207,9 @@ class LLMGateway:
         operation_id: object | None,
         allow_retry: bool,
         compatibility_fallback: str,
-        planned_parameter_fallback: bool,
         timeout_override_seconds: float | None,
-        next_attempt: Callable[[], int] | None,
-        should_stop: Callable[[], bool] | None = None,
+        record_attempt: Callable[[int], Callable[[], None] | None] | None,
+        should_stop: Callable[[], bool] | None,
     ) -> object:
         kind = LLMRequestKind(request_kind)
         logical_request_id = str(
@@ -231,7 +229,6 @@ class LLMGateway:
             if fallback_candidate in _COMPATIBILITY_FALLBACKS
             else ""
         )
-        attempt_counter = next_attempt or count(1).__next__
         request_timeout_seconds = _resolved_timeout_seconds(
             policy.timeout_seconds,
             timeout_override_seconds,
@@ -247,10 +244,15 @@ class LLMGateway:
                 "image_bytes_estimate": 0,
             }
 
+        payload = {**kwargs, "model": model, "timeout": request_timeout_seconds}
+        if external_assistant:
+            payload["extra_headers"] = {
+                **dict(payload.get("extra_headers") or {}),
+                "X-AI-Grading-Request-ID": logical_request_id,
+            }
+        stop_options = {"should_stop": should_stop} if should_stop is not None else {}
         for retry_index in range(retry_limit + 1):
-            attempt = attempt_counter()
             pacing_started = self.clock()
-            stop_options = {"should_stop": should_stop} if should_stop is not None else {}
             self.pacers.acquire(
                 self.pacing_scope,
                 kind,
@@ -262,82 +264,73 @@ class LLMGateway:
                 self.execution_snapshot,
                 **stop_options,
             )
-            if should_stop is not None and should_stop():
-                execution_permit.complete(sent=False)
-                raise LLMRequestDeferred()
-            pacer_wait_ms = self._latency_ms(pacing_started)
-            payload = dict(kwargs)
-            payload["model"] = model
-            payload["timeout"] = request_timeout_seconds
-            if external_assistant:
-                payload["extra_headers"] = {
-                    **dict(payload.get("extra_headers") or {}),
-                    "X-AI-Grading-Request-ID": logical_request_id,
-                }
-            self._record_trace_started(
-                request_id=logical_request_id,
-                attempt=attempt,
-                request_kind=kind,
-                protocol=protocol,
-                model=model,
-                timeout_seconds=request_timeout_seconds,
-                retry_limit=retry_limit,
-                retry_index=retry_index,
-                pacer_wait_ms=pacer_wait_ms,
-                request_shape=request_shape,
-            )
-            self._record_diagnostic_request(
-                operation_id=logical_operation_id,
-                request_id=logical_request_id,
-                attempt=attempt,
-                request_kind=kind,
-                protocol=protocol,
-                model=model,
-                payload=payload,
-                retry_limit=retry_limit,
-                retry_index=retry_index,
-                timeout_seconds=request_timeout_seconds,
-            )
-            started = self.clock()
+            attempt = retry_index + 1
             try:
+                pacer_wait_ms = self._latency_ms(pacing_started)
+                self._record_trace_started(
+                    request_id=logical_request_id,
+                    attempt=attempt,
+                    request_kind=kind,
+                    protocol=protocol,
+                    model=model,
+                    timeout_seconds=request_timeout_seconds,
+                    retry_limit=retry_limit,
+                    retry_index=retry_index,
+                    pacer_wait_ms=pacer_wait_ms,
+                    request_shape=request_shape,
+                )
+                self._record_diagnostic_request(
+                    operation_id=logical_operation_id,
+                    request_id=logical_request_id,
+                    attempt=attempt,
+                    request_kind=kind,
+                    protocol=protocol,
+                    model=model,
+                    payload=payload,
+                    retry_limit=retry_limit,
+                    retry_index=retry_index,
+                    timeout_seconds=request_timeout_seconds,
+                )
                 if should_stop is not None and should_stop():
-                    raise LLMRequestDeferred()
-                response = self._invoke(protocol, client, payload)
-            except LLMRequestDeferred as exc:
-                execution_permit.complete(sent=False)
+                    raise LLMRequestDeferred("请求在发送前已停止")
+                restore_attempt = record_attempt(attempt) if record_attempt is not None else None
+                try:
+                    started = self.clock()
+                    if should_stop is not None and should_stop():
+                        raise LLMRequestDeferred("请求在发送前已停止")
+                except BaseException:
+                    if restore_attempt is not None:
+                        restore_attempt()
+                    raise
+            except BaseException as exc:
+                execution_permit.complete()
                 self._record_diagnostic_failure(
                     operation_id=logical_operation_id, request_id=logical_request_id,
                     attempt=attempt, request_kind=kind, protocol=protocol, model=model,
-                    latency_ms=0, error=exc, will_retry=False, retry_delay=0,
+                    latency_ms=0, error=exc, category=LLMErrorCategory.NOT_SENT,
+                    will_retry=False, retry_delay=0,
                 )
                 raise
+            try:
+                execution_permit.mark_sent()
+                response = self._invoke(protocol, client, payload)
             except Exception as exc:
                 try:
                     category = classify_llm_error(exc)
                 except Exception:
                     category = LLMErrorCategory.UNKNOWN
+                provider_delay = self._provider_retry_after_seconds(exc)
                 execution_permit.complete(
                     error_category=category,
-                    retry_after_seconds=self._provider_retry_after_seconds(exc),
+                    retry_after_seconds=provider_delay,
                 )
                 latency_ms = self._latency_ms(started)
-                should_retry = (
-                    retry_index < retry_limit
-                    and is_retryable_error(exc)
-                )
+                should_retry = retry_index < retry_limit and category.retryable
                 retry_delay = (
-                    self._retry_delay(exc, policy.retry_delays[retry_index])
+                    max(provider_delay, policy.retry_delays[retry_index])
                     if should_retry
                     else 0.0
                 )
-                try:
-                    will_use_parameter_fallback = bool(
-                        planned_parameter_fallback
-                        and classify_llm_error(exc)
-                        is LLMErrorCategory.PARAMETER_INCOMPATIBLE
-                    )
-                except Exception:
-                    will_use_parameter_fallback = False
                 self._record_failure(
                     request_id=logical_request_id,
                     attempt=attempt,
@@ -345,7 +338,7 @@ class LLMGateway:
                     protocol=protocol,
                     model=model,
                     latency_ms=latency_ms,
-                    error=exc,
+                    category=category,
                     compatibility_fallback=fallback,
                 )
                 self._record_trace_failure(
@@ -361,9 +354,8 @@ class LLMGateway:
                     request_shape=request_shape,
                     latency_ms=latency_ms,
                     error=exc,
-                    will_retry=(
-                        should_retry or will_use_parameter_fallback
-                    ),
+                    category=category,
+                    will_retry=should_retry,
                     retry_delay=retry_delay,
                 )
                 self._record_diagnostic_failure(
@@ -375,15 +367,17 @@ class LLMGateway:
                     model=model,
                     latency_ms=latency_ms,
                     error=exc,
-                    will_retry=(
-                        should_retry or will_use_parameter_fallback
-                    ),
+                    category=category,
+                    will_retry=should_retry,
                     retry_delay=retry_delay,
                 )
                 if not should_retry:
                     raise
                 self.sleeper(retry_delay)
                 continue
+            except BaseException:
+                execution_permit.complete(error_category=LLMErrorCategory.UNKNOWN)
+                raise
 
             execution_permit.complete()
             latency_ms = self._latency_ms(started)
@@ -442,11 +436,6 @@ class LLMGateway:
         return int(round(elapsed * 1000.0))
 
     @staticmethod
-    def _retry_delay(error: BaseException, deterministic_delay: float) -> float:
-        provider_delay = LLMGateway._provider_retry_after_seconds(error)
-        return max(provider_delay, deterministic_delay)
-
-    @staticmethod
     def _provider_retry_after_seconds(error: BaseException) -> float:
         response = getattr(error, "response", None)
         headers = getattr(response, "headers", None)
@@ -482,10 +471,9 @@ class LLMGateway:
         protocol: LLMProtocol,
         model: str,
         latency_ms: int,
-        error: BaseException,
+        category: LLMErrorCategory,
         compatibility_fallback: str,
     ) -> None:
-        category = classify_llm_error(error)
         self._safe_write(
             LLMUsageEvent(
                 request_id=request_id,
@@ -616,6 +604,7 @@ class LLMGateway:
         model: str,
         latency_ms: int,
         error: BaseException,
+        category: LLMErrorCategory,
         will_retry: bool,
         retry_delay: float,
     ) -> None:
@@ -627,10 +616,6 @@ class LLMGateway:
                 "exception_type": "other",
             }
         try:
-            category = classify_llm_error(error).value
-        except Exception:
-            category = "unknown"
-        try:
             self.diagnostic_sink.record_failure(
                 operation_id=operation_id,
                 request_id=request_id,
@@ -640,7 +625,7 @@ class LLMGateway:
                 model=str(model),
                 endpoint_host=self.endpoint_host,
                 elapsed_ms=latency_ms,
-                error_category=category,
+                error_category=category.value,
                 exception_type=diagnostics.get("exception_type", "other"),
                 http_status_code=diagnostics.get("http_status_code", 0),
                 error_message=str(error),
@@ -769,14 +754,10 @@ class LLMGateway:
         request_shape: Mapping[str, int],
         latency_ms: int,
         error: BaseException,
+        category: LLMErrorCategory,
         will_retry: bool,
         retry_delay: float,
     ) -> None:
-        try:
-            error_category = classify_llm_error(error).value
-        except Exception:
-            _warn_safely("Failed to normalize LLM call trace metadata")
-            error_category = "unknown"
         try:
             diagnostics = error_diagnostics(error)
         except Exception:
@@ -803,7 +784,7 @@ class LLMGateway:
                 pacer_wait_ms=pacer_wait_ms,
                 elapsed_ms=latency_ms,
                 outcome="failure",
-                error_category=error_category,
+                error_category=category.value,
                 will_retry=will_retry,
                 retry_delay_ms=int(round(max(0.0, retry_delay) * 1000.0)),
                 **request_shape,

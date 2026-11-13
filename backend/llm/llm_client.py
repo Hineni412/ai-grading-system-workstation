@@ -8,10 +8,8 @@ import io
 import json
 import math
 import os
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from itertools import count
 from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps
@@ -397,7 +395,6 @@ class LLMClient:
         response_format: Mapping[str, Any] | None = None,
         request_kind: LLMRequestKind = LLMRequestKind.GRADING,
         request_id: str | None = None,
-        _next_attempt: Callable[[], int] | None = None,
     ) -> dict[str, Any]:
         """Parse a response locally; retained for compatibility with old callers.
 
@@ -432,7 +429,7 @@ class LLMClient:
         request_kind: LLMRequestKind = LLMRequestKind.GRADING,
         request_id: str | None = None,
         single_request: bool = False,
-        _next_attempt: Callable[[], int] | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         allow_gateway_retry: bool = False,
         gateway: Any = None,
         should_stop: Callable[[], bool] | None = None,
@@ -475,48 +472,27 @@ class LLMClient:
                 if client is self.config_client
                 else self.gateway
             )
-        logical_request_id = str(
-            uuid.uuid4() if request_id is None else request_id
-        )
-        next_attempt = _next_attempt or count(1).__next__
-
-        def invoke(
-            compatibility_fallback: str,
-            *,
-            allow_retry: bool,
-            planned_parameter_fallback: bool,
-        ) -> Any:
-            res = gateway.chat_completions(
-                request_kind=request_kind,
-                client=client,
-                model=model,
-                kwargs=kwargs,
-                request_id=logical_request_id,
-                allow_retry=allow_retry,
-                compatibility_fallback=compatibility_fallback,
-                planned_parameter_fallback=planned_parameter_fallback,
-                timeout_override_seconds=timeout_override_seconds,
-                _next_attempt=next_attempt,
-                **({"should_stop": should_stop} if should_stop is not None else {}),
-            )
-            if usage_callback:
-                try:
-                    usage_callback(res, kwargs)
-                except Exception as exc:
-                    # Usage reporting must not invalidate a completed model response.
-                    logging.getLogger(__name__).warning(
-                        "usage callback failed (%s)", type(exc).__name__,
-                    )
-            return res
-
-        # Compatibility flags remain in the private signature while older
-        # callers migrate, but they can no longer authorize another physical
-        # request. Retries are owned by explicit user-level workflows only.
-        return invoke(
-            "",
+        # The legacy parameter-fallback flag has no effect. The gateway owns
+        # attempts and honors only the caller's transport retry permission.
+        result = gateway.chat_completions(
+            request_kind=request_kind,
+            client=client,
+            model=model,
+            kwargs=kwargs,
+            request_id=request_id,
             allow_retry=allow_gateway_retry,
-            planned_parameter_fallback=False,
+            timeout_override_seconds=timeout_override_seconds,
+            **({"_record_attempt": _record_attempt} if _record_attempt is not None else {}),
+            **({"should_stop": should_stop} if should_stop is not None else {}),
         )
+        if usage_callback:
+            try:
+                usage_callback(result, kwargs)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "usage callback failed (%s)", type(exc).__name__,
+                )
+        return result
 
 
 def _create_openai_client(api_key: str, base_url: str) -> OpenAI:

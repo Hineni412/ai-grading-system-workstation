@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
-from backend.llm.errors import classify_transport_error
+from backend.llm.errors import LLMRequestDeferred, classify_transport_error
 from question_bank.models.tag_schema import TagAnalysis
 from question_bank.question_types import is_type_key
 from question_bank.services.ai_tagging_service import converge_tag_analysis
@@ -1242,10 +1242,12 @@ class DeferredCombinedQuestionAnalysisModule:
         gateway: QuestionAnalysisGateway,
         resolver: FineTermResolver | None = None,
         taxonomy_governance: Any | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self.gateway = gateway
         self.resolver = resolver or UnmappedFineTermResolver()
         self.taxonomy_governance = taxonomy_governance
+        self.should_stop = should_stop
 
     def analyze(
         self,
@@ -2056,6 +2058,21 @@ class DeferredCombinedQuestionAnalysisModule:
         stop_category = "cancelled"
         consecutive_channel_failures = 0
 
+        def may_dispatch() -> bool:
+            nonlocal stop_scheduling
+            if not stop_scheduling and self.should_stop is not None and self.should_stop():
+                stop_scheduling = True
+            return not stop_scheduling
+
+        def stop_before_send() -> bool:
+            return stop_scheduling or (self.should_stop is not None and self.should_stop())
+
+        def record_channel_stop(category: str) -> None:
+            nonlocal stop_scheduling, stop_category
+            if not stop_scheduling and stops_batch_scheduling(category):
+                stop_scheduling = True
+                stop_category = category
+
         def record_unscheduled_cancellations(category: str = "cancelled") -> None:
             recorded_refs = {
                 item.source_question_ref for item in result
@@ -2103,6 +2120,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 projection=projection,
                 operation_id=operation_id,
                 request_id=planned.request_id,
+                **({"should_stop": stop_before_send} if self.should_stop is not None else {}),
             )
             future_map[future] = planned
 
@@ -2112,8 +2130,9 @@ class DeferredCombinedQuestionAnalysisModule:
                 gateway_parallel_limit(self.gateway),
             )
             while (
-                not stop_scheduling and next_request_index < len(planned_requests)
+                next_request_index < len(planned_requests)
                 and len(future_map) < current_window
+                and may_dispatch()
             ):
                 submit_next()
 
@@ -2145,10 +2164,10 @@ class DeferredCombinedQuestionAnalysisModule:
                         consecutive_channel_failures = 0
                     elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
                         consecutive_channel_failures += 1
-                        if consecutive_channel_failures >= 3:
+                        if consecutive_channel_failures >= 3 and not stop_scheduling:
                             stop_scheduling = True
                             stop_category = 'channel_paused'
-                    if _analysis_outcome_is_unknown(exc):
+                    if category in {"cancelled", "timeout", "connection"} and not isinstance(exc, LLMRequestDeferred):
                         requests.append(
                             AnalysisRequestCheckpoint(
                                 request_id=request_id,
@@ -2159,9 +2178,6 @@ class DeferredCombinedQuestionAnalysisModule:
                             )
                         )
                         snapshot()
-                        if stops_batch_scheduling(category):
-                            stop_scheduling = True
-                            stop_category = category
                     else:
                         for question_id in batch.question_ids:
                             source_ref = by_question_id[
@@ -2173,7 +2189,7 @@ class DeferredCombinedQuestionAnalysisModule:
                                     analysis_question_id=question_id,
                                     request_id=request_id,
                                     batch_hash=batch.batch_hash,
-                                    category=category,
+                                    category=stop_category if isinstance(exc, LLMRequestDeferred) else category,
                                 ),
                                 preserve_previous_context=(
                                     not response_received
@@ -2193,9 +2209,7 @@ class DeferredCombinedQuestionAnalysisModule:
                             )
                         )
                         snapshot()
-                        if stops_batch_scheduling(category):
-                            stop_scheduling = True
-                            stop_category = category
+                    record_channel_stop(category)
                 else:
                     parsed_count = 0
                     validated_raw_results: list[dict[str, Any]] = []
@@ -2261,8 +2275,8 @@ class DeferredCombinedQuestionAnalysisModule:
                     )
                     snapshot()
 
-                if not stop_scheduling:
-                    fill_available_slots()
+                fill_available_slots()
+            may_dispatch()
             if stop_scheduling:
                 record_unscheduled_cancellations(stop_category)
         except BaseException as exc:
@@ -3045,6 +3059,8 @@ def _normalize_sources(
 
 
 def _analysis_error_category(exc: BaseException) -> str:
+    if isinstance(exc, LLMRequestDeferred):
+        return "cancelled"
     transport = classify_transport_error(exc)
     if transport is not None:
         return transport.value
@@ -3065,14 +3081,6 @@ def _analysis_error_category(exc: BaseException) -> str:
     if isinstance(exc, ValueError) and "combined response" in text:
         return "combined_response_contract"
     return "model"
-
-
-def _analysis_outcome_is_unknown(exc: BaseException) -> bool:
-    return _analysis_error_category(exc) in {
-        "cancelled",
-        "timeout",
-        "connection",
-    }
 
 
 

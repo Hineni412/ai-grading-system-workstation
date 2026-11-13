@@ -31,7 +31,7 @@ from question_bank.training_criteria import QuestionAnalysisInputLoader
 from question_bank.training_criteria.analysis import source_content_hash_reuse
 from question_bank.training_criteria.versioning import saved_analysis_states
 
-from .manager import JobContext
+from .manager import JobCancellationRequested, JobContext
 from .tagging_sync import _failure, _load_tagging_candidates, _plan_taxonomy
 
 
@@ -710,7 +710,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
         from question_bank.services.intake_classification import markers, ATTRIBUTES
-        intake_marks = markers(conn, ids)
+        from question_bank.services.intake_classification import reconcile_marker_sends
+        intake_marks = reconcile_marker_sends(markers(conn, ids), service.data_root)
         attribute_present = {(int(row[0]), str(row[1])) for row in conn.execute(
             f"SELECT question_id,tag_type FROM question_tags WHERE question_id IN ({marks}) "
             "AND tag_type IN ('ability','method','thought','model','special_type')", ids)}
@@ -1150,8 +1151,15 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                               'skill_count': 0, 'completed_count': 0, 'remaining': []}
     analysis_failures: dict[int, str] = {}
     analysis_result: dict[str, Any] = {}
-    context.raise_if_cancelled()
-    if analysis_ids:
+    stop_category = ''
+
+    def may_dispatch() -> bool:
+        nonlocal stop_category
+        if not stop_category and context.is_cancel_requested():
+            stop_category = 'cancelled'
+        return not stop_category
+
+    if analysis_ids and may_dispatch():
         from question_bank.services.question_skill_index import load_skill_inventory
         with _read_connection(question_bank_db_path) as conn:
             volumes = analysis_volumes(conn, analysis_ids, load_skill_inventory(conn)['entrance_ids'])
@@ -1168,15 +1176,20 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                 'intake_completion': 'classification_requests' in (payload.get('request_plan') or {}),
                 'repair_type_question_ids': [qid for qid in type_ids if qid in members],
                 'junior_type_question_ids': sorted(junior_ids & members)})
-            part = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
-                data_root=data_root, ai_service_factory=ai_service_factory,
-                taxonomy_governance=taxonomy_governance) or {}
+            try:
+                part = tagging_runner(context=child, question_bank_db_path=question_bank_db_path,
+                    data_root=data_root, ai_service_factory=ai_service_factory,
+                    taxonomy_governance=taxonomy_governance) or {}
+            except JobCancellationRequested:
+                part = {'stop_category': 'cancelled'}
             analysis_result['failures'].extend(part.get('failures', []))
             analysis_result['notes'].extend(part.get('notes', []))
-            context.raise_if_cancelled()
-            if any(failure.get('category') == 'local_storage' for failure in part.get('failures', [])):
-                analysis_result['failures'].extend({'question_id': qid, 'category': 'local_storage',
-                    'message': '本地保存失败，后续分析未发送'}
+            stop_category = str(part.get('stop_category') or next(
+                (row['category'] for row in part.get('failures', [])
+                 if row.get('category') in {'local_storage', 'response_archive', 'outcome_unknown'}), ''))
+            if not may_dispatch():
+                analysis_result['failures'].extend({'question_id': qid, 'category': stop_category,
+                    'message': '任务已停止，后续分析未发送'}
                     for _, pending in grouped[group_index + 1:] for qid in pending)
                 break
         for failure in analysis_result['failures']:
@@ -1186,7 +1199,6 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             if reason:
                 previous = analysis_failures.get(question_id, '')
                 analysis_failures[question_id] = f'{previous}；{reason}' if previous else reason
-    context.raise_if_cancelled()
     after = repair_preview(service, 'all',
                            [item['id'] for item in candidates]) if candidates else {'items': []}
     # B uses only usable A results and keeps all saved point content.
@@ -1195,33 +1207,38 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     result['skill_count'] = len(link_ids)
     link_failures: dict[int, str] = {}
     if link_ids:
-        if any(failure.get('category') == 'local_storage' for failure in (analysis_result or {}).get('failures', [])):
-            link_result = {'stop_category': 'local_storage', 'not_sent': link_ids,
-                'not_sent_reasons': [{'question_id': qid, 'reason': 'A 本地保存失败，后续关联未发送'} for qid in link_ids]}
-        else:
-            link_result = run_missing_link_requests(context=context,
-                question_bank_db_path=question_bank_db_path, data_root=data_root,
-                link_runner=link_runner, link_gateway_factory=link_gateway_factory,
-                taxonomy_governance=taxonomy_governance,
-                items=after['items'], link_ids=link_ids,
-                authorization={'request_limit': int((payload.get('request_plan') or {}).get(
-                        'link_requests', link_request_bound(
-                            item for item in after['items'] if item['id'] in link_ids))),
-                    **({'confirmed': True, 'completion_version': 1,
-                        'classification_request_limit': int(payload['request_plan']['classification_requests'])}
-                       if 'classification_requests' in (payload.get('request_plan') or {}) else {})})
+        if may_dispatch():
+            try:
+                link_result = run_missing_link_requests(context=context,
+                    question_bank_db_path=question_bank_db_path, data_root=data_root,
+                    link_runner=link_runner, link_gateway_factory=link_gateway_factory,
+                    taxonomy_governance=taxonomy_governance,
+                    items=after['items'], link_ids=link_ids,
+                    authorization={'request_limit': int((payload.get('request_plan') or {}).get(
+                            'link_requests', link_request_bound(
+                                item for item in after['items'] if item['id'] in link_ids))),
+                        **({'confirmed': True, 'completion_version': 1,
+                            'classification_request_limit': int(payload['request_plan']['classification_requests'])}
+                           if 'classification_requests' in (payload.get('request_plan') or {}) else {})})
+            except JobCancellationRequested:
+                stop_category = 'cancelled'
+        if stop_category:
+            link_result = {'stop_category': stop_category, 'not_sent': link_ids,
+                'not_sent_reasons': [{'question_id': qid, 'reason': '任务已停止，后续关联未发送'} for qid in link_ids]}
         for failure in (link_result or {}).get('receive_failures', []):
             if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
                 link_failures[int(failure['question_id'])] = str(failure['reason']).strip()
         for failure in (link_result or {}).get('not_sent_reasons', []):
             if isinstance(failure, dict) and str(failure.get('reason') or '').strip():
                 link_failures[int(failure['question_id'])] = str(failure['reason']).strip()
-        result['link_stop_category'] = str((link_result or {}).get('stop_category') or '')
-        result['link_not_sent'] = list((link_result or {}).get('not_sent') or [])
+        completion_result = (link_result or {}).get('classification_completion') or {}
+        result['link_stop_category'] = str((link_result or {}).get('stop_category')
+            or completion_result.get('stop_category') or '')
+        result['link_not_sent'] = sorted(set((link_result or {}).get('not_sent') or [])
+            | set(completion_result.get('not_sent') or []))
         for question_id in result['link_not_sent']:
             link_failures.setdefault(int(question_id),
-                f"B 关联未发送（{result['link_stop_category']}）" if result['link_stop_category'] else 'B 关联本次未发送')
-    context.raise_if_cancelled()
+                '本次尚未发送补关联或六册补打请求')
     final = repair_preview(service, 'all', ids)
     result['remaining'] = [{'id': item['id'], 'question_number': item['question_number'],
         'missing': item['missing'], 'reason': analysis_failures.get(item['id'])
@@ -1233,6 +1250,12 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
         for item in final['items']]
     question_numbers = {int(item['id']): str(item['question_number'])
                         for item in [*preview['items'], *final['items']]}
+    missing_ids = set(ids) - final['completion_by_question'].keys()
+    result['remaining'].extend(
+        {'id': qid, 'question_number': question_numbers.get(qid, str(qid)),
+         'missing': [], 'reason': '题目已变化或无法读取，请重新查看补齐清单'}
+        for qid in sorted(missing_ids)
+    )
     result['notes'] = [
         {'id': int(note['question_id']),
          'question_number': question_numbers.get(int(note['question_id']), ''),
@@ -1240,13 +1263,17 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
         for note in (analysis_result or {}).get('notes', [])
         if isinstance(note, dict) and str(note.get('message') or '').strip()
     ]
-    result['completed_count'] = len(ids) - len(final['items'])
-    result['completion_summary'] = final['completion_summary']
-    final_completion = final.get('completion_by_question') or {}
-    result['needs_attention_count'] = sum(
-        row.get('workflow') == 'needs_attention' for row in final_completion.values())
-    result['awaiting_classification_count'] = sum(
-        row.get('workflow') == 'awaiting_classification' for row in final_completion.values())
+    completion = final['completion_summary']
+    result['completion_summary'] = completion
+    result['completed_count'] = completion['complete_count']
+    result['awaiting_classification_count'] = completion['awaiting_classification_count']
+    # A requested question that disappeared while the job ran is still unresolved.
+    result['needs_attention_count'] = len(ids) - result['completed_count'] - result['awaiting_classification_count']
     result['outcome'] = 'partial' if result['needs_attention_count'] else 'complete'
-    context.report(1.0, 'question_bank_repair', f"补齐 {result['completed_count']}/{len(ids)} 题")
+    result['stop_category'] = result.get('link_stop_category') or stop_category
+    detail = f"补齐 {result['completed_count']}/{len(ids)} 题"
+    if context.is_cancel_requested():
+        context.report(1.0, 'question_bank_repair', f"已停止发送。{detail}")
+        raise JobCancellationRequested("题库补齐已取消", result=result)
+    context.report(1.0, 'question_bank_repair', detail)
     return result

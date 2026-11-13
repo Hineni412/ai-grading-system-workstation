@@ -675,7 +675,7 @@ def _run_config_generation_job_impl(
     def report(progress: float, stage: str, detail: str = "") -> None:
         context.report(progress, stage, detail)
 
-    def checkpoint(value: dict[str, Any]) -> None:
+    def checkpoint(value: dict[str, Any], *, check_cancel: bool = True) -> None:
         with session_config_lock(Path(upload_config_dir), session_id):
             current_session = db.sessions.get_grading_session(session_id)
             if (
@@ -693,7 +693,8 @@ def _run_config_generation_job_impl(
                     source_revision=source_revision,
                 )
             _write_json_atomic(_draft_path(upload_config_dir, context.job_id), value)
-        context.raise_if_cancelled()
+        if check_cancel:
+            context.raise_if_cancelled()
 
     evidence_artifact_hash = ""
     analysis_artifact: DeferredAnalysisArtifact | None = None
@@ -773,12 +774,8 @@ def _run_config_generation_job_impl(
             bundle=bundle,
         )
         evidence_artifact_hash = artifact.content_hash
-        checkpoint(
-            _deferred_analysis_draft(
-                bundle,
-                exam_title=str(session.get("name") or "待命名试卷"),
-            )
-        )
+        draft = _deferred_analysis_draft(bundle, exam_title=str(session.get("name") or "待命名试卷"))
+        checkpoint(draft, check_cancel=False)
         running_refs = set(bundle.running_source_refs)
         completed_refs = (
             {item.source_question_ref for item in bundle.items}
@@ -835,6 +832,7 @@ def _run_config_generation_job_impl(
         analysis_module = DeferredCombinedQuestionAnalysisModule(
             gateway=gateway,
             taxonomy_governance=taxonomy_governance,
+            should_stop=context.is_cancel_requested,
         )
     if targeted_mode:
         targeted_source_refs = _targeted_source_refs(inputs, sources)
@@ -1053,6 +1051,7 @@ def _run_config_generation_job_impl(
             saved_response=JsonlDiagnosticJournal().saved_response,
             checkpoint=evidence_checkpoint,
         )
+    context.raise_if_cancelled()
     artifact = artifact_store.save(
         artifact_id=analysis_artifact_id,
         session_id=session_id,
