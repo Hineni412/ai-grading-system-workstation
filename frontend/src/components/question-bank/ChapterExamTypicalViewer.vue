@@ -189,7 +189,7 @@ function onOpenChange(open: boolean): void {
   >
     <template v-if="card" #header-extra>
       <div class="cep-tv-head">
-        <small class="cep-tv-meta">{{ card.sectionLabel }} · 本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 套卷 · 第 {{ index + 1 }} / {{ cards.length }} 个{{ examTargetKind(card.row) }}</small>
+        <small class="cep-tv-meta">{{ card.sectionLabel }} · 本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 个卷组 · 第 {{ index + 1 }} / {{ cards.length }} 个{{ examTargetKind(card.row) }}</small>
         <div v-if="pick" class="cep-tv-tiers" role="tablist" :aria-label="`${examTargetName(card.row)}难度档`">
           <button
             v-for="(row, rowIndex) in card.row.typical"

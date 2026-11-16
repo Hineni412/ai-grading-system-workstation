@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type {
   ChapterExamCellColumn,
   ChapterExamChapter,
+  ChapterExamProfile,
   ChapterExamSection,
   ChapterExamStage,
   ChapterExamStageStats,
@@ -15,6 +16,7 @@ import { isWeakAndFrequent, weakShareOf } from './chapterExamWeak'
 const props = defineProps<{
   chapter: ChapterExamChapter
   stages: ChapterExamStageStats[]
+  mergedGroups: ChapterExamProfile['merged_groups']
   mastery: ReadonlyMap<string, TrainingOverviewNode>
   masteryState: 'idle' | 'loading' | 'ready' | 'error'
 }>()
@@ -43,7 +45,7 @@ function stageLabel(stage: ChapterExamStage): string {
 
 function stageSample(stage: ChapterExamStage): string {
   const info = stageInfo.value[stage]
-  return `${stageLabel(stage)} ${info?.group_count ?? 0}${info?.unit ?? '组'}`
+  return `${stageLabel(stage)} ${info?.group_count ?? 0} 组`
 }
 
 function averageMain(stage: ChapterExamStage): string {
@@ -70,7 +72,7 @@ function coverageDeltaText(section: ChapterExamSection): string {
 function coverageAria(section: ChapterExamSection, stage: ChapterExamStage): string {
   const cell = section.coverage[stage]
   const percent = cell.percent === null ? '—' : `${cell.percent}%`
-  return `${section.label} · ${stageLabel(stage)}出卷率 ${percent}（${cell.groups}/${cell.of}${stageInfo.value[stage]?.unit ?? '组'}）`
+  return `${section.label} · ${stageLabel(stage)}出卷率 ${percent}（${cell.groups}/${cell.of} 组）`
 }
 
 /* 哑铃箭头：期中考点连向期末点；线两端各让 8px（圆点半径 6.5px＋约 1px），使箭头停在期末点边缘外。Δ=0 或过近不画。 */
@@ -146,7 +148,7 @@ function segmentAria(section: ChapterExamSection, stage: ChapterExamStage, tier:
   const count = section.overview[stage][tier].length
   const groups = stageInfo.value[stage]?.group_count ?? 0
   const avg = groups ? (count / groups).toFixed(2) : '—'
-  return `${section.label} · ${stageLabel(stage)} · ${tierLabel(tier)} ${count} 题 · 平均每${stageInfo.value[stage]?.unit ?? '组'} ${avg} 题`
+  return `${section.label} · ${stageLabel(stage)} · ${tierLabel(tier)} ${count} 题 · 平均每组 ${avg} 题`
 }
 
 function tierLabel(tier: ChapterExamCellColumn): string {
@@ -277,7 +279,18 @@ function difficultyLine(stage: ChapterExamStage): string {
     <header class="cep-card-head">
       <div class="cep-card-title">
         <h3 id="cep-coverage-title" class="cep-block-title">{{ chapter.label }} · 出卷率</h3>
-        <AppHelpTooltip label="出卷率统计口径"><p class="cep-note">连线连接同一小节的期中与期末出卷率。同小节同卷组只计一次。不同阶段样本独立，变化并非同一批学生的追踪。</p></AppHelpTooltip>
+        <AppHelpTooltip label="出卷率统计口径">
+          <p>同源试卷合并为一组，其他试卷各自为一组。某小节的出卷率等于该阶段出现本小节主考题的卷组数除以该阶段卷组总数。</p>
+          <p>期中、期末分别统计。连线连接同一小节的两个出卷率，右侧显示期末比期中变化了多少个百分点。</p>
+          <template v-if="mergedGroups.length">
+            <p>同源卷合并明细</p>
+            <ul>
+              <li v-for="group in mergedGroups" :key="group.papers[0]?.id">
+                {{ stageLabel(group.stage) }} {{ group.papers.length }} 份合为 1 组（{{ group.papers.map(paper => paper.title).join('、') }}）
+              </li>
+            </ul>
+          </template>
+        </AppHelpTooltip>
       </div>
       <p class="cep-card-sub">{{ stageSample('midterm') }} · {{ stageSample('final') }} · 右侧为出卷率差值</p>
     </header>
@@ -328,7 +341,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         >{{ coverageDeltaText(section) }}</span>
       </div>
     </div>
-    <p class="cep-info">本章主考整题（同源卷已合并）　期中平均 {{ averageMain('midterm') }} 题/{{ stageInfo.midterm?.unit ?? '组' }}　期末平均 {{ averageMain('final') }} 题/{{ stageInfo.final?.unit ?? '份' }}</p>
+    <p class="cep-info">本章主考整题　期中平均 {{ averageMain('midterm') }} 题/组　期末平均 {{ averageMain('final') }} 题/组</p>
     <p class="cep-legend cep-legend--stages"><i class="is-midterm" />期中　<i class="is-final" />期末<span class="cep-legend__tail">0–100% · 点击圆点查看题目</span></p>
 
   </section>
@@ -337,9 +350,9 @@ function difficultyLine(stage: ChapterExamStage): string {
     <header class="cep-card-head">
       <div class="cep-card-title">
         <h3 id="cep-overview-title" class="cep-block-title">命题结构</h3>
-        <AppHelpTooltip label="命题结构统计口径"><p class="cep-note">期中向左、期末向右，按难度档堆叠。条长＝该阶段题数÷卷组数。无难度题不进入难度档统计。两阶段卷组数不同，条长按平均每{{ stageInfo.midterm?.unit ?? '组' }}/{{ stageInfo.final?.unit ?? '份' }}折算后才可比较。</p></AppHelpTooltip>
+        <AppHelpTooltip label="命题结构统计口径"><p class="cep-note">期中向左、期末向右，按难度档堆叠。条长等于该阶段题数除以卷组数，表示每组平均题数。无难度题不进入难度档统计。</p></AppHelpTooltip>
       </div>
-      <p class="cep-card-sub">条长：期中平均题数/{{ stageInfo.midterm?.unit ?? '组' }}，期末平均题数/{{ stageInfo.final?.unit ?? '份' }}</p>
+      <p class="cep-card-sub">条长表示各阶段的每组平均题数</p>
     </header>
     <div class="cep-bfly">
       <div class="cep-bfly-axis">

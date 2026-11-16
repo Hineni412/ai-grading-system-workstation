@@ -25,13 +25,6 @@
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
-.chapter-exam .cep-head-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-
 /* 章节页签：与小节索引同族、大一号，读作章→节两级。 */
 .chapter-exam .cep-chapters {
   display: flex;
@@ -41,40 +34,18 @@
   min-width: 0;
 }
 
-.chapter-exam button.cep-chapter-tab {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  height: 30px;
-  min-height: 0;
-  padding: 0 13px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
-  white-space: nowrap;
-  cursor: pointer;
+.chapter-exam .cep-chapter-tab .app-button__label {
+  gap: var(--space-2);
 }
 
 .chapter-exam .cep-chapter-tab small {
   color: var(--color-text-muted);
   font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
 }
 
-.chapter-exam .cep-chapter-tab.is-active {
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-}
-
-.chapter-exam .cep-chapter-tab.is-active small {
-  color: var(--color-accent);
-}
-
-.chapter-exam .cep-subline {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
+.chapter-exam .cep-chapter-tab.is-selected small {
+  color: inherit;
 }
 
 .chapter-exam .cep-head .knowledge-overview-scope-bar {
@@ -422,15 +393,6 @@
   font-size: var(--font-size-dense);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
-}
-
-.chapter-exam .cep-merged-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-inline-start: auto;
-  padding-inline: var(--space-2);
-  color: var(--color-text-secondary);
 }
 
 .chapter-exam .cep-head .overview-scope-definition {

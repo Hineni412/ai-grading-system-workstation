@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { CircleHelp, Star, TrendingUp } from '@lucide/vue'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { type EntranceCell, type EntranceProfileReport, type EntranceTypeOccurrence, type EntranceTypeRow, type EntranceLearnedState } from '../../api/question-bank'
@@ -6,6 +8,7 @@ import { useQuestionBankStore } from '../../stores/question-bank'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import EntranceQuestionDetail from './EntranceQuestionDetail.vue'
 
 const EntranceTrendReport = defineAsyncComponent(() => import('./EntranceTrendReport.vue'))
@@ -83,7 +86,7 @@ const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
   return volume ? `${volume.grade.replace('年级', '')}${volume.semester.startsWith('上') ? '上' : volume.semester.startsWith('下') ? '下' : ''}` : '当前学期'
 })
-const scopeText = computed(() => data.value ? `学期范围：${data.value.scope.map(v => v.label).join('、')}（先本学期，后此前学期）` : '')
+const scopeText = computed(() => data.value?.scope.map(volume => volume.label).join('、') ?? '')
 const VOLUME_COLORS = ['var(--color-chart-soft)', 'var(--color-chart-medium)', 'var(--color-chart-strong)', 'var(--color-ai)', 'var(--color-warning)', 'var(--color-danger)', 'var(--color-info)']
 const catalog = computed(() => scope.volumes)
 const volumeColor = computed(() => {
@@ -261,35 +264,60 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 <template>
   <EntranceTrendReport v-if="trendsOpen" :profile="data" :initial-volume-id="scope.selectedVolumeId" @close="closeTrends" />
   <section v-show="!trendsOpen" class="entrance-profile" aria-label="中考考情">
-    <header class="entrance-profile__header">
-      <div><h2>中考考情</h2><p class="entrance-profile__meta">{{ scopeText }}</p></div>
-      <div class="entrance-profile__header-side">
-        <AppButton size="small" @click="openTrends">三年趋势分析</AppButton>
-        <RouterLink class="entrance-profile__manage" :to="{ query: { tab: 'paper' } }">星标管理</RouterLink>
-        <details class="entrance-profile__sources"><summary>参照来源与统计口径</summary>
-          <div v-if="data">
-            <p>参加分析：{{ usedPapers.map(p => `${p.title}（${p.year ?? '年份待核对'}${p.is_recall ? '·回忆版' : ''}）`).join('、') || '无' }}</p>
-            <p v-if="data.reference.unused.length">未纳入：{{ data.reference.unused.map(p => `${p.title}（${p.reason}）`).join('、') }}</p>
-            <p v-if="data.gaps.missing_type || data.gaps.missing_knowledge || data.gaps.missing_difficulty || data.gaps.missing_points || data.gaps.pending_years" role="status">
-              资料缺口：{{ [data.gaps.missing_type ? `${data.gaps.missing_type} 题缺题型` : '', data.gaps.missing_knowledge ? `${data.gaps.missing_knowledge} 题缺直接知识` : '', data.gaps.missing_difficulty ? `${data.gaps.missing_difficulty} 题缺难度` : '', data.gaps.missing_points ? `${data.gaps.missing_points} 题分值待核对` : '', data.gaps.pending_years ? `${data.gaps.pending_years} 套年份待核对` : ''].filter(Boolean).join('；') }}
-            </p>
-            <p>出现＝该题型在几套卷中出现，同卷多题计一次；题位按作答形式与题序对齐；同型题＝主题型相同的题，按题目记录计数；年份权重只用于同出现次数的排序；一套卷时写“本卷出现”，多套写“N 年都出现”，不使用“必考”“趋势确定”。</p>
-          </div>
-        </details>
+    <header class="entrance-profile__top qb-browse-pane">
+      <div class="entrance-profile__header">
+        <h2>中考考情</h2>
+        <p v-if="scopeText" class="entrance-profile__scope">学期范围 {{ scopeText }}</p>
+        <div class="entrance-profile__actions">
+          <AppButton size="small" @click="openTrends">
+            <template #leading><TrendingUp :size="15" aria-hidden="true" /></template>
+            三年趋势分析
+          </AppButton>
+          <AppButton :as="RouterLink" :to="{ query: { tab: 'paper' } }" variant="ghost" size="small">
+            <template #leading><Star :size="15" aria-hidden="true" /></template>
+            星标管理
+          </AppButton>
+        </div>
+      </div>
+      <div v-if="data" class="entrance-strip" role="group" aria-label="参照卷摘要">
+        <div class="entrance-strip__reference">
+          <span><strong>参照卷 {{ years.length }} 套</strong><template v-if="years.length"> · {{ years.join('、') }}</template></span>
+          <PopoverRoot>
+            <PopoverTrigger as-child>
+              <AppIconButton label="参照来源与统计口径" size="compact"><CircleHelp :size="16" aria-hidden="true" /></AppIconButton>
+            </PopoverTrigger>
+            <PopoverPortal>
+              <PopoverContent class="entrance-sources fx-popover" align="start" :side-offset="6" :collision-padding="12" aria-label="参照来源与统计口径" tabindex="0">
+                <strong>参照来源与统计口径</strong>
+                <p>参加分析：{{ usedPapers.map(p => `${p.title}（${p.year ?? '年份待核对'}${p.is_recall ? '·回忆版' : ''}）`).join('、') || '无' }}</p>
+                <p v-if="data.reference.unused.length">未纳入：{{ data.reference.unused.map(p => `${p.title}（${p.reason}）`).join('、') }}</p>
+                <p v-if="data.gaps.missing_type || data.gaps.missing_knowledge || data.gaps.missing_difficulty || data.gaps.missing_points || data.gaps.pending_years" role="status">
+                  资料缺口：{{ [data.gaps.missing_type ? `${data.gaps.missing_type} 题缺题型` : '', data.gaps.missing_knowledge ? `${data.gaps.missing_knowledge} 题缺直接知识` : '', data.gaps.missing_difficulty ? `${data.gaps.missing_difficulty} 题缺难度` : '', data.gaps.missing_points ? `${data.gaps.missing_points} 题分值待核对` : '', data.gaps.pending_years ? `${data.gaps.pending_years} 套年份待核对` : ''].filter(Boolean).join('；') }}
+                </p>
+                <p>出现＝该题型在几套卷中出现，同卷多题计一次；题位按作答形式与题序对齐；同型题＝主题型相同的题，按题目记录计数；年份权重只用于同出现次数的排序；一套卷时写“本卷出现”，多套写“N 年都出现”，不使用“必考”“趋势确定”。</p>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
+        </div>
+        <template v-if="strip && !error">
+          <p class="entrance-strip__latest">
+            <strong>{{ strip.newest.year }} 年卷</strong>
+            <span>已学 {{ strip.learnedCount }} 题 {{ strip.learnedPoints }} 分</span>
+            <span>含后续内容 {{ strip.partialCount }} 题 {{ strip.partialPoints }} 分</span>
+            <span>未学 {{ strip.unlearnedCount }} 题 {{ strip.unlearnedPoints }} 分</span>
+            <span v-if="strip.unknownCount">待核对 {{ strip.unknownCount }} 题 {{ strip.unknownPoints }} 分</span>
+          </p>
+          <p v-if="multi"><strong>{{ years.length }} 年都出现</strong> {{ strip.stableCount }} 个题型 · 占 {{ newestYear }} 年卷 {{ strip.stablePoints }} 分</p>
+        </template>
       </div>
     </header>
     <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧当前考试中选择学期，查看累计学期范围内的中考考情。" />
     <StatePanel v-else-if="loading && !data" kind="loading" title="正在读取中考考情" />
-    <StatePanel v-else-if="error" kind="error" :title="error"><AppButton @click="load">重试</AppButton></StatePanel>
-    <StatePanel v-else-if="!usedPapers.length" kind="empty" title="先星标深圳中考真题卷" description="去重后取最近 3 个年份已知的套卷参加分析；其余星标卷列在下方并注明原因。" />
+    <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="load" />
+    <StatePanel v-else-if="!usedPapers.length" kind="empty" title="先星标深圳中考真题卷" description="去重后取最近 3 个年份已知的套卷参加分析。其余星标卷及未纳入原因可在参照卷旁查看。" />
     <template v-else-if="data && strip">
-      <div class="entrance-strip">
-        <span>参照 <b>{{ years.length }}</b> 套：{{ years.join('、') }}</span>
-        <span>{{ strip.newest.year }} 卷：已学 <b>{{ strip.learnedCount }}</b> 题 {{ strip.learnedPoints }} 分 · 含后续内容 <b>{{ strip.partialCount }}</b> 题 {{ strip.partialPoints }} 分 · 未学 <b>{{ strip.unlearnedCount }}</b> 题 {{ strip.unlearnedPoints }} 分<template v-if="strip.unknownCount"> · 待核对 <b>{{ strip.unknownCount }}</b> 题 {{ strip.unknownPoints }} 分</template></span>
-        <span v-if="multi">{{ years.length }} 年都出现的题型 <b>{{ strip.stableCount }}</b> 个，占 {{ newestYear }} 卷 {{ strip.stablePoints }} 分</span>
-      </div>
-      <div class="entrance-filters" aria-label="按当前学期筛选">
-        <button v-for="item in ([['all','全部'],['learned','只看已学'],['partial','只看含后续内容'],['unlearned','只看未学']] as const)" :key="item[0]" type="button" :class="{ 'is-on': filter === item[0] }" @click="filter = item[0]">{{ item[1] }}</button>
+      <div class="entrance-filters qb-filter-line" role="group" aria-label="按当前学期筛选">
+        <button v-for="item in ([['all','全部'],['learned','只看已学'],['partial','只看含后续内容'],['unlearned','只看未学']] as const)" :key="item[0]" type="button" class="qb-filter-chip" :class="{ 'is-active': filter === item[0] }" :aria-pressed="filter === item[0]" @click="filter = item[0]">{{ item[1] }}</button>
       </div>
       <div class="entrance-profile__layout">
         <div>
@@ -427,24 +455,56 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 </template>
 
 <style scoped>
-.entrance-profile { padding: 20px; overflow: auto; }
+.entrance-profile { flex: 1; min-height: 0; overflow: auto; }
 .entrance-profile__layout > div { min-width: 0; overflow-x: auto; }
 .entrance-profile__detail { scroll-margin-top: 20px; }
-.entrance-profile h2 { font-size: 20px; margin: 0; }
 .entrance-profile h3 { font-size: 16px; margin: 0 0 4px; }
 .entrance-profile h4 { font-size: 14px; margin: 0 0 6px; }
-.entrance-profile__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.entrance-profile__header-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.entrance-profile__manage { font-size: 13px; }
-.entrance-profile__sources { font-size: 13px; }
-.entrance-profile__sources summary { cursor: pointer; color: var(--color-accent); }
-.entrance-profile__sources > div { margin-top: 6px; padding: 10px 12px; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 6px; max-width: 420px; color: var(--color-text-secondary); font-size: 13px; }
+.entrance-profile__top { margin-block-end: var(--space-3); }
+.entrance-profile__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+}
+.entrance-profile__header h2 { font-size: var(--font-size-h3); }
+.entrance-profile__scope { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.entrance-profile__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.entrance-profile__actions :deep(.app-button .t-button__text) { display: inline-flex; align-items: center; gap: var(--space-2); }
+.entrance-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-5);
+  padding: var(--space-1) var(--space-3);
+  border-block-start: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+.entrance-strip p { margin: 0; }
+.entrance-strip strong { color: var(--color-text-primary); font-weight: var(--font-weight-semibold); }
+.entrance-strip__reference { display: flex; align-items: center; gap: var(--space-1); }
+.entrance-strip__latest { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+:global(.entrance-sources) {
+  z-index: 80;
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(60vh, var(--reka-popover-content-available-height));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-surface);
+  box-shadow: var(--shadow-overlay);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-body);
+}
+:global(.entrance-sources p) { margin: var(--space-2) 0 0; color: var(--color-text-secondary); }
 .entrance-profile__meta { color: var(--color-text-secondary); line-height: 1.7; font-size: 13px; margin: 4px 0 10px; }
-.entrance-strip { display: flex; gap: 20px; flex-wrap: wrap; margin: 12px 0 10px; padding: 10px 14px; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 8px; font-size: 13px; }
-.entrance-strip b { font-size: 15px; }
-.entrance-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.entrance-filters button { font: inherit; font-size: var(--font-size-caption); padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
-.entrance-filters button.is-on { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-subtle); }
+.entrance-filters { margin-block-end: var(--space-3); }
 .entrance-block { background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
 .entrance-table { border-collapse: collapse; width: 100%; font-size: var(--font-size-caption); }
 .entrance-table th, .entrance-table td { border-bottom: 1px solid var(--color-border-subtle); padding: 6px 8px; text-align: left; vertical-align: middle; }
@@ -556,9 +616,6 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
   .entrance-profile__layout > :last-child { position: sticky; top: 12px; max-height: calc(100vh - 110px); overflow-y: auto; }
 }
 @media (max-width: 650px) {
-  .entrance-profile { padding: 12px; }
-  .entrance-profile__header { flex-direction: column; }
-  .entrance-profile__header-side { align-items: flex-start; }
   .entrance-block { padding: 14px 12px; }
   .entrance-table { font-size: var(--font-size-caption); }
 }

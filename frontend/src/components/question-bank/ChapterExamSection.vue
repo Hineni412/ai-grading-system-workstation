@@ -50,7 +50,7 @@ const stageInfo = computed(
 )
 
 const stageSample = computed(() => POS_STAGES
-  .map(stage => `${stageLabel(stage)} ${stageInfo.value[stage]?.group_count ?? 0}${stageInfo.value[stage]?.unit ?? '组'}`)
+  .map(stage => `${stageLabel(stage)} ${stageInfo.value[stage]?.group_count ?? 0} 组`)
   .join(' · '))
 
 const targetLabel = computed(() => props.section.skills.some(row => row.target_kind === 'type') ? '题型' : '关键步骤')
@@ -454,7 +454,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
         <article v-for="card in typicalCards" :key="card.key" class="cep-qcard">
           <header class="cep-qcard-head">
             <b class="cep-qcard-name">{{ skillName(card.row) }}</b>
-            <small>本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 套卷</small>
+            <small>本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 个卷组</small>
           </header>
           <div class="cep-qcard-tiers" role="tablist" :aria-label="`${skillName(card.row)}难度档`">
             <button

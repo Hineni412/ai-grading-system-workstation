@@ -20,7 +20,6 @@ import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
-import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionLedger from './QuestionLedger.vue'
@@ -65,9 +64,6 @@ const similarSource = ref<QuestionBankListItem | null>(null)
 
 const queryText = (key: string) => (typeof route.query[key] === 'string' ? String(route.query[key]) : '')
 const stages = computed<ChapterExamStageStats[]>(() => profile.value?.stages ?? [])
-const stageInfo = computed(
-  () => Object.fromEntries(stages.value.map(row => [row.stage, row])) as Record<ChapterExamStage, ChapterExamStageStats>,
-)
 const currentChapter = computed(() => {
   const chapters = profile.value?.chapters ?? []
   const sectionId = queryText('section')
@@ -84,21 +80,6 @@ const blockIds = computed(() => ['overview', ...chapterSections.value.map(sectio
 const currentSection = computed(
   () => chapterSections.value.find(section => section.id === spySection.value),
 )
-const subline = computed(() => {
-  const first = stageInfo.value.midterm
-  const second = stageInfo.value.final
-  const main = currentChapter.value
-    ? currentChapter.value.totals.midterm.main + currentChapter.value.totals.final.main
-    : 0
-  return `期中 ${first?.group_count ?? 0}${first?.unit ?? '组'} · 期末 ${second?.group_count ?? 0}${second?.unit ?? '组'} · 本章主考 ${main} 题`
-})
-const mergedGroups = computed(() => profile.value?.merged_groups ?? [])
-const mergedSummary = computed(() => mergedGroups.value
-  .map(group => `${group.stage === 'midterm' ? '期中' : '期末'} ${group.papers.length} 份同源卷合为 1 组`)
-  .join('；'))
-const mergedTitles = computed(() => mergedGroups.value
-  .map(group => group.papers.map(paper => paper.title).join(' 与 '))
-  .join('；'))
 
 type TypicalPick = ChapterExamSectionData['skills'][number]['typical'][number]
 
@@ -483,7 +464,7 @@ function chipLabel(section: ChapterExamSectionData): string {
 function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamStage): string {
   const cell = section.coverage[stageKey]
   const percent = cell.percent === null ? '—' : `${cell.percent}%`
-  return `${cell.groups}/${cell.of}${stageInfo.value[stageKey]?.unit ?? '份'}（${percent}）`
+  return `${cell.groups}/${cell.of} 组（${percent}）`
 }
 </script>
 
@@ -504,28 +485,20 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
   />
   <div v-else-if="profile" class="chapter-exam qb-browse-pane">
     <header class="cep-head">
-      <div class="cep-head-top">
-        <nav class="cep-chapters" aria-label="教材章节">
-          <button
-            v-for="chapter in profile.chapters"
-            :key="chapter.id"
-            type="button"
-            class="cep-chapter-tab"
-            :class="{ 'is-active': chapter.id === currentChapter?.id }"
-            :aria-current="chapter.id === currentChapter?.id ? 'true' : undefined"
-            :title="`本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
-            :aria-label="`${chapter.label} · 本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
-            @click="selectChapter(chapter.id)"
-          >{{ chapter.label }}<small>{{ chapter.totals.midterm.main + chapter.totals.final.main }}</small></button>
-        </nav>
-        <p class="cep-subline">{{ subline }}</p>
-      </div>
-      <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。">
-        <div v-if="mergedSummary" class="cep-note cep-merged-summary">
-          <span>同源卷合并：{{ mergedSummary }}</span>
-          <AppHelpTooltip v-if="mergedTitles" label="查看同源卷合并明细"><p>{{ mergedTitles }}</p></AppHelpTooltip>
-        </div>
-      </OverviewScopeBar>
+      <nav class="cep-chapters" aria-label="教材章节">
+        <AppButton
+          v-for="chapter in profile.chapters"
+          :key="chapter.id"
+          size="small"
+          class="cep-chapter-tab"
+          :class="{ 'is-selected': chapter.id === currentChapter?.id }"
+          :aria-current="chapter.id === currentChapter?.id ? 'true' : undefined"
+          :title="`本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
+          :aria-label="`${chapter.label} · 本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
+          @click="selectChapter(chapter.id)"
+        >{{ chapter.label }}<small>{{ chapter.totals.midterm.main + chapter.totals.final.main }}</small></AppButton>
+      </nav>
+      <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。" />
     </header>
     <nav v-if="currentChapter" class="cep-index" aria-label="小节索引">
       <button
@@ -553,6 +526,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
         <ChapterExamOverview
           :chapter="currentChapter"
           :stages="stages"
+          :merged-groups="profile.merged_groups"
           :mastery="masteryNodes"
           :mastery-state="masteryState"
           @section="jumpTo"
