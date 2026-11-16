@@ -1143,12 +1143,18 @@ def training_submissions__cancel_paper_batch(paper, draft, original, client, mon
 
     finish_item = restarted._finish_batch_item
     interrupted_student = students[1]
+    recorded = {student: Event() for student in (students[0], students[2], students[3])}
 
     def stop_after_freezing(batch_run_id, *, student_id, **result):
         if student_id == interrupted_student:
             assert result["paper_instance_id"] == settled["items"][1]["paper_instance_id"]
+            # Simulate a stop after the other three results in this wave have been recorded.
+            for student, finished in recorded.items():
+                assert finished.wait(30), f"the batch did not record {student} before interruption"
             raise RuntimeError("synthetic driver interruption before recording the frozen result")
         finish_item(batch_run_id, student_id=student_id, **result)
+        if student_id in recorded:
+            recorded[student_id].set()
 
     with monkeypatch.context() as patch:
         patch.setattr(restarted, "_finish_batch_item", stop_after_freezing)

@@ -1405,8 +1405,6 @@ def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
     from backend.jobs.knowledge_link_job import (
         build_knowledge_link_gateway, run_knowledge_link_job)
     from question_bank.database.schema import initialize_database
-    from question_bank.knowledge_graph_release import (
-        bootstrap_release, load_active_release)
     from question_bank.services.ai_tagging_service import AITaggingService
     from question_bank.taxonomy.governance import TaxonomyGovernance
     from tests.current_knowledge_support import install_current_knowledge
@@ -1414,13 +1412,7 @@ def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
     data_root = tmp_path / "data"
     qb_db = data_root / "databases" / "question_bank.db"
     initialize_database(qb_db)
-    release = load_active_release(
-        Path(__file__).resolve().parents[1]
-        / "user_data" / "databases" / "question_bank.db")
-    bootstrap_release(
-        qb_db, release, actor_ref="test-suite",
-        source_reference="active-release-copy",
-        reason="install active knowledge release for flow test")
+    install_current_knowledge(qb_db, taxonomy_revision=12)
     uploaded = tmp_path / "uploaded"
     db = open_grading_repositories(tmp_path / "databases" / "grading.db")
     db.initialize()
@@ -1644,7 +1636,19 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
 def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
-    state = {'a': 0, 'omit': True, 'regenerate': False}
+    from backend.jobs import knowledge_link_job
+    from backend.llm.errors import LLMRequestDeferred
+
+    state = {'a': 0, 'regenerate': False}
+    gap_ids = {1, 9}
+    send_link_request = knowledge_link_job._send_link_request
+
+    def stop_before_classification(context, gateway, request, summary, **options):
+        if request.get('mode') == 'intake_completion':
+            raise LLMRequestDeferred("TEST-classification-not-sent")
+        return send_link_request(context, gateway, request, summary, **options)
+
+    monkeypatch.setattr(knowledge_link_job, "_send_link_request", stop_before_classification)
 
     def a_reply(kind, kwargs, prompt):
         if kind == 'A':
@@ -1664,11 +1668,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     item["solution_evidence"]["auxiliary_rules"] = ["TEST-原分析返回保留"]
             return json.dumps({'results': items}, ensure_ascii=False)
         body = _exam_flow__b_reply(kind, kwargs, prompt)
-        # While omit is set, one question's B reply is always dropped so the
-        # gap persists across retry requests and the intake stays blocked.
-        if state['omit'] and kind == 'B':
+        # The same questions stay missing across the B retries. The later
+        # classification reply may fill them once the paid resume starts.
+        if kind == 'B' and not state['regenerate']:
             parsed = json.loads(body)
-            parsed['questions'] = parsed['questions'][1:]
+            parsed['questions'] = [item for item in parsed['questions'] if item['question_id'] not in gap_ids]
             body = json.dumps(parsed, ensure_ascii=False)
         return body
 
@@ -1696,7 +1700,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert first.get('outcome') == 'partial'
     failed_ids = list(first.get('failed_question_ids') or [])
     assert failed_ids
-    assert not [c for c in calls if c['kind'] == 'B']
+    assert all(call['kind'] == 'A' for call in calls)
 
     # The bank holds the analysed questions; duplicates are same-session.
     duplicates = client.get(
@@ -1717,7 +1721,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert blocked.get('exam_intake_complete') is False
     plan = blocked.get('intake_link_plan')
     assert plan and int(plan.get('request_limit') or 0) >= 1
-    assert blocked.get('exam_intake_failed_source_refs')
+    assert set(blocked['exam_intake_failed_source_refs']) == {'Q1', 'Q9'}
 
     # Free local resume: zero model calls, still blocked, plan unchanged.
     calls_before = len(calls)
@@ -1739,7 +1743,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
               "link_authorization": {"request_limit": 99,
                                      "confirmed": True}}).status_code == 409
 
-    # Paid resume with the exact plan runs B only for the gap and completes.
+    # Paid resume with the exact plan requests only the missing links.
     # It chains off the free resume (one retry per source job).
     from backend.jobs import config_generation as generation
     from question_bank.services import intake_classification
@@ -1750,16 +1754,15 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         raise OSError("TEST-publication-interrupted")
 
     monkeypatch.setattr(generation, "_publish_config_generation", stop_before_publish)
-    state['omit'] = False
+    monkeypatch.setattr(knowledge_link_job, "_send_link_request", send_link_request)
     actual_receive = intake_classification.apply_completion
-    received_batches = set()
+    received_questions = set()
 
     def stop_before_receiving_link(*args, **kwargs):
         item = args[2]
-        request_id = item.get("request_id")
-        if request_id and request_id not in received_batches:
-            received_batches.add(request_id)
-            if len(received_batches) == 2:
+        if item.get("request_id") and item["question_id"] not in received_questions:
+            received_questions.add(item["question_id"])
+            if len(received_questions) == 2:
                 raise OSError("TEST-link-return-stored-before-business-write")
         return actual_receive(*args, **kwargs)
 
@@ -1772,9 +1775,12 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     paid_job = manager.get(paid.json()["id"])
     manager.wait(paid_job.id, timeout=120)
     completed = manager.get(paid_job.id)
+    assert received_questions == gap_ids
     assert completed.result.get('exam_intake_complete') is False
-    b_calls = [call for call in calls[calls_before:] if call['kind'] == 'B']
-    assert 1 <= len(b_calls) <= int(plan['request_limit'])
+    paid_calls = calls[calls_before:]
+    assert all(call['kind'] in {'B', '六册'} for call in paid_calls)
+    assert sum(call['kind'] == 'B' for call in paid_calls) <= int(plan['request_limit'])
+    assert 1 <= sum(call['kind'] == '六册' for call in paid_calls) <= int(plan['classification_request_limit'])
 
     monkeypatch.setattr(intake_classification, "apply_completion", actual_receive)
     calls_before_receiving = len(calls)
