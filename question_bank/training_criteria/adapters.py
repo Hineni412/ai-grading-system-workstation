@@ -57,6 +57,8 @@ from question_bank.training_criteria.analysis import (
     TaxonomyProjectionReviewRequired,
     combined_response_format,
     controlled_term_ids_from_questions,
+    saved_analysis_output_schema,
+    validate_combined_output,
     source_content_hash_reuse,
 )
 
@@ -502,22 +504,24 @@ class OpenAICombinedAnalysisGateway:
     ) -> GatewayBatchResponse:
         started = perf_counter()
         allowed_ids = controlled_term_ids_from_questions(batch.questions)
-        if self.deferred_links:
-            allowed_ids = {**allowed_ids, 'knowledge': []}
         request_projection = projection
         repair_scopes = {tuple(question.repair_context.get('scopes', ())) for question in batch.questions}
         if self.deferred_links and len(repair_scopes) == 1:
             scope = next(iter(repair_scopes))
             if scope in {('tag',), ('training_criteria',)}:
                 request_projection = scope[0]
+        output_format = combined_response_format(
+            request_projection,
+            allowed_term_ids=allowed_ids,
+            deferred_links=self.deferred_links,
+            include_type_labels=any(q.taxonomy_contract.get("question_type_mode") is True for q in batch.questions),
+            type_only=request_projection == "tag" and set(batch.question_ids).issubset(self.type_only_question_ids),
+        )
         request = {
-            "text": {
-                "format": combined_response_format(
-                    request_projection,
-                    allowed_term_ids=allowed_ids,
-                )
-            },
-            "input": _combined_prompt(batch, request_projection, deferred_links=self.deferred_links),
+            "text": {"format": output_format},
+            "input": _combined_prompt(
+                batch, request_projection, output_format["schema"], deferred_links=self.deferred_links,
+            ),
         }
         archive = self.response_archive
         backfill_receipt = archive is not None and self.criterion_revisions is not None
@@ -574,6 +578,7 @@ class OpenAICombinedAnalysisGateway:
                 saved = archive.receive(operation_id, request_id, raw_text=output_text,
                     model_name=response_model, usage=normalized_usage, latency_ms=latency_ms,
                     **({"provider_response": response} if backfill_receipt else {}))
+        output_schema = saved_analysis_output_schema(saved) if saved is not None else output_format["schema"]
         received = GatewayBatchResponse(
             payload={},
             model_name=response_model,
@@ -589,13 +594,14 @@ class OpenAICombinedAnalysisGateway:
                 ),
             ),
             latency_ms=latency_ms,
+            output_schema=output_schema,
         )
         if backfill_receipt and saved is not None and archive.incomplete(saved):
             error = ProjectionValidationError("服务商标记本次返回不完整，不能采用原返回。")
             error.response = received
             raise error
         try:
-            payload = parse_combined_response(output_text)
+            payload = parse_combined_response(output_text, compatibility=output_schema is None)
         except ProjectionValidationError as exc:
             exc.response = received
             raise
@@ -607,8 +613,8 @@ class OpenAICombinedAnalysisGateway:
         return replace(received, payload=dict(payload))
 
 
-def parse_combined_response(output_text: str) -> Mapping[str, Any]:
-    """Read observed response wrappers without guessing question ids or labels."""
+def parse_combined_response(output_text: str, *, compatibility: bool = True) -> Mapping[str, Any]:
+    """Repair JSON syntax locally. Accept historical wrappers in compatibility mode."""
     text = output_text.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.I | re.S)
     if fenced:
@@ -620,9 +626,9 @@ def parse_combined_response(output_text: str) -> Mapping[str, Any]:
         if text.startswith("["):
             raise
         payload = parse_json_object_locally(text).payload
-    if isinstance(payload, list):
+    if compatibility and isinstance(payload, list):
         payload = {"results": payload}
-    elif isinstance(payload, Mapping) and "results" not in payload and (
+    elif compatibility and isinstance(payload, Mapping) and "results" not in payload and (
         "question_id" in payload or isinstance(payload.get("result"), Mapping)
     ):
         payload = {"results": [payload]}
@@ -1005,12 +1011,11 @@ def question_analysis_input_from_config_source(
 
 _KNOWLEDGE_TREE_FORMAT = (
     "knowledge 候选按“章→节→细项”分层列出，与逐条列表等价，下级条目放在 items。"
-    "无说明的条目写成 [id, 本级名称, roles]，其余写成对象。完整名称为各级名称用“｜”依次相连。"
+    "无说明的条目写成 [id, 本级名称, roles]，其余写成对象。id 是稳定编号，完整名称由各级名称用“｜”依次相连。"
     "roles 是 allowed_roles 的简写：D=只可 direct，P=只可 supporting_prerequisite，DP=两者皆可；"
     "未写 roles 表示不限角色，对象另写 allowed_roles 时以其为准。"
     "core=true 表示 usage 为 direct_core；写出 usage 时按其原值理解，未写为普通可关联条目。"
     "对象未写 include_scope 或 observable_evidence 时与 definition 相同。"
-    "fine_term_links 的 fine_term_id 逐字照抄 id，fine_term_name 照抄该条本级名称。"
 )
 _ROLE_CODES = {("direct", "supporting_prerequisite"): "DP", ("supporting_prerequisite",): "P", ("direct",): "D"}
 
@@ -1120,6 +1125,7 @@ def _prompt_candidate_contract(
     contract: Mapping[str, Any],
     *,
     include_knowledge: bool = True,
+    include_tags: bool = True,
 ) -> dict[str, Any]:
     """Shrink a taxonomy contract for the prompt.
 
@@ -1134,11 +1140,17 @@ def _prompt_candidate_contract(
         "taxonomy_revision",
         "knowledge_graph_release_id",
         "allowed_dimensions",
-        "rules",
         "question_type_mode",
     ):
         if key in contract:
             compact[key] = contract[key]
+    rules = contract.get("rules")
+    if isinstance(rules, Mapping):
+        compact["rules"] = {
+            key: value for key, value in rules.items()
+            if key != "curriculum" and (include_knowledge or key != "knowledge")
+            and (include_tags or key != "unknown")
+        }
     candidates = contract.get("candidates")
     if isinstance(candidates, Mapping):
         prompt_candidates: dict[str, Any] = {}
@@ -1202,13 +1214,22 @@ def _prompt_candidate_contract(
 def _combined_prompt(
     batch: PlannedAnalysisBatch,
     projection: AnalysisProjection,
+    output_schema: Mapping[str, Any],
     *, deferred_links: bool = False,
 ) -> list[dict[str, Any]]:
-    # 仅打标签投影不带判定点候选与解题证据规则：tag_analysis 已不输出
-    # prerequisite/知识点字段，前置知识由判定点关联派生。
-    include_evidence = str(projection) != "tag"
+    output_fields = output_schema["properties"]["results"]["items"]["properties"]
+    include_evidence = "solution_evidence" in output_fields
+    part_schema = (
+        output_fields["solution_evidence"]["properties"]["parts"]["items"]
+        if include_evidence else None
+    )
     part_id_source = (
-        "solution_evidence.parts" if include_evidence else "question.evidence_parts"
+        "solution_evidence.parts 的位置编号（依次为 part-1、part-2……）"
+        if include_evidence else "question.evidence_parts 中已有的小问编号"
+    )
+    point_id_source = (
+        "按小问及其判定点的数组位置生成的编号（如 part-2-step-1）"
+        if include_evidence else "question.evidence_parts 中已有的判定点编号"
     )
     instructions = (
         "只分析列出的初中数学题。每个列出的 question_id 必须恰好返回一条结果，"
@@ -1217,60 +1238,72 @@ def _combined_prompt(
         "一道题在 results 中只返回一个对象，禁止按小问拆成多条结果。"
         "除公式、变量、选项字母、机器标识和原答案片段外，所有教师可见自由文本"
         "必须使用简体中文；返回英文说明即为失败。"
-        "tag_analysis 的 method_tags、thought_tags、ability_tags、"
-        "math_model_tags、special_type_tags "
-        "只能逐字照抄该题 candidate_contract 中对应维度候选条的 id，不得填写名称、"
-        "改写或自造；按候选 definition、include_scope、exclude_scope 与 anchors 核对条件。拿不准时留空，不凑标签；ability_tags 只标主要考查的 1–2 项。"
-        "不再输出整题知识点、前置知识、易错点、章与小节归属、学生层次、教学阶段与 "
-        "canonical_knowledge_id：题目知识点与前置知识归属全部由判定点关联派生。"
-        "解答题的 special_type 子类（画图/计算/证明）按题目要求学生产出的形式"
-        "重新判定，不因题干出现“求证”等字样就标“证明”；并判断是否属于"
-        "“综合与实践”考法。"
-        "tag_analysis.predicted_error_patterns：选择题必须逐一分析题干真实出现的每个"
-        "错误选项，每个错误选项各写一条 option 触发，正确选项不写；非选择题预测"
-        "0–3 种最可能的具体错法。category 只能取 7 个错误大类之一"
-        f"（{'、'.join(predicted_pattern_categories())}）；"
-        "pattern 是本题具体错法名（如“64 的平方根只写 8”），不写“运算错误”"
-        "这类泛词；explanation 用一句话说明选项或做法为何可能出错，不能当作"
-        "学生真实心理过程或人数；trigger_kind 只能取 option、wrong_answer、step、observation，"
-        "trigger_value 对应填选项字母、错误答案、出错判定点的 evidence_point_id "
-        "或空串（observation 时留空）。拿不准就留空，不要硬凑。"
-        f"tag_analysis.part_features 逐小问评估难度特征：part_id 必须与 "
-        f"{part_id_source} 的 part_id 完全一致；每问按序给 solo"
-        "（1 单点/2 多点/3 关联/4 拓展抽象）、reasoning（0 直接识别或代公式/"
-        "1 三步以内推理或转化/2 超过三步或多次连续转化）、computation"
-        "（0 无或口算/1 常规数值或简单符号运算/2 复杂符号运算）、context"
-        "（0 无情境/1 熟悉生活情境/2 陌生、科学跨学科、数学文化或新定义情境）、"
-        "context_kind（无情境/生活情境/科学跨学科/数学文化/新定义）、hidden"
-        "（0 条件直接给出/1 一次转化或一个隐含条件/2 需辅助构造或多个隐含条件）、"
-        "cases（0 不分类/1 两种情况/2 三种及以上或需判断存在性）、param_dynamic"
-        "（0 否/1 含参数或动点）、trap（0/1）、knowledge（0 一个知识点/1 两个/"
-        "2 三个及以上），全部给完后给一句 evidence。"
-        "多小问逐问评估，不把一问难度复制给其余问。"
+        "按请求的输出格式填写字段。出现 repair_context 时，使用其中的 validation_error、"
+        "validation_issues、allowed_changes、immutable_fields 和 previous_result；"
+        "只修复已列出的问题，保留正确内容，按本次格式返回该范围的完整结果。"
+    )
+    if "tag_analysis" in output_fields:
+        instructions += (
+            "tag_analysis 的 method_tags、thought_tags、ability_tags、"
+            "math_model_tags、special_type_tags "
+            "只能逐字照抄该题 candidate_contract 中对应维度候选条的 id，不得填写名称、"
+            "改写或自造；按候选 definition、include_scope、exclude_scope 与 anchors 核对条件。拿不准时留空，不凑标签；ability_tags 只标主要考查的 1–2 项。"
+            "不再输出整题知识点、前置知识、易错点、章与小节归属、学生层次、教学阶段与 "
+            "canonical_knowledge_id：题目知识点与前置知识归属全部由判定点关联派生。"
+            "有依据的新标签放在 proposed_tags，每字段最多1个，之后由教师确认。"
+            "解答题的 special_type 子类（画图/计算/证明）按题目要求学生产出的形式"
+            "重新判定，不因题干出现“求证”等字样就标“证明”；并判断是否属于"
+            "“综合与实践”考法。"
+            "tag_analysis.predicted_error_patterns：选择题必须逐一分析题干真实出现的每个"
+            "错误选项，每个错误选项各写一条 option 触发，正确选项不写；非选择题预测"
+            "0–3 种最可能的具体错法。category 只能取 7 个错误大类之一"
+            f"（{'、'.join(predicted_pattern_categories())}）；"
+            "pattern 是本题具体错法名（如“64 的平方根只写 8”），不写“运算错误”"
+            "这类泛词；explanation 用一句话说明选项或做法为何可能出错，不能当作"
+            "学生真实心理过程或人数；trigger_kind 只能取 option、wrong_answer、step、observation，"
+            "trigger_value 对应填选项字母、错误答案、出错判定点编号或空串（observation 时留空）。"
+            "拿不准就留空，不要硬凑。"
+            f"step 触发须引用{point_id_source}。"
+            f"tag_analysis.part_features 逐小问评估难度特征：part_id 必须与 "
+            f"{part_id_source}完全一致；每问按序给 solo"
+            "（1 单点/2 多点/3 关联/4 拓展抽象）、reasoning（0 直接识别或代公式/"
+            "1 三步以内推理或转化/2 超过三步或多次连续转化）、computation"
+            "（0 无或口算/1 常规数值或简单符号运算/2 复杂符号运算）、context"
+            "（0 无情境/1 熟悉生活情境/2 陌生、科学跨学科、数学文化或新定义情境）、"
+            "context_kind（无情境/生活情境/科学跨学科/数学文化/新定义）、hidden"
+            "（0 条件直接给出/1 一次转化或一个隐含条件/2 需辅助构造或多个隐含条件）、"
+            "cases（0 不分类/1 两种情况/2 三种及以上或需判断存在性）、param_dynamic"
+            "（0 否/1 含参数或动点）、trap（0/1）、knowledge（0 一个知识点/1 两个/"
+            "2 三个及以上），全部给完后给一句 evidence。"
+            "多小问逐问评估，不把一问难度复制给其余问。"
+            "只报告逐小问难度特征；整题难度由程序使用统一公式计算。"
+        )
+    instructions += (
         "按 trust_level 对待 reference_solution：teacher_confirmed 是教师确认依据；"
         "source_extracted 是未确认参考，可能不完整或自相矛盾，应以题干、配图和数学推理"
-        "为准，不得机械抄写；absent 表示没有参考。reference_assessment 只能是 "
-        "consistent、conflict 或 insufficient，并给一句简短 reference_assessment_reason。"
-        "conflict 只是教师警告，不得作为省略可用评分结构的理由。"
-        "不得编造被缺失配图挡住的内容。出现 repair_context 时，这是教师授权的定向修复："
-        "使用其中的 validation_error、validation_issues、allowed_changes、"
-        "immutable_fields 和 previous_result；按路径逐项修复已列出问题，保留已经正确的"
-        "内容，不得改 immutable 字段，并返回该投影的完整替换结果。"
-        "question_type_confirmed=false 的本地题型只是预览提示，不是评分事实。"
-        "每题必须返回 question_type_suggestion（question_type 与 reason）："
-        "question_type 只能取 选择题、多选题、填空题、解答题；认可本地题型时"
-        "原样返回对应值，认为本地题型有误时返回真实题型并在 reason 写一句依据。"
-        "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
-        "必须与之一致。题型为解答题时可附 essay_subtype（只能取 画图、计算、证明"
-        "或 null），只在能从题干确定子类时给出，拿不准返回 null。"
-        "只报告逐小问难度特征；整题难度由程序使用统一公式计算，不另报 difficulty。"
+        "为准，不得机械抄写；absent 表示没有参考。不得编造被缺失配图挡住的内容。"
     )
+    if include_evidence:
+        instructions += (
+            "reference_assessment 只能是 "
+            "consistent、conflict 或 insufficient，并给一句简短 reference_assessment_reason。"
+            "conflict 只是教师警告，不得作为省略可用评分结构的理由。"
+        )
+    if "question_type_suggestion" in output_fields:
+        instructions += (
+            "question_type_confirmed=false 的本地题型只是预览提示，不是评分事实。"
+            "每题必须返回 question_type_suggestion："
+            "question_type 只能取 选择题、多选题、填空题、解答题；认可本地题型时"
+            "原样返回对应值，认为本地题型有误时返回真实题型并在 reason 写一句依据。"
+            "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
+            "必须与之一致。解答题能明确子类时 essay_subtype 填画图、计算或证明，"
+            "其余情况该字段填 null。"
+        )
     evidence_instructions = (
-        "候选知识表是所选册别及以前册别的完整教材目录树，必须先在整棵树中按稳定 ID 选择，"
-        "不得因题干措辞不同而新造近义知识词。"
         "多问大题的小问只能拆在该结果内部的 solution_evidence.parts 里。"
+        "正例中的 part 是 parts 的一项，why_correct 是对该例的说明。"
         "solution_evidence 只返回数学判定内容并拆成 parts；"
-        "question_id 只在每题结果外层写一次，内部题号、schema_version 和 step_index 由程序生成。"
+        "内部题号、版本、小问编号、判定点编号和步骤序号由程序填写。"
         "先以 source_tasks 确定原题实际作答位置及要求，再用 reference_solution 核对数学内容。"
         "给定材料、示例和已知结论不计分；注明不需要证明的模型不能变成作答任务。"
         "source_tasks 的 label、response_mode、answer_count 是题面约束，不能被参考解答的详略改写。"
@@ -1281,8 +1314,8 @@ def _combined_prompt(
         "只有 process_required 才按独立可评分的数学台阶建立 evidence point；推导中有多个有意义"
         "中间结果时，每个结果各占一个 evidence point，不得把整段推导塞进同一个 "
         "target 或 observable_evidence。不要拆无意义的代数书写，也不要把同一结论"
-        "再说一遍当成新台阶。真正原子的答案可以只有一个 evidence point，但必须使用"
-        "匹配的非过程 response_mode。每个 process_required 的 part 至少包含两个"
+        "再说一遍当成新台阶。单答案项且题面只要求结果时，只设一个判定点。"
+        "每个 process_required 的 part 至少包含两个"
         "互不相同、非空的 evidence point。严格遵循本任务提供的正例和反例；反例明确禁止。"
         "在 process_required 中，定理或几何判定的适用前提（直角/垂直/平行、全等或相似的对应关系等）"
         "必须单列为独立 evidence point，不得与“列式”“代入”"
@@ -1306,27 +1339,12 @@ def _combined_prompt(
         "最短结果或运算。exact_objective 和 short_answer_points 的 answer_anchor 只定位最终答案项，"
         "不能把参考推导变成学生必须书写的内容。exact_objective 的 full_answer 可空；"
         "过程型的答案来源是 full_answer，过程锚点必须按证据点顺序出现。"
-        "depends_on 只能引用同一 part 中更早的 evidence_point_id。每个 part 独立命名空间，"
+        "depends_on 只能引用同一小问中更早的判定点编号，如 part-2-step-1 指第二小问的第一点。"
         "不得把其他 part 的 id 写入 depends_on；后问用到前问结论时，写在 justification "
         "或 auxiliary_rules。返回前必须完成 pre_output_checklist 全部项。"
-        "part_id 与 evidence_point_id 必须是全题唯一的小写 ASCII 机器标识，匹配 "
-        "^[a-z][a-z0-9_-]{1,127}$；优先 part-1、part-1-step-1。"
-        "每个 evidence point 的 fine_term_links 只能引用该题 "
-        "candidate_contract.candidates.knowledge 中 usage 不是 retrieval_only "
-        "或 do_not_use_as_knowledge 的候选条（技能、本册小节与细项知识点均可链接），"
-        "且必须把同一候选条的 id 与 name "
-        "成对原样照抄；不得用其他维度、拟议标签、改写或自造词。没有完全匹配的受控知识时"
-        "返回空数组。各字段真正的新词只放在 tag_analysis.proposed_tags，每字段最多1个，积累到分类储备，批量归并后由教师确认。"
-        "fine_term_links 只挂该步骤解题真正必须用到的知识：学生用更早学过的内容"
-        "就能完成的操作不挂到更晚章节的词条（例如完全平方数开方这类已会操作，"
-        "不得因为式子里出现 √ 就挂到更晚章节的开平方词条）；"
-        "supporting_prerequisite 不得来自比本题主考章节更晚的章节。"
-        "候选条带 allowed_roles 时只能照抄其中的角色。普通学期考试中，更早册别的小节与细项知识点只能标 "
-        "supporting_prerequisite，不得标 direct。中考真题按全初中直接考查内容标注，早期册别也可按 allowed_roles 标 direct。"
-        "每个链接标注 direct 或 supporting_prerequisite，同一 (id, role) 不得在一个 "
-        "evidence point 内重复。不要推断或返回核心图谱映射。"
         "每个 part 还要返回 response_mode、canonical_answer、full_answer、accepted_forms、"
         "证明与作图义务、非空 deduction_policy，以及是否允许其他解法。"
+        "accepted_forms 只补充与 canonical_answer 等价的其他形式。"
         "评分证据描述必须区分数学义务与参考答案的展开形式：answer_anchor 仅定位参考解答，"
         "不是要求学生逐字复现的答案模板。target 和 observable_evidence 应写需要成立的"
         "条件、关系和结论，不把可以核实的简单算术展开或重复代入另设为必写义务。"
@@ -1348,9 +1366,7 @@ def _combined_prompt(
         "target 与 observable_evidence 不得为空。exact_objective 时 canonical_answer "
         "不得为空；其他 response_mode 时 full_answer 不得为空。类型专用列表即使为空"
         "也要保留键。解题证据不得含分值字段。"
-        "expected_projection 为 training_criteria 时只返回 solution_evidence，应用会保留"
-        "已接受的 tag_analysis。不要盲目复制被拒绝的结构。"
-        "若只能确认一个台阶，改用匹配的非过程 response_mode，不得为凑数量发明步骤。"
+        "没有足够依据时，不得改变题面作答要求或为了凑数量发明步骤。"
         "不要从标点、等式、角符号或连接词推断证据点个数。"
         "每个 part 的 response_mode 只根据该作答任务的题面要求判定，不能因参考答案含证明就要求学生证明。"
         "第(1)问的一个填空位不得把后续过程问压成整题填空。出现 expected_part_count 时，"
@@ -1362,21 +1378,30 @@ def _combined_prompt(
         "改成客观题形态。仅当 question_type_suggestion 返回了与本地不同的真实题型时，"
         "才按该真实题型组织 solution_evidence（例如把误判为填空的解答题改按过程题拆分）。"
     )
-    if deferred_links:
-        evidence_instructions = evidence_instructions[evidence_instructions.index('多问大题的小问只能拆'):]
-        begin = evidence_instructions.index('每个 evidence point 的 fine_term_links 只能引用')
-        end = evidence_instructions.index('不要推断或返回核心图谱映射。') + len('不要推断或返回核心图谱映射。')
-        evidence_instructions = evidence_instructions[:begin] + (
-            '每个 evidence point 的 fine_term_links 返回空数组 []；主题型由程序挂到判定点，细项知识点与技能由后续步骤关联。'
-        ) + evidence_instructions[end:]
+    include_links = part_schema is not None and (
+        "fine_term_links" in part_schema["properties"]["evidence_points"]["items"]["properties"]
+    )
     if include_evidence:
         instructions += evidence_instructions
-    if any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
+        if include_links:
+            instructions += (
+                "fine_term_links 只返回知识编号和关联角色，fine_term_id 原样使用候选的 id。"
+                "查阅该题完整候选目录，选技能、本册小节或细项知识点。"
+                "不得选择标为 retrieval_only 或 do_not_use_as_knowledge 的条目，也不要把主题型抄入逐点关联。"
+                "每个链接选 direct 或 supporting_prerequisite，须符合该条 allowed_roles。"
+                "普通学期考试中，更早册别的小节与细项知识点只标 supporting_prerequisite；"
+                "中考真题可按 allowed_roles 标直接考查。"
+                "先修知识不得来自比本题主考章节更晚的章节。"
+                "学生用已学知识就能完成的操作不挂后学词条，例如完全平方数开方不能仅因出现 √ 就挂到后学开平方。"
+                "同一判定点不重复同一编号和角色。没有匹配就留空，不推断核心图谱映射。"
+            )
+        else:
+            instructions += "主题型由程序挂到判定点，细项知识点与关键步骤由后续补关联处理。"
+    if "question_type_labels" in output_fields:
         instructions += (
             "候选目录 question_type_mode=true 的题采用题型规则：整道题恰好选 1 个主题型，"
             "最多 2 个不重复次题型；按整题核心数学任务选择，不按背景或关键词选择。"
             "question_type_labels 与 question_id、tag_analysis 同级，不放入 tag_analysis。"
-            "question_type_labels 包含 primary_type_id、secondary_type_ids、proposed_type_name、reason。"
             "主题型和次题型只取该题知识候选中 _tNN 结尾的 id，依据定义、纳入和排除范围判别。"
             "主题型与次题型必须属于同一教材章，不能把跨章题型作为次题型。"
             "独立并列小问可以分属不同章；主题型只代表其中的主要作答任务，不必覆盖全部独立小问。"
@@ -1385,16 +1410,9 @@ def _combined_prompt(
             "候选包含以前册题型时可用于复习旧内容，不据此改变试卷册别或学生已学范围。"
             "次题型只放 secondary_type_ids，绝不挂到判定点，不参与掌握度。"
             "无合适题型时 primary_type_id 为字符串 \"\"，"
-            "secondary_type_ids 为 []，proposed_type_name 为字符串 \"\"，不能使用 null；reason 写明待归类原因，"
-            "应用记为分类储备，积累后批量整理；教师确认后才能发布新题型。有主题型时 proposed_type_name 留空。"
-            "其余题沿用原知识与技能规则，不要求题型标签。"
+            "secondary_type_ids 为 []，reason 写明待归类原因，应用随后供教师批量整理。"
+            "本批中不采用题型规则的题也保留该对象，两个字符串用空串，数组用 []。"
         )
-        if include_evidence and not deferred_links:
-            instructions += (
-                "主题型作为整题任务，必须以 direct 挂到每个 evidence point；它不受前述逐步骤必须知识规则限制。"
-                "主题型不替代细项知识点：每个 evidence point 仍按逐步骤规则另挂该步直接用到的本册细项知识点、"
-                "技能和前置知识；只有候选中确无匹配的细项知识点时才不挂。"
-            )
     questions = []
     contracts: dict[str, dict[str, Any]] = {}
     contract_refs: dict[str, str] = {}
@@ -1414,7 +1432,8 @@ def _combined_prompt(
             ),
             "candidate_contract": _prompt_candidate_contract(
                 item.taxonomy_contract,
-                include_knowledge=include_evidence and not deferred_links,
+                include_knowledge=include_links,
+                include_tags="tag_analysis" in output_fields,
             ),
             "reference_solution": dict(item.reference_solution),
             "question_type_confirmed": item.question_type_confirmed,
@@ -1438,7 +1457,7 @@ def _combined_prompt(
                 scopes = repair.get('scopes', [])
                 previous = repair.get('previous_result', {})
                 if isinstance(previous, Mapping) and 'raw_output' not in previous:
-                    fields = {'question_id', 'question_type_labels', 'question_type_suggestion', 'reference_assessment'}
+                    fields = set(output_fields) - {'tag_analysis', 'solution_evidence'}
                     if 'tag' in scopes:
                         fields.add('tag_analysis')
                     if 'training_criteria' in scopes:
@@ -1498,13 +1517,15 @@ def _combined_prompt(
         "questions": questions,
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v12-mathematical-obligations"
+        task_payload["prompt_version"] = "combined-v13"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v7-candidate-tables"
     if contracts:
         task_payload["candidate_contracts"] = contracts
-    if include_evidence:
-        task_payload["evidence_examples"] = _combined_evidence_examples()
+    if part_schema is not None:
+        task_payload["evidence_examples"] = _combined_evidence_examples(
+            part_schema, output_schema.get("$defs", {}),
+        )
     content: list[dict[str, Any]] = [
         {
             "type": "input_text",
@@ -1546,19 +1567,20 @@ def _combined_prompt(
     ]
 
 
-def _combined_evidence_examples() -> dict[str, Any]:
-    """Give the model one authoritative set of evidence-splitting examples."""
+def _combined_evidence_examples(
+    part_schema: Mapping[str, Any], definitions: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The examples are actual parts for the output format sent with this request."""
 
-    return {
+    examples = {
         "q11_process_positive": {
             "why_correct": (
                 "三个可独立核对的中间数学结果，对应三个无分值占位，供后续赋分使用。"
             ),
-            "part_id": "part-1",
             "label": "第1问",
             "response_mode": "process_required",
             "canonical_answer": "y=x/2",
-            "accepted_forms": ["y=x/2", "x=2y"],
+            "accepted_forms": ["x=2y"],
             "full_answer": (
                 "由直角三角形内角和得到∠B=90°-x；"
                 "由AD=AC及等腰三角形性质得到∠ACD=90°-x/2；"
@@ -1570,35 +1592,32 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "allow_alternative_methods": True,
             "evidence_points": [
                 {
-                    "evidence_point_id": "part-1-step-1",
                     "target": "得到∠B=90°-x",
+                    "answer_kind": "fixed",
                     "justification": "直角三角形内角和",
                     "answer_anchor": "∠B=90°-x",
                     "observable_evidence": "作答中写出∠B=90°-x",
                     "depends_on": [],
-                    "fine_term_links": [],
                     "equivalent_rules": [],
                     "counterexamples": [],
                 },
                 {
-                    "evidence_point_id": "part-1-step-2",
                     "target": "得到∠ACD=90°-x/2",
+                    "answer_kind": "fixed",
                     "justification": "AD=AC及等腰三角形性质",
                     "answer_anchor": "∠ACD=90°-x/2",
                     "observable_evidence": "作答中写出∠ACD=90°-x/2",
                     "depends_on": ["part-1-step-1"],
-                    "fine_term_links": [],
                     "equivalent_rules": [],
                     "counterexamples": [],
                 },
                 {
-                    "evidence_point_id": "part-1-step-3",
                     "target": "推出y=x/2",
+                    "answer_kind": "fixed",
                     "justification": "代入角度关系并化简",
                     "answer_anchor": "y=x/2",
                     "observable_evidence": "作答中写出y=x/2",
                     "depends_on": ["part-1-step-2"],
-                    "fine_term_links": [],
                     "equivalent_rules": ["x=2y"],
                     "counterexamples": [],
                 },
@@ -1608,44 +1627,16 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "do_not_return": (
                 "这个反例错误地把三个独立可评分台阶合并进同一个 evidence point，禁止这样返回。"
             ),
-            "part_id": "part-1",
-            "label": "第1问",
-            "response_mode": "process_required",
-            "canonical_answer": "y=x/2",
-            "accepted_forms": ["y=x/2", "x=2y"],
-            "full_answer": (
-                "由直角三角形内角和得到∠B=90°-x；"
-                "由AD=AC及等腰三角形性质得到∠ACD=90°-x/2；"
-                "代入角度关系化简得到y=x/2。"
-            ),
-            "proof_obligations": [],
-            "visual_requirements": [],
-            "deduction_policy": ["缺少某一台阶时，只影响该台阶及依赖它的后续台阶"],
-            "allow_alternative_methods": True,
-            "evidence_points": [
-                {
-                    "evidence_point_id": "part-1-step-1",
-                    "target": "完成所有角度推导并得到y=x/2",
-                    "justification": "综合使用题目条件和几何性质",
-                    "answer_anchor": "y=x/2",
-                    "observable_evidence": "写出从∠B到y=x/2的完整过程",
-                    "depends_on": [],
-                    "fine_term_links": [],
-                    "equivalent_rules": [],
-                    "counterexamples": [],
-                }
-            ],
+            "wrong_target": "完成所有角度推导并得到y=x/2",
         },
         "atomic_non_process_positive": {
             "why_correct": (
-                "移项得到唯一所需结果是一个独立可评分台阶，因此该问使用非过程 "
-                "response_mode，而不是再发明第二步。"
+                "原题只要求填写方程的解，因此只判这一个结果。移项过程写在参考解答中。"
             ),
-            "part_id": "part-1",
             "label": "第1问",
             "response_mode": "short_answer_points",
             "canonical_answer": "x=1",
-            "accepted_forms": ["x=1"],
+            "accepted_forms": [],
             "full_answer": "由x+1=2移项得到x=1。",
             "proof_obligations": [],
             "visual_requirements": [],
@@ -1653,13 +1644,12 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "allow_alternative_methods": False,
             "evidence_points": [
                 {
-                    "evidence_point_id": "part-1-step-1",
                     "target": "得到x=1",
+                    "answer_kind": "fixed",
                     "justification": "依据等式性质移项",
                     "answer_anchor": "x=1",
                     "observable_evidence": "作答中写出x=1",
                     "depends_on": [],
-                    "fine_term_links": [],
                     "equivalent_rules": [],
                     "counterexamples": [],
                 }
@@ -1669,11 +1659,10 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "why_correct": (
                 "精确客观题只按 canonical_answer 判定；full_answer 可空。"
             ),
-            "part_id": "part-1",
             "label": "",
             "response_mode": "exact_objective",
             "canonical_answer": "B",
-            "accepted_forms": ["B"],
+            "accepted_forms": [],
             "full_answer": "",
             "proof_obligations": [],
             "visual_requirements": [],
@@ -1681,17 +1670,38 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "allow_alternative_methods": False,
             "evidence_points": [
                 {
-                    "evidence_point_id": "part-1-step-1",
                     "target": "选择B",
+                    "answer_kind": "fixed",
                     "justification": "与标准答案一致",
                     "answer_anchor": "B",
                     "observable_evidence": "作答为B",
                     "depends_on": [],
-                    "fine_term_links": [],
                     "equivalent_rules": [],
                     "counterexamples": [],
                 }
             ],
+        },
+        "open_blank_positive": {
+            "why_correct": "一个空只判一个答案项，任何同时满足两个条件的数都可以。",
+            "label": "第1问",
+            "response_mode": "exact_objective",
+            "canonical_answer": "3",
+            "accepted_forms": [],
+            "full_answer": "3 是整数且大于 2。",
+            "proof_obligations": [],
+            "visual_requirements": [],
+            "deduction_policy": ["按整数且大于2判断"],
+            "allow_alternative_methods": False,
+            "evidence_points": [{
+                "target": "给出一个大于2的整数",
+                "answer_kind": "conditions",
+                "justification": "题目同时限定整数和严格大于2",
+                "answer_anchor": "3",
+                "observable_evidence": "填写的数是整数且大于2",
+                "depends_on": [],
+                "equivalent_rules": [],
+                "counterexamples": ["2", "2.5"],
+            }],
         },
         "duplicate_result_negative": {
             "do_not_return": (
@@ -1702,12 +1712,6 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "wrong_shape": [
                 {"question_id": 11, "solution_evidence": {"parts": ["第1问…"]}},
                 {"question_id": 11, "solution_evidence": {"parts": ["第2问…"]}},
-            ],
-            "correct_shape": [
-                {
-                    "question_id": 11,
-                    "solution_evidence": {"parts": ["第1问…", "第2问…"]},
-                }
             ],
         },
         "pre_output_checklist": [
@@ -1724,6 +1728,17 @@ def _combined_evidence_examples() -> dict[str, Any]:
             "solution_evidence 任何位置都没有分数或分值字段。",
         ],
     }
+    point_fields = part_schema["properties"]["evidence_points"]["items"]["properties"]
+    for name, part in examples.items():
+        if not isinstance(part, dict) or "why_correct" not in part:
+            continue
+        why = part.pop("why_correct")
+        if "fine_term_links" in point_fields:
+            for point in part["evidence_points"]:
+                point["fine_term_links"] = []
+        validate_combined_output(part, part_schema, definitions=definitions, path=f"正例 {name}")
+        examples[name] = {"why_correct": why, "part": part}
+    return examples
 
 
 def _stored_paths(value: object) -> list[str]:

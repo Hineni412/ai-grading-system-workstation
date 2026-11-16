@@ -1432,7 +1432,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 raise ValueError("uncertain request checkpoint is unavailable")
             base_requests = (*previous.requests, *closed_unknown)
         recovered_items = []
-        request_models = {request.request_id: request.model_name for request in previous.requests}
+        requests_by_id = {request.request_id: request for request in previous.requests}
         if not retry_uncertain:
             for source in selected:
                 failure = failure_by_ref.get(source.source_question_ref)
@@ -1445,35 +1445,44 @@ class DeferredCombinedQuestionAnalysisModule:
                 # are deliberately outside this local representation recovery.
                 try:
                     qid = source.question.question_id
+                    request = requests_by_id.get(failure.request_id)
+                    saved_payload = (request.raw_payload or {}) if request is not None else {}
                     rejected = failure.rejected_result
-                    if failure.category == "parse" and saved_response is not None:
-                        from .adapters import parse_combined_response
-                        raw_text = saved_response(failure.request_id, clean_operation)
-                        if not raw_text:
-                            continue
-                        response_payload = parse_combined_response(raw_text)
-                        request_refs = next((
-                            request.source_question_refs for request in previous.requests
-                            if request.request_id == failure.request_id
-                        ), ())
-                        expected_ids = tuple(
-                            item.question.question_id for item in normalized
-                            if item.source_question_ref in request_refs
-                        )
-                    elif isinstance(rejected, Mapping):
-                        response_payload = {"results": [rejected]}
-                        expected_ids = (qid,)
+                    reception_note = ""
+                    if isinstance(rejected, Mapping) and saved_payload.get("rejected_result_validated") is True:
+                        # The writer saved this item after the wire check and local field assignment.
+                        raw = rejected
                     else:
-                        continue
-                    items, errors, notes = receive_analysis_results(
-                        response_payload, expected_ids,
-                    )
-                    if qid in errors or qid not in items:
-                        continue
+                        output_schema = None
+                        questions = (source.question,)
+                        if failure.category == "parse" and saved_response is not None and request is not None:
+                            from .adapters import parse_combined_response
+                            raw_text = saved_response(failure.request_id, clean_operation)
+                            if not raw_text:
+                                continue
+                            output_schema = saved_payload.get("output_schema")
+                            response_payload = parse_combined_response(
+                                raw_text, compatibility=output_schema is None,
+                            )
+                            questions = tuple(
+                                item.question for item in normalized if item.source_question_ref in request.source_question_refs
+                            )
+                        elif isinstance(rejected, Mapping):
+                            response_payload = {"results": [rejected]}
+                        else:
+                            continue
+                        items, errors, notes = receive_analysis_results(
+                            response_payload, tuple(question.question_id for question in questions),
+                            output_schema=output_schema, questions=questions,
+                        )
+                        if qid in errors or qid not in items:
+                            continue
+                        raw = items[qid]
+                        reception_note = notes.get(qid, "")
                     recovered_items.append(self._accept_result(
-                        source, items[qid], model_name=request_models.get(failure.request_id) or "unknown",
+                        source, raw, model_name=(request.model_name if request is not None else "") or "unknown",
                         operation_id=clean_operation, curriculum_volume_id=volume_id,
-                        reception_note=notes.get(qid, ""),
+                        reception_note=reception_note,
                     ))
                 except (ValueError, TypeError):
                     continue
@@ -2153,8 +2162,10 @@ class DeferredCombinedQuestionAnalysisModule:
                     consecutive_channel_failures = 0
                     raw_items, item_errors, reception_notes = receive_analysis_results(
                         response.payload, batch.question_ids,
+                        output_schema=response.output_schema, questions=batch.questions,
                     )
                 except Exception as exc:
+                    parse_response = exc.response if isinstance(exc, GatewayResponseParseError) else None
                     response_received = response_received or isinstance(
                         exc,
                         GatewayResponseParseError,
@@ -2205,6 +2216,12 @@ class DeferredCombinedQuestionAnalysisModule:
                                     "cancelled"
                                     if category == "cancelled"
                                     else "failed"
+                                ),
+                                model_name=parse_response.model_name if parse_response is not None else "",
+                                raw_payload=(
+                                    {"output_schema": parse_response.output_schema}
+                                    if parse_response is not None and parse_response.output_schema is not None
+                                    else None
                                 ),
                             )
                         )
@@ -2258,6 +2275,9 @@ class DeferredCombinedQuestionAnalysisModule:
                             "reference_assessment_reason": accepted.reference_assessment_reason,
                         })
                         parsed_count += 1
+                    raw_payload: dict[str, Any] = {"results": validated_raw_results}
+                    if response.output_schema is not None and parsed_count < len(batch.questions):
+                        raw_payload["rejected_result_validated"] = True
                     requests.append(
                         AnalysisRequestCheckpoint(
                             request_id=request_id,
@@ -2270,7 +2290,7 @@ class DeferredCombinedQuestionAnalysisModule:
                                 else "partial"
                             ),
                             model_name=response.model_name,
-                            raw_payload={"results": validated_raw_results},
+                            raw_payload=raw_payload,
                         )
                     )
                     snapshot()

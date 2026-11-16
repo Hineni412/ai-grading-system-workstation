@@ -1510,30 +1510,34 @@ def _exam_intake_flow__source(tmp_path: Path, session_id: int, *, questions: int
 def _exam_flow__a_item(qid):
     return {
         "question_id": qid,
+        "question_type_suggestion": {"question_type": "选择题", "reason": "", "essay_subtype": None},
+        "reference_assessment": "consistent",
+        "reference_assessment_reason": "与参考答案一致",
         "tag_analysis": {
-            "method_tags": [], "thought_tags": ["方程思想"],
-            "ability_tags": ["运算能力"], "math_model_tags": [],
-            "special_type_tags": [], "curriculum_sections": [],
+            "method_tags": [], "thought_tags": [],
+            "ability_tags": ["ability-551aabf0e3d591c7"], "math_model_tags": [],
+            "special_type_tags": [],
             "predicted_error_patterns": [],
             "part_features": [{
-                "part_id": "part-1", "part_label": "第1题", "solo": 1,
+                "part_id": "part-1", "solo": 1,
                 "reasoning": 0, "computation": 1, "context": 0, "hidden": 0,
                 "cases": 0, "param_dynamic": 0, "trap": 0, "knowledge": 0,
                 "context_kind": "无情境", "evidence": "TEST",
             }],
-            "proposed_tags": [],
+            "proposed_tags": [], "reason": "核对本题所用知识", "confidence": 0.95,
         },
         "solution_evidence": {
             "parts": [{
-                "part_id": "part-1", "label": "第1题",
+                "label": "第1题",
                 "response_mode": "exact_objective", "canonical_answer": "B",
-                "accepted_forms": ["B"], "full_answer": "B",
+                "accepted_forms": [], "full_answer": "B",
                 "proof_obligations": [], "visual_requirements": [],
                 "deduction_policy": ["答案不等价则未达成"],
                 "allow_alternative_methods": False,
                 "evidence_points": [{
-                    "evidence_point_id": "answer-1", "target": "选出正确答案",
-                    "observable_evidence": "作答为 B", "fine_term_links": [],
+                    "target": "选出正确答案", "answer_kind": "fixed",
+                    "justification": "与参考答案一致", "answer_anchor": "B",
+                    "observable_evidence": "作答为 B", "depends_on": [],
                     "equivalent_rules": [], "counterexamples": ["作答为 A"],
                 }],
             }],
@@ -1637,6 +1641,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
     from backend.jobs import knowledge_link_job
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
     from backend.llm.errors import LLMRequestDeferred
 
     state = {'a': 0, 'regenerate': False}
@@ -1653,19 +1658,24 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     def a_reply(kind, kwargs, prompt):
         if kind == 'A':
             state['a'] += 1
-            if state['a'] == 1:
-                return '{"results": [{"question_id": "Q1", '  # unrepairable
             items = [_exam_flow__a_item(q['question_id'])
                      for q in prompt['questions']]
             for item in items:
                 item['question_type_labels'] = {
                     'primary_type_id': '',
-                    'secondary_type_ids': [], 'proposed_type_name': '',
+                    'secondary_type_ids': [],
                     'reason': 'TEST-已核对全部候选题型无合适项'}
                 if state['regenerate']:
                     point = item['solution_evidence']['parts'][0]['evidence_points'][0]
                     point["equivalent_rules"] = ["TEST-接受小写 b"]
                     item["solution_evidence"]["auxiliary_rules"] = ["TEST-原分析返回保留"]
+            if state['a'] == 1:
+                state['failed_request'] = (kwargs['request_id'], kwargs['operation_id'])
+                for item in items:
+                    del item['solution_evidence']['parts'][0]['evidence_points'][0]['answer_kind']
+                    item['question_type_labels']['proposed_type_name'] = ''
+                state['readable_return'] = json.dumps({'results': items}, ensure_ascii=False)
+                return '{"results": [{"question_id": "Q1", '  # unrepairable
             return json.dumps({'results': items}, ensure_ascii=False)
         body = _exam_flow__b_reply(kind, kwargs, prompt)
         # The same questions stay missing across the B retries. The later
@@ -1710,6 +1720,18 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                 if item.get('kind') != 'same_session']
 
     # Paid retry of the failed batch inherits the source authorization.
+    # Even if the saved JSON is readable now, the v5 request cannot adopt a
+    # return without answer_kind through the older compatibility path.
+    read_saved_response = JsonlDiagnosticJournal.saved_response
+
+    def saved_response(journal, request_id, operation_id):
+        if (request_id, operation_id) == state['failed_request']:
+            state['read_original'] = True
+            return state['readable_return']
+        return read_saved_response(journal, request_id, operation_id)
+
+    monkeypatch.setattr(JsonlDiagnosticJournal, "saved_response", saved_response)
+    calls_before_retry = len(calls)
     retried = client.post(
         f"/api/sessions/{session_id}/config/generate/retry",
         json={"source_job_id": job.id, "retry_question_ids": failed_ids})
@@ -1717,6 +1739,12 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     retry_job = manager.get(retried.json()["id"])
     assert retry_job.payload.get('link_authorization')
     manager.wait(retry_job.id, timeout=120)
+    assert state['read_original']
+    retried_questions = {
+        f"Q{question['question_id']}" for call in calls[calls_before_retry:] if call['kind'] == 'A'
+        for question in call['prompt']['questions']
+    }
+    assert retried_questions == set(failed_ids)
     blocked = manager.get(retry_job.id).result
     assert blocked.get('exam_intake_complete') is False
     plan = blocked.get('intake_link_plan')

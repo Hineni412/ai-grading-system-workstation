@@ -696,6 +696,7 @@ class GatewayBatchResponse:
     model_name: str
     usage: GatewayUsage = GatewayUsage()
     latency_ms: int = 0
+    output_schema: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -929,8 +930,13 @@ class CombinedQuestionAnalysisModule:
                     remaining.setdefault(qid, "原请求已发送，结果待核对；本地恢复不会重发。")
                 continue
             try:
-                raw = parse_combined_response(str(record.get("raw_response") or ""))
-                items, errors, _ = receive_analysis_results(raw, tuple(sorted(members)))
+                schema = saved_analysis_output_schema(record)
+                raw = parse_combined_response(
+                    str(record.get("raw_response") or ""), compatibility=schema is None,
+                )
+                items, errors, _ = receive_analysis_results(
+                    raw, tuple(sorted(members)), output_schema=schema, questions=tuple(inputs.values()),
+                )
             except (ValueError, TypeError) as exc:
                 self.repository.reconcile_request_return(record, accepted=False)
                 for qid in scopes:
@@ -1581,6 +1587,8 @@ class CombinedQuestionAnalysisModule:
                     items, item_errors, merge_notes = receive_analysis_results(
                         response.payload,
                         batch.question_ids,
+                        output_schema=response.output_schema,
+                        questions=batch.questions,
                     )
                 except ProjectionValidationError as exc:
                     category = _error_category(exc)
@@ -1599,9 +1607,7 @@ class CombinedQuestionAnalysisModule:
                                     validation_error=_projection_error_detail(
                                         exc
                                     ),
-                                    previous_result=_repair_previous_result(
-                                        response.payload
-                                    ),
+                                    previous_result=response.payload,
                                     scopes=selected,
                                 )
                                 for question in batch.questions
@@ -1709,9 +1715,7 @@ class CombinedQuestionAnalysisModule:
                                 validation_error=failed_feedback[
                                     question.question_id
                                 ][0],
-                                previous_result=_repair_previous_result(
-                                    failed_feedback[question.question_id][1]
-                                ),
+                                previous_result=failed_feedback[question.question_id][1],
                                 scopes=failed_feedback[question.question_id][2],
                             )
                             for question in batch.questions
@@ -1929,15 +1933,9 @@ class CombinedQuestionAnalysisModule:
             if question.taxonomy_contract.get("question_type_mode") is True or isinstance(raw.get("solution_evidence"), Mapping):
                 raw = normalize_question_type_result(question, raw)
                 payload = raw["tag_analysis"]
-            tag_question = question
             evidence_payload = raw.get("solution_evidence")
-            if isinstance(evidence_payload, Mapping) and isinstance(evidence_payload.get("parts"), list):
-                tag_question = dataclass_replace(question, tagging_context=dataclass_replace(
-                    question.tagging_context,
-                    evidence_parts=[{"part_id": str(part.get("part_id") or "")} for part in evidence_payload["parts"] if isinstance(part, Mapping)],
-                ))
             normalized = self.tag_writer.write(
-                tag_question,
+                _with_evidence_part_references(question, raw),
                 payload,
                 model_name=model_name,
                 operation_id=operation_id,
@@ -3460,7 +3458,9 @@ class TagOnlyV1ResultAdapter:
         }
 
 
-_MAX_COMBINED_ENUM_IDS = 800
+# Leave room for the fixed enums in the same Structured Outputs schema.
+_MAX_COMBINED_ENUM_IDS = 950
+_COMBINED_OUTPUT_VERSION = "v5"
 _CONTROLLED_DIMENSIONS = (
     "knowledge",
     "method",
@@ -3723,20 +3723,6 @@ def controlled_term_ids_from_questions(
     return {key: tuple(values) for key, values in buckets.items()}
 
 
-def _enum_string_schema(
-    ids: Sequence[str],
-    *,
-    include_empty: bool = False,
-) -> dict[str, Any]:
-    values = _ordered_unique_strings(ids)
-    bounded = len(values)
-    if include_empty:
-        values = ["", *values]
-    if bounded == 0 or bounded > _MAX_COMBINED_ENUM_IDS:
-        return {"type": "string"}
-    return {"type": "string", "enum": values}
-
-
 def _enum_ref(
     defs: dict[str, Any],
     name: str,
@@ -3745,34 +3731,44 @@ def _enum_ref(
     include_empty: bool = False,
     fallback: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    schema = _enum_string_schema(ids, include_empty=include_empty)
-    if "enum" not in schema:
-        return dict(fallback or schema)
-    defs.setdefault(name, schema)
+    if name not in defs:
+        values = _ordered_unique_strings(ids)
+        if include_empty:
+            values.insert(0, "")
+        used = sum(len(definition["enum"]) for definition in defs.values())
+        if (not values or used + len(values) > _MAX_COMBINED_ENUM_IDS
+                or (len(values) > 250 and sum(map(len, values)) > 15_000)):
+            # Large catalogs are still checked against each question's candidates on receipt.
+            return dict(fallback or {"type": "string"})
+        defs[name] = {"type": "string", "enum": values}
     return {"$ref": f"#/$defs/{name}"}
 
 
 def _enum_array_schema(
     ids: Sequence[str],
     *,
-    defs: dict[str, Any] | None = None,
-    ref_name: str = "",
+    defs: dict[str, Any],
+    ref_name: str,
 ) -> dict[str, Any]:
-    if defs is not None and ref_name:
-        item = _enum_ref(defs, ref_name, ids)
-        if "$ref" not in item:
-            return {"type": "array", "items": {"type": "string"}}
-        return {"type": "array", "items": item}
-    item = _enum_string_schema(ids)
-    if "enum" not in item:
-        return {"type": "array", "items": {"type": "string"}}
-    return {"type": "array", "items": item}
+    return {"type": "array", "items": _enum_ref(defs, ref_name, ids)}
+
+
+def _output_object(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
 
 
 def combined_response_format(
     projection: AnalysisProjection = "both",
     *,
     allowed_term_ids: Mapping[str, Sequence[str]] | None = None,
+    deferred_links: bool = False,
+    include_type_labels: bool = False,
+    type_only: bool = False,
 ) -> dict[str, Any]:
     selected = _selected_projections(_projection(projection))
     ids = {
@@ -3780,131 +3776,89 @@ def combined_response_format(
         for key, values in dict(allowed_term_ids or {}).items()
     }
     defs: dict[str, Any] = {}
-    item_properties: dict[str, Any] = {
-        "question_id": {"type": "integer"},
-        "reference_assessment": {
-            "type": "string",
-            "enum": ["consistent", "conflict", "insufficient"],
-        },
-        "reference_assessment_reason": {"type": "string"},
-        "question_type_suggestion": {
-            "type": "object",
-            "properties": {
-                "question_type": {
-                    "type": "string",
-                    "enum": list(QUESTION_TYPES),
-                },
-                "reason": {"type": "string"},
-                "essay_subtype": {
-                    "type": ["string", "null"],
-                    "enum": [*ESSAY_SUBTYPES, None],
-                },
+    item_properties: dict[str, Any] = {"question_id": {"type": "integer"}}
+    if not type_only:
+        item_properties["question_type_suggestion"] = _output_object({
+            "question_type": {"type": "string", "enum": list(QUESTION_TYPES)},
+            "reason": {"type": "string"},
+            "essay_subtype": {
+                "type": ["string", "null"],
+                "enum": [*ESSAY_SUBTYPES, None],
             },
-            "required": ["question_type", "reason"],
-            "additionalProperties": False,
-        },
-    }
-    if "tag" in selected:
+        })
+    if "tag" in selected and not type_only:
         item_properties["tag_analysis"] = _tag_schema(ids, defs=defs)
     if "training_criteria" in selected:
-        item_properties["solution_evidence"] = _solution_evidence_schema(
-            knowledge_ids=ids.get("knowledge") or (),
-            defs=defs,
-        )
-    if ids.get("question_types"):
-        item_properties["question_type_labels"] = {
-            "type": "object",
-            "properties": {
-                "primary_type_id": _enum_string_schema(ids["question_types"], include_empty=True),
-                "secondary_type_ids": {**_enum_array_schema(ids["question_types"]), "maxItems": 2},
-                "proposed_type_name": {"type": "string"},
-                "reason": {"type": "string"},
-            },
-            "required": ["primary_type_id", "secondary_type_ids", "proposed_type_name", "reason"],
-            "additionalProperties": False,
+        item_properties["reference_assessment"] = {
+            "type": "string",
+            "enum": ["consistent", "conflict", "insufficient"],
         }
-    schema: dict[str, Any] = {"type": "object"}
+        item_properties["reference_assessment_reason"] = {"type": "string"}
+        item_properties["solution_evidence"] = _solution_evidence_schema(
+            knowledge_ids=tuple(
+                term for term in ids.get("knowledge", ()) if not is_type_key(term)
+            ),
+            defs=defs,
+            include_links=not deferred_links,
+        )
+    type_ids = ids.get("question_types", ())
+    if type_ids or include_type_labels or type_only:
+        item_properties["question_type_labels"] = _output_object({
+            "primary_type_id": _enum_ref(defs, "primary_type_id", type_ids, include_empty=True),
+            "secondary_type_ids": {
+                **_enum_array_schema(type_ids, defs=defs, ref_name="secondary_type_id"),
+                "maxItems": 2 if type_ids else 0,
+            },
+            "reason": {"type": "string"},
+        })
+    schema = _output_object({
+        "results": {"type": "array", "items": _output_object(item_properties)},
+    })
     if defs:
         schema["$defs"] = defs
-    schema.update(
-        {
-            "properties": {
-                "results": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": item_properties,
-                        "required": list(item_properties),
-                        "additionalProperties": False,
-                    },
-                }
-            },
-            "required": ["results"],
-            "additionalProperties": False,
-        }
-    )
+    name = "combined_analysis" if projection == "both" else f"{projection}_projection"
+    if type_only:
+        name = "type_labels_projection"
     return {
         "type": "json_schema",
-        "name": (
-            ("question_bank_combined_analysis_v4" if "question_type_labels" in item_properties else "question_bank_combined_analysis_v3")
-            if projection == "both"
-            else f"question_bank_{projection}_projection_v{'4' if 'question_type_labels' in item_properties else '3'}"
-        ),
+        "name": f"question_bank_{name}_{_COMBINED_OUTPUT_VERSION}",
         "strict": True,
         "schema": schema,
     }
 
 
-def _tag_schema(
-    allowed_term_ids: Mapping[str, Sequence[str]] | None = None,
-    *,
-    defs: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    ids = dict(allowed_term_ids or {})
-    shared_defs = defs if defs is not None else {}
-    text = {"type": "string"}
-    ability_schema = _enum_array_schema(
-        ids.get("ability") or (),
-        defs=shared_defs,
-        ref_name="ability_id",
-    )
-    if ability_schema.get("type") == "array":
-        ability_schema["maxItems"] = MAX_ABILITY_TAGS
-    properties: dict[str, Any] = {
+def _tag_schema(ids: Mapping[str, Sequence[str]], *, defs: dict[str, Any]) -> dict[str, Any]:
+    return _output_object({
         "method_tags": _enum_array_schema(
             ids.get("method") or (),
-            defs=shared_defs,
+            defs=defs,
             ref_name="method_id",
         ),
         "thought_tags": _enum_array_schema(
             ids.get("thought") or (),
-            defs=shared_defs,
+            defs=defs,
             ref_name="thought_id",
         ),
-        "ability_tags": ability_schema,
+        "ability_tags": {
+            **_enum_array_schema(ids.get("ability", ()), defs=defs, ref_name="ability_id"),
+            "maxItems": MAX_ABILITY_TAGS,
+        },
         "math_model_tags": _enum_array_schema(
             ids.get("model") or (),
-            defs=shared_defs,
+            defs=defs,
             ref_name="model_id",
         ),
         "special_type_tags": _enum_array_schema(
             ids.get("special_type") or (),
-            defs=shared_defs,
+            defs=defs,
             ref_name="special_type_id",
         ),
         "predicted_error_patterns": _predicted_error_pattern_schema(),
         "part_features": _part_features_schema(),
-        "taxonomy_revision": {"type": "integer"},
         "proposed_tags": _proposal_schema(),
-        "reason": text,
+        "reason": {"type": "string"},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-    }
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(properties),
-        "additionalProperties": False,
-    }
+    })
 
 
 def _predicted_error_pattern_schema() -> dict[str, Any]:
@@ -3926,12 +3880,7 @@ def _predicted_error_pattern_schema() -> dict[str, Any]:
     return {
         "type": "array",
         "maxItems": PREDICTED_PATTERN_MAX,
-        "items": {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        },
+        "items": _output_object(properties),
     }
 
 
@@ -3942,7 +3891,6 @@ def _part_features_schema() -> dict[str, Any]:
 
     properties: dict[str, Any] = {
         "part_id": {"type": "string"},
-        "part_label": {"type": "string"},
         **{name: ranged(name) for name in PART_FEATURE_ORDER},
         "context_kind": {
             "type": "string",
@@ -3954,12 +3902,7 @@ def _part_features_schema() -> dict[str, Any]:
         "type": "array",
         "minItems": 1,
         "maxItems": PART_FEATURES_MAX_PARTS,
-        "items": {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        },
+        "items": _output_object(properties),
     }
 
 
@@ -3976,113 +3919,40 @@ def _proposal_schema() -> dict[str, Any]:
     return {
         "type": "array",
         "maxItems": 6,
-        "items": {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        },
-    }
-
-
-def _criteria_schema() -> dict[str, Any]:
-    text_array = {"type": "array", "items": {"type": "string"}}
-    point = {
-        "type": "object",
-        "properties": {
-            "point_id": {"type": "string"},
-            "target": {"type": "string"},
-            "observable_evidence": {"type": "string"},
-            "equivalent_rules": text_array,
-            "counterexamples": text_array,
-        },
-        "required": [
-            "point_id",
-            "target",
-            "observable_evidence",
-            "equivalent_rules",
-            "counterexamples",
-        ],
-        "additionalProperties": False,
-    }
-    properties = {
-        "schema_version": {
-            "type": "string",
-            "enum": ["training-criteria-draft-v1"],
-        },
-        "question_id": {"type": "integer"},
-        "points": {"type": "array", "minItems": 1, "items": point},
-        "auxiliary_rules": text_array,
-        "rationale": {"type": "string"},
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-    }
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(properties),
-        "additionalProperties": False,
+        "items": _output_object(properties),
     }
 
 
 def _solution_evidence_schema(
     *,
-    knowledge_ids: Sequence[str] = (),
-    defs: dict[str, Any] | None = None,
+    knowledge_ids: Sequence[str],
+    defs: dict[str, Any],
+    include_links: bool,
 ) -> dict[str, Any]:
     text_array = {"type": "array", "items": {"type": "string"}}
-    non_empty_text = {"type": "string", "minLength": 1}
-    machine_identifier = {
-        "type": "string",
-        "pattern": "^[a-z][a-z0-9_-]{1,127}$",
-    }
-    shared_defs = defs if defs is not None else {}
-    fine_term_id = _enum_ref(
-        shared_defs,
-        "knowledge_id",
-        knowledge_ids,
-        fallback=non_empty_text,
-    )
-    fine_term_properties = {
-        "fine_term_id": fine_term_id,
-        "fine_term_name": non_empty_text,
-        "role": {
-            "type": "string",
-            "enum": ["direct", "supporting_prerequisite"],
-        },
-    }
-    fine_term_link = {
-        "type": "object",
-        "properties": fine_term_properties,
-        "required": list(fine_term_properties),
-        "additionalProperties": False,
-    }
+    non_empty_text = {"type": "string", "pattern": r"\S"}
     evidence_point_properties = {
-        "evidence_point_id": machine_identifier,
         "target": non_empty_text,
         "answer_kind": {"type": "string", "enum": ["fixed", "conditions"]},
         "justification": non_empty_text,
         "answer_anchor": non_empty_text,
         "observable_evidence": non_empty_text,
         "depends_on": {
-            # OpenAI 兼容的 json_schema 不允许 uniqueItems；去重在本机写入时校验。
             "type": "array",
-            "items": machine_identifier,
-        },
-        "fine_term_links": {
-            "type": "array",
-            "items": fine_term_link,
+            "items": {"type": "string", "pattern": "^part-[1-9][0-9]*-step-[1-9][0-9]*$"},
         },
         "equivalent_rules": text_array,
         "counterexamples": text_array,
     }
-    evidence_point = {
-        "type": "object",
-        "properties": evidence_point_properties,
-        "required": list(evidence_point_properties),
-        "additionalProperties": False,
-    }
-    part_properties = {
-        "part_id": machine_identifier,
+    if include_links:
+        evidence_point_properties["fine_term_links"] = {
+            "type": "array",
+            "items": _output_object({
+                "fine_term_id": _enum_ref(defs, "knowledge_id", knowledge_ids, fallback=non_empty_text),
+                "role": {"type": "string", "enum": ["direct", "supporting_prerequisite"]},
+            }),
+        }
+    part = _output_object({
         "label": {"type": "string"},
         "response_mode": {
             "type": "string",
@@ -4107,41 +3977,157 @@ def _solution_evidence_schema(
         "evidence_points": {
             "type": "array",
             "minItems": 1,
-            "items": evidence_point,
+            "items": _output_object(evidence_point_properties),
         },
-    }
-    part = {
-        "type": "object",
-        "properties": part_properties,
-        "required": list(part_properties),
-        "additionalProperties": False,
-    }
-    properties = {
+    })
+    return _output_object({
         "parts": {"type": "array", "minItems": 1, "items": part},
         "auxiliary_rules": text_array,
         "rationale": {"type": "string"},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    })
+
+
+def validate_combined_output(
+    value: object, schema: Mapping[str, Any], *,
+    definitions: Mapping[str, Any] | None = None, path: str = "返回",
+) -> None:
+    """Check the subset of Structured Outputs used by the combined analysis."""
+    if definitions is None:
+        definitions = schema.get("$defs", {})
+    if "$ref" in schema:
+        schema = definitions[schema["$ref"].removeprefix("#/$defs/")]
+    kind = schema["type"]
+    valid = {
+        "object": isinstance(value, Mapping),
+        "array": isinstance(value, list),
+        "string": isinstance(value, str),
+        "integer": type(value) is int,
+        "number": type(value) is int or (type(value) is float and math.isfinite(value)),
+        "boolean": type(value) is bool,
+        "null": value is None,
     }
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(properties),
-        "additionalProperties": False,
-    }
+    if not any(valid[key] for key in (kind if isinstance(kind, list) else [kind])):
+        raise ProjectionValidationError(f"{path} 的字段类型不符")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ProjectionValidationError(f"{path} 超出允许的值")
+    if kind == "object":
+        properties = schema["properties"]
+        missing = [key for key in schema["required"] if key not in value]
+        extra = [key for key in value if key not in properties]
+        if missing or extra:
+            raise ProjectionValidationError(
+                f"{path} 的字段不符（缺少：{', '.join(missing) or '无'}；多出：{', '.join(extra) or '无'}）"
+            )
+        for key, content in value.items():
+            validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}")
+    elif kind == "array":
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
+            raise ProjectionValidationError(f"{path} 的条目数超出允许范围")
+        for index, content in enumerate(value, start=1):
+            validate_combined_output(content, schema["items"], definitions=definitions, path=f"{path}[{index}]")
+    elif kind in ("integer", "number"):
+        if not schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf):
+            raise ProjectionValidationError(f"{path} 的数值超出允许范围")
+    elif "pattern" in schema and not re.search(schema["pattern"], value):
+        raise ProjectionValidationError(f"{path} 缺少内容或格式不符")
+
+
+def saved_analysis_output_schema(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Use the sent schema for current paid returns. Old receipts lack this contract."""
+    output_format = record.get("request", {}).get("text", {}).get("format", {})
+    name = str(output_format.get("name") or "")
+    if name.startswith("question_bank_") and name.endswith(f"_{_COMBINED_OUTPUT_VERSION}"):
+        return output_format["schema"]
+    return None
+
+
+def _materialize_combined_result(
+    raw: Mapping[str, Any], question: QuestionAnalysisInput | None,
+) -> dict[str, Any]:
+    """Bind validated model references to the same IDs used by local writers."""
+    item = copy.deepcopy(dict(raw))
+    effective_group = question.question_type_group if question is not None else None
+    if "question_type_suggestion" in item:
+        suggestion = QuestionTypeSuggestion.from_dict(item["question_type_suggestion"])
+        if question is None or not question.question_type_confirmed:
+            effective_group = suggestion.question_type_group
+    if "question_type_labels" in item:
+        item["question_type_labels"]["proposed_type_name"] = ""
+
+    labels: dict[str, str] = {}
+    point_ids: set[str] = set()
+    if "solution_evidence" in item:
+        for part_index, part in enumerate(item["solution_evidence"]["parts"], start=1):
+            part_id = f"part-{part_index}"
+            part["part_id"] = part_id
+            labels[part_id] = part["label"]
+            mode = part["response_mode"]
+            result_only = mode in {"exact_objective", "short_answer_points"}
+            answer_field = "canonical_answer" if mode == "exact_objective" else "full_answer"
+            if not part[answer_field].strip():
+                raise ProjectionValidationError(f"{part_id} 缺少 {answer_field}，不能用其他字段补写")
+            if result_only and (part["proof_obligations"] or part["visual_requirements"]):
+                raise ProjectionValidationError(f"{part_id} 只判结果，不能要求证明或作图")
+            points = part["evidence_points"]
+            prior: set[str] = set()
+            for step_index, point in enumerate(points, start=1):
+                point_id = f"{part_id}-step-{step_index}"
+                point["evidence_point_id"] = point_id
+                dependencies = point["depends_on"]
+                if ((result_only and dependencies) or not prior.issuperset(dependencies)
+                        or len(dependencies) != len(set(dependencies))):
+                    raise ProjectionValidationError(f"{point_id} 的 depends_on 必须引用本小问更早的不同判定点")
+                if point["answer_kind"] == "conditions" and (
+                    not result_only or effective_group == "single_choice"
+                ):
+                    raise ProjectionValidationError(f"{point_id} 的作答形式不能使用 conditions")
+                prior.add(point_id)
+            point_ids.update(prior)
+    elif question is not None:
+        for part in question.tagging_context.evidence_parts:
+            labels[part["part_id"]] = part.get("part_label") or ""
+            point_ids.update(part.get("evidence_point_ids") or ())
+
+    if "tag_analysis" in item:
+        tags = item["tag_analysis"]
+        part_ids = [part["part_id"] for part in tags["part_features"]]
+        if len(part_ids) != len(set(part_ids)) or (labels and set(part_ids) != labels.keys()):
+            raise ProjectionValidationError("逐小问难度必须与实际小问一一对应")
+        if (question is not None or "solution_evidence" in item) and any(
+            pattern["trigger_kind"] == "step" and pattern["trigger_value"] not in point_ids
+            for pattern in tags["predicted_error_patterns"]
+        ):
+            raise ProjectionValidationError("典型错法的 step 触发必须引用本题的判定点")
+        for part in tags["part_features"]:
+            part["part_label"] = labels.get(part["part_id"], "")
+        if question is not None:
+            tags["taxonomy_revision"] = question.taxonomy_snapshot.taxonomy_revision
+    return item
 
 
 def receive_analysis_results(
     payload: Mapping[str, Any],
     question_ids: Sequence[int],
+    *,
+    output_schema: Mapping[str, Any] | None = None,
+    questions: Sequence[QuestionAnalysisInput] = (),
 ) -> tuple[dict[int, Mapping[str, Any]], dict[int, str], dict[int, str]]:
     """Assign results once, before either import or question-bank persistence.
 
-    Only explicit identities bind multi-question responses. Representation
-    fixes preserve content; an identifiable bad result cannot discard siblings.
+    Current requests validate with the sent schema before assigning local
+    fields. Historical returns alone use the legacy representation fixes.
+    An identifiable bad result cannot discard sibling questions.
     """
     raw = payload.get("results")
     if not isinstance(raw, list):
         raise ProjectionValidationError("模型返回缺少题目结果列表，无法读取本批分析")
+    item_schema = None
+    if output_schema is not None:
+        # Check the envelope once, then validate entries independently.
+        validate_combined_output({**payload, "results": []}, output_schema)
+        item_schema = output_schema["properties"]["results"]["items"]
+    inputs = {question.question_id: question for question in questions}
     expected = set(question_ids)
     grouped: dict[int, list[Mapping[str, Any]]] = {}
     errors: dict[int, str] = {}
@@ -4163,8 +4149,15 @@ def receive_analysis_results(
             unassigned.append(f"返回了本批未请求的题目 {question_id}")
             continue
         try:
-            normalized = _normalize_analysis_result(item, question_id)
-        except (ValueError, ProjectionValidationError) as exc:
+            if item_schema is None:
+                normalized = _normalize_legacy_analysis_result(item, question_id)
+            else:
+                validate_combined_output(
+                    item, item_schema, definitions=output_schema.get("$defs", {}),
+                    path=f"题目 {question_id}",
+                )
+                normalized = _materialize_combined_result(item, inputs.get(question_id))
+        except ValueError as exc:
             errors[question_id] = str(exc)
             continue
         grouped.setdefault(question_id, []).append(normalized)
@@ -4174,6 +4167,8 @@ def receive_analysis_results(
         if question_id in errors:
             continue
         try:
+            if item_schema is not None and len(group) > 1:
+                raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
             items[question_id], note = _merge_duplicate_results(group)
             if note:
                 merge_notes[question_id] = note
@@ -4191,7 +4186,7 @@ def receive_analysis_results(
     return items, errors, merge_notes
 
 
-def _normalize_analysis_result(raw: Mapping[str, Any], question_id: int) -> dict[str, Any]:
+def _normalize_legacy_analysis_result(raw: Mapping[str, Any], question_id: int) -> dict[str, Any]:
     item = dict(raw)
     if "result" in item:
         nested = item.pop("result")
@@ -4648,6 +4643,30 @@ def _raw_text_previous_result(raw_text: str) -> Mapping[str, Any]:
     return {"raw_output": text[:8_000]}
 
 
+def _with_evidence_part_references(
+    question: QuestionAnalysisInput, raw: Mapping[str, Any],
+) -> QuestionAnalysisInput:
+    evidence = raw.get("solution_evidence")
+    parts = evidence.get("parts") if isinstance(evidence, Mapping) else None
+    if not isinstance(parts, list):
+        return question
+    references = [
+        {
+            "part_id": str(part.get("part_id") or ""),
+            "part_label": str(part.get("label") or ""),
+            "evidence_point_ids": [
+                str(point.get("evidence_point_id") or "")
+                for point in (part.get("evidence_points") or ())
+                if isinstance(point, Mapping)
+            ],
+        }
+        for part in parts if isinstance(part, Mapping)
+    ]
+    return dataclass_replace(
+        question, tagging_context=dataclass_replace(question.tagging_context, evidence_parts=tuple(references)),
+    )
+
+
 def _question_with_repair_context(
     question: QuestionAnalysisInput,
     *,
@@ -4655,12 +4674,14 @@ def _question_with_repair_context(
     previous_result: Mapping[str, Any],
     scopes: Collection[str],
 ) -> QuestionAnalysisInput:
+    if set(scopes) == {"tag"}:
+        question = _with_evidence_part_references(question, previous_result)
     return dataclass_replace(
         question,
         repair_context={
             "mode": "repair_previous_rejected_result",
             "validation_error": validation_error,
-            "previous_result": previous_result,
+            "previous_result": _repair_previous_result(previous_result),
             "scopes": sorted(scopes),
         },
     )

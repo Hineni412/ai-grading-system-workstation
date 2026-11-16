@@ -154,7 +154,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     typed_question = _with_type_contracts([scoped_question], service.db_path, governance)[0]
     tag_writer = ExistingTagProjectionWriter(write_service=service, tagging_service=SimpleNamespace())
     no_match = {'primary_type_id': '', 'secondary_type_ids': [],
-                'proposed_type_name': '', 'reason': 'TEST-当前候选不覆盖本题核心任务'}
+                'reason': 'TEST-当前候选不覆盖本题核心任务'}
     model_calls = []
     from backend.jobs.store import JobStore
     recovery_store = JobStore(service.data_root / 'TEST-recovery-jobs.db')
@@ -167,8 +167,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         archive = AnalysisResponseArchive(service.data_root)
         def respond(**kwargs):
             assert kwargs['allow_retry'] is False
+            response_format = kwargs['kwargs']['text']['format']
+            item_shape = response_format['schema']['properties']['results']['items']
+            assert set(item_shape['properties']) == {'question_id', 'question_type_labels'}
             model_calls.append(kwargs['request_id'])
-            return SimpleNamespace(output_text=json.dumps(payload),
+            current = ({'results': [{'question_id': qid, 'question_type_labels': no_match}]}
+                       if operation_id == volume_operation else payload)
+            return SimpleNamespace(output_text=json.dumps(current),
                                    usage={'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10})
         module = CombinedQuestionAnalysisModule(
             repository=CombinedAnalysisRepository(service.db_path),
@@ -182,6 +187,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             def fail_after_return(**kwargs):
                 import sys
                 assert kwargs['status'] == 'succeeded', repr(sys.exception())
+                # Simulate a restart with a receipt from the previous request format.
+                record = archive.load(operation_id + ':tag', kwargs['request_id'])
+                record['request']['text']['format'] = {'name': 'question_bank_tag_projection_v4'}
+                record['raw_response'] = json.dumps(payload)
+                archive._write(record)
                 raise sqlite3.OperationalError('database is locked')
             module.repository.record_request_finished = fail_after_return
             with pytest.raises(sqlite3.OperationalError, match='locked'):
@@ -236,7 +246,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             QuestionAnalysisWorkItem(question=work_question or typed_question, analyze_tag=True,
                 analyze_solution_evidence=False, tag_persistence='question_types')])
 
-    # Actual provider shape: array, result wrapper, nested labels and null blanks.
+    # Historical provider shape: array, result wrapper, nested labels and null blanks.
     outcome = analyze_type_response([{'question_id': qid, 'result': {'tag_analysis': {
         'question_type_labels': {**no_match, 'primary_type_id': None, 'proposed_type_name': None,
                                  'confidence': 0.91}}}}],
@@ -262,8 +272,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
         for point in ('p1', 'p2'):
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',0.75,'link_job')", ('a' * 64, qid, point, release_id))
-    outcome = analyze_type_response({'question_id': qid, 'result': {'question_type_labels': {
-        **no_match, 'primary_type_id': types[1], 'confidence': 0.87}}}, 'TEST-type-match')
+    outcome = analyze_type_response({'results': [{'question_id': qid, 'question_type_labels': {
+        **no_match, 'primary_type_id': types[1]}}]}, 'TEST-type-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
     assert len(model_calls) == 2
     with connect(service.db_path, data_root=service.data_root) as conn:
