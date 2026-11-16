@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 GradingWorkflowMode = Literal["ai", "manual"]
-_OBJECTIVE_TYPES = frozenset({"choice", "fill_blank"})
+OBJECTIVE_GRADING_TYPES = frozenset({"choice", "fill_blank"})
+NON_SUBJECTIVE_GRADING_TYPES = OBJECTIVE_GRADING_TYPES | {"judgement", "true_false", "direct_answer"}
+
+
+def grading_region_question_id(region: dict[str, Any]) -> str:
+    return str(region.get("mapped_question_id") or region.get("detected_question_id") or "").strip()
 
 
 def build_grading_plan(
@@ -22,12 +27,14 @@ def build_grading_plan(
     scan_batch_id: str,
     upload_revision: int,
     preflight: dict[str, Any],
+    match_status: dict[str, Any],
     rubric: dict[str, Any],
     teacher_locks: list[dict[str, Any]],
+    objective_regions: Iterable[dict[str, Any]],
+    blockers: list[dict[str, str]],
 ) -> dict[str, Any]:
     """Return a compact, deterministic plan without starting paid work."""
 
-    match_status = preflight_match_status(preflight)
     papers = match_status["papers"]
     scoring_groups = _rubric_scoring_groups(rubric)
     current_max_scores = rubric_scoring_item_scores(rubric)
@@ -36,17 +43,17 @@ def build_grading_plan(
         for group in scoring_groups
         for question_id in group["detail_question_ids"]
     }
-    objective_question_ids = {
-        question_id
-        for group in scoring_groups
-        if group["question_type"] in _OBJECTIVE_TYPES
-        for question_id in group["detail_question_ids"]
-    }
     subjective_groups = [
         group
         for group in scoring_groups
-        if group["question_type"] not in _OBJECTIVE_TYPES
+        if group["question_type"] not in NON_SUBJECTIVE_GRADING_TYPES
     ]
+    objective_region_ids = {grading_region_question_id(region) for region in objective_regions}
+    objective_targets = {
+        group["question_id"] for group in scoring_groups
+        if group["question_type"] in OBJECTIVE_GRADING_TYPES
+        and group["question_id"] in objective_region_ids
+    }
 
     paper_student_ids = {
         int(paper["student_id"])
@@ -61,70 +68,22 @@ def build_grading_plan(
         and int(item["student_id"]) in paper_student_ids
         and str(item["question_id"]).strip() in all_question_ids
     }
-    stale_locks = [
-        item
-        for item in teacher_locks
-        if (
-            str(item.get("question_id") or "").strip()
-            not in current_max_scores
-            or
-            abs(
-                float(item.get("max_score") or 0)
-                - current_max_scores[
-                    str(item.get("question_id") or "").strip()
-                ]
-            )
-            > 1e-6
-            or float(item.get("score_awarded") or 0)
-            > current_max_scores[
-                str(item.get("question_id") or "").strip()
-            ]
-            + 1e-6
-        )
-    ]
+    stale_locks = [item for item in teacher_locks if teacher_lock_scale_changed(item, current_max_scores)]
 
     total_score_items = len(papers) * len(all_question_ids)
     teacher_locked_items = len(locked_pairs)
     pending_items = max(0, total_score_items - teacher_locked_items)
-    objective_items = sum(
-        1
-        for paper in papers
-        for question_id in objective_question_ids
-        if (int(paper["student_id"]), question_id) not in locked_pairs
-    )
-    subjective_items = sum(
-        1
-        for paper in papers
-        for group in subjective_groups
-        for question_id in group["detail_question_ids"]
-        if (int(paper["student_id"]), question_id) not in locked_pairs
-    )
-
-    objective_students = sum(
-        1
-        for paper in papers
-        if any(
-            (int(paper["student_id"]), question_id) not in locked_pairs
-            for question_id in objective_question_ids
-        )
-    )
-    subjective_batches = 0
-    subjective_requests = 0
-    singleton_subjective_batches = 0
-    for group in subjective_groups:
-        eligible_students = sum(
-            1
+    objective_students = len(papers) if objective_targets else 0
+    objective_items = len(papers) * len(objective_targets)
+    subjective_items = len(papers) * sum(len(group["detail_question_ids"]) for group in subjective_groups)
+    subjective_requests = len(papers) * len(subjective_groups)
+    singleton_subjective_batches = sum(
+        balanced_subjective_group_sizes(sum(
+            any((paper["student_id"], qid) not in locked_pairs for qid in group["detail_question_ids"])
             for paper in papers
-            if any(
-                (int(paper["student_id"]), question_id) not in locked_pairs
-                for question_id in group["detail_question_ids"]
-            )
-        )
-        subjective_requests += eligible_students
-        sizes = balanced_subjective_group_sizes(eligible_students)
-        subjective_batches += len(sizes)
-        singleton_subjective_batches += sizes.count(1)
-
+        )).count(1)
+        for group in subjective_groups
+    ) if mode == "manual" else 0
     if mode == "manual":
         requests = {
             "total": 0,
@@ -142,21 +101,12 @@ def build_grading_plan(
             "objective_sheet": objective_students,
             "subjective_batches": subjective_requests,
         }
-        ai_target_items = pending_items
+        ai_target_items = objective_items + subjective_items
         manual_target_items = 0
 
-    blockers: list[dict[str, str]] = []
+    blockers = list(blockers)
     warnings: list[dict[str, str]] = []
-    for conflict in match_status["conflicts"]:
-        blockers.append({"code": conflict["code"], "message": conflict["message"]})
-    if not papers:
-        blockers.append(
-            {
-                "code": "no_matched_papers",
-                "message": "当前预检中没有可处理的学生答卷。",
-            }
-        )
-    if not all_question_ids:
+    if not all_question_ids or (mode == "ai" and not (objective_targets or subjective_groups)):
         blockers.append(
             {
                 "code": "no_scoring_items",
@@ -167,7 +117,7 @@ def build_grading_plan(
         issue = {
             "code": "teacher_score_scale_changed",
             "message": (
-                f"有 {len(stale_locks)} 个教师最终分所用满分与当前评分依据不同；"
+                f"有 {len(stale_locks)} 个教师最终分所用满分与当前评分依据不同。"
                 "请先重新确认这些分数。"
             ),
         }
@@ -175,7 +125,7 @@ def build_grading_plan(
             warnings.append(issue)
         else:
             blockers.append(issue)
-    pending_issue_count = int(preflight.get("pending_issue_count") or 0)
+    pending_issue_count = match_status["pending_issue_count"]
     if pending_issue_count:
         warnings.append(
             {
@@ -188,8 +138,9 @@ def build_grading_plan(
             {
                 "code": "teacher_scores_preserved",
                 "message": (
-                    f"教师已确认 {teacher_locked_items} 个评分项；"
-                    "AI 会照常批改所有题目作对照，但最终仍以教师确认的分数为准。"
+                    f"教师已确认 {teacher_locked_items} 个评分项。"
+                    + ("AI 仍处理这些题目用于对照，最终分以教师确认为准。"
+                       if mode == "ai" else "已确认分数继续有效。")
                 ),
             }
         )
@@ -201,7 +152,7 @@ def build_grading_plan(
         "mode": mode,
         "status": "blocked" if blockers else "ready",
         "counts": {
-            "matched_papers": len(papers),
+            "matched_papers": match_status["summary"]["matched_papers"],
             "eligible_papers": len(papers),
             "skipped_papers": pending_issue_count,
             "total_score_items": total_score_items,
@@ -218,9 +169,7 @@ def build_grading_plan(
             "objective_requests_per_student": 1,
             "subjective_group_min": 1 if mode == "ai" else 2,
             "subjective_group_max": 1 if mode == "ai" else 3,
-            "singleton_subjective_batches": (
-                0 if mode == "ai" else singleton_subjective_batches
-            ),
+            "singleton_subjective_batches": singleton_subjective_batches,
         },
         "warnings": warnings,
         "blockers": blockers,
@@ -305,6 +254,20 @@ def effective_preflight_papers(
             manual=True,
         )
     return papers
+
+
+def resolve_legacy_scan_matches(preflight: dict[str, Any], students: Iterable[dict[str, Any]]) -> None:
+    groups = [row for row in preflight.get("groups", []) if row.get("student_id") is None]
+    if not groups:
+        return
+    candidates: dict[str, list[int]] = {}
+    for student in students:
+        if student.get("id") is not None:
+            candidates.setdefault(str(student.get("name") or "").strip(), []).append(int(student["id"]))
+    for group in groups:
+        student_ids = candidates.get(str(group.get("student_name") or "").strip(), [])
+        if len(student_ids) == 1:
+            group["student_id"] = student_ids[0]
 
 
 def _append_effective_paper(
@@ -413,7 +376,14 @@ def preflight_match_status(
     } & all_targets
     valid = [p for p in papers if (p["target_type"], p["target_id"]) not in blocked]
     valid_targets = {(p["target_type"], p["target_id"]) for p in valid}
-    pending = len(all_targets - invalid - valid_targets)
+    pending_targets = all_targets - invalid - blocked - valid_targets
+    pending = len(pending_targets)
+    missing_page_count = sum(
+        ("issue", str(item.get("id") or "")) in pending_targets
+        and item.get("issue_type") in {"missing_back", "orphan_page"}
+        for item in preflight.get("issues", []) if isinstance(item, dict)
+    )
+    ready_students = {paper["student_id"] for paper in valid}
     return {
         "papers": valid,
         "conflicts": conflicts,
@@ -426,9 +396,29 @@ def preflight_match_status(
             "invalid_papers": len(invalid),
             "unresolved_papers": pending,
             "conflicting_papers": len(blocked),
+            "conflicting_students": len({conflict["student_id"] for conflict in conflicts}),
+            "pending_missing_pages": missing_page_count,
         },
-        "absent_students": [s for sid, s in roster.items() if sid not in {p["student_id"] for p in valid}],
+        "absent_students": [s for sid, s in roster.items() if sid not in ready_students],
     }
+
+
+def preflight_match_blockers(status: dict[str, Any]) -> list[dict[str, str]]:
+    if status["conflicts"]:
+        return [{"code": conflict["code"], "message": conflict["message"]}
+                for conflict in status["conflicts"]]
+    if status["summary"]["ready_to_grade"] == 0:
+        return [{"code": "no_matched_papers", "message": "当前预检中没有可处理的学生答卷。"}]
+    return []
+
+
+def teacher_lock_scale_changed(lock: dict[str, Any], max_scores: dict[str, float]) -> bool:
+    maximum = max_scores.get(str(lock.get("question_id") or "").strip())
+    return (
+        maximum is None
+        or abs(float(lock.get("max_score") or 0) - maximum) > 1e-6
+        or float(lock.get("score_awarded") or 0) > maximum + 1e-6
+    )
 
 
 def _rubric_scoring_groups(rubric: dict[str, Any]) -> list[dict[str, Any]]:

@@ -386,6 +386,8 @@
 
 .rubric-part {
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 800px;
   scroll-margin-block-start: calc(var(--config-page-header-height, 0px) + var(--rubric-toolbar-height, 0px) + var(--space-3));
   border-block-start: var(--border-width) solid var(--color-border-default);
   background: var(--color-bg-surface);
@@ -1470,69 +1472,57 @@
   min-width: 0;
 }
 
-.config-source__form {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.config-source__picker {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-2);
-  font-weight: var(--font-weight-medium);
-}
-
-.config-source__mode {
-  justify-self: start;
-}
-
-.config-source__native-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.config-source__file-control {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  border: var(--border-width) solid var(--color-border-default);
+.config-source__picker--drop {
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) dashed var(--color-border-default);
   border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  overflow: hidden;
+  background: var(--color-bg-subtle);
 }
 
-.config-source__file-control .config-source__cancel {
-  min-height: calc(var(--control-height-default) - 2px);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+.config-source__compact > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--color-accent);
+}
+
+.config-source__selection,
+.config-source__current {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
 
-.config-source__file-name {
+.config-source__selection {
   min-width: 0;
-  padding: 10px var(--space-3);
-  color: var(--color-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-inline-size: 52ch;
 }
 
-.config-source__file-name.has-file {
+.config-source__selection p,
+.config-source__current {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.config-source__file span {
+  margin-inline-end: var(--space-2);
+}
+
+.config-source__file strong {
   color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
 }
 
-.config-source__form button,
+.config-source__current {
+  margin-block-start: var(--space-2);
+}
+
+.config-source :is(.config-source__feedback, .config-source__progress, .config-source__empty) {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  margin-block-start: var(--space-2);
+}
+
 .question-review__actions button {
   min-height: var(--control-height-default);
   padding-inline: var(--space-4);
@@ -1543,40 +1533,16 @@
   cursor: pointer;
 }
 
-.config-source__form .config-source__submit {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-  color: var(--color-bg-surface);
-  font-weight: var(--font-weight-medium);
-}
-
-.config-source__form .config-source__choose {
-  border: 0;
-  border-inline-end: var(--border-width) solid var(--color-border-default);
-  border-radius: 0;
-  background: var(--color-bg-subtle);
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-medium);
-}
-
-.config-source__form button:hover:not(:disabled),
 .question-review__actions button:hover:not(:disabled) {
   border-color: var(--color-accent);
 }
 
-.config-source__form button:focus-visible,
 .question-review__actions button:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
-.config-source__form button:disabled {
-  cursor: not-allowed;
-  opacity: var(--opacity-disabled);
-}
-
 .config-source__progress,
-.config-source__error,
 .config-source__empty,
 .question-review__empty {
   margin: 0;
@@ -1587,17 +1553,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  border-radius: var(--radius-control);
   background: var(--color-info-subtle);
   color: var(--color-text-primary);
 }
 
 .config-source__progress progress {
   width: min(180px, 35%);
-}
-
-.config-source__error {
-  background: var(--color-danger-subtle);
-  color: var(--color-danger);
 }
 
 .config-source__empty,

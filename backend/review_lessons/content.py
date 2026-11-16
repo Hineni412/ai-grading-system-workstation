@@ -4,14 +4,7 @@ from __future__ import annotations
 import base64
 
 from .plan import apply_plan
-from .source import source_version
 from .store import LessonError
-
-
-def ensure_current(db, draft, *, reports_dir, data_root, bank_path):
-    current = source_version(db, reports_dir, data_root, bank_path, draft["session_id"])
-    if current != draft["source_version"]:
-        raise LessonError("成绩、错因或题库来源已变化。请先预览来源更新；已保存讲评仍保留。", "review_lesson_source_changed", 409)
 
 
 def _crop_key(sample):
@@ -39,7 +32,7 @@ def classroom_deck(store, draft, media, *, cancel_check=lambda: None):
     for cid in kept:
         cancel_check()
         card = deck["cards"][cid]
-        content = store.source_content(draft["source_id"], cid)
+        content = store.draft_content(draft, cid)
         card["figures_q"], card["figures_a"] = content["figures_q"], content["figures_a"]
         card["assets"] = dict(content.get("assets") or {})
         assets.update(content.get("assets") or {})

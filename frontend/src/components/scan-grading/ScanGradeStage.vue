@@ -147,15 +147,12 @@ const gradingModes: GradingModeOption[] = [
 ]
 
 const pendingCount = computed(() => store.preflight?.pending_issue_count ?? 0)
-const matchConflicts = computed(() => store.preflight?.match_conflicts ?? [])
-const invalidCount = computed(() => store.preflight?.decisions
-  .filter((item) => item.action === 'invalid').length ?? 0)
-const missingBackCount = computed(() => store.preflight?.issues
-  .filter((item) => item.issue_type === 'missing_back' || item.issue_type === 'orphan_page').length ?? 0)
+const invalidCount = computed(() => store.preflight?.summary.invalid_papers ?? 0)
+const missingBackCount = computed(() => store.preflight?.summary.pending_missing_pages ?? 0)
 const runTerminal = computed(() => store.gradingPresentation.finished)
 const gradingCanRestart = computed(() => !store.gradingRun && ['failed', 'cancelled'].includes(store.gradingState))
 
-const canPreviewPlan = computed(() => Boolean(store.preflight)
+const canPreviewPlan = computed(() => store.matchReady
   && (!store.gradingState || gradingCanRestart.value) && !props.gradingStarting
   && !store.busyAction && store.planState !== 'loading')
 const canConfirmPlan = computed(() => Boolean(
@@ -163,7 +160,7 @@ const canConfirmPlan = computed(() => Boolean(
   && store.gradingPlan.mode === store.selectedMode
   && store.gradingPlan.status === 'ready'
   && store.planState === 'ready'
-  && matchConflicts.value.length === 0
+  && store.matchReady
   && (pendingCount.value === 0 || confirmPending.value)
   && !store.busyAction
   && !props.gradingStarting,
@@ -224,9 +221,9 @@ function chooseMode(mode: SelectableGradingMode): void {
 function retryPlan(): void {
   if (store.selectedMode && canPreviewPlan.value) void store.previewPlan(store.selectedMode)
 }
-async function startAutomated(mode: 'ai'): Promise<void> {
+async function startAutomated(): Promise<void> {
   emit('submission-pending')
-  const submission = store.begin(mode, confirmPending.value)
+  const submission = store.begin(confirmPending.value)
   await nextTick()
   emit('select-stage', 'grade')
   await submission
@@ -248,7 +245,7 @@ async function confirmPlan(): Promise<void> {
     })
     return
   }
-  if (plan.mode === 'ai') await startAutomated(plan.mode)
+  if (plan.mode === 'ai') await startAutomated()
 }
 function planNumber(source: GradingPlanMetrics | undefined, keys: string[]): number | null {
   if (!source) return null
@@ -402,7 +399,8 @@ watch(
         <AppButton v-if="store.gradingRun.allowed_actions.includes('pause')" data-action="pause" variant="secondary" @click="store.control('pause')">安全暂停（可继续）</AppButton>
         <AppButton v-if="store.gradingRun.allowed_actions.includes('resume')" data-action="resume" variant="secondary" @click="store.control('resume')">继续本次运行</AppButton>
         <AppButton v-if="store.gradingRun.allowed_actions.includes('retry_failed')" data-action="retry-failed" variant="secondary" @click="store.control('retry-failed')">仅重试失败项</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('supplement_new_matches')" data-action="supplement" variant="secondary" @click="store.supplement">补批后来匹配的答卷</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('supplement_new_matches')" data-action="supplement" variant="secondary"
+          :disabled="!store.canSupplement" @click="store.supplement">补批后来匹配的答卷</AppButton>
         <AppButton v-if="store.gradingRun.allowed_actions.includes('cancel')" data-action="cancel" variant="danger" @click="cancelRun">取消本次运行（不可继续）</AppButton>
       </div>
     </div>
@@ -412,7 +410,7 @@ watch(
     </StatePanel>
     <div v-else class="scan-grade-start" :class="{ 'scan-grade-start--split': Boolean(store.selectedMode) }">
     <div class="scan-grade-start__intro">
-    <TCheckbox v-if="pendingCount" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
+    <TCheckbox v-if="pendingCount && store.matchReady" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
 
       我已知晓：{{ pendingCount }} 份异常答卷本轮会跳过，之后可继续匹配和补批。
     </TCheckbox>
@@ -490,7 +488,7 @@ watch(
         <p v-else class="grading-plan__batching">
           客观题整区 {{ formatPlanNumber(store.gradingPlan.requests, ['objective_sheet', 'objective_requests']) }} 次 ·
           解答题 {{ formatPlanNumber(store.gradingPlan.requests, ['subjective_batches', 'subjective_requests']) }} 次
-          （每位考生每道解答题一次，整页答卷；本批使用{{ store.imageSourceLabel }}）。<span data-teacher-score-priority-note>已人工确认的分数始终有效，AI 不会替代人工分。</span>
+          （每位考生每道解答题一次，整页答卷。本批使用{{ store.imageSourceLabel }}）。<span data-teacher-score-priority-note>AI 批改已锁分的题目用于对照，教师最终分继续有效。</span>
         </p>
 
         <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>

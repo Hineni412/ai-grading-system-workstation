@@ -13,6 +13,11 @@ from question_bank.services.chapter_type_service import (
     chapter_model_payload, validate_chapter_result,
 )
 
+from .classifications import (
+    ORGANIZER_RESULT_READY, organizer_requests_unavailable,
+    receive_organizer_response, validate_organizer_response,
+)
+
 
 def run_chapter_type_job(*, context, question_bank_db_path: Path, data_root: Path,
                         ai_service_factory, publication_guard) -> dict[str, Any]:
@@ -25,19 +30,14 @@ def run_chapter_type_job(*, context, question_bank_db_path: Path, data_root: Pat
         "authorization_fingerprint": authorization.get("input_fingerprint"), "requests": [], "status": "pending"}
     if state.get("authorization_fingerprint") != authorization.get("input_fingerprint"):
         raise ChapterTypeInvalid("任务编号对应的题型整理授权发生变化")
-    if state.get("status") in {"published", "ready_for_review", "completed"}:
+    if state.get("status") in ORGANIZER_RESULT_READY or state.get("status") == "completed":
         return dict(state["summary"])
     active = load_active_release(question_bank_db_path)
     if state.get("candidate") and active and active.release_id == state["candidate"]["release_id"]:
         state["status"] = "published"
         write_json_atomic(path, state)
         return dict(state["summary"])
-    if any(row.get("status") in {"running", "outcome_unknown", "failed"} for row in state["requests"]):
-        for row in state["requests"]:
-            if row.get("status") == "running":
-                row["status"] = "outcome_unknown"
-        state["status"] = "outcome_unknown"
-        write_json_atomic(path, state)
+    if organizer_requests_unavailable(path, state):
         return {"outcome": "outcome_unknown", "volume_id": authorization.get("volume_id"),
             "published_count": 0, "model_calls": len(state["requests"]), "retryable": False,
             "reason": "已有请求结果未知或失败，本次不会自动追加费用；原活动标准保留。"}
@@ -65,25 +65,16 @@ def run_chapter_type_job(*, context, question_bank_db_path: Path, data_root: Pat
                 organize = getattr(gateway, "organize_chapter_types", None)
                 if not callable(organize):
                     raise ChapterTypeInvalid("题库模型不支持章节题型整理，未发起请求")
-                record = {"chapter_id": chapter["chapter_id"], "status": "running"}
+                record = {"chapter_id": chapter["chapter_id"]}
                 state["requests"].append(record)
-                state["status"] = "running"
-                write_json_atomic(path, state)
-                context.report(index / len(ready), "整理本章题型", f"正在整理第 {index + 1} 个已授权章节。")
-                try:
-                    raw = organize(payload)
-                except Exception:
-                    record["status"] = "outcome_unknown"
-                    write_json_atomic(path, state)
-                    raise ChapterTypeInvalid("题型整理请求结果未知，不自动重发；原活动标准保留。")
-                record.update(status="received", response=raw)
-                write_json_atomic(path, state)
-                try:
-                    response = validate_chapter_result(raw, payload)
-                except Exception:
-                    record["status"] = "failed"
-                    write_json_atomic(path, state)
-                    raise
+                raw = receive_organizer_response(
+                    path, state, record, lambda: organize(payload),
+                    report_sending=lambda: context.report(
+                        index / len(ready), "整理本章题型", f"正在整理第 {index + 1} 个已授权章节。",
+                    ),
+                    unknown_error=ChapterTypeInvalid("题型整理请求结果未知，不自动重发；原活动标准保留。"),
+                )
+                response = validate_organizer_response(path, state, record, raw, payload, validate_chapter_result)
                 record["status"] = "validated"
                 write_json_atomic(path, state)
             chapter_results.append((chapter, rows, response))

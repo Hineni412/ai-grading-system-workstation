@@ -110,10 +110,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const pendingCount = computed(() => store.preflight?.pending_issue_count ?? 0)
   const matchConflicts = computed(() => store.preflight?.match_conflicts ?? [])
   const reviewMatchConflicts = computed(() => [...matchConflicts.value, ...store.decisionConflicts])
-  const invalidCount = computed(() => store.preflight?.decisions
-    .filter((item) => item.action === 'invalid').length ?? 0)
-  const missingBackCount = computed(() => store.preflight?.issues
-    .filter((item) => item.issue_type === 'missing_back' || item.issue_type === 'orphan_page').length ?? 0)
+  const invalidCount = computed(() => store.preflight?.summary.invalid_papers ?? 0)
   const preflightPageAssignment = computed(() => (
     store.preflight?.page_assignment
     ?? { first_page_role: 'front' as const, front_page_parity: 'odd' as const }
@@ -203,7 +200,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
       let bucket: ReviewRow['bucket'] = 'auto'
       if (conflictTargetKeys.value.has(key)) bucket = 'conflict'
       else if (decision?.action === 'match' || decision?.action === 'invalid') bucket = 'done'
-      else if (decision?.action === 'pending') bucket = 'unmatched'
+      else if (decision?.action === 'pending' || item.student_id == null) bucket = 'unmatched'
       rows.push({ key, targetType: 'group', item, bucket })
     }
     for (const item of store.preflight?.issues ?? []) {
@@ -706,11 +703,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
 
   // 冻结批次追加了新文件后，旧预检结果不再覆盖全部答卷，须重新预检。
   const inputChanged = computed(() => store.preflight?.input_changed === true)
-  const supplementReady = computed(() => Boolean(
-    store.gradingRun?.allowed_actions.includes('supplement_new_matches')
-    && !inputChanged.value
-    && !preflightActive.value,
-  ))
 
   async function confirmReplacement(): Promise<void> {
     const confirmed = await confirm({
@@ -733,6 +725,12 @@ export function useScanPreflight(sessionId: Ref<number>) {
     detailSide.value = 'front'
     closeViewer()
   })
+  watch(() => store.uploadBatch?.batch_id, () => {
+    selectedStudents.value = {}
+    decisionNotice.value = ''
+    decisionFailed.value = false
+    closeViewer()
+  })
 
   return {
     store,
@@ -747,7 +745,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     editableUploadBatch,
     uploadFrozen,
     inputChanged,
-    supplementReady,
     preflightActive,
     preflightProgress,
     preflightProgressText,
@@ -756,7 +753,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     matchConflicts,
     reviewMatchConflicts,
     invalidCount,
-    missingBackCount,
     preflightPageAssignment,
     preflightGroups,
     reviewFilter,

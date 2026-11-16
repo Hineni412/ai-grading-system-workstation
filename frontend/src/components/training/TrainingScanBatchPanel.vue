@@ -31,6 +31,12 @@ defineExpose({ focusPending, focusStage })
 const expectedStudents = computed(() => new Set(props.instances.filter(instance => instance.status === 'frozen').map(instance => instance.student_id)).size)
 const queueFilter = ref('all'), countFilter = ref(''), supplement = ref(false)
 const filteredRows = computed(() => rows.value.filter(r => countFilter.value ? r.stage === countFilter.value : queueFilter.value === 'pending' ? actionable(r) : queueFilter.value === 'done' ? r.stage === 'done' : true))
+const nextId = computed(() => nextPending(rows.value, selectedId.value))
+const hasNext = computed(() => Boolean(nextId.value && nextId.value !== selectedId.value))
+const nextInLedger = computed(() => {
+  const stage = selected.value?.stage
+  return hasNext.value && (stage === 'review' || stage === 'update' || stage === 'done')
+})
 const confirmation = ref<{ batch: boolean; retry: boolean; list: Array<{ submission_id: string; revision: number }>; names: string[] } | null>(null)
 const manualConfirm = ref(false)
 function askManual() {
@@ -89,6 +95,17 @@ function publishBatch() { void controller.runBulk('publish', snapshot(rows.value
 function filterCount(value: string) { countFilter.value = countFilter.value === value ? '' : value; queueFilter.value = 'all' }
 function filterQueue(value: string) { queueFilter.value = value; countFilter.value = '' }
 function selectRow(id: string) { selectedId.value = id }
+function showSelectedInQueue(id: string) {
+  if (!filteredRows.value.some(row => row.id === id)) filterQueue('all')
+}
+function selectNext() {
+  if (!hasNext.value) return
+  showSelectedInQueue(nextId.value)
+  selectRow(nextId.value)
+}
+watch([selectedId, () => selected.value?.stage], ([id, stage], [previousId, previousStage]) => {
+  if (id === previousId && stage !== previousStage && (stage === 'update' || stage === 'done')) showSelectedInQueue(id)
+})
 function query() {
   const row = selected.value
   if (row?.submission) void (row.stage === 'running' ? controller.queryResult(row.submission) : controller.loadSubmission(row.submission))
@@ -105,19 +122,18 @@ function keydown(event: KeyboardEvent) {
     selectedId.value = list[(index + (lower === 'j' ? 1 : -1) + list.length) % list.length]!.id
     event.preventDefault(); return
   }
-  const points = [...(root.value?.querySelectorAll<HTMLElement>('.return-ledger [data-pending="true"]') ?? [])]
-  if (event.key === 'Tab' && points.length) {
-    const parent = target.closest<HTMLElement>('[data-point-key]')
-    const index = parent ? points.indexOf(parent) : -1
-    const next = points[(index + (event.shiftKey ? -1 : 1) + points.length) % points.length]!
+  const point = target.closest<HTMLElement>('[data-point-key]')
+  if (event.key === 'Tab' && point && target === point && point.dataset.pending === 'true') {
+    const points = [...(root.value?.querySelectorAll<HTMLElement>('.return-ledger [data-pending="true"]') ?? [])]
+    const next = points[points.indexOf(point) + (event.shiftKey ? -1 : 1)]
+    if (!next) return
     const body = next.closest<HTMLElement>('.return-ledger__body')
     if (body) body.scrollTop += next.getBoundingClientRect().top - body.getBoundingClientRect().top - 8
     next.focus({ preventScroll: true }); event.preventDefault(); return
   }
   if (['1', '2', '3'].includes(event.key) && selected.value?.submission && !selected.value.record?.busy && !busy.value) {
-    const parent = target.closest<HTMLElement>('[data-point-key]')
     const state = ({ '1': 'met', '2': 'not_met', '3': 'unreadable' } as Record<string, TrainingPointState>)[event.key]!
-    const button = parent?.querySelector<HTMLButtonElement>(`[data-final-state="${state}"]`)
+    const button = point?.querySelector<HTMLButtonElement>(`[data-final-state="${state}"]`)
     if (button && !button.disabled) { event.preventDefault(); button.click() }
   }
 }
@@ -126,7 +142,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 </script>
 <template>
   <section ref="root" class="training-scan-panel" aria-label="答卷回收与批改">
-    <TrainingReturnSummary v-if="batch" :batch="batch" :batches="batches" :rows="rows" :busy="busy" :bulk="bulk" :filter="countFilter" @batch="controller.openBatch" @refresh="controller.openBatch(batch.batch_id)" @filter="filterCount" @supplement="supplement = !supplement" @assess="askAssessment(true)" @publish="publishBatch" @issue="selectedId = rows.find(r => r.stage === 'issue')?.id ?? selectedId" @stop="controller.stopRemaining" />
+    <TrainingReturnSummary v-if="batch" :batch="batch" :batches="batches" :rows="rows" :busy="busy" :bulk="bulk" :filter="countFilter" :single-ready="selected?.stage === 'update'" @batch="controller.openBatch" @refresh="controller.openBatch(batch.batch_id)" @filter="filterCount" @supplement="supplement = !supplement" @assess="askAssessment(true)" @publish="publishBatch" @issue="selectedId = rows.find(r => r.stage === 'issue')?.id ?? selectedId" @stop="controller.stopRemaining" />
     <div v-else-if="batches.length" class="return-history"><TSelect v-select-input class="app-select" aria-label="扫描批次" value="" :disabled="busy" @change="controller.openBatch($event as string)"><TOption value="" label="新建批次" /><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b))" /></TSelect></div>
     <FeedbackBanner v-if="message" role="status" tone="info" :description="message" /><FeedbackBanner v-if="errorMessage" role="alert" tone="error" :description="errorMessage" />
     <div v-if="!historyLoaded && busy" class="return-loading" aria-label="正在恢复扫描批次"><div v-for="n in 3" :key="n" /></div>
@@ -135,14 +151,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
     <template v-if="batch">
       <TrainingReturnStart v-if="supplement" :instances="instances" :busy="busy" supplement @import="controller.importFiles" />
       <div class="return-workspace">
-        <TrainingReturnQueue :rows="filteredRows" :selected-id="selectedId" :count="batch.submissions.length" :filter="queueFilter" :has-next="Boolean(nextPending(rows, selectedId))" @select="selectRow" @filter="filterQueue" @next="controller.next" />
+        <TrainingReturnQueue :rows="filteredRows" :selected-id="selectedId" :count="batch.submissions.length" :filter="queueFilter" :has-next="hasNext && !nextInLedger" @select="selectRow" @filter="filterQueue" @next="selectNext" />
         <TrainingAnswerSheet v-if="selected" :submission="selected.submission" :issue="selected.page" :pages="batch.pages" :current-page="selected.record?.page ?? 1" :jump="sheetJump" @page="n => { if (selected?.record) selected.record.page = n }" />
-        <TrainingPointLedger v-if="selected" ref="ledger" :row="selected" :batch="batch" :paper="instances.find(p => p.paper_instance_id === selected?.submission?.paper_instance_id)" :busy="busy || Boolean(bulk)" :notes="notes"
+        <TrainingPointLedger v-if="selected" ref="ledger" :row="selected" :batch="batch" :paper="instances.find(p => p.paper_instance_id === selected?.submission?.paper_instance_id)" :busy="busy || Boolean(bulk)" :notes="notes" :has-next="nextInLedger"
           @lock="(q, p, state) => selected?.submission && controller.lockPoint(selected.submission, q, p, state)" @note="(key, value) => notes[key] = value"
           @only-pending="value => { if (selected?.record) selected.record.onlyPending = value }" @view="value => { if (selected?.record) selected.record.view = value }"
           @view-in-sheet="viewInSheet"
           @assess="kind => kind === 'manual' ? askManual() : askAssessment(false, kind === 'retry')" @recover="selected.submission && controller.assess(selected.submission, 'recover')" @query="query"
-          @publish="selected.submission && controller.syncEvidence(selected.submission)" @cancel="selected.submission && controller.cancelSubmission(selected.submission)" @next="controller.next"
+          @publish="selected.submission && controller.syncEvidence(selected.submission)" @cancel="selected.submission && controller.cancelSubmission(selected.submission)" @next="selectNext"
           @replay="selected.submission && controller.replayEvidence(selected.submission)" @withdraw="selected.submission && controller.syncEvidence(selected.submission, 'withdraw')"
           @resolve="(action, id, n) => selected?.page && controller.resolve(selected.page, action, id, n)" @open-draft="emit('openDraft', $event)" />
       </div>
@@ -158,7 +174,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
   </section>
 </template>
 <style scoped>
-.training-scan-panel{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}.return-workspace{display:grid;grid-template-columns:240px minmax(0,1fr) 400px;gap:var(--space-3);height:max(460px,calc(100dvh - 240px));min-height:0}.return-notice,.return-error{margin:0;font-size:var(--font-size-caption);line-height:var(--line-height-body)}.return-error{color:var(--color-danger)}.return-notice{color:var(--color-text-secondary)}.return-history .app-select{max-width:420px;width:100%}.return-loading{display:grid;gap:var(--space-3);max-width:760px}.return-loading div{height:65px;border-radius:var(--radius-control);background:var(--color-bg-subtle)}
-@media(min-width:1024px) and (max-width:1279px){.return-workspace{grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,55%) minmax(0,45%);height:max(650px,calc(100dvh - 230px))}.return-workspace>:first-child{grid-row:1/3}.return-workspace>:nth-child(2){max-height:55vh}.return-workspace>:nth-child(3){grid-column:2}}
+.training-scan-panel{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
+.return-workspace{display:grid;grid-template-columns:clamp(176px,15vw,224px) minmax(0,1fr) minmax(0,42%);gap:var(--space-3);height:max(460px,calc(100dvh - 220px));min-height:0}
+.return-history .app-select{max-width:420px;width:100%}.return-loading{display:grid;gap:var(--space-3);max-width:760px}.return-loading div{height:65px;border-radius:var(--radius-control);background:var(--color-bg-subtle)}
+@media(min-width:1024px) and (max-width:1119px){.return-workspace{grid-template-columns:180px minmax(0,1fr);grid-template-rows:minmax(0,45%) minmax(0,55%);height:max(660px,calc(100dvh - 230px))}.return-workspace>:first-child{grid-row:1/3}.return-workspace>:nth-child(2){max-height:55vh}.return-workspace>:nth-child(3){grid-column:2}}
 @media(max-width:1023px){.return-workspace{display:flex;flex-direction:column;height:auto}.return-workspace>:nth-child(2){max-height:55vh;min-height:220px}.return-workspace>:nth-child(3){min-height:300px}}
 </style>

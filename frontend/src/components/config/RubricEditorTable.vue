@@ -540,7 +540,7 @@ function scrollToGroup(key: string): void {
   if (!target) return
   outlineTargetKey = key
   activePartKey.value = key
-  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target.scrollIntoView({ behavior: 'instant', block: 'start' })
 }
 
 function groupHasIssue(group: { rows: ConfigEditorRow[] }): boolean {
@@ -572,7 +572,6 @@ useResizeObserver(toolbar, () => {
   updateActivePart()
 })
 useEventListener(scrollParent, 'scroll', updateActivePart, { passive: true })
-useEventListener(scrollParent, 'scrollend', releaseOutlineTarget)
 useEventListener(scrollParent, 'wheel', releaseOutlineTarget, { passive: true })
 useEventListener(scrollParent, 'touchmove', releaseOutlineTarget, { passive: true })
 useEventListener(scrollParent, 'pointerdown', (event) => {

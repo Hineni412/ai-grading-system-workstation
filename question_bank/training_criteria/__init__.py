@@ -65,7 +65,6 @@ from question_bank.training_criteria.versioning import (
     evaluate_criterion_quality,
     saved_analysis_states,
     saved_criteria_states,
-    sync_criterion_source,
     usable_training_criterion,
 )
 
@@ -127,7 +126,6 @@ __all__ = [
     "saved_analysis_states",
     "saved_criteria_states",
     "solution_evidence_source_content_hash",
-    "sync_criterion_source",
     "training_criteria_from_solution_evidence",
     "training_criterion_source_reference",
 ]

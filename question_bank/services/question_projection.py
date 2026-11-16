@@ -337,7 +337,7 @@ def _identity(bank: sqlite3.Connection) -> tuple[int, str, str, str]:
 def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
                   question_ids: list[int], versions: dict[int, int], release_id: str,
                   *, card_types: dict[int, dict[str, Any]], statistics: dict[str, Any]) -> list[tuple]:
-    from question_bank.services.question_skill_index import _profile_order_keys, _profile_parts
+    from question_bank.services.question_skill_index import _profile_parts
     from question_bank.services.question_read_service import _load_page_tags
     from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
     from question_bank.training_criteria.versioning import saved_analysis_states
@@ -357,9 +357,6 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
     except CurrentKnowledgeUnavailable:
         resolver = None
     public_tags = _load_page_tags(bank, question_ids, current_knowledge=resolver)
-    # load_profiles orders questions by their chosen evidence row; keep that key
-    # so assembled snapshots iterate in the same order as a full build.
-    order = _profile_order_keys(bank, list(profiles))
     teacher: dict[int, set[str]] = {}
     for qid, version_id in bank.execute(
             f"SELECT DISTINCT question_id, evidence_version_id FROM evidence_point_knowledge_links "
@@ -386,7 +383,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
             1 if state["evidence_ready"] else 0,
             1 if state["criteria_ready"] else 0,
             1 if state["criteria_needs_review"] else 0,
-            *order.get(qid, (0, "", 0)),
+            *(profile.get("evidence_order", (0, "", 0)) if profile else (0, "", 0)),
             json.dumps(sorted(teacher.get(qid, ()))),
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             int(bool(part and part["coverage"])),

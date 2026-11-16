@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from backend.api.app import ApiError
 from backend.api.dependencies import (
@@ -152,16 +152,18 @@ def list_review_question_items(
         "all",
     ]
     | None = None,
+    student_id: int | None = Query(default=None, gt=0),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     review_service: ReviewApplicationService = Depends(get_review_application_service),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
 ) -> ReviewItemListResponse:
     session = _require_session(db.sessions, session_id)
-    manual_context = current_manual_context(session_id, workspace)
+    manual_context = current_manual_context(session_id, workspace, read_only=student_id is not None)
     review_items = review_service.list_items(
         session_id,
         session,
         requested_question_id=question_id,
+        requested_student_id=student_id,
         needs_review_only=needs_review_only,
         scope=scope,
         manual_context=manual_context,

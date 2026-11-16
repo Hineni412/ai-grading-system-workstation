@@ -2,23 +2,24 @@ from __future__ import annotations
 
 import json
 import math
-from question_bank.stored_json import load_stored_json
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import combinations
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
+from backend.config_generation.contract import iter_effective_rubric_item_refs
 from backend.config_generation.score_policy import OBJECTIVE_TYPES
 from integration.data_generation import (
     file_state,
     grading_read_token,
     question_bank_read_token,
 )
-from integration.diagnosis_profile_service import _step_point_observations, _teacher_step_records
+from integration.diagnosis_profile_service import _observed_step_points, _teacher_step_records
 from integration.question_tag_projection_service import QuestionTagProjectionService
 from integration.result_cache import ResultCache, get_or_compute_versioned
 from path_manager import resolve_stored_file_path
@@ -29,6 +30,7 @@ from question_bank.solution_evidence.evidence_snapshot import (
     load_snapshot,
     snapshot_path,
 )
+from question_bank.stored_json import load_stored_json
 
 STEP_STATE_LABELS = {
     "independent": "独立失分", "carried": "受前一步影响", "met": "已完成",
@@ -87,6 +89,92 @@ def _resolve_snapshot_skill_key(
     return None
 
 
+def _resolved_skill_keys(links, active_sk: set[str], replacements: dict[str, str]) -> list[str]:
+    for role in ("direct", "supporting_prerequisite"):
+        resolved = []
+        for link in links:
+            key = str(link.get("stable_key") or link.get("term_id") or "")
+            if link.get("role") != role or link.get("resolution_status") != "resolved" or not key.startswith("sk_"):
+                continue
+            mapped = _resolve_snapshot_skill_key(key, active_sk, replacements) if active_sk else key
+            if mapped and mapped not in resolved:
+                resolved.append(mapped)
+        if resolved:
+            return resolved
+    return []
+
+
+def _key_step_name(key: str, knowledge) -> str:
+    node = knowledge.node(key) if knowledge else None
+    name = node.display_name if node else key
+    return str(name).split("｜")[-1].removeprefix("技能·")
+
+
+def restore_imported_step_labels(
+    page_data: dict[str, Any], rubric: Mapping[str, Any], *,
+    session_id: int, bank_path: Path, question_id: str,
+) -> None:
+    """Resolve old whole-question import labels from this exam's saved analysis."""
+    from question_bank.solution_evidence.knowledge_links import load_point_links
+    from question_bank.solution_evidence.part_assessments import rubric_step_matches_point
+
+    display = next((q for q in page_data.get("questions", ()) if q["question_id"] == question_id), None)
+    question = next((q for q in rubric.get("questions", ()) if q["question_id"] == question_id), None)
+    if not display or not question or not display.get("key_steps"):
+        return
+    parts = question.get("parts") or ()
+    if len(parts) != 1 or parts[0].get("evidence_part_id") != question_id:
+        return
+    steps = parts[0].get("steps") or ()
+    if not steps or any(len(step.get("evidence_point_ids") or ()) != 1 for step in steps):
+        return
+
+    snapshot = load_snapshot(bank_path.parent.parent / "config" / "uploaded", session_id)
+    frozen = (snapshot or {}).get("questions", {}).get(question_id) or {}
+    if not frozen.get("usable"):
+        return
+    by_point = {step["evidence_point_ids"][0]: step for step in steps}
+    frozen_ids = {point["evidence_point_id"] for part in frozen["evidence"]["parts"]
+                  for point in part["evidence_points"]}
+    if len(by_point) != len(steps) or by_point.keys() <= frozen_ids:
+        return
+    with closing(_open_direct_read_connection(bank_path)) as bank:
+        matches = []
+        for row in bank.execute(
+            "SELECT evidence_version_id, evidence_json FROM question_solution_evidence_versions "
+            "WHERE question_id=? AND source_kind='combined_model' AND source_reference LIKE ?",
+            (frozen["bank_question_id"], f"deferred-linked:config:{session_id}:%:{question_id}:%"),
+        ):
+            evidence = load_stored_json(row["evidence_json"])
+            points = {point["evidence_point_id"]: point for part in evidence["parts"]
+                      for point in part["evidence_points"]}
+            if points.keys() == by_point.keys() and all(
+                rubric_step_matches_point(step, points[pid]) for pid, step in by_point.items()
+            ):
+                matches.append(str(row["evidence_version_id"]))
+        if len(matches) != 1:
+            return
+        try:
+            knowledge = CurrentKnowledgeResolver.from_connection(bank)
+        except CurrentKnowledgeUnavailable:
+            return
+        active, replacements, release_id = _release_skill_key_rules(bank)
+        links = load_point_links(bank_path, matches, release_id, connection=bank).get(matches[0], {})
+    step_links = {
+        step["step_id"]: _resolved_skill_keys(
+            [{"stable_key": link.stable_key, "role": link.role, "resolution_status": link.resolution_status}
+             for link in links.get(pid, ())],
+            active, replacements,
+        ) for pid, step in by_point.items()
+    }
+    display["key_steps"] = [
+        {**step, "key_steps": [{"key": key, "name": _key_step_name(key, knowledge)}
+                               for key in step_links[step["step_id"]]]}
+        if step["step_id"] in step_links else step
+        for step in display["key_steps"]
+    ]
+
+
 @dataclass
 class SessionStepDiagnosis:
     summary: dict[str, Any]
@@ -95,23 +183,27 @@ class SessionStepDiagnosis:
     session_id: int = 0
     session_name: str = ""
     linked_nodes: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
+    changed_step_questions: set[str] = field(default_factory=set)
 
 
 _STEP_DIAGNOSIS_CACHE = ResultCache(24, max_bytes=32 * 1024 * 1024)
+_UNRESOLVED_STEP_HISTORY = (None, {})
 
 
 def build_session_step_diagnosis(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
-    assessment_rows=None,
+    assessment_rows=None, use_saved_step_history: bool = False,
+    question_projection=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
 
-    if assessment_rows is not None:
+    if assessment_rows is not None or question_projection is not None:
         return _build_session_step_diagnosis_uncached(
             db, session_id, student_ids=student_ids, question_bank_path=question_bank_path,
-            include_patterns=include_patterns, assessment_rows=assessment_rows)
+            include_patterns=include_patterns, assessment_rows=assessment_rows,
+            use_saved_step_history=use_saved_step_history, question_projection=question_projection)
     bank_source = question_bank_path or question_bank_db_path(Path(db.db_path))
     try:
         normalized_student_ids = tuple(int(value) for value in student_ids)
@@ -123,6 +215,7 @@ def build_session_step_diagnosis(
         int(session_id),
         normalized_student_ids,
         bool(include_patterns),
+        use_saved_step_history,
         str(bank_source) if bank_source is not None else "",
     )
     return get_or_compute_versioned(
@@ -135,6 +228,7 @@ def build_session_step_diagnosis(
             student_ids=student_ids,
             question_bank_path=question_bank_path,
             include_patterns=include_patterns,
+            use_saved_step_history=use_saved_step_history,
         ),
     )
 
@@ -199,10 +293,215 @@ def _step_evidence_box(record: Any) -> dict[str, Any] | None:
     return {"page": page, **{key: round(values[key], 4) for key in ("x", "y", "w", "h")}}
 
 
+def _match_saved_steps(earlier, current) -> dict[str, str]:
+    def same_requirement(old, new):
+        return (
+            old.get("core_goal") and old["core_goal"] == new.get("core_goal")
+            and all(set(old.get(key) or ()) == set(new.get(key) or ())
+                    for key in ("required_elements", "counterexamples"))
+            and set(old.get("equivalent_rules") or ()) <= set(new.get("equivalent_rules") or ())
+            and (old.get("answer_kind") or "fixed") == (new.get("answer_kind") or "fixed")
+            and all((old.get(key) or None) == (new.get(key) or None) for key in (
+                "observable_evidence", "answer_anchor", "justification", "deduction_rules",
+            ))
+        )
+
+    candidates = {
+        str(old["step_id"]): [str(new["step_id"]) for new in current if same_requirement(old, new)]
+        for old in earlier
+    }
+    usage = Counter(sid for choices in candidates.values() for sid in choices)
+    return {old_id: choices[0] for old_id, choices in candidates.items()
+            if len(choices) == 1 and usage[choices[0]] == 1}
+
+
+def _graded_rubric_paths(grading, session_id, before_edit, root):
+    """Use the rubric from the grading job when available, with the legacy generation fallback."""
+    receipts = dict(grading.execute(
+        "SELECT json_extract(result_json, '$.last_event.run_id'), "
+        "json_extract(payload_json, '$.expected_rubric_path') FROM jobs WHERE job_type='grading_run' "
+        "AND CAST(json_extract(payload_json, '$.session_id') AS INTEGER)=? "
+        "AND json_extract(result_json, '$.last_event.run_id') IS NOT NULL "
+        "AND json_extract(payload_json, '$.expected_rubric_path') IS NOT NULL ORDER BY id",
+        (session_id,),
+    ).fetchall())
+    batches = {}
+    recorded_results = set()
+    for result_id, run_id, started_at, fingerprint, mode, recorded_at in grading.execute(
+        "SELECT r.id, g.id, g.started_at, g.config_fingerprint, g.grading_mode, i.updated_at FROM grading_runs g "
+        "JOIN grading_run_items i ON i.run_id=g.id AND i.status='graded' "
+        "JOIN session_results r ON r.id=i.result_id AND r.session_id=g.session_id "
+        "WHERE g.session_id=? AND g.started_at<=r.graded_at ORDER BY i.updated_at DESC, g.id DESC",
+        (session_id,),
+    ):
+        if result_id in before_edit:
+            recorded_results.add(result_id)
+            # Legacy hybrid runs could publish the final sheets after the run ended.
+            if mode in {"hybrid_batch", "full_paper"} or recorded_at >= before_edit[result_id]:
+                batches.setdefault(result_id, (run_id, started_at, fingerprint))
+
+    sources = dict.fromkeys(recorded_results)
+    receipt_paths = {}
+    for run_id, stored in receipts.items():
+        try:
+            receipt_paths[run_id] = resolve_stored_file_path(stored, data_root=root)
+        except ValueError:
+            continue
+    for result_id, (run_id, started_at, _) in batches.items():
+        if run_id in receipt_paths:
+            sources[result_id] = (receipt_paths[run_id], started_at)
+
+    legacy = [result_id for result_id, (run_id, _, _) in batches.items() if run_id not in receipts]
+    fingerprints = {batches[result_id][2] for result_id in legacy}
+    if legacy and len(fingerprints) <= 1:
+        first_batch = min(batches[r][1] for r in legacy)
+        job = grading.execute(
+            "SELECT id FROM jobs WHERE job_type='config_generation' AND status='succeeded' "
+            "AND CAST(json_extract(payload_json, '$.session_id') AS INTEGER)=? "
+            "AND json_extract(result_json, '$.outcome')='complete' AND finished_at<? "
+            "ORDER BY finished_at DESC, id DESC LIMIT 1", (session_id, first_batch),
+        ).fetchone()
+        if job is not None:
+            archive = root / "config" / "uploaded" / f"rubric_job-{job[0]}.json"
+            sources.update(dict.fromkeys(legacy, (archive, first_batch)))
+    return sources
+
+
+def _saved_item_points(bank, session_id, cutoff, item, question, old_part):
+    """Read the point identities and dependencies used by the earlier rubric."""
+    from question_bank.solution_evidence.part_assessments import match_rubric_parts
+
+    version_id = question.get("source_evidence_version_id")
+    steps = old_part["steps"]
+    if version_id and all(step.get("evidence_point_ids") for step in steps):
+        if (version_id == item.assessment.get("evidence_version_id")
+                and all(set(step["evidence_point_ids"]) <= item.evidence_points.keys() for step in steps)):
+            return item.evidence_points, steps
+        row = bank.execute(
+            "SELECT evidence_json FROM question_solution_evidence_versions "
+            "WHERE question_id=? AND evidence_version_id=?",
+            (item.bank_question_id, version_id),
+        ).fetchone()
+        if row is not None:
+            try:
+                evidence = load_stored_json(row[0])
+            except ValueError:
+                return {}, ()
+            if isinstance(evidence, Mapping):
+                points = {point["evidence_point_id"]: point for part in evidence.get("parts", ())
+                          for point in part["evidence_points"]}
+                if all(set(step["evidence_point_ids"]) <= points.keys() for step in steps):
+                    return points, steps
+        return {}, ()
+
+    parts = []
+    for row in bank.execute(
+        "SELECT evidence_json FROM question_solution_evidence_versions WHERE question_id=? "
+        "AND source_kind='combined_model' AND source_reference LIKE ? AND created_at<?",
+        (item.bank_question_id, f"deferred-linked:config:{session_id}:%:{item.parent_ref}:%", cutoff),
+    ):
+        try:
+            evidence = load_stored_json(row[0])
+        except ValueError:
+            continue
+        if isinstance(evidence, Mapping) and (part := match_rubric_parts(question, evidence).get(item.item_ref)):
+            parts.append(part)
+    if len(parts) != 1:
+        return {}, ()
+    by_goal = {point["target"]: point for point in parts[0]["evidence_points"]}
+    return ({point["evidence_point_id"]: point for point in by_goal.values()},
+            [{**step, "evidence_point_ids": [by_goal[step["core_goal"]]["evidence_point_id"]]}
+             for step in steps])
+
+
+def _saved_step_history(grading, bank, session, root, rubric, items, rows):
+    """Recover legacy scan step identities for the on-screen diagnosis."""
+    raw_path = session.get("rubric_path")
+    if not raw_path:
+        return {}
+    try:
+        path = resolve_stored_file_path(raw_path, data_root=root)
+        saved_at = datetime.fromtimestamp(path.stat().st_mtime).isoformat(" ", timespec="seconds")
+    except (OSError, ValueError):
+        return {}
+    before_edit, rows_by_result = {}, defaultdict(dict)
+    for row in rows:
+        ref, graded_at = str(row["question_id"]), str(row.get("graded_at") or "")
+        item = items.get(ref)
+        state = row.get("assessment_state") or {}
+        if (not item or not item.steps or not ("" < graded_at < saved_at)
+                or row.get("diagnosis_source") == "import_diagnosis"
+                or not (state.get("step_assessments") or state.get("teacher_review"))):
+            continue
+        result_id = int(row["result_id"])
+        before_edit[result_id] = graded_at
+        rows_by_result[result_id][ref] = state.get("step_assessments") or ()
+    if not before_edit:
+        return {}
+
+    session_id = int(session["id"])
+    sources = _graded_rubric_paths(grading, session_id, before_edit, root)
+    current_parts = {ref: (parent, part) for ref, parent, _, part in iter_effective_rubric_item_refs(rubric)}
+    by_source = defaultdict(list)
+    for result_id, source in sources.items():
+        by_source[source].append(result_id)
+    history = {}
+    for source, result_ids in by_source.items():
+        if source is not None and source[0] == path:
+            continue
+        archive = {}
+        if source is not None:
+            try:
+                payload = json.loads(source[0].read_text(encoding="utf-8"))
+                if isinstance(payload, Mapping):
+                    archive = {(ref, parent): (q, part) for ref, parent, q, part in iter_effective_rubric_item_refs(payload)}
+            except (OSError, ValueError):
+                pass
+        recovered = {}
+        for ref in {ref for result_id in result_ids for ref in rows_by_result[result_id]}:
+            parent, new_part = current_parts[ref]
+            old_question, old_part = archive.get((ref, parent), ({}, {}))
+            old_steps, new_steps = old_part.get("steps") or (), new_part.get("steps") or ()
+            remap = (_match_saved_steps(old_steps, new_steps)
+                     if old_part.get("response_mode") == new_part.get("response_mode") else {})
+            if (len(remap) == len(old_steps) == len(new_steps)
+                    and list(remap) == [str(step["step_id"]) for step in new_steps]
+                    and all(old == new for old, new in remap.items())):
+                continue
+            recovered[ref] = _UNRESOLVED_STEP_HISTORY
+            if not remap:
+                continue
+            item = items[ref]
+            linked = {step["step_id"] for step in item.steps if step["evidence_point_ids"]
+                      and set(step["evidence_point_ids"]) <= item.evidence_points.keys()}
+            remap = {old_id: new_id for old_id, new_id in remap.items() if new_id in linked}
+            if not remap:
+                continue
+            points, steps = _saved_item_points(bank, session_id, source[1], item, old_question, old_part)
+            if points:
+                historical_item = SimpleNamespace(
+                    steps=tuple({**step, "part_id": ref} for step in steps),
+                    point_links={}, evidence_points=points,
+                )
+                recovered[ref] = (historical_item, remap)
+        history.update({(result_id, ref): recovered[ref] for result_id in result_ids
+                        for ref in rows_by_result[result_id] if ref in recovered})
+    for result_id in before_edit.keys() - sources.keys():
+        # Some legacy scans predate the batch ledger. A missing step identity is
+        # still evidence of a different rubric; do not attach the overlapping IDs.
+        for ref, records in rows_by_result[result_id].items():
+            saved_ids = {str(record["step_id"]) for record in records
+                         if isinstance(record, Mapping) and record.get("step_id")}
+            if saved_ids and saved_ids != {step["step_id"] for step in items[ref].steps}:
+                history[(result_id, ref)] = _UNRESOLVED_STEP_HISTORY
+    return history
+
+
 def _build_session_step_diagnosis_uncached(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
-    assessment_rows=None,
+    assessment_rows=None, use_saved_step_history: bool = False,
+    question_projection=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
@@ -225,7 +524,7 @@ def _build_session_step_diagnosis_uncached(
     root = bank_path.parent.parent
     snapshot = load_snapshot(root / "config" / "uploaded", session_id) or {}
     with closing(_open_direct_read_connection(bank_path)) as bank:
-        projection = QuestionTagProjectionService(
+        projection = question_projection if question_projection is not None else QuestionTagProjectionService(
             bank_path, external_connection=bank, data_root=root,
         ).project_session(grading_session_id=session_id, rubric=rubric)
         try:
@@ -243,19 +542,8 @@ def _build_session_step_diagnosis_uncached(
                  if question_types.get(item.parent_ref) not in OBJECTIVE_TYPES}
         active_sk, replacements, active_release_id = _release_skill_key_rules(bank)
 
-        def _resolved_skill_keys(frozen: dict[str, Any], pid: str) -> list[str]:
-            for role in ('direct', 'supporting_prerequisite'):
-                resolved: list[str] = []
-                for link in (frozen.get('links') or {}).get(str(pid), ()):
-                    key = str(link.get('stable_key') or link.get('term_id') or '')
-                    if (link.get('role') != role or link.get('resolution_status') != 'resolved' or not key.startswith('sk_')):
-                        continue
-                    mapped = _resolve_snapshot_skill_key(key, active_sk, replacements) if active_sk else key
-                    if mapped and mapped not in resolved:
-                        resolved.append(mapped)
-                if resolved:
-                    return resolved
-            return []
+        def frozen_skill_keys(frozen: dict[str, Any], pid: str) -> list[str]:
+            return _resolved_skill_keys((frozen.get("links") or {}).get(pid, ()), active_sk, replacements)
 
         # 歧义点消歧只发生在冻结链接解析出两个以上当前技能时；把全场所需的
         # (version_id, point) 收集起来按版本一次查询，代替逐点查询。
@@ -267,7 +555,7 @@ def _build_session_step_diagnosis_uncached(
                 for step in item.steps:
                     for pid in step.get("evidence_point_ids") or ():
                         pid = str(pid)
-                        if len(_resolved_skill_keys(frozen, pid)) >= 2:
+                        if len(frozen_skill_keys(frozen, pid)) >= 2:
                             version_id = str(
                                 frozen.get("source_evidence_version_id") or ""
                             )
@@ -291,7 +579,7 @@ def _build_session_step_diagnosis_uncached(
                     current_point_sk[(version_id, pid)] = roles.get('direct') or roles.get('supporting_prerequisite', set())
 
         def _point_keys(frozen: dict[str, Any], pid: str) -> list[str]:
-            resolved = _resolved_skill_keys(frozen, str(pid))
+            resolved = frozen_skill_keys(frozen, str(pid))
             if not active_sk:
                 return resolved
             if len(resolved) >= 2:
@@ -306,11 +594,6 @@ def _build_session_step_diagnosis_uncached(
                     return picked
             return resolved
 
-        def _node_name(key: str) -> str:
-            node = knowledge.node(key) if knowledge else None
-            name = node.display_name if node else key
-            return str(name).split("｜")[-1].removeprefix("技能·")
-
         info = {}
         for item in items.values():
             frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
@@ -321,9 +604,7 @@ def _build_session_step_diagnosis_uncached(
                     for key in _point_keys(frozen, str(pid)):
                         if key not in keys:
                             keys.append(key)
-                names = []
-                for key in keys:
-                    names.append({"key": key, "name": _node_name(key)})
+                names = [{"key": key, "name": _key_step_name(key, knowledge)} for key in keys]
                 linked: dict[str, dict[str, Any]] = {}
                 for pid in step.get("evidence_point_ids") or []:
                     for link in (frozen.get("links") or {}).get(str(pid), ()):
@@ -335,7 +616,7 @@ def _build_session_step_diagnosis_uncached(
                             key = _resolve_snapshot_skill_key(key, active_sk, replacements) or key
                         if key in keys:
                             continue
-                        node = linked.setdefault(key, {"key": key, "name": _node_name(key), "direct": False})
+                        node = linked.setdefault(key, {"key": key, "name": _key_step_name(key, knowledge), "direct": False})
                         node["direct"] = node["direct"] or link.get("role") == "direct"
                 point_text = "；".join(
                     str(point.get("target") or "")
@@ -352,13 +633,31 @@ def _build_session_step_diagnosis_uncached(
                 result.linked_nodes[(item.item_ref, sid)] = list(linked.values())
                 result.questions.setdefault(item.item_ref, []).append(entry)
                 info[(item.item_ref, sid)] = entry
-        rows = (db.results.get_active_assessment_evidence(student_ids=student_ids, session_ids=[session_id])
-                if assessment_rows is None else assessment_rows)
+        if assessment_rows is not None:
+            rows = list(assessment_rows)
+        else:
+            from backend.score_import.context import is_import_session_data_root
+
+            if is_import_session_data_root(root, session_id):
+                rows = db.results.get_active_assessment_evidence(student_ids=student_ids, session_ids=[session_id])
+            else:
+                rows = db.results.get_active_assessment_rows(
+                    student_ids=list(student_ids), session_ids=[session_id],
+                    include_diagnostics=False,
+                    question_ids=tuple(qid for qid, item in items.items() if item.steps),
+                )
         with db._connect() as grading:
-            ai_scores = {int(row[0]): row[1] for row in grading.execute(
-                "SELECT d.id, d.ai_score_awarded FROM session_details d "
-                "JOIN session_results r ON r.id=d.result_id WHERE r.session_id=?", (session_id,),
-            )}
+            locked_details = [int(row["detail_id"]) for row in rows
+                              if row.get("teacher_final_revision") is not None and row.get("detail_id") is not None]
+            ai_scores = {
+                int(row[0]): row[1] for row in grading.execute(
+                    "SELECT id, ai_score_awarded FROM session_details "
+                    "WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(locked_details),),
+                )
+            } if locked_details else {}
+            history = (_saved_step_history(grading, bank, session, root, rubric, items, rows)
+                       if use_saved_step_history else {})
+        result.changed_step_questions = {ref for _, ref in history}
         buckets = defaultdict(lambda: defaultdict(set))
         observed_students = set()
         for row in rows:
@@ -367,9 +666,17 @@ def _build_session_step_diagnosis_uncached(
             if item is None or not item.steps:
                 continue
             state = row.get("assessment_state") or {}
+            ai_records = state.get("step_assessments") or []
+            historical = history.get((int(row.get("result_id") or 0), qid))
+            old_item, remap = historical if historical is not None else (None, {})
             teacher = _teacher_step_records(item, row)
+            assessed_item, display_ids = item, None
+            if teacher is None and old_item is not None:
+                teacher = _teacher_step_records(old_item, row)
+                if teacher is not None:
+                    assessed_item, display_ids = old_item, remap
             source = "teacher" if teacher is not None else "ai"
-            records = teacher if teacher is not None else state.get("step_assessments")
+            records = teacher if teacher is not None else ai_records
             student_items = result.students.setdefault(student_id, {})
             if row.get('diagnosis_source') == 'import_diagnosis':
                 from backend.score_import.evidence import diagnostic_step_records
@@ -382,55 +689,55 @@ def _build_session_step_diagnosis_uncached(
                     student_items[qid] = {"availability": "teacher_total_only", "source": None, "steps": []}
                     continue
                 source = "teacher_confirmed_ai"
-            if not records:
+            if historical is not None and source in {"ai", "teacher_confirmed_ai"}:
+                assessed_item, display_ids = old_item, remap
+            if not records or assessed_item is None:
                 student_items[qid] = {"availability": "no_records", "source": None, "steps": []}
                 continue
-            if source == "teacher_confirmed_ai":
-                result.summary["confirmed_ai_rows"] += 1
-            observed_students.add(student_id)
-            states = step_states(item, records)
+            states = step_states(assessed_item, records)
             if source == 'import_diagnosis':
                 for record in records:
                     if record.get('import_state') == 'blank':
                         states[str(record['step_id'])] = 'blank'
             if teacher is None and state.get("answer_is_blank_or_no_valid_work"):
-                states = {str(step["step_id"]): "blank" for step in item.steps}
+                states = dict.fromkeys(states, "blank")
             by_step = {str(record.get("step_id")): record for record in records if isinstance(record, Mapping)}
             # 位置框与简短批注只来自 AI 记录：教师逐步记录不含笔迹坐标。
-            ai_records = [
-                record for record in (state.get("step_assessments") or [])
-                if isinstance(record, Mapping)
-            ]
             step_parts = {
                 str(step["step_id"]): str(step.get("part_id") or "")
-                for step in item.steps
+                for step in assessed_item.steps
             }
 
             def _ai_step_record(sid: str) -> Mapping | None:
                 part_id = step_parts.get(sid, "")
                 matches = [
                     record for record in ai_records
-                    if str(record.get("step_id") or "") == sid
+                    if isinstance(record, Mapping) and str(record.get("step_id") or "") == sid
                     and (not record.get("part_id") or not part_id
                          or str(record["part_id"]) == part_id)
                 ]
                 return matches[0] if matches else None
 
             entries = []
+            assessed_scores = {str(step["step_id"]): step.get("step_score") or 0 for step in assessed_item.steps}
             for sid, status in states.items():
-                step_info = info[(qid, sid)]
+                display_id = sid if display_ids is None else display_ids.get(sid)
+                if display_ids is not None and (display_id is None or status == "unknown"):
+                    continue
+                step_info = info[(qid, display_id)]
                 step_info["counts"][status] += 1
                 if source == "teacher_confirmed_ai" and status == "independent":
                     step_info["counts"]["independent_confirmed_ai"] += 1
-                ai_record = _ai_step_record(sid)
+                ai_record = (_ai_step_record(sid)
+                             if historical is None or assessed_item is old_item else None)
                 brief = ""
                 if source in {"ai", "teacher_confirmed_ai"} and ai_record is not None:
                     brief = str(ai_record.get("brief") or "").strip()
-                entries.append({"step_id": sid, "goal": step_info["goal"], "state": status,
+                entries.append({"step_id": display_id, "goal": step_info["goal"], "state": status,
                     "key_steps": step_info["key_steps"],
                     "reason": "" if status == "blank" else _step_reason(by_step.get(sid) or {}, source),
                     "box": _step_evidence_box(ai_record),
-                    "max_score": step_info["score"],
+                    "max_score": assessed_scores[sid],
                     "brief": brief})
                 for target in step_info["key_steps"]:
                     bucket = buckets[target["key"]]
@@ -439,13 +746,20 @@ def _build_session_step_diagnosis_uncached(
                         bucket["observed"].add(student_id)
                     if source == "teacher_confirmed_ai" and status == "independent":
                         bucket["confirmed_ai"].add(student_id)
+            if not entries:
+                student_items[qid] = {"availability": "no_records", "source": None, "steps": []}
+                continue
+            if source == "teacher_confirmed_ai":
+                result.summary["confirmed_ai_rows"] += 1
+            observed_students.add(student_id)
             student_items[qid] = {"availability": "available", "scope": "key_steps", "source": source, "steps": entries}
         result.summary["students"] = len(observed_students)
         for key, bucket in buckets.items():
             if not bucket["observed"]:
                 continue
             related = [(qid, step) for qid, steps in result.questions.items() for step in steps
-                       if any(target["key"] == key for target in step["key_steps"])]
+                       if (qid not in result.changed_step_questions or step["counts"])
+                       and any(target["key"] == key for target in step["key_steps"])]
             name = next(target["name"] for _qid, step in related for target in step["key_steps"] if target["key"] == key)
             result.summary["hotspots"].append({
                 "key": key, "name": name, "independent": len(bucket["independent"]),
@@ -464,16 +778,7 @@ def _build_session_step_diagnosis_uncached(
 
 
 def step_states(projected, records) -> dict[str, str]:
-    # The observation helper filters unlinked points for mastery. Display still
-    # needs their dependency status, so give only that calculation a local link.
-    links = {pid: tuple(projected.point_links.get(pid) or ()) for pid in projected.evidence_points}
-    for pid, values in links.items():
-        if not any(link.get("role") == "direct" and link.get("resolution_status") == "resolved"
-                   and link.get("stable_key") and float(link.get("weight") or 0) > 0 for link in values):
-            links[pid] = ({"role": "direct", "resolution_status": "resolved", "stable_key": pid, "weight": 1},)
-    view = SimpleNamespace(steps=projected.steps, evidence_points=projected.evidence_points, point_links=links)
-    observed = _step_point_observations(view, records) or []
-    achieved = {entry["point_id"]: entry["achieved"] for entry in observed}
+    observed = _observed_step_points(projected, records) or {}
     states = {}
     for step in projected.steps:
         sid = str(step["step_id"])
@@ -484,7 +789,7 @@ def step_states(projected, records) -> dict[str, str]:
             states[sid] = "unknown"
             continue
         raw = str(matches[0].get("achievement") or "").lower()
-        values = [achieved[pid] for pid in step.get("evidence_point_ids") or () if pid in achieved]
+        values = [observed[pid][0] for pid in step.get("evidence_point_ids") or () if pid in observed]
         if raw == "uncertain":
             states[sid] = "uncertain"
         elif values and min(values) < 1:
@@ -765,7 +1070,7 @@ def apply_step_diagnosis(page_data: dict, diagnosis: SessionStepDiagnosis, *, st
                 if cause.get("category") == "未作答" or cause.get("kind") in {"response_state", "carry_forward", "review"}:
                     continue
                 ids = cause.get("step_ids") or ([cause["step_id"]] if cause.get("step_id") else [])
-                if not ids:
+                if not ids or qid in diagnosis.changed_step_questions:
                     unclassified = True
                     continue
                 mapped = True

@@ -10,15 +10,8 @@ import {
   type ScoreExcelOptions,
 } from '../api/exports'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
+import { createExamResourceRead } from './exam-resource-read'
 import { useJobStore } from './jobs'
-
-export type FileCenterState =
-  | 'idle'
-  | 'loading'
-  | 'ready'
-  | 'empty'
-  | 'error'
-  | 'stale-error'
 
 export interface FileCenterApi {
   getReportContext(
@@ -42,71 +35,28 @@ export interface FileCenterApi {
   ): Promise<ReportFileDeleteResult>
 }
 
-function safeErrorMessage(): string {
-  return '文件登记簿暂时无法更新，请稍后重试。'
-}
-
 export const useFileCenterStore = defineStore('file-center', () => {
-  const sessionId = ref<number | null>(null)
   const reportContext = ref<ReportContext | null>(null)
-  const state = ref<FileCenterState>('idle')
-  const errorMessage = ref('')
-  const updatedAt = ref<string | null>(null)
   const submittingKey = ref<string | null>(null)
 
-  let generation = 0
-  let controller: AbortController | null = null
-
-  async function load(
-    nextSessionId: number,
-    api: FileCenterApi = exportsApi,
-  ): Promise<void> {
-    if (!Number.isSafeInteger(nextSessionId) || nextSessionId <= 0) {
-      throw new Error('Invalid session id')
-    }
-    controller?.abort()
-    const nextController = new AbortController()
-    controller = nextController
-    const requestGeneration = ++generation
-    const isSameSession = sessionId.value === nextSessionId
-    if (!isSameSession) {
-      sessionId.value = nextSessionId
-      reportContext.value = null
-      updatedAt.value = null
-    }
-    state.value = 'loading'
-    errorMessage.value = ''
-
-    try {
-      const nextReports = await api.getReportContext(
-        nextSessionId,
-        1,
-        100,
-        nextController.signal,
-      )
-      if (
-        requestGeneration !== generation
-        || nextController.signal.aborted
-        || sessionId.value !== nextSessionId
-      ) return
+  const read = createExamResourceRead<ReportContext>({
+    clear: () => { reportContext.value = null },
+    apply(nextReports) {
       reportContext.value = nextReports
       const jobStore = useJobStore()
       for (const job of nextReports.jobs) {
         if (!TERMINAL_JOB_STATUSES.has(job.status)) jobStore.track(job)
       }
-      state.value = nextReports.jobs.length > 0 ? 'ready' : 'empty'
-      updatedAt.value = new Date().toISOString()
-    } catch {
-      if (
-        requestGeneration !== generation
-        || nextController.signal.aborted
-        || sessionId.value !== nextSessionId
-      ) return
-      state.value = updatedAt.value === null ? 'error' : 'stale-error'
-      errorMessage.value = safeErrorMessage()
-    } finally {
-      if (controller === nextController) controller = null
-    }
+      return nextReports.jobs.length > 0 ? 'ready' : 'empty'
+    },
+    errorMessage: () => '文件登记簿暂时无法更新，请稍后重试。',
+  })
+
+  function load(
+    nextSessionId: number,
+    api: FileCenterApi = exportsApi,
+  ) {
+    return read.load(nextSessionId, signal => api.getReportContext(nextSessionId, 1, 100, signal))
   }
 
   async function submitReport(
@@ -149,11 +99,13 @@ export const useFileCenterStore = defineStore('file-center', () => {
   async function deleteReport(
     jobId: number,
     api: FileCenterApi = exportsApi,
+    stillInView: () => boolean = () => true,
   ): Promise<ReportFileDeleteResult> {
-    const currentSessionId = sessionId.value
+    const currentSessionId = read.sessionId.value
     if (currentSessionId === null) throw new Error('No session selected')
+    const inSameScope = read.captureScope()
     const result = await api.deleteReportFile(currentSessionId, jobId)
-    await load(currentSessionId)
+    if (inSameScope() && stillInView()) await load(currentSessionId, api)
     return result
   }
 
@@ -165,23 +117,13 @@ export const useFileCenterStore = defineStore('file-center', () => {
   }
 
   function reset(): void {
-    controller?.abort()
-    controller = null
-    generation += 1
-    sessionId.value = null
-    reportContext.value = null
-    state.value = 'idle'
-    errorMessage.value = ''
-    updatedAt.value = null
+    read.reset()
     submittingKey.value = null
   }
 
   return {
-    sessionId,
+    ...read,
     reportContext,
-    state,
-    errorMessage,
-    updatedAt,
     submittingKey,
     load,
     submitReport,

@@ -15,7 +15,7 @@ from backend.api.dependencies import (
 from backend.api.routers.sessions import _require_session
 from backend.api.routers.jobs import _job_response
 from backend.api.schemas.review_lessons import LessonRevision, LessonSave, LessonRefresh
-from backend.review_lessons.store import LessonStore, LessonError
+from backend.review_lessons.store import LOCK, LessonStore, LessonError
 from backend.review_lessons.source import build, source_version
 from backend.review_lessons.plan import apply_plan
 from backend.review_lessons.jobs import submit_export
@@ -41,20 +41,27 @@ class Scope:
     data_root: Path
     bank_path: Path
 
-    def build(self):
+    def build(self, **saved):
         return build(self.db, session_id=self.session_id, class_name=self.class_name,
-            reports_dir=self.reports_dir, data_root=self.data_root, bank_path=self.bank_path)
+                     reports_dir=self.reports_dir, data_root=self.data_root, bank_path=self.bank_path,
+                     **saved)
 
-    def env(self):
-        return dict(reports_dir=self.reports_dir, data_root=self.data_root, bank_path=self.bank_path)
+    def sync_scores(self, revision):
+        return self.store.sync_scores(revision, self.results_version, self.build)
 
-    def response(self, draft, *, deck=True):
-        changed = bool(draft and source_version(self.db, **self.env(), session_id=self.session_id) != draft["source_version"])
+    def results_version(self):
+        return source_version(self.db, self.session_id, self.reports_dir)
+
+    def response(self, draft, *, deck=True, sample_review=()):
+        changed = bool(draft and self.results_version() != draft["source_version"])
         working = None
         if deck and draft:
             working = apply_plan(self.store.source_deck(draft["source_id"]), draft["plan"])
-        return dict(draft=draft, deck=working, source_changed=changed,
-                    can_restore_refresh=(self.store.root / "before-refresh.json").is_file(),
+        public_draft = None if draft is None else {
+            key: value for key, value in draft.items() if key not in {"backup_slots", "content_source_id"}}
+        return dict(draft=public_draft, deck=working, source_changed=changed,
+                    sample_review=list(sample_review),
+                    can_restore_refresh=self.store.can_restore_refresh(draft),
                     legacy_draft=self.store.legacy_path.is_file())
 
 
@@ -86,6 +93,9 @@ def save_lesson(request: LessonSave, ctx: Scope = Depends(scope)):
 
 @router.post("/refresh")
 def refresh_lesson(request: LessonRefresh, ctx: Scope = Depends(scope)):
+    if request.sync_scores:
+        draft, _, review = ctx.sync_scores(request.revision)
+        return ctx.response(draft, sample_review=review)
     if request.source_id:
         return ctx.response(ctx.store.apply_refresh(request.revision, request.source_id))
     return ctx.store.propose_refresh(request.revision, ctx.build)
@@ -97,17 +107,25 @@ def restore_before_refresh(request: LessonRevision, ctx: Scope = Depends(scope))
 
 
 @router.get("/cards/{card_id}/content")
-def card_content(card_id: str, ctx: Scope = Depends(scope)):
+def card_content(card_id: str, source_id: str | None = None, ctx: Scope = Depends(scope)):
     draft = ctx.store.load()
+    if source_id is not None and source_id != draft["source_id"]:
+        raise LessonError("讲评来源已变化，请重新读取题图。", "review_lesson_source_changed", 409)
     if card_id not in draft["plan"]["cards"]:
         raise LessonError("当前讲评来源中没有这张题卡。", status=404)
-    return ctx.store.source_content(draft["source_id"], card_id)
+    return ctx.store.draft_content(draft, card_id)
 
 
 @router.post("/exports")
 def export_lesson(request: LessonRevision, ctx: Scope = Depends(scope), manager=Depends(get_job_manager),
                   file_service=Depends(get_job_file_service)):
-    return _job_response(submit_export(ctx.store, request.revision, ctx.db, manager, file_service, **ctx.env()))
+    with LOCK:
+        draft, synced, review = ctx.sync_scores(request.revision)
+        state = ctx.response(draft, deck=synced, sample_review=review)
+        if state["source_changed"]:
+            raise LessonError("成绩仍在更新，请稍后重试导出。", "review_lesson_source_changed", 409)
+        job = _job_response(submit_export(ctx.store, draft, manager, file_service)).model_dump()
+        return {**job, "lesson": state if synced else None}
 
 
 @router.get("/exports/{job_id}/html", response_class=HTMLResponse)

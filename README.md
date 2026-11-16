@@ -126,7 +126,7 @@ cd ..
 | [更新日志](CHANGELOG.md) | 查版本的功能变化、修复与升级条件 |
 | [源码环境准备](docs/maintenance/source-setup.md) | 首次从 GitHub 获取源码，准备 Python、前端和本地资源时 |
 | [参与维护](.github/CONTRIBUTING.md) | 报告问题、提出改进建议或准备 PR 时 |
-| [测试](docs/testing/README.md) | 选择针对性测试或合成环境验收入口，或判断是否需要新增测试时 |
+| [测试与性能测量](docs/testing/README.md) | 选择功能验收入口，或测量和比较页面耗时、内存与请求 |
 | [训练维护实验](docs/maintenance/training-experiments.md) | 运行掌握度前向检验、训练卷适配实验或推荐算法前后对比时 |
 | [调查与待办](docs/requests/README.md) | 查看仍有用途的调查、未完成事项与未接入的实验原型 |
 | [样式](docs/ui/STYLE.md) | 修改页面视觉与通用交互时 |

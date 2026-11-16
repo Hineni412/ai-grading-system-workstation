@@ -23,7 +23,7 @@ def item_tier(rate):
     return "精讲"
 
 
-def _samples(sids, records, label_of, limit=6):
+def _samples(sids, records, label_of, preferred_keys, limit=6):
     """lost>0 且有原卷截图的作答样本；教师确认优先，再按得分高者优先。"""
     out = []
     for sid in sids:
@@ -34,9 +34,10 @@ def _samples(sids, records, label_of, limit=6):
                     "score": rec["score"], "max": rec["max"],
                     "_teacher": bool(rec["teacher"])})
     out.sort(key=lambda s: (not s["_teacher"], -float(s["score"] or 0)))
-    for s in out[:limit]:
+    kept = out[:limit] + [s for s in out[limit:] if s["key"] in preferred_keys]
+    for s in kept:
         s.pop("_teacher")
-    return out[:limit]
+    return kept
 
 
 def _card(card_id, *, source, predicted, title, category="", count=None,
@@ -75,9 +76,8 @@ def attach_error_cards(item, ctx):
     item["errors_unplaced"] = []
 
     # 1) 整理错因 → real cards at the first existing step, else item level.
-    placed_steps = set()
+    preferred = ctx.get("preferred_keys", ())
     blank_line = {"blank": 0, "review": 0}
-    real_cards = []
     for index, cause in enumerate(ctx["qpage"].get("causes") or ()):
         kind = cause.get("kind") or ""
         if kind == "response_state":
@@ -108,25 +108,22 @@ def attach_error_cards(item, ctx):
             count=cause.get("count"), denominator=denominator,
             details=details, transcript_html=transcript_html,
             fix_html=fix,
-            samples=_samples(sorted(sids), records, ctx["label_of"]))
+            samples=_samples(sorted(sids), records, ctx["label_of"], preferred))
         if picked_sids:
             # 代表错答组的学生样本排前，教师确认顺序在其后保持不变。
             labels = {ctx["label_of"](s) for s in picked_sids}
             card["samples"].sort(key=lambda s: 0 if s.get("label") in labels else 1)
         if step is not None:
             step["errors"].append(card)
-            placed_steps.add(step["id"])
         else:
             item["errors_unplaced"].append(card)
-        real_cards.append(card)
 
     # 2) 批改记录：逐步诊断中独立失分且写明原因的步骤。
-    diag_entries = {str(e.get("step_id")): e for e in ctx["diag_entries"]}
     for step in steps:
         if step["errors"]:
             continue
-        entry = diag_entries.get(step["id"])
         independent = [sid for sid, cell in ctx["diag_students"].items()
+                       if sid in records and records[sid]["lost"]
                        for se in (cell.get(item["id"]) or {}).get("steps") or ()
                        if str(se.get("step_id")) == step["id"]
                        and se.get("state") == "independent"
@@ -141,11 +138,10 @@ def attach_error_cards(item, ctx):
         card = _card(
             f"{item['id']}::{step['id']}::record",
             source="批改记录", predicted=False, title="这一步独立失分",
-            count=(entry or {}).get("counts", {}).get("independent") or len(independent),
+            count=len(set(independent)),
             denominator=denominator, details=reasons[:3],
-            samples=_samples(sorted(set(independent)), records, ctx["label_of"]))
+            samples=_samples(sorted(set(independent)), records, ctx["label_of"], preferred))
         step["errors"].append(card)
-        real_cards.append(card)
 
     # 3) 预测卡：题库往届/候选步骤错法 + 判定点反例（每步至多 2 张）。
     bank_patterns = ctx["bank_patterns"]

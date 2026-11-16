@@ -10,39 +10,37 @@ from backend.repositories.grading_database import open_grading_repositories
 from backend.media.service import ReviewMediaService
 from question_bank.atomic_files import write_json_atomic, write_bytes_atomic
 
-from .content import classroom_deck, ensure_current
+from .content import classroom_deck
 from .exporter import render_deck
-from .store import LOCK, LessonError, LessonStore, read_json
+from .store import LessonError, LessonStore, read_json
 
 
 _EXPORT_LAYOUT_VERSION = 2
 
 
-def submit_export(store, revision, db, manager, file_service, *, reports_dir, data_root, bank_path):
-    with LOCK:
-        draft = store.check_revision(revision)
-        ensure_current(db, draft, reports_dir=reports_dir, data_root=data_root, bank_path=bank_path)
-        jobs, _ = manager.list(session_id=draft["session_id"], job_types=("review_lesson_export",), limit=100)
-        for job in jobs:
-            payload = job.payload
-            # 旧排版的文件保留，新导出按当前排版生成。
-            if payload.get("format") != "deck" or payload.get("class_name") != draft["class_name"] \
-                    or payload.get("revision") != revision or payload.get("layout_version") != _EXPORT_LAYOUT_VERSION:
-                continue
-            if job.status in {"queued", "running"}:
+def submit_export(store, draft, manager, file_service):
+    """The caller holds the lesson lock across score sync and submission."""
+    revision = draft["revision"]
+    jobs, _ = manager.list(session_id=draft["session_id"], job_types=("review_lesson_export",), limit=100)
+    for job in jobs:
+        payload = job.payload
+        if payload.get("format") != "deck" or payload.get("class_name") != draft["class_name"] \
+                or payload.get("revision") != revision or payload.get("layout_version") != _EXPORT_LAYOUT_VERSION:
+            continue
+        if job.status in {"queued", "running"}:
+            return job
+        if job.status == "succeeded":
+            try:
+                file_service.resolve(job)
                 return job
-            if job.status == "succeeded":
-                try:
-                    file_service.resolve(job)
-                    return job
-                except ControlledFileError:
-                    pass
-        input_id = uuid4().hex
-        write_json_atomic(store.root / "exports" / f"{input_id}.json", draft)
-        return manager.submit("review_lesson_export", dict(
-            session_id=draft["session_id"], class_name=draft["class_name"],
-            revision=revision, input_id=input_id, format="deck", layout_version=_EXPORT_LAYOUT_VERSION,
-            report_type="review_lesson_html"))
+            except ControlledFileError:
+                pass
+    input_id = uuid4().hex
+    write_json_atomic(store.root / "exports" / f"{input_id}.json", draft)
+    return manager.submit("review_lesson_export", dict(
+        session_id=draft["session_id"], class_name=draft["class_name"],
+        revision=revision, input_id=input_id, format="deck", layout_version=_EXPORT_LAYOUT_VERSION,
+        report_type="review_lesson_html"))
 
 
 def run_export(context, *, db_path, reports_dir, data_root, bank_path):

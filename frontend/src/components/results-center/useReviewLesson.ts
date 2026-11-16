@@ -3,9 +3,10 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   reviewLessonsApi as api, extractPlan,
   type LessonDeck, type LessonDraft, type LessonErrorCard, type LessonItem,
-  type LessonRefresh, type LessonState, type LessonCardContent,
+  type LessonState,
 } from '../../api/review-lessons'
-import { ApiError } from '../../api/errors'
+import { ApiError, isAmbiguousWriteError } from '../../api/errors'
+import { registerReviewLessonSave } from '../../composables/useSessionSwitch'
 import { useJobStore } from '../../stores/jobs'
 
 export interface ReviewLessonProps { sessionId: number; className: string; focusQuestion?: string | null; classNames?: string[] }
@@ -19,24 +20,34 @@ export function itemErrorCards(item: LessonItem): LessonErrorCard[] {
 export function useReviewLesson(props: ReviewLessonProps) {
   const draft = ref<LessonDraft | null>(null), deck = ref<LessonDeck | null>(null)
   const loading = ref(false), creating = ref(false), error = ref(''), saving = ref(false), saveError = ref('')
-  const sourceChanged = ref(false), legacyDraft = ref(false), restoreAvailable = ref(false)
-  const refresh = ref<LessonRefresh | null>(null), refreshing = ref(false)
-  const pendingExport = ref(false), exportJob = ref<number | null>(null), notice = ref('')
-  const structureVersion = ref(0), editText = ref(false), previewOpen = ref(false)
+  const sourceChanged = ref(false), legacyDraft = ref(false), sampleReview = ref<string[]>([])
+  const syncingScores = ref(false), pendingExport = ref(false)
+  const exportJob = ref<number | null>(null), notice = ref('')
+  const structureVersion = ref(0), editText = ref(false)
   const selected = ref<{ type: 'block' | 'card'; id: string } | null>(null)
   const sid = ref(props.sessionId), cls = ref(props.className), jobs = useJobStore()
-  const contentCache = reactive<Record<string, LessonCardContent>>({})
-  const deckAssets: Record<string, string> = {}
+  const contentRequests = new Map<string, Promise<boolean>>()
+  const contentError = ref('')
   const savedSignature = ref('')
+  const saveUnconfirmed = ref<{ revision: number; signature: string } | null>(null)
   let savePromise: Promise<boolean> | null = null, saveTimer: ReturnType<typeof setTimeout> | null = null
+  let actionPromise: Promise<boolean> | null = null
   let loadController: AbortController | null = null, scopeGeneration = 0
 
-  const dirty = computed(() => !!deck.value && JSON.stringify(extractPlan(deck.value)) !== savedSignature.value)
+  const planSignature = computed(() => deck.value ? JSON.stringify(extractPlan(deck.value)) : '')
+  const hasLocalEdits = computed(() => planSignature.value !== savedSignature.value)
+  const dirty = computed(() => hasLocalEdits.value || saveUnconfirmed.value !== null)
+  const actionBusy = computed(() => syncingScores.value || pendingExport.value)
   const entries = computed(() => deck.value?.views[deck.value.view] ?? [])
   const cardCount = computed(() => Object.keys(deck.value?.cards ?? {}).length)
   const arrangedCount = computed(() => Object.values(deck.value?.cards ?? {}).filter(c => c.arranged).length)
   const classNames = computed(() => draft.value?.class_names ?? props.classNames ?? [])
-  const saveStatus = computed(() => saveError.value ? '保存失败，当前编辑已保留' : saving.value ? '保存中…' : dirty.value ? '有修改待保存' : draft.value ? '已保存' : '')
+  const saveStatus = computed(() => {
+    if (saving.value) return '保存中…'
+    if (saveUnconfirmed.value) return '保存结果待核对，当前编辑已保留'
+    if (saveError.value) return '保存失败，当前编辑已保留'
+    return dirty.value ? '有修改待保存' : draft.value ? '已保存' : ''
+  })
   const exportState = computed(() => exportJob.value ? jobs.jobs[exportJob.value] : null)
   const tierCounts = computed(() => {
     const out: Record<string, [number, number]> = { 精讲: [0, 0], 略讲: [0, 0], 不讲: [0, 0] }
@@ -46,83 +57,179 @@ export function useReviewLesson(props: ReviewLessonProps) {
 
   function card(id: string) { return deck.value?.cards[id] ?? null }
   function touch() { structureVersion.value += 1 }
-  function accept(state: LessonState) {
-    if (state.draft && (state.draft.session_id !== sid.value || state.draft.class_name !== cls.value)) return
-    draft.value = state.draft; sourceChanged.value = state.source_changed
-    restoreAvailable.value = state.can_restore_refresh
-    legacyDraft.value = state.legacy_draft
-    if (state.deck) {
-      for (const [cid, c] of Object.entries(state.deck.cards)) {
-        const cached = contentCache[cid]
-        if (cached) {
-          c.figures_q = cached.figures_q; c.figures_a = cached.figures_a
-          if (cached.assets) { c.assets = { ...cached.assets }; Object.assign(deckAssets, cached.assets) }
-        }
-      }
-      deck.value = state.deck
-      deck.value.assets = { ...deckAssets, ...(deck.value.assets ?? {}) }
-      savedSignature.value = JSON.stringify(extractPlan(state.deck)); saveError.value = ''
-      touch()
-    }
+
+  function currentScope() {
+    return { sessionId: sid.value, className: cls.value, sourceId: draft.value?.source_id, generation: scopeGeneration }
   }
-  async function flush(): Promise<boolean> {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
+  function isCurrentSource(scope: ReturnType<typeof currentScope>): boolean {
+    return scope.generation === scopeGeneration && scope.sourceId === draft.value?.source_id
+  }
+  function applyDraftState(state: LessonState) {
+    if (state.draft && (state.draft.session_id !== sid.value || state.draft.class_name !== cls.value)) {
+      throw new Error('讲评返回的考试或班级范围已变化，请重新读取。')
+    }
+    draft.value = state.draft
+    sourceChanged.value = state.source_changed
+    legacyDraft.value = state.legacy_draft
+  }
+  function accept(state: LessonState) {
+    applyDraftState(state)
+    sampleReview.value = state.sample_review
+    contentRequests.clear()
+    contentError.value = ''
+    deck.value = state.deck
+    savedSignature.value = state.deck ? JSON.stringify(extractPlan(state.deck)) : ''
+    saveUnconfirmed.value = null
+    saveError.value = ''
+    touch()
+  }
+
+  function clearSaveTimer() {
+    if (saveTimer !== null) clearTimeout(saveTimer)
+    saveTimer = null
+  }
+
+  async function checkUnconfirmedSave(scope: ReturnType<typeof currentScope>): Promise<boolean> {
+    const attempt = saveUnconfirmed.value
+    if (!attempt) return true
+    const state = await api.get(scope.sessionId, scope.className)
+    if (!isCurrentSource(scope)) return false
+    const saved = state.draft
+    const matchesAttempt = saved?.revision === attempt.revision + 1 && state.deck !== null
+      && JSON.stringify(extractPlan(state.deck)) === attempt.signature
+    if (!saved || saved.source_id !== scope.sourceId
+      || (saved.revision !== attempt.revision && !matchesAttempt)) {
+      throw new Error('讲评稿已在其他位置更新。当前编辑已保留，请先核对已保存稿件。')
+    }
+    applyDraftState(state)
+    if (matchesAttempt) savedSignature.value = attempt.signature
+    saveUnconfirmed.value = null
+    return true
+  }
+
+  async function saveDraft(): Promise<boolean> {
+    clearSaveTimer()
     if (savePromise) return savePromise
-    if (!draft.value || !deck.value || !dirty.value) return !saveError.value
-    const currentSid = sid.value, currentClass = cls.value
+    const workingDeck = deck.value
+    if (!draft.value || !workingDeck || !dirty.value) return true
+    const scope = currentScope()
     savePromise = (async () => {
-      saving.value = true; saveError.value = ''
+      let attempt: { revision: number; signature: string } | null = null
+      saving.value = true
+      saveError.value = ''
       try {
-        while (draft.value && deck.value && JSON.stringify(extractPlan(deck.value)) !== savedSignature.value) {
-          const plan = extractPlan(deck.value), signature = JSON.stringify(plan)
-          const state = await api.save(currentSid, currentClass, draft.value.revision, plan)
-          if (!state.draft) throw new Error('讲评保存没有返回成功结果。')
-          draft.value = state.draft; sourceChanged.value = state.source_changed; savedSignature.value = signature
+        if (saveUnconfirmed.value && !await checkUnconfirmedSave(scope)) return false
+        while (draft.value && hasLocalEdits.value) {
+          const plan = extractPlan(workingDeck)
+          attempt = { revision: draft.value.revision, signature: planSignature.value }
+          const state = await api.save(scope.sessionId, scope.className, attempt.revision, plan)
+          if (!isCurrentSource(scope)) return false
+          if (!state.draft || state.draft.source_id !== scope.sourceId) {
+            throw new Error('讲评保存返回的稿件范围已变化。')
+          }
+          applyDraftState(state)
+          savedSignature.value = attempt.signature
+          attempt = null
         }
         return true
-      } catch (failure) { saveError.value = message(failure); return false }
-      finally { saving.value = false; savePromise = null }
-    })()
+      } catch (failure) {
+        if (isCurrentSource(scope)) {
+          const uncertain = !(failure instanceof ApiError) || failure.kind === 'contract'
+            || failure.kind === 'server' || isAmbiguousWriteError(failure)
+          if (attempt && uncertain) {
+            saveUnconfirmed.value = attempt
+          }
+          saveError.value = message(failure)
+        }
+        return false
+      }
+    })().finally(() => {
+      saving.value = false
+      savePromise = null
+      if (!dirty.value) clearSaveTimer()
+    })
     return savePromise
   }
-  watch(deck, () => {
-    if (saveTimer) clearTimeout(saveTimer)
-    if (dirty.value) saveTimer = setTimeout(() => { void flush() }, 650)
-  }, { deep: true })
+
+  async function flush(): Promise<boolean> {
+    const generation = scopeGeneration
+    while (actionPromise) {
+      await actionPromise
+      if (generation !== scopeGeneration || (saveError.value && dirty.value)) return false
+    }
+    if (!dirty.value) saveError.value = ''
+    return saveDraft()
+  }
+
+  watch(planSignature, signature => {
+    clearSaveTimer()
+    if (saveUnconfirmed.value) return
+    if (signature !== savedSignature.value) {
+      saveTimer = setTimeout(() => {
+        saveTimer = null
+        if (!actionPromise) void saveDraft()
+      }, 650)
+    } else saveError.value = ''
+  })
 
   async function load(nextSid = props.sessionId, nextClass = props.className) {
-    if (!await flush()) return
+    const beforeSave = scopeGeneration
+    if (!await flush() || beforeSave !== scopeGeneration
+      || nextSid !== props.sessionId || nextClass !== props.className) return
     loadController?.abort()
     const controller = new AbortController(), generation = ++scopeGeneration
     loadController = controller; sid.value = nextSid; cls.value = nextClass; loading.value = true; error.value = ''
-    draft.value = null; deck.value = null; refresh.value = null; notice.value = ''
-    exportJob.value = null; pendingExport.value = false; refreshing.value = false
-    selected.value = null; previewOpen.value = false
-    for (const k of Object.keys(deckAssets)) delete deckAssets[k]
-    for (const k of Object.keys(contentCache)) delete contentCache[k]
+    draft.value = null; deck.value = null; notice.value = ''
+    syncingScores.value = false
+    savedSignature.value = ''
+    saveUnconfirmed.value = null
+    exportJob.value = null; creating.value = false
+    selected.value = null
+    contentRequests.clear()
+    contentError.value = ''
     try {
-      const state = await api.get(nextSid, nextClass, controller.signal)
+      let state = await api.get(nextSid, nextClass, controller.signal)
+      if (generation !== scopeGeneration || controller.signal.aborted) return
+      if (state.draft && state.source_changed) {
+        syncingScores.value = true
+        try {
+          state = await api.syncScores(nextSid, nextClass, state.draft.revision, controller.signal)
+        } catch (failure) {
+          if (generation === scopeGeneration && !controller.signal.aborted) {
+            error.value = `成绩同步失败。${message(failure)}`
+          }
+        }
+      }
       if (generation !== scopeGeneration || controller.signal.aborted) return
       accept(state); chooseInitial()
-    } catch (failure) { if (!controller.signal.aborted) error.value = message(failure) }
-    finally { if (generation === scopeGeneration) loading.value = false }
+    } catch (failure) { if (generation === scopeGeneration && !controller.signal.aborted) error.value = message(failure) }
+    finally {
+      if (generation === scopeGeneration) {
+        loading.value = false
+        syncingScores.value = false
+        loadController = null
+      }
+    }
   }
   function chooseInitial() {
     if (!deck.value) return
     const focus = props.focusQuestion
     if (focus) {
       const hit = Object.values(deck.value.cards).find(c => c.items.some(i => i.id === focus))
-      if (hit) { selected.value = { type: 'card', id: hit.id }; return }
+      if (hit) { selectEntry('card', hit.id); return }
     }
     const first = entries.value[0]
-    if (first) selected.value = { type: 'block', id: first.id }
+    selected.value = first ? { type: 'block', id: first.id } : null
   }
   async function create() {
+    if (creating.value || loading.value || draft.value) return
     creating.value = true; error.value = ''
-    const generation = scopeGeneration
-    try { const state = await api.create(sid.value, cls.value); if (generation === scopeGeneration) { accept(state); chooseInitial() } }
-    catch (failure) { if (generation === scopeGeneration) error.value = message(failure) }
-    finally { creating.value = false }
+    const scope = currentScope()
+    try {
+      const state = await api.create(scope.sessionId, scope.className)
+      if (isCurrentSource(scope)) { accept(state); chooseInitial() }
+    } catch (failure) { if (scope.generation === scopeGeneration) error.value = message(failure) }
+    finally { if (scope.generation === scopeGeneration) creating.value = false }
   }
 
   /* ---------- plan mutations (mirror prototype rules) ---------- */
@@ -215,67 +322,94 @@ export function useReviewLesson(props: ReviewLessonProps) {
     }
   }
   async function loadContent(cardId: string) {
-    const c = card(cardId); if (!c || contentCache[cardId]) return
-    const value = await api.cardContent(sid.value, cls.value, cardId)
-    if (!deck.value?.cards[cardId]) return
-    contentCache[cardId] = value
-    deck.value.cards[cardId].figures_q = value.figures_q
-    deck.value.cards[cardId].figures_a = value.figures_a
-    if (value.assets) {
-      deck.value.cards[cardId].assets = { ...value.assets }
-      Object.assign(deckAssets, value.assets)
-    }
-    touch()
+    const workingDeck = deck.value
+    const currentCard = card(cardId)
+    const scope = currentScope()
+    if (!workingDeck || !currentCard || !scope.sourceId) return false
+    const pending = contentRequests.get(cardId)
+    if (pending) return pending
+    const request = api.cardContent(scope.sessionId, scope.className, cardId, scope.sourceId)
+      .then(value => {
+        if (!isCurrentSource(scope) || deck.value !== workingDeck) return false
+        currentCard.figures_q = value.figures_q
+        currentCard.figures_a = value.figures_a
+        if (value.assets) {
+          currentCard.assets = { ...value.assets }
+          Object.assign(workingDeck.assets ??= {}, value.assets)
+        }
+        touch()
+        return true
+      })
+      .catch(() => {
+        if (isCurrentSource(scope) && deck.value === workingDeck) {
+          contentError.value = '题图暂时无法读取，请重新选择题卡后重试。'
+        }
+        return false
+      })
+      .then(loaded => {
+        if (!loaded && contentRequests.get(cardId) === request) contentRequests.delete(cardId)
+        return loaded
+      })
+    contentRequests.set(cardId, request)
+    return request
   }
-  async function ensureContents(ids?: string[]) {
-    const wanted = ids ?? Object.values(deck.value?.cards ?? {}).filter(c => c.arranged).map(c => c.id)
-    await Promise.all(wanted.map(id => loadContent(id)))
+  async function ensureContents() {
+    const workingDeck = deck.value
+    if (!workingDeck) return false
+    contentError.value = ''
+    const wanted = Object.values(workingDeck.cards).filter(c => c.arranged)
+    const loaded = await Promise.all(wanted.map(c => loadContent(c.id)))
+    return deck.value === workingDeck && loaded.every(Boolean)
   }
-  watch(() => selected.value?.id, id => { if (id && selected.value?.type === 'card') void loadContent(id) })
+  function selectEntry(type: 'block' | 'card', id: string) {
+    selected.value = { type, id }
+    contentError.value = ''
+    if (type === 'card') void loadContent(id)
+  }
 
-  async function previewRefresh() {
-    if (!draft.value || !await flush()) return
-    const generation = scopeGeneration
-    refreshing.value = true; error.value = ''
-    try { const result = await api.refreshPreview(sid.value, cls.value, draft.value.revision); if (generation === scopeGeneration) refresh.value = result }
-    catch (failure) { if (generation === scopeGeneration) error.value = message(failure) }
-    finally { if (generation === scopeGeneration) refreshing.value = false }
+  function acceptSynced(state: LessonState) {
+    const entry = selected.value
+    accept(state)
+    if (entry?.type === 'card' && card(entry.id)) selectEntry('card', entry.id)
+    else if (entry?.type !== 'block' || !entries.value.some(b => b.id === entry.id)) chooseInitial()
   }
-  async function applyRefresh() {
-    if (!draft.value || !refresh.value || !await flush()) return
-    const generation = scopeGeneration
-    refreshing.value = true
-    try {
-      const state = await api.refreshApply(sid.value, cls.value, draft.value.revision, refresh.value.source_id)
-      if (generation !== scopeGeneration) return
-      accept(state); refresh.value = null; chooseInitial()
-    } catch (failure) { if (generation === scopeGeneration) error.value = message(failure) }
-    finally { if (generation === scopeGeneration) refreshing.value = false }
+
+  function exportLesson() {
+    if (!draft.value || actionBusy.value || loading.value) return Promise.resolve(false)
+    const scope = currentScope()
+    pendingExport.value = true
+    error.value = ''
+    notice.value = ''
+    actionPromise = (async () => {
+      if (!await saveDraft() || !isCurrentSource(scope) || !draft.value) return false
+      try {
+        const { job, lesson } = await api.export(scope.sessionId, scope.className, draft.value.revision)
+        jobs.track(job)
+        if (!isCurrentSource(scope)) return false
+        if (lesson) acceptSynced(lesson)
+        else sourceChanged.value = false
+        exportJob.value = job.id
+        notice.value = 'HTML 课件已加入任务中心。完成后可以下载。'
+        return true
+      } catch (failure) {
+        if (isCurrentSource(scope)) {
+          error.value = message(failure)
+          // Score sync may have saved successfully before the export failed.
+          const state = await api.get(scope.sessionId, scope.className).catch(() => null)
+          if (state?.draft && isCurrentSource(scope)) {
+            if (state.draft.revision !== draft.value?.revision) acceptSynced(state)
+            else sourceChanged.value = state.source_changed
+          }
+        }
+        return false
+      }
+    })().finally(() => {
+      pendingExport.value = false
+      actionPromise = null
+    })
+    return actionPromise
   }
-  async function restoreBeforeRefresh() {
-    if (!draft.value || !await flush()) return
-    const generation = scopeGeneration
-    refreshing.value = true
-    try {
-      const state = await api.restore(sid.value, cls.value, draft.value.revision)
-      if (generation !== scopeGeneration) return
-      accept(state); chooseInitial(); notice.value = '已恢复来源更新前的稿件。恢复前的稿件另行保留。'
-    } catch (failure) { if (generation === scopeGeneration) error.value = message(failure) }
-    finally { if (generation === scopeGeneration) refreshing.value = false }
-  }
-  async function exportLesson() {
-    if (!draft.value || !await flush()) return
-    const generation = scopeGeneration
-    pendingExport.value = true; error.value = ''; notice.value = ''
-    try {
-      const job = await api.export(sid.value, cls.value, draft.value.revision)
-      jobs.track(job)
-      if (generation !== scopeGeneration) return
-      exportJob.value = job.id
-      notice.value = 'HTML 课件已加入任务中心。完成后可以下载，不调用 AI。'
-    } catch (failure) { if (generation === scopeGeneration) error.value = message(failure) }
-    finally { if (generation === scopeGeneration) pendingExport.value = false }
-  }
+
   async function cancelExport() { if (exportJob.value) await jobs.cancel(exportJob.value) }
   function unload(event: BeforeUnloadEvent) { if (dirty.value || saving.value) { event.preventDefault(); event.returnValue = '' } }
   window.addEventListener('beforeunload', unload)
@@ -284,14 +418,21 @@ export function useReviewLesson(props: ReviewLessonProps) {
     if (to.query.session !== from.query.session || to.query.class !== from.query.class || to.query.tab !== from.query.tab) return flush()
     return true
   })
+  const unregisterSave = registerReviewLessonSave(flush)
   watch(() => [props.sessionId, props.className] as const, ([n, c]) => { void load(n, c) }, { immediate: true })
-  onBeforeUnmount(() => { loadController?.abort(); if (saveTimer) clearTimeout(saveTimer); window.removeEventListener('beforeunload', unload) })
-  return reactive({ draft, deck, loading, creating, error, saving, saveError, dirty, sourceChanged, legacyDraft,
+  onBeforeUnmount(() => {
+    unregisterSave()
+    scopeGeneration += 1
+    loadController?.abort()
+    clearSaveTimer()
+    window.removeEventListener('beforeunload', unload)
+  })
+  return reactive({ draft, deck, loading, creating, error, contentError, saving, saveError, dirty, sourceChanged, legacyDraft,
     entries, cardCount, arrangedCount, classNames, saveStatus, tierCounts, selected, structureVersion, editText,
-    refresh, refreshing, restoreAvailable, pendingExport, exportJob, exportState, notice, previewOpen, sid, cls,
+    syncingScores, sampleReview, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
     card, itemErrorCards, cycleTier, setArranged, batchTier, moveCard, setPartIncluded, setErrorIncluded,
-    setDefaultSample, setFocus, addPoolCard, removeAdded, loadContent, ensureContents,
-    flush, load, create, previewRefresh, applyRefresh, restoreBeforeRefresh, exportLesson, cancelExport, accept,
+    setDefaultSample, setFocus, addPoolCard, removeAdded, selectEntry, ensureContents,
+    flush, load, create, exportLesson, cancelExport,
     htmlUrl: (jobId: number) => api.htmlUrl(sid.value, cls.value, jobId),
     assetUrl: (name: string) => api.assetUrl(sid.value, name),
     terminal: (status: string) => ['succeeded', 'failed', 'cancelled'].includes(status),

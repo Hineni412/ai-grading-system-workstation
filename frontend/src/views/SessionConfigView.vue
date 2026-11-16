@@ -15,7 +15,7 @@ import AppButton from '../components/design-system/AppButton.vue'
 import StatusBadge from '../components/design-system/StatusBadge.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
-import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
+import { isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
 import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
@@ -38,7 +38,9 @@ import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
 import { useConfigQuestionFocus } from '../composables/useConfigQuestionFocus'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
-import { useConfigWorkspaceStore } from '../stores/config-workspace'
+import {
+  configMappingStatus, generationConfigSaved, publishedGenerationId, useConfigWorkspaceStore,
+} from '../stores/config-workspace'
 import { useJobStore } from '../stores/jobs'
 import { useSessionStore } from '../stores/session'
 import '../styles/session-config.css'
@@ -47,7 +49,7 @@ import '../styles/import-exam.css'
 const props = withDefaults(defineProps<{
   workspaceHydrating?: boolean
   editorSaver?: (sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>
-  editorLoader?: (sessionId: number) => Promise<ConfigEditorResponse>
+  editorLoader?: (sessionId: number, signal?: AbortSignal, evidenceOperationId?: string) => Promise<ConfigEditorResponse>
   generationSubmitter?: (sessionId: number, request: ConfigGenerationRequest) => Promise<JobResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
   requestAbandoner?: (sessionId: number, requestToken: string) => Promise<void>
@@ -89,11 +91,9 @@ const regenerationMessage = ref('')
 const regenerationError = ref('')
 const inlineRegenerationJobId = ref<number | null>(null)
 const rubricInputValid = ref(true)
-const saveFailureReason = ref('')
 const scoreReviewRequiredQuestions = ref(new Set<string>())
 const scoreReviewSatisfiedQuestions = ref(new Set<string>())
-const templatePresent = ref(false)
-const templateReady = ref(false)
+const templateReadiness = ref<RegionReadiness | null>(null)
 const importDone = ref(false)
 let templateLoadGeneration = 0
 
@@ -114,26 +114,36 @@ async function reviewImportQuestion(questionId: string): Promise<void> {
 }
 
 const saving = computed(() => configStore.saveStatus === 'saving')
-const saveUnknown = computed(() => configStore.saveStatus === 'unknown')
 const submissionPending = computed(() => configStore.hasPendingSubmission)
-const configJobActive = computed(() => {
+const generationJob = computed(() => {
   const current = configStore.jobId === null ? null : jobStore.jobs[configStore.jobId]
   return current?.job_type === 'config_generation'
     && current.payload.session_id === configStore.sessionId
-    && !['succeeded', 'failed', 'cancelled'].includes(current.status)
+    && configStore.sessionId === sessionStore.currentSession?.id ? current : null
 })
+const configJobActive = computed(() => generationJob.value !== null
+  && !['succeeded', 'failed', 'cancelled'].includes(generationJob.value.status))
+const editorRefreshing = ref(false)
+const editorLoadError = ref(false)
+const reloadingLatestEditor = ref(false)
+const latestEditorLoadError = ref(false)
+const editorReloadPending = computed(() => editorRefreshing.value || editorLoadError.value || reloadingLatestEditor.value)
+const editorLocked = computed(() => configJobActive.value || submissionPending.value || editorRefreshing.value || editorLoadError.value)
 const inlineRegenerationJob = computed(() => inlineRegenerationJobId.value === null
   ? null
   : jobStore.jobs[inlineRegenerationJobId.value] ?? null)
 const regenerationBusy = computed(() => regenerationSubmitting.value
-  || configJobActive.value || submissionPending.value)
+  || editorLocked.value || reloadingLatestEditor.value)
 const canRegenerateBatched = computed(() => configStore.canGenerate
   && blockingQualityQuestionIds.value.length > 0)
+const generationMappingStatus = computed(() => {
+  const job = generationJob.value
+  return job && generationConfigSaved(job) ? configMappingStatus(job.result.mapping_status) : null
+})
 const templateReadinessTrigger = computed(() => {
-  const current = configStore.jobId === null ? null : jobStore.jobs[configStore.jobId]
-  if (current?.job_type !== 'config_generation'
-    || current.payload.session_id !== configStore.sessionId) return ''
-  return `${current.id}:${current.status}:${String(current.result.mapping_status ?? '')}`
+  const current = generationJob.value
+  if (current === null || !generationConfigSaved(current)) return ''
+  return `${current.id}:${generationMappingStatus.value ?? ''}`
 })
 const editorIssues = computed(() => [
   ...(configStore.editor?.issues ?? []),
@@ -218,12 +228,39 @@ watch(() => configStore.editor?.revision, () => {
   structureQuestion.value = ''
   syncStructureQuestion()
 })
-const templateAction = computed(() => templateReady.value ? '查看已确认版本'
-  : templatePresent.value ? '继续标定' : '准备样卷')
-const templateSummary = computed(() => templateReady.value
-  ? '题框已确认，可查看正式版本。'
-  : templatePresent.value ? '样卷已上传，题框标定尚未确认。'
-    : '尚未上传样卷，请准备双页 PDF 后开始标定。')
+const publishedMappingStatus = computed(() => {
+  if (configStore.saveStatus === 'success' || configStore.saveStatus === 'unchanged') return configStore.mappingStatus
+  return generationMappingStatus.value
+})
+const templatePresent = computed(() => templateReadiness.value?.template_present
+  ?? (publishedMappingStatus.value === 'refreshed' ? true : undefined))
+const templateReady = computed(() => templateReadiness.value?.template_ready ?? false)
+const needsTemplateReconfirmation = computed(() => publishedMappingStatus.value === 'refreshed'
+  || publishedMappingStatus.value === 'reconfirm_required'
+  || ((configStore.reconciledSave || templateReadinessTrigger.value !== '') && templatePresent.value === true))
+const templateAction = computed(() => {
+  if (templateReady.value) return '查看已确认版本'
+  if (templatePresent.value === false || (templatePresent.value === undefined
+    && publishedMappingStatus.value === 'not_present')) return '准备样卷'
+  if (needsTemplateReconfirmation.value) return '重新确认题框'
+  return templatePresent.value ? '继续标定' : '查看题框状态'
+})
+const templateSummary = computed(() => {
+  switch (templateAction.value) {
+    case '查看已确认版本': return '题框已确认，可查看正式版本。'
+    case '准备样卷': return '尚未上传样卷，请准备双页 PDF 后开始标定。'
+    case '重新确认题框': return '请在样卷题框页核对并确认题框。'
+    case '继续标定': return '样卷已上传，题框标定尚未确认。'
+    default: return '请在样卷题框页查看当前状态。'
+  }
+})
+const templateNotice = computed(() => {
+  if (isImportSession.value) return ''
+  if (templateAction.value === '准备样卷') return '接下来请准备样卷。'
+  if (templateAction.value === '重新确认题框') return '接下来请重新确认题框。'
+  if (templateAction.value === '查看题框状态') return '题框状态待核对，可打开样卷题框页查看。'
+  return ''
+})
 const activeStage = computed<StageId>(() => activePanel.value === 'editor'
   ? 'editor'
   : sourceStage.value)
@@ -261,24 +298,25 @@ watch(
 
 async function selectStage(stage: StageId): Promise<void> {
   if (!sessionStore.currentSession) stage = 'draft'
+  if (configStore.hasPendingEditorSave && (stage === 'template' || stage === 'import')) return
   if (stage === 'generation' && !configStore.source && configStore.jobId === null
     && configStore.pendingJobRequestToken === null) stage = 'source'
   if (stage === 'import') {
     const sessionId = sessionStore.currentSession?.id
-    if (sessionId !== undefined && configStore.editor?.configured) {
+    if (sessionId !== undefined && configStore.editor?.configured && !editorReloadPending.value) {
       window.location.assign(`/sessions/${sessionId}/import`)
     }
     return
   }
   if (stage === 'template') {
     const sessionId = sessionStore.currentSession?.id
-    if (sessionId !== undefined && configStore.editor?.configured) {
+    if (sessionId !== undefined && configStore.editor?.configured && !editorReloadPending.value) {
       window.location.assign(`/sessions/${sessionId}/regions`)
     }
     return
   }
   if (stage === 'editor') {
-    if (!configStore.editor?.configured) return
+    if (!configStore.editor?.configured && !configStore.hasPendingEditorSave) return
     transitionName.value = 'fx-stage-forward'
     activePanel.value = 'editor'
     await nextTick()
@@ -310,35 +348,41 @@ function focusPendingStage(): void {
   target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
 }
 
-watch([
-  () => sessionStore.currentSession?.id ?? null,
+const currentSessionId = computed(() => sessionStore.currentSession?.id ?? null)
+watch([currentSessionId,
   () => configStore.editor?.revision ?? '',
   templateReadinessTrigger,
-], async ([sessionId]) => {
+  () => configStore.saveStatus === 'success' ? configStore.editor : null,
+  pageLoading,
+], async ([sessionId, revision, publication, savedEditor, loading], previous) => {
+  if (previous && sessionId === previous[0] && revision === previous[1]
+    && publication === previous[2] && savedEditor === null && loading === previous[4]) return
   const generation = ++templateLoadGeneration
-  templatePresent.value = false
-  templateReady.value = false
-  importDone.value = false
-  if (sessionId === null) return
-  if (sessionStore.currentSession?.kind === 'zhixue_import') {
-    try {
-      const state = await fetchScoreImportState(sessionId)
-      if (generation !== templateLoadGeneration
-        || sessionStore.currentSession?.id !== sessionId) return
-      importDone.value = state.has_results
-    } catch { /* keep the conservative not-imported state */ }
-    return
-  }
+  templateReadiness.value = null
+  if (sessionId === null || loading) return
+  if (isImportSession.value) return
   try {
     const readiness = await props.templateReadinessLoader(sessionId)
-    if (generation !== templateLoadGeneration
-      || sessionStore.currentSession?.id !== sessionId) return
-    templatePresent.value = readiness.template_present
-    templateReady.value = readiness.template_ready
-  } catch { /* keep the conservative not-started state without exposing details */ }
+    if (generation !== templateLoadGeneration || currentSessionId.value !== sessionId
+      || readiness.session_id !== sessionId) return
+    templateReadiness.value = readiness
+  } catch { /* Keep the known publication result when the readiness check is unavailable. */ }
 }, { immediate: true })
 
+watch([currentSessionId, () => configStore.editor?.revision ?? '', templateReadinessTrigger, pageLoading],
+  async ([sessionId, , , loading], _previous, onCleanup) => {
+    importDone.value = false
+    if (sessionId === null || loading || !isImportSession.value) return
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      const state = await fetchScoreImportState(sessionId)
+      if (current && currentSessionId.value === sessionId) importDone.value = state.has_results
+    } catch { /* keep the conservative not-imported state */ }
+  }, { immediate: true })
+
 async function confirmSourceUpload(): Promise<boolean> {
+  if (configStore.hasPendingEditorSave) return false
   if (!configStore.hasDirtyEditor) return true
   return confirm({
     title: '替换试卷？',
@@ -348,99 +392,33 @@ async function confirmSourceUpload(): Promise<boolean> {
   })
 }
 
-function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right)
-}
-
-function editorReflectsRequest(
-  response: ConfigEditorResponse,
-  request: ConfigEditorSaveRequest,
-): boolean {
-  if (request.edits.length === 0 && request.commands.length === 0) {
-    return true
-  }
-  if (response.revision === request.revision) return false
-  if (request.commands.length > 0) {
-    return request.commands.every(command => {
-      if (command.kind !== 'replace_question_structure' || !command.sync_evidence) return false
-      const rows = response.rows.filter(row => row.question_id === command.question_id)
-      const wanted = command.parts.flatMap(part => part.steps.map(step => ({ part_id: part.part_id, ...step })))
-      return rows.length === wanted.length && wanted.every(step => rows.some(row =>
-        row.part_id === step.part_id && row.step_id === step.step_id && row.score === step.score
-        && row.core_goal === step.core_goal && row.evidence?.operation_id === command.sync_evidence?.operation_id))
-    }) && request.edits.every(edit => {
-      const row = response.rows.find(item => item.row_id === edit.row_id)
-      if (!row) return request.commands.some(command => command.question_id
-        === configStore.editor?.rows.find(item => item.row_id === edit.row_id)?.question_id)
-      return Object.entries(edit).every(([field, value]) => field === 'row_id'
-        || sameValue(row[field as keyof typeof row], value))
-    })
-  }
-  const rows = new Map(response.rows.map((row) => [row.row_id, row]))
-  return request.edits.every((edit) => {
-    const row = rows.get(edit.row_id)
-    if (!row) return false
-    return Object.entries(edit).every(([field, value]) => field === 'row_id'
-      || sameValue(row[field as keyof typeof row], value))
-  })
-}
-
 async function saveEditor(): Promise<void> {
-  if (configStore.sessionId === null || !saveNeeded.value || saveBlocked.value
-    || configJobActive.value || !configStore.beginSave()) return
-  const sessionId = configStore.sessionId
-  const request = configStore.buildSaveRequest()
-  const context = configStore.captureEditorContext()
-  saveFailureReason.value = ''
-  try {
-    const response = await props.editorSaver(sessionId, request)
-    if (!configStore.isEditorContextCurrent(context)) return
-    confirmSavedScoreReviews(request)
-    configStore.replaceWithAuthoritativeEditor(response)
-  } catch (error) {
-    if (!configStore.isEditorContextCurrent(context)) return
-    saveFailureReason.value = error instanceof ApiError && error.status === 422
-      ? '服务器未通过评分依据检查，请查看具体问题。'
-      : error instanceof ApiError && error.status !== null && error.status >= 500
-        ? '服务器保存评分依据时出错，请稍后重试；不是分值已自动恢复。'
-        : '保存请求未完成，请检查连接后重试。'
-    if (error instanceof ApiError
-      && (error.code === 'config_revision_conflict' || error.status === 409)) {
-      configStore.markConflict()
-    } else if (isAmbiguousWriteError(error)) {
-      try {
-        const authoritative = await props.editorLoader(sessionId)
-        if (!configStore.isEditorContextCurrent(context)) return
-        if (editorReflectsRequest(authoritative, request)) {
-          confirmSavedScoreReviews(request)
-          configStore.replaceWithReconciledEditor(authoritative)
-        } else if (authoritative.revision === request.revision) {
-          configStore.noteSaveFailed()
-        } else {
-          configStore.markConflict()
-        }
-      } catch {
-        if (configStore.isEditorContextCurrent(context)) configStore.noteSaveUnknown()
-      }
-    } else if (configStore.recordServerIssues(error)) {
-      configStore.noteSaveFailed()
-    } else {
-      configStore.noteSaveFailed()
-    }
-  }
+  if (configJobActive.value || editorReloadPending.value
+    || (!configStore.hasPendingEditorSave && (!saveNeeded.value || saveBlocked.value))) return
+  await configStore.saveEditorChanges(props.editorSaver, props.editorLoader)
+}
+
+async function checkEditorSave(): Promise<void> {
+  await configStore.checkEditorSave(props.editorLoader)
 }
 
 async function reloadLatestEditor(): Promise<void> {
   const sessionId = configStore.sessionId
-  if (sessionId === null) return
+  if (sessionId === null || editorRefreshing.value || reloadingLatestEditor.value) return
   const context = configStore.captureEditorContext()
+  reloadingLatestEditor.value = true
+  latestEditorLoadError.value = false
   try {
     const response = await props.editorLoader(sessionId)
-    if (configStore.isEditorContextCurrent(context)) configStore.setEditor(response)
+    if (configStore.isEditorContextCurrent(context)) configStore.acceptLatestEditor(response)
   } catch {
-    if (configStore.isEditorContextCurrent(context)) configStore.noteSaveFailed()
+    if (configStore.isEditorContextCurrent(context)) latestEditorLoadError.value = true
+  } finally {
+    reloadingLatestEditor.value = false
   }
 }
+
+watch(() => configStore.saveStatus, () => { latestEditorLoadError.value = false })
 
 function queueCommand(command: ConfigEditorCommand): void {
   configStore.addEditorCommand(command)
@@ -486,10 +464,8 @@ function loadScoreReviewRequirements(sessionId: number | null): void {
   }
 }
 
-function confirmSavedScoreReviews(request: ConfigEditorSaveRequest): void {
-  const savedQuestionIds = new Set(request.commands
-    .filter((command) => command.kind === 'replace_question_structure')
-    .map((command) => command.question_id))
+function confirmSavedScoreReviews(questionIds: string[]): void {
+  const savedQuestionIds = new Set(questionIds)
   if (savedQuestionIds.size === 0) return
   replaceScoreReviewRequirements(new Set(
     [...scoreReviewRequiredQuestions.value]
@@ -503,16 +479,12 @@ function confirmSavedScoreReviews(request: ConfigEditorSaveRequest): void {
 
 let inlineRegenerationContext: {
   jobId: number
-  generationContext: number
-  sessionId: number
   previousScoreReviewRequirements: Set<string> | null
 } | null = null
-const loadedInlineRegenerationJobs = new Set<number>()
 
 function attachInlineRegeneration(
   next: JobResponse,
   generationContext: number,
-  sessionId: number,
   previousScoreReviewRequirements: Set<string> | null = null,
 ): void {
   jobStore.track(next)
@@ -520,8 +492,6 @@ function attachInlineRegeneration(
   inlineRegenerationJobId.value = next.id
   inlineRegenerationContext = {
     jobId: next.id,
-    generationContext,
-    sessionId,
     previousScoreReviewRequirements,
   }
   regenerationMessage.value = '被拦题目重新分析已经开始，当前正式评分依据继续保留。'
@@ -555,7 +525,7 @@ async function regenerateEditorQuestions(
   targetedQuestionIds: string[],
   requireManualScoreReview: boolean,
 ): Promise<void> {
-  if (regenerationBusy.value || saving.value
+  if (regenerationBusy.value
     || configStore.sessionId === null) return
   if (targetedQuestionIds.length === 0) return
   if (configStore.hasDirtyEditor && !await confirm({
@@ -567,6 +537,7 @@ async function regenerateEditorQuestions(
 
   const sessionId = configStore.sessionId
   const generationContext = configStore.captureGenerationContext()
+  const editorContext = configStore.captureEditorContext()
   const requestToken = createClientRequestToken()
   const generationJobs = Object.values(jobStore.jobs)
     .filter((record) => record.job_type === 'config_generation'
@@ -605,8 +576,8 @@ async function regenerateEditorQuestions(
     if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   } catch { regenerationError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
   finally { regenerationSubmitting.value = false }
-  if (configStore.captureGenerationContext() !== generationContext || configStore.sessionId !== sessionId) return
-  if (!configStore.markJobSubmissionPending(requestToken, 'generate', 'batched')) return
+  if (configStore.captureGenerationContext() !== generationContext || !configStore.isEditorContextCurrent(editorContext)) return
+  if (!configStore.markJobSubmissionPending(requestToken, 'generate', 'batched', undefined, editorContext)) return
   const previousScoreReviewRequirements = new Set(scoreReviewRequiredQuestions.value)
   if (requireManualScoreReview) {
     replaceScoreReviewRequirements(new Set([
@@ -627,7 +598,6 @@ async function regenerateEditorQuestions(
     attachInlineRegeneration(
       next,
       generationContext,
-      sessionId,
       requireManualScoreReview ? previousScoreReviewRequirements : null,
     )
     if (requireManualScoreReview) {
@@ -641,7 +611,6 @@ async function regenerateEditorQuestions(
         attachInlineRegeneration(
           reconciled,
           generationContext,
-          sessionId,
           requireManualScoreReview ? previousScoreReviewRequirements : null,
         )
       } catch (reconciliationError) {
@@ -672,13 +641,49 @@ async function regenerateEditorQuestions(
   }
 }
 
+const publishedGenerationJobId = computed(() => publishedGenerationId(generationJob.value))
+let editorLoadId = 0
+async function loadPublishedEditor(): Promise<void> {
+  const jobId = publishedGenerationJobId.value
+  if (jobId === null || pageLoading.value || configStore.hasPendingEditorSave || editorRefreshing.value) return
+  const loadId = ++editorLoadId
+  const inline = inlineRegenerationContext?.jobId === jobId ? inlineRegenerationContext : null
+  editorRefreshing.value = true
+  editorLoadError.value = false
+  try {
+    const loaded = await configStore.reloadEditorForGeneration(jobId, props.editorLoader)
+    if (loadId !== editorLoadId || publishedGenerationJobId.value !== jobId) return
+    if (inline !== null) {
+      activeRegenerationMode.value = null
+      regenerationMessage.value = loaded ? '新评分依据已更新，请继续核对。' : ''
+      regenerationError.value = ''
+    }
+  } catch {
+    if (loadId !== editorLoadId || publishedGenerationJobId.value !== jobId) return
+    editorLoadError.value = true
+    if (inline !== null) {
+      activeRegenerationMode.value = null
+      regenerationMessage.value = ''
+    }
+  } finally {
+    if (loadId === editorLoadId) editorRefreshing.value = false
+  }
+}
+
+watch([publishedGenerationJobId, pageLoading, () => configStore.hasPendingEditorSave], ([jobId, loading, savePending]) => {
+  editorLoadId += 1
+  editorRefreshing.value = false
+  editorLoadError.value = false
+  if (jobId !== null && !loading && !savePending) void loadPublishedEditor()
+}, { immediate: true })
+
 watch(
   () => {
     const current = inlineRegenerationJob.value
     if (current === null) return ''
-    return `${current.id}:${current.status}:${String(current.result.outcome ?? '')}`
+    return `${current.id}:${current.status}:${String(current.result.outcome ?? '')}:${generationConfigSaved(current)}`
   },
-  async () => {
+  () => {
     const current = inlineRegenerationJob.value
     const context = inlineRegenerationContext
     if (current === null || context === null || current.id !== context.jobId) return
@@ -687,52 +692,27 @@ watch(
       return
     }
     if (current.status === 'running' || current.status === 'paused') {
-      regenerationMessage.value = '重新生成正在进行，当前正式评分依据继续保留。'
+      regenerationMessage.value = generationConfigSaved(current)
+        ? '新评分依据已保存，正在处理样卷题框…'
+        : '重新生成正在进行，当前正式评分依据继续保留。'
       return
     }
-    if (current.status === 'failed') {
+    if (current.result.outcome === 'stale') {
+      activeRegenerationMode.value = null
+      regenerationMessage.value = '本场评分依据已更新，原任务已结束。'
+      regenerationError.value = ''
+      return
+    }
+    if (!generationConfigSaved(current)) {
       if (context.previousScoreReviewRequirements !== null) {
         replaceScoreReviewRequirements(context.previousScoreReviewRequirements)
       }
       activeRegenerationMode.value = null
-      regenerationMessage.value = ''
-      regenerationError.value = '重新分析失败，当前正式评分依据仍然保留，可以再次提交。'
+      regenerationError.value = current.status === 'failed'
+        ? '重新分析失败，当前评分依据仍可用。请到「分析并入库」查看进度和后续操作。' : ''
+      regenerationMessage.value = current.status === 'cancelled' ? '重新生成已取消，当前评分依据仍可用。'
+        : current.status === 'succeeded' ? '题目分析只完成了一部分。请到「分析并入库」处理剩余题目。' : ''
       return
-    }
-    if (current.status === 'cancelled') {
-      if (context.previousScoreReviewRequirements !== null) {
-        replaceScoreReviewRequirements(context.previousScoreReviewRequirements)
-      }
-      activeRegenerationMode.value = null
-      regenerationMessage.value = '重新生成已取消，当前正式评分依据仍然保留。'
-      return
-    }
-    if (current.status !== 'succeeded') return
-    if (current.result.outcome !== 'complete') {
-      if (context.previousScoreReviewRequirements !== null) {
-        replaceScoreReviewRequirements(context.previousScoreReviewRequirements)
-      }
-      activeRegenerationMode.value = null
-      regenerationMessage.value = '题目分析只完成了一部分，当前正式评分依据未替换；可以再次提交失败题。'
-      return
-    }
-    if (loadedInlineRegenerationJobs.has(current.id)) return
-    loadedInlineRegenerationJobs.add(current.id)
-    regenerationMessage.value = '新评分依据已生成，正在更新当前编辑区…'
-    try {
-      const replaced = await configStore.reloadEditorForGeneration(
-        context.generationContext,
-        props.editorLoader,
-      )
-      if (replaced && configStore.sessionId === context.sessionId) {
-        activeRegenerationMode.value = null
-        regenerationMessage.value = '新评分依据已更新，请继续核对。'
-        regenerationError.value = ''
-      }
-    } catch {
-      activeRegenerationMode.value = null
-      regenerationMessage.value = ''
-      regenerationError.value = '新评分依据已生成，但暂时无法读取；当前正式版本仍保留，可以稍后重新加载。'
     }
   },
 )
@@ -750,6 +730,19 @@ watch(
   },
   { immediate: true },
 )
+
+watch([() => configStore.hasPendingEditorSave, pageLoading], ([pending, loading]) => {
+  if (pending && !loading) {
+    activePanel.value = 'editor'
+  } else if (!loading && !configStore.editor?.configured && activePanel.value === 'editor') {
+    activePanel.value = 'source'
+    sourceStage.value = configStore.phase === 'editor' ? 'source' : configStore.phase
+  }
+}, { immediate: true })
+
+watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds, loading]) => {
+  if (!loading && configStore.sessionId === currentSessionId.value) confirmSavedScoreReviews(questionIds)
+}, { immediate: true })
 </script>
 
 <template>
@@ -787,6 +780,8 @@ watch(
           :template-ready="templateReady"
           :import-session="isImportSession"
           :import-done="importDone"
+          :editor-next-blocked="configStore.hasPendingEditorSave || editorReloadPending"
+          :pending-editor-save="configStore.hasPendingEditorSave"
           @select="selectStage"
         />
       </template>
@@ -818,6 +813,7 @@ watch(
               <SessionDraftPanel v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
               <ConfigSourceUpload
                 v-if="sessionStore.currentSession"
+                :key="sessionStore.currentSession.id"
                 :import-layout="isImportSession"
                 :session-id="sessionStore.currentSession.id"
                 :source="configStore.source"
@@ -837,7 +833,7 @@ watch(
                 @update:decisions="configStore.updateDecisions"
                 @update:asset-decisions="configStore.updateAssetDecisions"
               />
-              <div v-if="configStore.source && !isImportSession" id="config-curriculum-volume-slot" />
+              <div v-if="configStore.source && !isImportSession" id="config-generation-actions-slot" />
             </template>
           </div>
           <div
@@ -846,34 +842,43 @@ watch(
             tabindex="-1"
           >
             <ConfigGenerationPanel
-              :session-name="sessionStore.currentSession.name"
               :curriculum-volume-id="sessionStore.currentSession.curriculum_volume_id"
               :import-layout="isImportSession"
+              :template-notice="templateNotice"
+              :editor-refreshing="editorRefreshing"
+              :editor-load-error="editorLoadError"
               @continue="selectStage(isImportSession ? 'import' : 'editor')"
               @review="reviewImportQuestion"
+              @reload-editor="loadPublishedEditor"
             />
           </div>
           <div v-if="isImportSession" id="import-action-slot" class="import-action-slot" />
         </section>
         <section
-          v-else-if="sessionStore.currentSession && configStore.editor?.configured"
+          v-else-if="sessionStore.currentSession && (configStore.editor?.configured || configStore.hasPendingEditorSave)"
           key="editor"
           class="config-editor config-workspace__panel"
           aria-label="评分依据工作区"
         >
+          <div v-if="editorLoadError && publishedGenerationJobId !== null && !configStore.hasPendingEditorSave"
+            class="config-save-result config-save-result--conflict" role="alert">
+            <span>新评分依据已保存，暂时无法读取。</span>
+            <AppButton name="重新读取评分依据" @click="loadPublishedEditor">重新读取评分依据</AppButton>
+          </div>
           <p
-            v-if="regenerationMessage && !saveBlocked"
+            v-else-if="editorRefreshing || (regenerationMessage && !saveBlocked)"
             class="rubric-ledger__regeneration-note"
             role="status"
           >
-            {{ regenerationMessage }}
+            {{ editorRefreshing ? '正在读取新评分依据…' : regenerationMessage }}
           </p>
           <RubricEditorTable
+            v-if="configStore.editor?.configured"
             :rows="configStore.effectiveEditorRows"
             :total-score="configStore.effectiveTotalScore"
             :original-scores="isImportSession"
             :issues="editorIssues"
-            :disabled="saving || configJobActive || submissionPending"
+            :disabled="editorLocked"
             :show-regeneration-actions="saveBlocked"
             :can-regenerate-batched="canRegenerateBatched"
             :regeneration-busy="regenerationBusy"
@@ -898,7 +903,7 @@ watch(
                 :rows="structureRowsFor(questionId)"
                 :command="structureCommandFor(questionId)"
                 :score-review-required="pendingScoreReviewQuestions.has(questionId)"
-                :disabled="saving || configJobActive || submissionPending"
+                :disabled="editorLocked"
                 @command="queueCommand"
                 @retry="regenerateSelectedScoringQuestion"
                 @close="structureQuestion = ''"
@@ -908,21 +913,21 @@ watch(
             </template>
           </RubricEditorTable>
 
-          <div class="config-editor__save-bar">
-            <span v-if="saveBlocked" class="config-editor__save-state is-blocked">
+          <div v-if="configStore.editor?.configured" class="config-editor__save-bar">
+            <span v-if="saving" class="config-editor__save-state">正在保存…</span>
+            <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked">
               需先处理阻断问题
             </span>
-            <span v-else-if="saveNeeded" class="config-editor__save-state">
+            <span v-else-if="!configStore.hasPendingEditorSave && saveNeeded" class="config-editor__save-state">
               有未保存修改
             </span>
-            <span v-else-if="saving" class="config-editor__save-state">正在保存…</span>
             <div class="config-editor__save-actions">
               <a
-                v-if="isImportSession"
+                v-if="isImportSession && !configStore.hasPendingEditorSave && !editorReloadPending"
                 class="config-editor__next-link"
                 :href="`/sessions/${sessionStore.currentSession.id}/import`"
               >导入成绩 →</a>
-              <template v-else>
+              <template v-else-if="!isImportSession && !configStore.hasPendingEditorSave && !editorReloadPending">
                 <a
                   class="config-editor__next-link"
                   :href="`/sessions/${sessionStore.currentSession.id}/regions`"
@@ -939,17 +944,24 @@ watch(
                 variant="primary"
                 name="保存评分依据"
                 class="config-editor__save-primary"
-                :disabled="!saveNeeded || saveBlocked || saving || saveUnknown || configJobActive || submissionPending"
+                :disabled="!saveNeeded || saveBlocked || editorLocked || reloadingLatestEditor"
                 @click="saveEditor"
               >{{ saving ? '正在保存…' : '保存评分依据' }}</AppButton>
             </div>
           </div>
           <ConfigSaveResult
-            :status="configStore.saveStatus === 'saving' ? 'idle' : configStore.saveStatus"
-            :mapping-status="configStore.mappingStatus"
-            :failure-reason="saveFailureReason"
+            :status="configStore.saveStatus"
+            :template-notice="templateNotice"
+            :bank-saved="configStore.bankSaved"
+            :receipt-missing="configStore.evidenceReceiptMissing"
+            :failure-reason="configStore.saveFailureReason"
+            :reloading="reloadingLatestEditor"
+            :reload-error="latestEditorLoadError"
             :issues="configStore.serverIssues"
+            @check="checkEditorSave"
+            @continue="saveEditor"
             @reload="reloadLatestEditor"
+            @close="configStore.stopUnconfirmedEvidenceSave"
           />
         </section>
       </Transition>

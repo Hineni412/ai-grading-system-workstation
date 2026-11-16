@@ -29,6 +29,7 @@ const props = defineProps<{
   sessionId: number
   questionId: string
   embedded?: boolean
+  compactQuestion?: boolean
   importSession?: boolean
   stepStats?: KeyStepStats[]
   availableStepKeys?: string[]
@@ -252,6 +253,7 @@ watch(
             empty-label="此题尚无可预览的原题内容"
             image-alt="原题配图"
             media-mode="detail"
+            :dense="compactQuestion"
             typeset-text
           />
         </template>
@@ -322,7 +324,10 @@ watch(
                     @click.stop.prevent="emit('selectKeyStep', target.key)">{{ target.name }}</button>
                   <span v-if="!statsFor(point)?.key_steps.length">未挂关键步骤</span>
                 </span>
-                <span class="review-answer-panel__step-counts">
+                <span v-if="!Object.values(statsFor(point)?.counts ?? {}).some(Boolean)">
+                  暂无逐步记录
+                </span>
+                <span v-else class="review-answer-panel__step-counts">
                   <span><span>独立失分</span><b>{{ statsFor(point)?.counts.independent ?? 0 }} 人</b></span>
                   <span><span>受前一步影响</span><b>{{ statsFor(point)?.counts.carried ?? 0 }} 人</b></span>
                   <span><span>整题未作答</span><b>{{ statsFor(point)?.counts.blank ?? 0 }} 人</b></span>

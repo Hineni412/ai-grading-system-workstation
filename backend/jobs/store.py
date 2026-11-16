@@ -5,7 +5,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +21,7 @@ _REQUEST_TOKEN = re.compile(r"^[0-9a-f]{32}$")
 _SCAN_BATCH_ID = re.compile(r"^[0-9a-f]{32}$")
 _JSON_FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REPAIR_REQUEST_KINDS = "repair_request_kinds"
+_CLASSIFICATION_REQUEST_REFS = "classification_request_refs"
 _QUESTION_BANK_SYNC_STATES = {
     "not_started",
     "running",
@@ -251,6 +252,7 @@ class JobStore:
                         if (
                             existing_payload.get("run_id") != run_id
                             or existing_payload.get("operation") != operation
+                            or existing_payload.get("proposal_ids") != clean_payload.get("proposal_ids")
                         ):
                             raise TaxonomySuggestionJobRequestConflictError(
                                 "taxonomy suggestion request token was reused"
@@ -262,7 +264,7 @@ class JobStore:
                         and str(row["status"])
                         in {"queued", "running", "paused"}
                     ):
-                        if existing_payload.get("operation") == operation:
+                        if (operation == "process" and existing_payload.get("operation") == operation):
                             conn.commit()
                             return _job_record(row), False
                         raise TaxonomySuggestionJobBusyError(
@@ -386,12 +388,91 @@ class JobStore:
             )
         return loaded, True
 
+    def register_classification_request(
+        self, payload: Mapping[str, Any], *, create: bool = False, original_only: bool = False,
+    ) -> tuple[JobRecord | None, bool]:
+        """Record a confirmed request or its handoff before returning the actual task."""
+        token = _clean_request_token(payload.get("client_request_token"))
+        fingerprint = _clean_request_fingerprint(payload.get("input_fingerprint"))
+        field = _nonblank_text(payload.get("field"), "field")
+        item_keys = sorted(set(payload.get("item_keys") or ()))
+        alias_path = _classification_request_ref_path(token)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM jobs WHERE job_type = 'classification_organize'
+                  AND json_valid(payload_json) = 1
+                  AND (json_extract(payload_json, '$.client_request_token') = ?
+                       OR json_type(payload_json, ?) = 'object')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (token, alias_path),
+            ).fetchone()
+            if row is not None:
+                job = _job_record(row)
+                confirmed = (job.payload if job.payload.get("client_request_token") == token
+                             else job.payload[_CLASSIFICATION_REQUEST_REFS][token])
+                if (job.payload.get("field") != field or confirmed.get("input_fingerprint") != fingerprint
+                        or sorted(set(confirmed.get("item_keys") or ())) != item_keys):
+                    raise TaggingSyncJobRequestConflictError("classification request token was reused")
+                return job, False
+            if original_only:
+                return None, False
+
+            row = conn.execute(
+                """
+                SELECT * FROM jobs WHERE job_type='classification_organize' AND json_valid(payload_json)=1
+                  AND json_extract(payload_json, '$.field')=?
+                  AND (status IN ('queued','running') OR (status='succeeded' AND
+                       CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.outcome') END='ready_for_review'))
+                ORDER BY id DESC LIMIT 1
+                """,
+                (field,),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE job_type='classification_organize' AND json_valid(payload_json)=1 "
+                    "AND json_extract(payload_json,'$.field')=? AND json_extract(payload_json,'$.input_fingerprint')=? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (field, fingerprint),
+                ).fetchone()
+            if row is not None:
+                job = _job_record(row)
+                same_input = job.payload.get("input_fingerprint") == fingerprint
+                if same_input and sorted(set(job.payload.get("item_keys") or ())) != item_keys:
+                    raise TaggingSyncJobRequestConflictError("classification input differs from the saved scope")
+                alias = {
+                    "disposition": "same_input" if same_input else "existing_field",
+                    "input_fingerprint": fingerprint,
+                    "item_keys": item_keys,
+                }
+                row = conn.execute(
+                    "UPDATE jobs SET payload_json = json_set(payload_json, ?, json(?)) WHERE id = ? RETURNING *",
+                    (alias_path, json.dumps(alias, ensure_ascii=False), job.id),
+                ).fetchone()
+                return _job_record(row), False
+            if not create:
+                return None, False
+            question_ids = sorted({_positive_int(item) for item in payload.get("question_ids", ())})
+            if not question_ids:
+                raise ValueError("question_ids must contain at least one question")
+            clean_payload = {**payload, "client_request_token": token, "question_ids": question_ids,
+                             "item_keys": item_keys}
+            clean_payload.pop(_CLASSIFICATION_REQUEST_REFS, None)
+            row = conn.execute(
+                "INSERT INTO jobs (job_type, payload_json, status) "
+                "VALUES ('classification_organize', ?, 'queued') RETURNING *",
+                (json.dumps(clean_payload, ensure_ascii=False, sort_keys=True),),
+            ).fetchone()
+            return _job_record(row), True
+
     def create_idempotent_tagging_sync_job(
         self,
         payload: dict[str, Any],
         *, job_type: str = 'tagging_sync',
     ) -> tuple[JobRecord, bool]:
-        if job_type not in {'tagging_sync', 'question_bank_repair', 'classification_organize'}:
+        if job_type not in {'tagging_sync', 'question_bank_repair'}:
             raise ValueError('unsupported question-bank job type')
         clean_payload = dict(payload)
         token = _clean_request_token(clean_payload.get("client_request_token"))
@@ -433,7 +514,7 @@ class JobStore:
             question_ids,
             force_retag_question_ids,
             normalized_source_job_id,
-            clean_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
+            clean_payload.get('fingerprint') if is_repair else None,
             clean_payload.get('chapter_type_authorization'),
             clean_payload.get('link_authorization'),
         )
@@ -445,33 +526,27 @@ class JobStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                if job_type != 'classification_organize':
-                    token_match = """
-                        CASE WHEN json_valid(payload_json) = 1 THEN
-                          json_extract(payload_json, '$.client_request_token') = :token
-                          OR (:job_type = 'question_bank_repair'
-                              AND json_type(payload_json, :repair_request_path) = 'text')
-                        ELSE 0 END
-                    """
-                    rows = conn.execute(
-                        f"""
-                        SELECT *
-                        FROM jobs
-                        WHERE job_type = :job_type
-                          AND (
-                            status IN ('queued', 'running', 'paused')
-                            OR ({token_match})
-                          )
-                        ORDER BY ({token_match}) DESC, id DESC
-                        """,
-                        {"job_type": job_type, "token": token,
-                         "repair_request_path": _repair_request_kind_path(token)},
-                    ).fetchall()
-                if job_type == 'classification_organize':
-                    rows = conn.execute(
-                        "SELECT * FROM jobs WHERE job_type=? AND json_valid(payload_json)=1 "
-                        "AND (json_extract(payload_json,'$.client_request_token')=? OR json_extract(payload_json,'$.fingerprint')=?) ORDER BY id DESC",
-                        (job_type, token, clean_payload.get('fingerprint'))).fetchall()
+                token_match = """
+                    CASE WHEN json_valid(payload_json) = 1 THEN
+                      json_extract(payload_json, '$.client_request_token') = :token
+                      OR (:job_type = 'question_bank_repair'
+                          AND json_type(payload_json, :repair_request_path) = 'text')
+                    ELSE 0 END
+                """
+                rows = conn.execute(
+                    f"""
+                    SELECT *
+                    FROM jobs
+                    WHERE job_type = :job_type
+                      AND (
+                        status IN ('queued', 'running', 'paused')
+                        OR ({token_match})
+                      )
+                    ORDER BY ({token_match}) DESC, id DESC
+                    """,
+                    {"job_type": job_type, "token": token,
+                     "repair_request_path": _repair_request_kind_path(token)},
+                ).fetchall()
                 for row in rows:
                     try:
                         existing_payload = json.loads(
@@ -502,7 +577,7 @@ class JobStore:
                             if existing_payload.get("source_job_id") is not None
                             else None
                         ),
-                        existing_payload.get('fingerprint') if job_type in {'question_bank_repair', 'classification_organize'} else None,
+                        existing_payload.get('fingerprint') if is_repair else None,
                         existing_payload.get('chapter_type_authorization'),
                         existing_payload.get('link_authorization'),
                     )
@@ -518,7 +593,7 @@ class JobStore:
                         return _job_record(row), False
                     if (
                         existing_signature == signature
-                        and (job_type == 'classification_organize' or str(row["status"]) in {"queued", "running", "paused"})
+                        and str(row["status"]) in {"queued", "running", "paused"}
                     ):
                         if is_repair:
                             if existing_payload.get('request_plan') != request_plan:
@@ -930,9 +1005,8 @@ class JobStore:
         job_id: int,
         source_paper_sha256: str,
         config_revision: str,
-        state: str,
-        details: dict[str, object],
-        error: str | None = None,
+        expected_config_paths: tuple[str, str],
+        finish: Callable[[str | None], tuple[str, dict[str, object], str | None]],
     ) -> bool:
         """Finish only the sync state still owned by this exact versioned job."""
 
@@ -940,39 +1014,25 @@ class JobStore:
         clean_job_id = _positive_int(job_id)
         clean_source_sha256 = str(source_paper_sha256 or "").strip().casefold()
         clean_config_revision = str(config_revision or "").strip()
-        clean_state = str(state or "").strip().casefold()
         if not _SHA256.fullmatch(clean_source_sha256):
             raise ValueError("source_paper_sha256 must be sha256")
         if (not clean_config_revision or len(clean_config_revision) > 256):
             raise ValueError("config_revision must be a nonempty version")
-        if clean_state not in _QUESTION_BANK_SYNC_STATES - {"running"}:
-            raise ValueError("unsupported terminal question-bank sync state")
-        terminal_details = {
-            **dict(details),
-            "job_id": clean_job_id,
-            "source_paper_sha256": clean_source_sha256,
-            "config_revision": clean_config_revision,
-        }
-        details_json = json.dumps(
-            terminal_details,
-            ensure_ascii=False,
-            sort_keys=True,
-        )
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 current = conn.execute(
                     """
-                    SELECT question_bank_sync_state, question_bank_sync_details_json
+                    SELECT question_bank_sync_state, question_bank_sync_details_json,
+                           rubric_path, answer_key_path, source_paper_sha256
                     FROM grading_sessions
                     WHERE id = ? AND is_deleted = 0
                     """,
                     (clean_session_id,),
                 ).fetchone()
                 if current is None:
-                    raise KeyError(
-                        f"grading session not found: {clean_session_id}"
-                    )
+                    conn.rollback()
+                    return False
                 try:
                     owner = json.loads(
                         str(current["question_bank_sync_details_json"] or "{}")
@@ -990,6 +1050,20 @@ class JobStore:
                 ):
                     conn.rollback()
                     return False
+                changed = None
+                if str(current["source_paper_sha256"] or "").casefold() != clean_source_sha256:
+                    changed = "source_binding_changed"
+                elif (str(current["rubric_path"] or ""), str(current["answer_key_path"] or "")) != expected_config_paths:
+                    changed = "grading_configuration_changed"
+                clean_state, details, error = finish(changed)
+                if clean_state not in _QUESTION_BANK_SYNC_STATES - {"running"}:
+                    raise ValueError("unsupported terminal question-bank sync state")
+                terminal_details = {
+                    **dict(details),
+                    "job_id": clean_job_id,
+                    "source_paper_sha256": clean_source_sha256,
+                    "config_revision": clean_config_revision,
+                }
                 cursor = conn.execute(
                     """
                     UPDATE grading_sessions
@@ -1002,7 +1076,7 @@ class JobStore:
                     """,
                     (
                         clean_state,
-                        details_json,
+                        json.dumps(terminal_details, ensure_ascii=False, sort_keys=True),
                         str(error).strip() if error else None,
                         clean_session_id,
                     ),
@@ -1527,7 +1601,7 @@ class JobStore:
         payload_equals: Mapping[str, str | int],
         statuses: tuple[str, ...] = (),
     ) -> JobRecord | None:
-        """Return the newest job matching the payload fields or a recorded repair request token."""
+        """Return the newest job matching payload fields or a saved request reference."""
 
         clean_type = _nonblank_text(job_type, "job_type")
         clean_statuses = _clean_job_statuses(statuses)
@@ -1537,10 +1611,13 @@ class JobStore:
             path = _json_field_path(key)
             condition = "json_extract(payload_json, ?) = ?"
             values.extend((path, expected))
-            if (clean_type == 'question_bank_repair' and key == 'client_request_token'
-                    and isinstance(expected, str) and _REQUEST_TOKEN.fullmatch(expected)):
-                condition = f"({condition} OR json_type(payload_json, ?) = 'text')"
-                values.append(_repair_request_kind_path(expected))
+            if key == 'client_request_token' and isinstance(expected, str) and _REQUEST_TOKEN.fullmatch(expected):
+                if clean_type == 'question_bank_repair':
+                    condition = f"({condition} OR json_type(payload_json, ?) = 'text')"
+                    values.append(_repair_request_kind_path(expected))
+                elif clean_type == 'classification_organize':
+                    condition = f"({condition} OR json_type(payload_json, ?) = 'object')"
+                    values.append(_classification_request_ref_path(expected))
             conditions.append(condition)
         if clean_statuses:
             placeholders = ",".join("?" for _ in clean_statuses)
@@ -1774,24 +1851,48 @@ class JobStore:
             interrupted = self._interrupted_question_bank_syncs(conn)
         return [(item.session_id, item.job_id) for item in interrupted]
 
+    def record_question_bank_sync_progress(self, job_id: int, result: dict[str, object]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET result_json=? WHERE id=? AND job_type='question_bank_sync' AND status='running'",
+                (json.dumps(result, ensure_ascii=False, sort_keys=True), int(job_id)),
+            )
+
+    def settle_criterion_backfill_result(self, job_id: int, result: dict[str, Any]) -> None:
+        status = result["status"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status=CASE WHEN status='cancelled' OR cancel_requested=1 THEN 'cancelled'
+                                WHEN ? IN ('succeeded','partial') THEN 'succeeded'
+                                ELSE 'failed' END,
+                    progress=1, result_json=?, stage='criterion_backfill', detail=?,
+                    error=CASE WHEN ? IN ('succeeded','partial') THEN NULL ELSE error END,
+                    updated_at=datetime('now','localtime')
+                WHERE id=? AND job_type='criterion_backfill' AND status IN ('failed','cancelled','succeeded')
+                """,
+                (status, json.dumps(result, ensure_ascii=False, sort_keys=True), status, status, job_id),
+            )
+
+    def unsettled_criterion_backfill_jobs(self) -> list[JobRecord]:
+        with self._connect() as conn:
+            return [_job_record(row) for row in conn.execute(
+                """
+                SELECT * FROM jobs WHERE job_type='criterion_backfill'
+                  AND status IN ('failed','cancelled')
+                  AND (NOT json_valid(result_json) OR json_extract(result_json,'$.run_id') IS NULL)
+                ORDER BY id
+                """
+            )]
+
     def fail_interrupted_jobs(self) -> int:
+        from backend.jobs.question_bank_sync import interrupted_sync_result
         from backend.score_import.diagnosis_repository import settle_interrupted_diagnoses
 
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             interrupted_syncs = self._interrupted_question_bank_syncs(conn)
-            recovered = conn.execute(
-                """
-                UPDATE jobs
-                SET status = 'succeeded', progress = 1.0,
-                    stage = 'config_generation', detail = 'complete', error = NULL,
-                    updated_at = datetime('now','localtime'),
-                    finished_at = COALESCE(finished_at, datetime('now','localtime'))
-                WHERE job_type = 'config_generation'
-                  AND status = 'running'
-                  AND stage = 'config_mapping'
-                """
-            )
             cursor = conn.execute(
                 """
                 UPDATE jobs
@@ -1804,14 +1905,17 @@ class JobStore:
             )
             settle_interrupted_diagnoses(conn, self.db_path)
             for interrupted in interrupted_syncs:
+                row = conn.execute("SELECT * FROM jobs WHERE id=?", (interrupted.job_id,)).fetchone()
+                result = interrupted_sync_result(_job_record(row).result)
+                owner = json.loads(interrupted.current_details_json)
                 failed_details = json.dumps(
                     {
+                        **result,
                         "job_id": interrupted.job_id,
                         "source_paper_sha256": interrupted.source_sha256,
                         "config_revision": interrupted.config_revision,
+                        "intake_required": bool(owner.get("intake_required")),
                         "stage": "interrupted",
-                        "reason": "process_restart",
-                        "retryable": True,
                     },
                     ensure_ascii=False,
                     sort_keys=True,
@@ -1819,7 +1923,7 @@ class JobStore:
                 conn.execute(
                     """
                     UPDATE grading_sessions
-                    SET question_bank_sync_state = 'failed',
+                    SET question_bank_sync_state = ?,
                         question_bank_sync_details_json = ?,
                         question_bank_sync_error =
                             'interrupted by process restart',
@@ -1831,13 +1935,16 @@ class JobStore:
                       AND question_bank_sync_details_json = ?
                     """,
                     (
+                        "partial" if result["outcome"] == "partial" else "failed",
                         failed_details,
                         interrupted.session_id,
                         interrupted.current_details_json,
                     ),
                 )
+                conn.execute("UPDATE jobs SET result_json=? WHERE id=?",
+                             (json.dumps(result, ensure_ascii=False, sort_keys=True), interrupted.job_id))
             conn.commit()
-            return int(recovered.rowcount) + int(cursor.rowcount)
+            return int(cursor.rowcount)
 
     def _interrupted_question_bank_syncs(
         self,
@@ -2218,6 +2325,22 @@ class JobStore:
                 input_ids.add(input_id)
         return input_ids
 
+    def interrupted_config_mapping_failures(self) -> list[JobRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE job_type='config_generation' "
+                "AND stage='config_mapping' AND status='failed' "
+                "AND json_extract(result_json, '$.config_saved') = 1 "
+                "AND json_extract(result_json, '$.outcome') = 'complete'"
+            ).fetchall()
+        return [_job_record(row) for row in rows]
+
+    def fail_config_generation(self, job_id: int, error: str, checkpoint: dict[str, object]) -> None:
+        """Keep the committed binding result if only mapping was interrupted."""
+        job = self.get_job(job_id)
+        result = job.result if job is not None and job.stage == "config_mapping" else checkpoint
+        self.finish(job_id, "failed", error=error, result=result)
+
     def expired_downloadable_jobs(
         self, *, job_types: tuple[str, ...], finished_before: str
     ) -> list[JobRecord]:
@@ -2433,6 +2556,7 @@ class JobStore:
         answer_key_path: str,
         source_paper_path: str | None = None,
         source_paper_sha256: str | None = None,
+        question_bank_sync_details: dict[str, Any] | None = None,
         result: dict[str, Any],
     ) -> bool:
         clean_source_path = (
@@ -2449,7 +2573,7 @@ class JobStore:
             not clean_source_path or not _SHA256.fullmatch(clean_source_sha256 or "")
         ):
             raise ValueError("source paper binding is invalid")
-        result_json = json.dumps(dict(result), ensure_ascii=False, sort_keys=True)
+        result_json = json.dumps({**result, "config_saved": True}, ensure_ascii=False, sort_keys=True)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -2472,7 +2596,11 @@ class JobStore:
                     """,
                     (int(session_id),),
                 ).fetchone()
-                if current_session is None:
+                if current_session is None or conn.execute(
+                    "SELECT EXISTS(SELECT 1 FROM session_results WHERE session_id=?) "
+                    "OR EXISTS(SELECT 1 FROM teacher_score_locks WHERE session_id=?)",
+                    (int(session_id), int(session_id)),
+                ).fetchone()[0]:
                     conn.rollback()
                     return False
                 config_changed = (
@@ -2564,6 +2692,17 @@ class JobStore:
                 if session_update.rowcount != 1:
                     conn.rollback()
                     return False
+                if question_bank_sync_details is not None:
+                    conn.execute(
+                        """
+                        UPDATE grading_sessions
+                        SET question_bank_sync_state='ready', question_bank_sync_details_json=?,
+                            question_bank_sync_error=NULL,
+                            question_bank_sync_updated_at=datetime('now','localtime')
+                        WHERE id=?
+                        """,
+                        (json.dumps(question_bank_sync_details, ensure_ascii=False), int(session_id)),
+                    )
                 conn.execute(
                     """
                     UPDATE session_templates
@@ -2610,7 +2749,8 @@ class JobStore:
                     result_json = ?, error = NULL,
                     updated_at = datetime('now','localtime'),
                     finished_at = COALESCE(finished_at, datetime('now','localtime'))
-                WHERE id = ? AND status = 'running' AND stage = 'config_mapping'
+                WHERE id = ? AND job_type = 'config_generation'
+                  AND status IN ('running','failed') AND stage = 'config_mapping'
                 """,
                 (result_json, int(job_id)),
             )
@@ -2657,6 +2797,10 @@ def _clean_request_token(value: object) -> str:
 
 def _repair_request_kind_path(token: str) -> str:
     return f'$."{_REPAIR_REQUEST_KINDS}"."{_clean_request_token(token)}"'
+
+
+def _classification_request_ref_path(token: str) -> str:
+    return f'$."{_CLASSIFICATION_REQUEST_REFS}"."{_clean_request_token(token)}"'
 
 
 def _clean_request_fingerprint(value: object) -> str:

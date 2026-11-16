@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.answer_regions.answer_region_draft_service import DraftLoadStatus
+
 
 class TemplateUpdateRequest(BaseModel):
     front_template_path: str
@@ -62,10 +64,11 @@ class RegionReadinessResponse(BaseModel):
 
 
 class RegionDraftStateResponse(BaseModel):
-    status: Literal["missing", "compatible", "incompatible", "corrupt"]
+    status: DraftLoadStatus
     revision: int = Field(ge=0)
     regions: list[dict[str, Any]]
     reason: str | None = None
+    needs_template_check: bool
 
 
 class QuestionBindingOptionResponse(BaseModel):
@@ -100,12 +103,13 @@ class RegionAutoProposalResponse(BaseModel):
 
 
 class RegionDraftResponse(BaseModel):
-    status: str
+    status: DraftLoadStatus
     session_id: int
     template_id: int
     template_fingerprint: str
     draft: dict[str, Any] | None = None
     reason: str | None = None
+    issues: list[RegionIssueResponse]
 
 
 class RegionCommitRequest(BaseModel):
@@ -113,6 +117,7 @@ class RegionCommitRequest(BaseModel):
     image_sizes: dict[str, tuple[int, int]]
     template_matches: bool = True
     expected_template_fingerprint: str | None = None
+    expected_draft_revision: int | None = Field(default=None, ge=0)
 
 
 class RegionSnapshotRetryRequest(BaseModel):

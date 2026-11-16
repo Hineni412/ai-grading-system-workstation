@@ -4,11 +4,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.api.schemas.grading import GradingPlanIssueResponse
+
 
 class ScanAnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enhance_images: bool = False
+    expected_batch_id: str | None = Field(default=None, min_length=1)
     ocr_workers: int | None = Field(default=None, ge=1, le=100)
     front_page_parity: Literal["odd", "even"] | None = None
 
@@ -41,6 +44,17 @@ class ScanUploadResponse(BaseModel):
 
 class ScanUploadFreezeRequest(BaseModel):
     expected_revision: int = Field(ge=0)
+    expected_batch_id: str | None = Field(default=None, min_length=1)
+
+
+class ScanReplacementCommitRequest(ScanUploadFreezeRequest):
+    enhance_images: bool | None = None
+
+
+class ScanUploadActionsResponse(BaseModel):
+    allowed: list[str]
+    removable_appended_ids: list[str]
+    message: str | None
 
 
 class ScanGradingWorkspaceResponse(BaseModel):
@@ -50,6 +64,8 @@ class ScanGradingWorkspaceResponse(BaseModel):
     grading_run: GradingRunSummaryResponse | None = None
     grading_job: GradingJobSummaryResponse | None = None
     scan_analysis_job: ScanAnalysisJobSummaryResponse | None = None
+    upload_actions: ScanUploadActionsResponse
+    replacement_recovery: Literal["cleanup_pending", "needs_review"] | None = None
 
 
 class GradingJobSummaryResponse(BaseModel):
@@ -106,6 +122,7 @@ class ScanDecisionItem(BaseModel):
 
 class ScanDecisionRequest(BaseModel):
     expected_revision: int = Field(ge=0)
+    expected_batch_id: str | None = Field(default=None, min_length=1)
     decisions: list[ScanDecisionItem] = Field(default_factory=list)
     allow_partial_matches: bool = False
 
@@ -118,6 +135,7 @@ class ScanDecisionResponse(BaseModel):
     summary: ScanPreflightSummaryResponse
     absent_students: list[dict[str, Any]]
     match_conflicts: list[dict[str, Any]]
+    grading_blockers: list[GradingPlanIssueResponse]
     rejected_conflicts: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -133,6 +151,8 @@ class ScanPreflightSummaryResponse(BaseModel):
     invalid_papers: int = Field(default=0, ge=0)
     unresolved_papers: int = Field(default=0, ge=0)
     conflicting_papers: int = Field(default=0, ge=0)
+    conflicting_students: int = Field(default=0, ge=0)
+    pending_missing_pages: int = Field(default=0, ge=0)
 
 
 class ScanPageAssignmentResponse(BaseModel):
@@ -148,6 +168,7 @@ class ScanPreflightIdentityResponse(BaseModel):
 
 
 class ScanPreflightResponse(BaseModel):
+    scan_batch_id: str = Field(min_length=1)
     revision: int = Field(ge=0)
     enhance_images: bool = False
     input_changed: bool = False
@@ -161,6 +182,7 @@ class ScanPreflightResponse(BaseModel):
     decisions: list[ScanDecisionItem]
     pending_issue_count: int = Field(ge=0)
     match_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    grading_blockers: list[GradingPlanIssueResponse]
     identity: ScanPreflightIdentityResponse | None = None
 
 

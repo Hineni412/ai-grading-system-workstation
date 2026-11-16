@@ -20,12 +20,13 @@ from backend.scan_grading.answer_normalizer import (
     normalize_answer_text,
 )
 from backend.domain_models import ExamPaperGroup, QuestionGradingDetail
+from backend.grading_workflow import OBJECTIVE_GRADING_TYPES, grading_region_question_id
 from backend.llm import LLMProtocolAdapter, LLMRequestKind
 from backend.llm.errors import LLMRequestDeferred
 from backend.llm.request_pacer import RequestPacer
 from backend.llm.usage_logger import extract_usage_fields
 
-OBJECTIVE_BATCH_TYPES = {"choice", "fill_blank"}
+OBJECTIVE_BATCH_TYPES = OBJECTIVE_GRADING_TYPES
 OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE = 0.7
 OBJECTIVE_REVIEW_RISK_PATTERNS = (
     "smudge",
@@ -561,7 +562,7 @@ class ObjectivePaperAtlasBuilder:
         spec_by_qid = {spec.question_id: spec for spec in specs}
         regions_by_page: dict[str, list[dict[str, Any]]] = {"front": [], "back": []}
         for region in answer_regions:
-            qid = _region_qid(region)
+            qid = grading_region_question_id(region)
             if qid not in spec_by_qid:
                 continue
             page = "back" if str(region.get("page") or "front").strip().lower() == "back" else "front"
@@ -598,7 +599,7 @@ class ObjectivePaperAtlasBuilder:
 
                         scaled_regions: list[tuple[str, tuple[int, int, int, int]]] = []
                         for region in page_regions:
-                            qid = _region_qid(region)
+                            qid = grading_region_question_id(region)
                             left, top, right, bottom = scaled_region_bbox(region, width, height)
                             if right <= left or bottom <= top:
                                 continue
@@ -1451,10 +1452,6 @@ def _parse_json_text(text: str) -> dict[str, Any]:
         if not match:
             raise
         return json.loads(match.group(0))
-
-
-def _region_qid(region: dict[str, Any]) -> str:
-    return str(region.get("mapped_question_id") or region.get("detected_question_id") or "").strip()
 
 
 def _safe_path_part(value: Any) -> str:

@@ -16,6 +16,7 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ContextManager, Literal
@@ -837,6 +838,38 @@ class ConfigSourceService:
         )
 
     def load_active_public(self, *, session_id: int) -> dict[str, Any]:
+        metadata = self._load_active_metadata(session_id)
+        return metadata.public_snapshot(
+            source_bytes=self._snapshot_source_bytes(metadata),
+        )
+
+    def load_active_question_public(
+        self, *, session_id: int, question_id: str, expected_sha256: str,
+    ) -> dict[str, Any] | None:
+        """Project one bound question. The asset endpoint reads its images on demand."""
+        metadata = self._load_active_metadata(session_id, include_media=False)
+        if metadata.sha256 != expected_sha256:
+            return None
+        question = next((item for item in metadata.questions if item.question_id == question_id), None)
+        if question is None:
+            return None
+        source_dir = metadata.manifest_path.parent
+        for filename in _question_asset_filenames(
+            source_dir=source_dir, blocks=metadata.private_blocks,
+            asset_files=metadata.asset_files, question_id=question_id, asset_kind="question",
+        ):
+            if not self._owned_path(source_dir, filename).is_file():
+                raise ConfigSourceInvalidError()
+        return _public_questions_with_rich_content(
+            (question,), metadata.private_blocks,
+            session_id=metadata.session_id, source_id=metadata.source_id,
+            source_revision=metadata.source_revision, source_suffix=metadata.suffix,
+            source_docx=self._snapshot_source_bytes(metadata),
+        )[0]
+
+    def _load_active_metadata(
+        self, session_id: int, *, include_media: bool = True,
+    ) -> _ConfigSourceMetadata:
         clean_session_id = _positive_session_id(session_id)
         try:
             source_id, source_revision = self._read_active(clean_session_id)
@@ -844,6 +877,7 @@ class ConfigSourceService:
                 session_id=clean_session_id,
                 source_id=source_id,
                 require_active=True,
+                include_media=include_media,
             )
         except ConfigSourceError:
             raise
@@ -851,9 +885,7 @@ class ConfigSourceService:
             raise ConfigSourceInvalidError() from None
         if metadata.source_revision != source_revision:
             raise ConfigSourceChangedError()
-        return metadata.public_snapshot(
-            source_bytes=self._snapshot_source_bytes(metadata),
-        )
+        return metadata
 
     def _snapshot_source_bytes(
         self,
@@ -868,15 +900,15 @@ class ConfigSourceService:
 
     def load_active_record(
         self, *, session_id: int, include_media: bool = True, question_media_only: bool = False,
+        include_whole_pages: bool = True,
     ) -> ConfigSourceRecord:
-        clean_session_id = _positive_session_id(session_id)
-        source_id, _source_revision = self._read_active(clean_session_id)
-        return self.load(
-            session_id=clean_session_id,
-            source_id=source_id,
-            require_active=True,
-            include_media=include_media,
+        metadata = self._load_active_metadata(
+            session_id, include_media=include_media and include_whole_pages,
+        )
+        return self._record_from_metadata(
+            metadata, include_media=include_media,
             question_media_only=question_media_only,
+            include_whole_pages=include_whole_pages,
         )
 
     def _load_metadata(
@@ -1861,53 +1893,52 @@ class ConfigSourceService:
         *,
         include_media: bool = True,
         question_media_only: bool = False,
+        include_whole_pages: bool = True,
     ) -> ConfigSourceRecord:
         include_document_media = include_media and not question_media_only
-        source_content = self._files.read_bytes(metadata.source_path) if include_document_media else b""
-        if include_document_media:
-            self._validate_inventory_content(
-                metadata,
-                metadata.source_path.name,
-                source_content,
-            )
-        private_images: dict[str, dict[str, str | list[str] | None]] = {}
-        for question_id in (metadata.asset_files if include_media else ()):
-            encoded: dict[str, str | list[str] | None] = {
-                "question": None,
-                "answer": None,
+        source_dir = metadata.manifest_path.parent
+        source_name = (
+            metadata.source_path.name
+            if include_document_media and (include_whole_pages or metadata.suffix == ".docx")
+            else None
+        )
+        pages = metadata.whole_page_files if include_document_media and include_whole_pages else ()
+        assets = {
+            question_id: {
+                kind: _question_asset_filenames(
+                    source_dir=source_dir, blocks=metadata.private_blocks, asset_files=metadata.asset_files,
+                    question_id=question_id, asset_kind=kind,
+                )
+                for kind in ("question", "answer")
             }
-            for kind in ("question", "answer"):
-                values: list[str] = []
-                for filename in _question_asset_filenames(
-                    source_dir=metadata.manifest_path.parent,
-                    blocks=metadata.private_blocks,
-                    asset_files=metadata.asset_files,
-                    question_id=question_id,
-                    asset_kind=kind,
-                ):
-                    content_path = self._owned_path(
-                        metadata.manifest_path.parent,
-                        filename,
-                    )
-                    content = self._files.read_bytes(content_path)
-                    self._validate_inventory_content(metadata, filename, content)
-                    _image_type(content)
-                    values.append(base64.b64encode(content).decode("ascii"))
-                if len(values) == 1:
-                    encoded[kind] = values[0]
-                elif values:
-                    encoded[kind] = values
-            private_images[question_id] = encoded
+            for question_id in (metadata.asset_files if include_media else ())
+        }
+        filenames = [source_name] if source_name else []
+        filenames.extend(name for kinds in assets.values() for names in kinds.values() for name in names)
+        filenames.extend(pages)
+        private_images: dict[str, dict[str, str | list[str] | None]] = {}
         whole_pages: list[bytes] = []
-        for filename in (metadata.whole_page_files if include_document_media else ()):
-            content = self._owned_path(
-                metadata.manifest_path.parent,
-                filename,
-            )
-            content = self._files.read_bytes(content)
-            self._validate_inventory_content(metadata, filename, content)
-            _image_type(content)
-            whole_pages.append(content)
+        with closing(self._files.read_sibling_files(source_dir / name for name in filenames)) as payloads:
+            def read_owned(name: str) -> bytes:
+                content = next(payloads)
+                self._validate_inventory_content(metadata, name, content)
+                return content
+
+            source_content = read_owned(source_name) if source_name else b""
+            for question_id, kinds in assets.items():
+                encoded: dict[str, str | list[str] | None] = {}
+                for kind, names in kinds.items():
+                    values: list[str] = []
+                    for filename in names:
+                        content = read_owned(filename)
+                        _image_type(content)
+                        values.append(base64.b64encode(content).decode("ascii"))
+                    encoded[kind] = values[0] if len(values) == 1 else values or None
+                private_images[question_id] = encoded
+            for filename in pages:
+                content = read_owned(filename)
+                _image_type(content)
+                whole_pages.append(content)
         private_blocks = copy.deepcopy(list(metadata.private_blocks))
         if metadata.suffix == ".pdf":
             for block in private_blocks:

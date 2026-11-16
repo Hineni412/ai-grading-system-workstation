@@ -383,6 +383,7 @@ class ParsedQuestion:
     has_images: bool = False
     needs_image_review: bool = False
     image_paths: list[str] = field(default_factory=list)
+    review_without_missing_answer: bool = False
 
 
 @dataclass(frozen=True)
@@ -400,7 +401,6 @@ class _NumberedBlock:
 class ParsedPaperText:
     questions: list[ParsedQuestion]
     answer_match_count: int
-    review_count: int
     review_reasons: tuple[str, ...] = ()
 
 
@@ -430,13 +430,22 @@ class PaperImportFileResult:
     status: str
     question_count: int = 0
     answer_match_count: int = 0
-    review_count: int = 0
+    questions_needing_review: int = 0
+    review_reasons: tuple[str, ...] = ()
     message: str | None = None
     paper_id: int | None = None
     exact_duplicate_count: int = 0
     analysis_reused_count: int = 0
     exact_duplicates: tuple[dict[str, Any], ...] = ()
     near_duplicate_hints: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def imported(self) -> bool:
+        return self.paper_id is not None and self.status in {"imported", "needs_review"}
+
+    @property
+    def completed(self) -> bool:
+        return self.imported or (self.paper_id is not None and self.status == "duplicate")
 
 
 @dataclass(frozen=True)
@@ -445,7 +454,7 @@ class BatchImportResult:
     imported_papers: int
     question_count: int
     answer_match_count: int
-    review_count: int
+    questions_needing_review: int
     skipped_duplicate_files: int
     failed_files: int
     exact_duplicate_count: int = 0
@@ -689,6 +698,10 @@ def parse_paper_text(
                     "choice" if q_type == "选择题" else "fill_blank" if q_type == "填空题" else "calculation"}
         _apply_answer_evidence(evidence, [{"kind": "numbered", "text": answer or ""}])
         answer_reviews.extend(evidence.get("parse_warnings", []))
+        review_other_than_missing_answer = (
+            (needs_image_review and question_has_images)
+            or block.merged_marker_count > 0 or bool(evidence.get("parse_warnings"))
+        )
         questions.append(
             ParsedQuestion(
                 question_number=block.number,
@@ -698,12 +711,11 @@ def parse_paper_text(
                 page_range=page_range,
                 question_type=q_type,
                 essay_subtype=essay_subtype,
-                needs_review=not bool(answer) or (
-                    needs_image_review and question_has_images
-                ) or block.merged_marker_count > 0 or bool(evidence.get("parse_warnings")),
+                needs_review=not bool(answer) or review_other_than_missing_answer,
                 has_images=question_has_images,
                 needs_image_review=needs_image_review and question_has_images,
                 image_paths=question_image_paths,
+                review_without_missing_answer=review_other_than_missing_answer,
             )
         )
 
@@ -718,7 +730,6 @@ def parse_paper_text(
     return ParsedPaperText(
         questions=questions,
         answer_match_count=answer_match_count,
-        review_count=sum(1 for item in questions if item.needs_review) + len(review_reasons),
         review_reasons=tuple(review_reasons),
     )
 
@@ -834,12 +845,12 @@ def import_scanned_papers(
 
     return BatchImportResult(
         files=file_results,
-        imported_papers=sum(1 for item in file_results if item.status in {"imported", "needs_review", "needs_ocr"}),
+        imported_papers=sum(item.imported for item in file_results),
         question_count=sum(item.question_count for item in file_results),
         answer_match_count=sum(item.answer_match_count for item in file_results),
-        review_count=sum(item.review_count for item in file_results),
+        questions_needing_review=sum(item.questions_needing_review for item in file_results),
         skipped_duplicate_files=sum(1 for item in file_results if item.status == "duplicate"),
-        failed_files=sum(1 for item in file_results if item.status == "failed"),
+        failed_files=sum(1 for item in file_results if item.status in {"failed", "no_questions"}),
         exact_duplicate_count=sum(item.exact_duplicate_count for item in file_results),
         analysis_reused_count=sum(item.analysis_reused_count for item in file_results),
         exact_duplicates=tuple(
@@ -950,63 +961,52 @@ def _import_scanned_paper(
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
         parsed = _split_inline_teacher_answers(parsed)
     snapshot = extracted.document_snapshot
-    if extracted.ocr_applied or (
+    needs_ocr_review = extracted.ocr_applied or (
         snapshot is not None
         and any(
             page.text_layer_state == TextLayerState.LOCAL_OCR for page in snapshot.pages
         )
-    ):
-        # OCR 识别的题目一律进入人工复核队列。
-        parsed = replace(
-            parsed,
-            questions=[replace(item, needs_review=True) for item in parsed.questions],
-            review_count=len(parsed.questions) + len(parsed.review_reasons),
-        )
+    )
     if not parsed.questions:
-        if extracted.needs_ocr:
-            return PaperImportFileResult(
-                source_file=source_value,
-                status="needs_ocr",
-                message="document has no parseable text and needs OCR",
-            )
         return PaperImportFileResult(
             source_file=source_value,
-            status="duplicate",
-            message="all parsed questions already exist",
+            status="needs_ocr" if extracted.needs_ocr else "no_questions",
+            review_reasons=parsed.review_reasons,
         )
-    # Cross-paper duplicate detection.  Exact key matches still import as
-    # their own rows but are linked to the existing question and reuse its
-    # analysis; looser matches only surface as hints in the import result.
+    # An exact match in a different paper is saved as an occurrence.
+    # Looser matches are reported in the import result.
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
-    if answers:
-        missing = set(answers) - {item.question_number for item in parsed.questions}
-        if missing:
-            raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
-        questions = []
-        for item in parsed.questions:
-            answer = answers.get(item.question_number)
-            if answer is not None:
-                rich_content["answer"][item.question_number] = answer["answer_blocks"]
-                item = replace(item, answer_text=answer["answer_text"] or None)
-            questions.append(item)
-        parsed = replace(parsed, questions=questions,
-                         answer_match_count=sum(bool(item.answer_text) or item.question_number in answers for item in questions))
+    missing = set(answers) - {item.question_number for item in parsed.questions}
+    if missing:
+        raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
+    for number, answer in answers.items():
+        rich_content["answer"][number] = answer["answer_blocks"]
     warned_numbers = {
         number for section in rich_content.values() for number, paragraphs in section.items()
         if any(paragraph.get("parse_warnings") for paragraph in paragraphs)
     }
-    if warned_numbers:
-        questions = [replace(item, needs_review=True) if item.question_number in warned_numbers else item
-                     for item in parsed.questions]
-        parsed = replace(parsed, questions=questions,
-                         review_count=sum(item.needs_review for item in questions) + len(parsed.review_reasons))
+    questions = []
+    answer_match_count = 0
+    for item in parsed.questions:
+        companion = answers.get(item.question_number)
+        answer_text = (companion["answer_text"] or None) if companion is not None else item.answer_text
+        answer_present = _has_import_answer_material(
+            answer_text, rich_content["answer"].get(item.question_number, []), item.question_number,
+        )
+        answer_match_count += answer_present
+        questions.append(replace(
+            item, answer_text=answer_text if answer_present else None,
+            needs_review=(not answer_present or item.review_without_missing_answer
+                          or needs_ocr_review or item.question_number in warned_numbers),
+        ))
+    parsed = replace(parsed, questions=questions, answer_match_count=answer_match_count)
     if duplicate_index is None:
         duplicate_index = _load_duplicate_index(db_path, data_root=(rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
     exact_keys: dict[str, str] = {}
     near_hints: list[dict[str, Any]] = []
-    answer_conflict_review_count = 0
+    questions_requiring_review = {item.question_number for item in parsed.questions if item.needs_review}
     for item in parsed.questions:
         key = exact_question_key(asdict(item), data_root=duplicate_index.data_root, rich_content={
             "question_blocks": rich_content["question"].get(item.question_number, []),
@@ -1022,7 +1022,7 @@ def _import_scanned_paper(
         hint = _near_duplicate_hint(item, duplicate_index)
         if hint is not None:
             near_hints.append(hint)
-    import_status = _import_status(extracted.needs_ocr, parsed)
+    import_status = "needs_review" if questions_requiring_review or parsed.review_reasons else "imported"
     pending_rich_content: list[tuple[int, list[dict[str, object]], list[dict[str, object]]]] = []
     pending_analysis_reuse: list[tuple[int, str]] = []
     inserted_questions: list[tuple[int, ParsedQuestion]] = []
@@ -1119,7 +1119,7 @@ def _import_scanned_paper(
                 ).fetchone()
                 if source_row and answers_conflict(source_row[0], item.answer_text, data_root=duplicate_index.data_root):
                     answer_conflict = True
-                    answer_conflict_review_count += int(not item.needs_review)
+                    questions_requiring_review.add(item.question_number)
                     near_hints.append({
                         "question_number": item.question_number,
                         "matched_question_id": source_id,
@@ -1189,6 +1189,9 @@ def _import_scanned_paper(
             answer_blocks = rich_content["answer"].get(item.question_number, [])
             if question_blocks or answer_blocks:
                 pending_rich_content.append((question_id, question_blocks, answer_blocks))
+        if import_status == "imported" and questions_requiring_review:
+            import_status = "needs_review"
+            conn.execute("UPDATE papers SET import_status=? WHERE id=?", (import_status, paper_id))
         conn.commit()
 
     for question_id, question_blocks, answer_blocks in pending_rich_content:
@@ -1262,7 +1265,8 @@ def _import_scanned_paper(
         paper_id=paper_id,
         question_count=len(parsed.questions),
         answer_match_count=parsed.answer_match_count,
-        review_count=parsed.review_count + answer_conflict_review_count,
+        questions_needing_review=len(questions_requiring_review),
+        review_reasons=parsed.review_reasons,
         exact_duplicate_count=len(pending_analysis_reuse),
         analysis_reused_count=analysis_reused_count,
         exact_duplicates=tuple(
@@ -1275,7 +1279,6 @@ def _import_scanned_paper(
             for bank_id, number in pending_analysis_reuse
         ),
         near_duplicate_hints=tuple(near_hints),
-        message="；".join(parsed.review_reasons) or None,
     )
 
 
@@ -1455,6 +1458,39 @@ def _extract_with_colored_layers(
             temp_dir.cleanup()
 
 
+def _has_import_answer_material(
+    answer_text: str | None, blocks: list[dict[str, object]], question_number: str,
+) -> bool:
+    from backend.document_parsing.question_blocks import rich_blocks_plain_text
+
+    def visible_text(source: str) -> str:
+        # Empty underlining and table cells emit formatting characters in plain text.
+        text = _ANSWER_BLOCK_LABEL.sub("", rich_blocks_plain_text([source]))
+        return text.strip(" |_\t\r\n\u00a0\u3000")
+
+    # The matched answer body can itself be a number followed by a period.
+    if answer_text and (_IMAGE_MARKER.search(answer_text) or visible_text(answer_text)):
+        return True
+    for block in blocks:
+        source_text = str(block.get("text") or "")
+        if block.get("image_relationships") or _IMAGE_MARKER.search(source_text):
+            return True
+        text = visible_text(source_text)
+        marker = _MAIN_QUESTION_MARKER.fullmatch(text) or _PAREN_QUESTION_MARKER.fullmatch(text)
+        if text and (marker is None or _normalized_number(marker) != question_number):
+            return True
+        # Frozen companion formulas may be present only in the Word XML.
+        xml = str(block.get("xml") or "")
+        if xml:
+            try:
+                root = parse_xml(xml)
+            except (XMLSyntaxError, ValueError):
+                continue
+            if any(str(node.text or "").strip() for node in root.iter(qn("m:t"))):
+                return True
+    return False
+
+
 def _materialize_source_answers(
     answers: Mapping[str, dict[str, Any]], asset_root: Path | None,
 ) -> dict[str, dict[str, Any]]:
@@ -1625,14 +1661,6 @@ def _file_fingerprint(path: Path) -> str | None:
 
 def _is_supported_paper(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_PAPER_SUFFIXES and not path.name.startswith("~$")
-
-
-def _import_status(needs_ocr: bool, parsed: ParsedPaperText) -> str:
-    if needs_ocr:
-        return "needs_ocr"
-    if not parsed.questions or parsed.review_count:
-        return "needs_review"
-    return "imported"
 
 
 def _split_inline_answer_text(text: str) -> tuple[str, str]:

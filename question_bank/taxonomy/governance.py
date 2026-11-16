@@ -1507,7 +1507,7 @@ class TaxonomyGovernance:
         catalog: Mapping[str, Any] | None = None,
         approved_terms_only: bool = False,
         read_only: bool = False,
-        request_token: str | None = None,
+        operation_tokens: Iterable[str] = (),
     ) -> dict[str, Any]:
         with _PROCESS_LOCK:
             selected_catalog = catalog or self._catalog
@@ -1537,8 +1537,11 @@ class TaxonomyGovernance:
                          if key not in {"proposals", "applied_operations", "observation_lifecycle"}}
                 state['proposals'] = [{key: proposal[key] for key in ('dimension', 'normalized_name', 'status')}
                                       for proposal in self._state_cache['proposals']]
-                state['applied_operations'] = [operation for operation in self._state_cache['applied_operations']
-                    if request_token is not None and operation['request_token'] == request_token]
+                tokens = set(operation_tokens)
+                state['applied_operations'] = [
+                    operation for operation in self._state_cache['applied_operations']
+                    if operation['request_token'] in tokens
+                ] if tokens else []
                 return copy.deepcopy(state)
             return copy.deepcopy(self._state_cache)
 
@@ -2923,7 +2926,7 @@ class TaxonomyGovernance:
             request_token = f"auto-constrain-{operation_fingerprint[:24]}"
 
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state(catalog=catalog, read_only=True, request_token=request_token)
+            state = self._read_state(catalog=catalog, read_only=True, operation_tokens=(request_token,))
             classified = self._classify(
                 raw_analysis,
                 state=state,
@@ -3578,6 +3581,18 @@ class TaxonomyGovernance:
             response["approved_terms"] = approved_terms
         return response
 
+    def read_batch_commits(self, request_tokens: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Find committed word-list reviews when the application receipt lags."""
+        state = self._read_state(catalog=self._prompt_catalog(), read_only=True, operation_tokens=request_tokens)
+        return {
+            operation["request_token"]: {
+                "operation_id": operation["result"]["operation_id"],
+                "taxonomy_revision": operation["applied_revision"],
+            }
+            for operation in state["applied_operations"]
+            if "decisions" in operation["result"]
+        }
+
     def review_batch(
         self,
         *,
@@ -3625,7 +3640,8 @@ class TaxonomyGovernance:
         }
         fingerprint = _fingerprint(operation_payload)
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state_unlocked()
+            catalog = self._prompt_catalog()
+            state = self._read_state_unlocked(catalog=catalog)
             replay = self._operation_replay(state, token, fingerprint)
             if replay is not None:
                 return replay
@@ -3633,7 +3649,7 @@ class TaxonomyGovernance:
                 raise TaxonomyRevisionConflict(
                     expected_revision, state["revision"]
                 )
-            terms, alias_index, _legacy_index = self._combined_terms(state)
+            terms, alias_index, _legacy_index = self._combined_terms(state, catalog=catalog)
             terms_by_id = {term["id"]: term for term in terms}
             proposals_by_id = {
                 proposal["id"]: proposal for proposal in state["proposals"]
@@ -3670,6 +3686,7 @@ class TaxonomyGovernance:
             before = {
                 "approved_terms": copy.deepcopy(state["approved_terms"]),
                 "proposals": copy.deepcopy(state["proposals"]),
+                "base_catalog_revision": catalog["revision"],
             }
             now = _now()
             results: list[dict[str, Any]] = []
@@ -3678,23 +3695,10 @@ class TaxonomyGovernance:
                 approved_terms: list[dict[str, Any]] = []
                 if command["decision"] == "merge":
                     target_id = command["target_term_ids"][0]
-                    target = terms_by_id[target_id]
-                    overlay = copy.deepcopy(target)
-                    overlay["aliases"] = _unique_text(
-                        [
-                            *target["aliases"],
-                            proposal["proposed_name"],
-                            proposal["edited_name"],
-                            *proposal["aliases"],
-                        ]
+                    overlay = self._merge_review_term(
+                        state, proposal, terms_by_id[target_id], (), alias_index, now
                     )
-                    overlay["origin"] = "teacher"
-                    overlay.setdefault("created_at", now)
-                    overlay["updated_at"] = now
-                    self._assert_aliases_available(
-                        overlay, alias_index, owner_id=target_id
-                    )
-                    self._upsert_overlay_term(state, overlay)
+                    terms_by_id[target_id] = overlay
                     for value in (overlay["name"], *overlay["aliases"]):
                         alias_index[
                             (overlay["dimension"], _normalized_name(value))
@@ -3750,26 +3754,20 @@ class TaxonomyGovernance:
                     proposal["status"] = "rejected"
                     proposal["resolved_term_id"] = None
                     proposal["resolved_term_ids"] = []
-                proposal["reviewed_at"] = now
-                proposal["updated_at"] = now
+                proposal["reviewed_at"] = proposal["updated_at"] = now
                 results.append(
                     {
                         "proposal": _proposal_public_extended(proposal),
                         "approved_terms": approved_terms,
                     }
                 )
-            state["revision"] += 1
-            state["base_catalog_revision"] = self._catalog["revision"]
             operation_id = _stable_id("taxonomy-batch", token)
             result = {
                 "operation_id": operation_id,
-                "taxonomy_revision": state["revision"],
                 "decisions": results,
                 "_undo": before,
             }
-            self._remember_operation(state, token, fingerprint, result)
-            _write_state_atomic(self.state_path, state, catalog=self._catalog)
-            return copy.deepcopy(result)
+            return self._finish_review(state, catalog, token, fingerprint, result)
 
     def undo_review_batch(
         self,
@@ -3788,18 +3786,19 @@ class TaxonomyGovernance:
             }
         )
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state_unlocked()
-            replay = self._operation_replay(state, token, fingerprint)
-            if replay is not None:
-                return replay
-            source = next(
-                (
-                    item
-                    for item in state["applied_operations"]
-                    if item.get("result", {}).get("operation_id") == wanted
-                ),
-                None,
-            )
+            catalog = self._prompt_catalog()
+            state = self._read_state_unlocked(catalog=catalog)
+            source = None
+            for item in reversed(state["applied_operations"]):
+                result = item["result"]
+                if result.get("operation_id") != wanted:
+                    continue
+                if result.get("undone") and item["applied_revision"] == expected_revision + 1:
+                    return copy.deepcopy(result)
+                if "decisions" in result:
+                    source = item
+                    break
+            self._operation_replay(state, token, fingerprint)
             if source is None:
                 raise TaxonomyProposalNotFound("Batch operation does not exist")
             if (
@@ -3812,17 +3811,26 @@ class TaxonomyGovernance:
             undo = source["result"].get("_undo")
             if not isinstance(undo, Mapping):
                 raise TaxonomyReviewInvalid("Batch operation cannot be undone")
+            if undo.get("base_catalog_revision", catalog["revision"]) != catalog["revision"]:
+                raise TaxonomyReviewInvalid("The active standard changed after this review")
             state["approved_terms"] = copy.deepcopy(undo["approved_terms"])
             state["proposals"] = copy.deepcopy(undo["proposals"])
-            state["revision"] += 1
             result = {
                 "operation_id": wanted,
                 "undone": True,
-                "taxonomy_revision": state["revision"],
             }
-            self._remember_operation(state, token, fingerprint, result)
-            _write_state_atomic(self.state_path, state, catalog=self._catalog)
-            return copy.deepcopy(result)
+            return self._finish_review(state, catalog, token, fingerprint, result)
+
+    def undo_committed(self, operation_id: str, *, expected_revision: int) -> bool:
+        """Look for a committed reversal using the original batch identity."""
+        with _PROCESS_LOCK:
+            state = self._read_state_unlocked(catalog=self._prompt_catalog())
+            return any(
+                item["result"].get("operation_id") == operation_id
+                and item["result"].get("undone") is True
+                and item["applied_revision"] == expected_revision + 1
+                for item in state["applied_operations"]
+            )
 
     def review(
         self,
@@ -3861,7 +3869,8 @@ class TaxonomyGovernance:
         }
         operation_fingerprint = _fingerprint(operation_payload)
         with _exclusive_state_lock(self.state_path):
-            state = self._read_state_unlocked()
+            catalog = self._prompt_catalog()
+            state = self._read_state_unlocked(catalog=catalog)
             replay = self._operation_replay(
                 state, request_token, operation_fingerprint
             )
@@ -3871,7 +3880,7 @@ class TaxonomyGovernance:
                 raise TaxonomyRevisionConflict(
                     expected_revision, state["revision"]
                 )
-            terms, alias_index, _legacy_index = self._combined_terms(state)
+            terms, alias_index, _legacy_index = self._combined_terms(state, catalog=catalog)
             terms_by_id = {term["id"]: term for term in terms}
             proposals_by_id = {
                 proposal["id"]: proposal for proposal in state["proposals"]
@@ -3947,30 +3956,12 @@ class TaxonomyGovernance:
                             "Merge target must be an approved term in the same dimension"
                         )
                     public_targets: list[dict[str, Any]] = []
-                    for target_id, target in zip(
-                        normalized_target_ids,
-                        targets,
-                        strict=True,
-                    ):
+                    for target in targets:
                         assert target is not None
                         if action == "merge":
-                            overlay = copy.deepcopy(target)
-                            overlay["aliases"] = _unique_text(
-                                [
-                                    *target["aliases"],
-                                    proposal["proposed_name"],
-                                    proposal["edited_name"],
-                                    *proposal["aliases"],
-                                    *alias_values,
-                                ]
+                            overlay = self._merge_review_term(
+                                state, proposal, target, alias_values, alias_index, now
                             )
-                            overlay["origin"] = "teacher"
-                            overlay.setdefault("created_at", now)
-                            overlay["updated_at"] = now
-                            self._assert_aliases_available(
-                                overlay, alias_index, owner_id=target_id
-                            )
-                            self._upsert_overlay_term(state, overlay)
                             public_targets.append(_term_public(overlay))
                         else:
                             public_targets.append(_term_public(target))
@@ -4042,16 +4033,43 @@ class TaxonomyGovernance:
                         "proposal": copy.deepcopy(proposal),
                     }
 
-            state["revision"] += 1
-            state["base_catalog_revision"] = self._catalog["revision"]
-            result["taxonomy_revision"] = state["revision"]
-            self._remember_operation(
-                state, request_token, operation_fingerprint, result
-            )
-            _write_state_atomic(
-                self.state_path, state, catalog=self._catalog
-            )
-            return copy.deepcopy(result)
+            return self._finish_review(state, catalog, request_token, operation_fingerprint, result)
+
+    def _merge_review_term(
+        self,
+        state: dict[str, Any],
+        proposal: Mapping[str, Any],
+        target: dict[str, Any],
+        aliases: Iterable[str],
+        alias_index: Mapping[tuple[str, str], Mapping[str, Any]],
+        now: str,
+    ) -> dict[str, Any]:
+        overlay = copy.deepcopy(target)
+        overlay["aliases"] = _unique_text([
+            *target["aliases"], proposal["proposed_name"], proposal["edited_name"],
+            *proposal["aliases"], *aliases,
+        ])
+        overlay["origin"] = "teacher"
+        overlay.setdefault("created_at", now)
+        overlay["updated_at"] = now
+        self._assert_aliases_available(overlay, alias_index, owner_id=target["id"])
+        self._upsert_overlay_term(state, overlay)
+        return overlay
+
+    def _finish_review(
+        self,
+        state: dict[str, Any],
+        catalog: Mapping[str, Any],
+        token: str,
+        fingerprint: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        state["revision"] += 1
+        state["base_catalog_revision"] = catalog["revision"]
+        result["taxonomy_revision"] = state["revision"]
+        self._remember_operation(state, token, fingerprint, result)
+        _write_state_atomic(self.state_path, state, catalog=catalog)
+        return copy.deepcopy(result)
 
     @staticmethod
     def _upsert_overlay_term(

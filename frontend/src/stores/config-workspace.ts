@@ -1,7 +1,7 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 
-import { ApiError } from '../api/errors'
+import { ApiError, isAmbiguousWriteError } from '../api/errors'
 import {
   fetchActiveConfigSource,
   fetchActiveSourceDuplicates,
@@ -18,12 +18,13 @@ import {
   type ConfigEditorResponse,
   type ConfigEditorSaveRequest,
   type ConfigEditorSaveResponse,
+  type ConfigMappingStatus,
   type ConfigSource,
   type ConfigQuestionGenerationState,
   type ConfigAmbiguousAssetDecision,
   type QuestionDecision,
 } from '../api/config-workspace'
-import { jobApi, type JobResponse } from '../api/jobs'
+import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { useJobStore } from './jobs'
 
 export const CONFIG_WORKSPACE_STORAGE_KEY = 'ai-grading:config-workspace:v1'
@@ -41,6 +42,7 @@ export interface PersistedConfigWorkspace {
   pendingGenerationMode?: GenerationMode
   pendingJobRequestToken?: string
   pendingJobRequestKind?: 'generate' | 'retry' | 'refine'
+  pendingEvidenceOperationId?: string
 }
 
 export interface ConfigGenerationSummary {
@@ -49,13 +51,89 @@ export interface ConfigGenerationSummary {
   failedQuestions: number
 }
 
-export type ConfigSaveStatus = 'idle' | 'saving' | 'success' | 'conflict' | 'failure' | 'unknown'
+export type ConfigSaveStatus = 'idle' | 'saving' | 'checking' | 'success' | 'unchanged'
+  | 'conflict' | 'failure' | 'unknown' | 'newer_revision' | 'same_revision' | 'bank_saved'
 
 export interface ConfigEditorContextToken {
   sessionId: number | null
   sourceRevision: string | null
   editorRevision: string | null
   generation: number
+}
+
+interface ConfigEditorSaveOperation {
+  context: ConfigEditorContextToken
+  sessionId: number
+  request: ConfigEditorSaveRequest
+  evidenceOperationId?: string
+}
+
+// Match the default projected by the server when a teacher clears the custom rule.
+const DEFAULT_FINAL_ANSWER_RULE = '一般解答题需要写出最终答或明确结论；未写答/结论不完整，酌情扣1分'
+
+function evidenceOperationId(request: ConfigEditorSaveRequest): string | undefined {
+  for (const command of request.commands) {
+    if (command.kind === 'replace_question_structure' && command.sync_evidence) return command.sync_evidence.operation_id
+  }
+}
+
+export function generationConfigSaved(job: JobResponse | null): boolean {
+  // An obsolete task can still record that it published an earlier revision.
+  return job !== null && job.result.outcome !== 'stale' && (job.result.config_saved === true
+    || (job.result.config_saved === undefined && job.status === 'succeeded' && job.result.outcome === 'complete'))
+}
+
+export function publishedGenerationId(job: JobResponse | null): number | null {
+  return job !== null && TERMINAL_JOB_STATUSES.has(job.status) && generationConfigSaved(job) ? job.id : null
+}
+
+export function configMappingStatus(value: unknown): ConfigMappingStatus | null {
+  return value === 'not_present' || value === 'refreshed' || value === 'reconfirm_required' ? value : null
+}
+
+function editorReflectsRequest(
+  response: ConfigEditorResponse, request: ConfigEditorSaveRequest, originalRows: readonly ConfigEditorRow[],
+): boolean {
+  if (!response.configured || response.revision === request.revision) return false
+  if (!request.commands.every(command => {
+    if (command.kind !== 'replace_question_structure') return false
+    const rows = response.rows.filter(row => row.question_id === command.question_id)
+    const operationId = command.sync_evidence?.operation_id
+    const parts = command.parts.flatMap(part => {
+      const partId = part.part_id.trim()
+      const savedPartId = command.parts.length === 1 && partId === 'P1' ? command.question_id
+        : /^P\d+$/.test(partId) ? `${command.question_id}(${partId})` : partId
+      return part.steps.map(step => ({ ...step, partId, savedPartId }))
+    })
+    return rows.length === parts.length && parts.every(step => rows.some(row =>
+      (row.part_id === step.partId || row.part_id === step.savedPartId)
+      && row.step_id === step.step_id.trim() && row.score === step.score
+      && row.core_goal === step.core_goal.trim()
+      && (operationId === undefined || row.evidence?.operation_id === operationId)))
+  })) return false
+
+  const rows = new Map(response.rows.map(row => [row.row_id, row]))
+  const previousRows = new Map(originalRows.map(row => [row.row_id, row]))
+  let hasVerifiableChange = request.commands.length > 0
+  return request.edits.every(edit => {
+    const row = rows.get(edit.row_id)
+    return row !== undefined && Object.entries(edit).every(([field, value]) => {
+      if (field === 'row_id' || (value === null && field !== 'answer_only_max_score')) return true
+      if (['choice', 'fill_blank'].includes(row.question_type)
+        && (field === 'require_final_answer' || field === 'final_answer_rule')) return false
+      let wanted = typeof value === 'string' ? value.trim()
+        : Array.isArray(value) ? [...new Set(value.map(item => item.trim()).filter(Boolean))] : value
+      if (field === 'final_answer_rule' && wanted === '') {
+        wanted = DEFAULT_FINAL_ANSWER_RULE
+      }
+      const fieldKey = field as keyof ConfigEditorRow
+      const matches = JSON.stringify(row[fieldKey]) === JSON.stringify(wanted)
+      if (matches && JSON.stringify(previousRows.get(edit.row_id)?.[fieldKey]) !== JSON.stringify(wanted)) {
+        hasVerifiableChange = true
+      }
+      return matches
+    })
+  }) && hasVerifiableChange
 }
 
 export type ConfigSourceLoader = (
@@ -69,7 +147,7 @@ export interface ConfigWorkspaceHydrationDependencies {
   loadSource: ConfigSourceLoader
   loadJob: (jobId: number, signal?: AbortSignal) => Promise<JobResponse>
   loadLatestJob: typeof fetchLatestConfigGenerationJob
-  loadEditor: (sessionId: number, signal?: AbortSignal) => Promise<ConfigEditorResponse>
+  loadEditor: typeof fetchConfigEditor
 }
 
 const phases = new Set<ConfigPhase>(['draft', 'source', 'generation', 'editor'])
@@ -163,7 +241,7 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
     const allowedKeys = new Set([
       ...requiredKeys, 'generationSummary', 'pendingGenerationMode',
       'pendingJobRequestToken', 'pendingJobRequestKind',
-      'assetDecisions',
+      'assetDecisions', 'pendingEvidenceOperationId',
     ])
     if (!requiredKeys.every((key) => key in item)
       || Object.keys(item).some((key) => !allowedKeys.has(key))) return null
@@ -183,6 +261,8 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
         && !/^[0-9a-f]{32}$/.test(String(item.pendingJobRequestToken)))
       || ('pendingJobRequestKind' in item
         && !['generate', 'retry', 'refine'].includes(String(item.pendingJobRequestKind)))
+      || ('pendingEvidenceOperationId' in item && (typeof item.pendingEvidenceOperationId !== 'string'
+        || !/^[\w-]{1,100}$/.test(item.pendingEvidenceOperationId)))
       || ('generationSummary' in item && !validGenerationSummary(item.generationSummary))) return null
     if (('pendingJobRequestToken' in item) !== ('pendingJobRequestKind' in item)) return null
     if ((item.sourceId === null) !== (item.sourceRevision === null)) return null
@@ -242,6 +322,7 @@ function jobBelongsTo(job: JobResponse, sessionId: number, candidate: PersistedC
   return true
 }
 
+
 export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const sessionId = ref<number | null>(null)
   const phase = ref<ConfigPhase>('draft')
@@ -257,8 +338,15 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const editorCommands = ref<ConfigEditorCommand[]>([])
   const serverIssues = ref<ConfigEditorIssue[]>([])
   const editorDirty = ref(false)
+  const saveOperation = shallowRef<ConfigEditorSaveOperation | null>(null)
+  const pendingEvidenceOperationId = ref<string | null>(null)
   const saveStatus = ref<ConfigSaveStatus>('idle')
-  const mappingStatus = ref<ConfigEditorSaveResponse['save_result']['mapping_status'] | null>(null)
+  const saveFailureReason = ref('')
+  const bankSaved = ref(false)
+  const evidenceReceiptMissing = ref(false)
+  const reconciledSave = ref(false)
+  const savedStructureQuestionIds = ref<string[]>([])
+  const mappingStatus = ref<ConfigMappingStatus | null>(null)
   const generationSummary = ref<ConfigGenerationSummary | null>(null)
   const pendingGenerationMode = ref<GenerationMode | null>(null)
   const pendingJobRequestToken = ref<string | null>(null)
@@ -274,10 +362,15 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   let hydrationRequest = 0
   let generationContext = 0
   let editorContextGeneration = 0
+  let editorGenerationJobId: number | null = null
+  let generationDraftApproval: ConfigEditorContextToken | undefined
   let requestedSourceId: string | null = null
 
   const hasDirtyEditor = computed(() => editorDirty.value)
-  const hasPendingSubmission = computed(() => pendingJobRequestToken.value !== null)
+  const hasPendingEditorSave = computed(() => saveOperation.value !== null || pendingEvidenceOperationId.value !== null)
+  const hasPendingSubmission = computed(() => pendingJobRequestToken.value !== null || hasPendingEditorSave.value)
+  const editorDraftLocked = computed(() => hasPendingEditorSave.value
+    && (saveStatus.value !== 'saving' || pendingEvidenceOperationId.value !== null))
   const effectiveEditorRows = computed(() => {
     const edits = new Map(editorEdits.value.map((edit) => [edit.row_id, edit]))
     return (editor.value?.rows ?? []).map((row) => {
@@ -350,27 +443,31 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       snapshot.pendingJobRequestToken = pendingJobRequestToken.value
       snapshot.pendingJobRequestKind = pendingJobRequestKind.value
     }
+    if (pendingEvidenceOperationId.value !== null) snapshot.pendingEvidenceOperationId = pendingEvidenceOperationId.value
     return snapshot
   }
 
   function persistSafeIndex(): void {
     const snapshot = safeSnapshot()
-    if (snapshot === null) localStorage.removeItem(CONFIG_WORKSPACE_STORAGE_KEY)
-    else localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(snapshot))
+    try {
+      if (snapshot === null) localStorage.removeItem(CONFIG_WORKSPACE_STORAGE_KEY)
+      else localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(snapshot))
+    } catch { /* Storage availability does not change whether the server saved. */ }
   }
 
   function resetMemory(): void {
     generationContext += 1
     editorContextGeneration += 1
+    generationDraftApproval = undefined
     source.value = null
     questionStates.value = []
     generationSummary.value = null
     editor.value = null
+    editorGenerationJobId = null
     editorEdits.value = []
     editorCommands.value = []
     serverIssues.value = []
-    saveStatus.value = 'idle'
-    mappingStatus.value = null
+    resetSave()
     sourceLoading.value = false
     sourceError.value = ''
     sourceDuplicates.value = []
@@ -435,6 +532,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (editorDirty.value && !discardDirty) return false
     hydrationRequest += 1
     generationContext += 1
+    generationDraftApproval = undefined
     sourceLoadGeneration += 1
     requestedSourceId = id
     sourceId.value = null
@@ -448,8 +546,11 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     decisions.value = []
     assetDecisions.value = []
     editor.value = null
+    editorGenerationJobId = null
     editorEdits.value = []
     editorCommands.value = []
+    serverIssues.value = []
+    resetSave()
     editorDirty.value = false
     phase.value = 'draft'
     sourceDuplicates.value = []
@@ -462,24 +563,38 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   }
 
   function discardEditorDraft(): void {
+    if (hasPendingEditorSave.value) return
     editorContextGeneration += 1
     editorEdits.value = []
     editorCommands.value = []
     serverIssues.value = []
     editorDirty.value = false
+    resetSave()
+  }
+
+  function resetSave(): void {
+    saveOperation.value = null
+    pendingEvidenceOperationId.value = null
     saveStatus.value = 'idle'
+    saveFailureReason.value = ''
+    bankSaved.value = false
+    evidenceReceiptMissing.value = false
+    reconciledSave.value = false
+    savedStructureQuestionIds.value = []
     mappingStatus.value = null
   }
 
   function setSource(value: ConfigSource): void {
     if (sessionId.value !== value.session_id) throw new Error('Source session does not match')
     if (sourceId.value !== value.source_id || sourceRevision.value !== value.source_revision) {
+      if (hasPendingEditorSave.value) return
       generationContext += 1
+      editorContextGeneration += 1
+      generationDraftApproval = undefined
       generationSummary.value = null
       duplicatesIdentity = null
       sourceDuplicates.value = []
     }
-    editorContextGeneration += 1
     requestedSourceId = null
     sourceId.value = value.source_id
     sourceRevision.value = value.source_revision
@@ -494,9 +609,11 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
 
   function acceptUploadedSource(value: ConfigSource): void {
     if (sessionId.value !== value.session_id) throw new Error('Source session does not match')
+    if (hasPendingEditorSave.value) return
     hydrationRequest += 1
     generationContext += 1
     editorContextGeneration += 1
+    generationDraftApproval = undefined
     sourceLoadGeneration += 1
     requestedSourceId = null
     sourceId.value = value.source_id
@@ -509,9 +626,11 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     decisions.value = []
     assetDecisions.value = []
     editor.value = null
+    editorGenerationJobId = null
     editorEdits.value = []
     editorCommands.value = []
     serverIssues.value = []
+    resetSave()
     editorDirty.value = false
     sourceLoading.value = false
     sourceError.value = ''
@@ -623,6 +742,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   }
 
   function setEditor(value: ConfigEditorResponse): void {
+    if (hasPendingEditorSave.value) return
     if (sessionId.value !== null && value.session_id !== sessionId.value) return
     sessionId.value = value.session_id
     editor.value = value
@@ -658,9 +778,28 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     return true
   }
 
+  async function loadHydratedEditor(
+    request: number,
+    loader: (sessionId: number) => Promise<ConfigEditorResponse>,
+  ): Promise<void> {
+    const context = captureEditorContext()
+    if (context.sessionId === null || request !== hydrationRequest || hasDirtyEditor.value) return
+    // 先恢复发布任务，再读取配置；读取期间完成的新任务仍由页面另行刷新。
+    const knownJob = jobId.value === null ? null : useJobStore().jobs[jobId.value] ?? null
+    const knownPublication = publishedGenerationId(knownJob)
+    try {
+      const loaded = await loader(context.sessionId)
+      if (request !== hydrationRequest || !isEditorContextCurrent(context)
+        || loaded.session_id !== context.sessionId) return
+      editor.value = loaded
+      editorGenerationJobId = loaded.configured ? knownPublication : null
+    } catch { /* Keep workspace recovery available when the editor cannot be read. */ }
+  }
+
   function detachJob(id?: number): void {
     if (id !== undefined && jobId.value !== id) return
     jobId.value = null
+    generationDraftApproval = undefined
     questionStates.value = []
     generationSummary.value = null
     phase.value = derivePhase()
@@ -676,6 +815,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     kind: 'generate' | 'retry',
     mode: GenerationMode | null = null,
     retainedSummary?: ConfigGenerationSummary,
+    approvedDraft?: ConfigEditorContextToken,
   ): boolean {
     if (!/^[0-9a-f]{32}$/.test(token)) throw new Error('Invalid client request token')
     if (kind === 'generate' && mode === null) throw new Error('Generation mode is required')
@@ -686,12 +826,14 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     pendingJobRequestToken.value = token
     pendingJobRequestKind.value = kind
     pendingGenerationMode.value = mode
+    if (kind === 'generate') generationDraftApproval = approvedDraft
     if (retainedSummary !== undefined) generationSummary.value = { ...retainedSummary }
     persistSafeIndex()
     return true
   }
 
   function clearGenerationSubmissionPending(): void {
+    if (pendingJobRequestKind.value === 'generate') generationDraftApproval = undefined
     pendingGenerationMode.value = null
     pendingJobRequestToken.value = null
     pendingJobRequestKind.value = null
@@ -727,14 +869,33 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   }
 
   async function reloadEditorForGeneration(
-    context: number,
+    expectedJobId: number,
     loader: (sessionId: number) => Promise<ConfigEditorResponse> = fetchConfigEditor,
   ): Promise<boolean> {
     const expectedSessionId = sessionId.value
-    if (expectedSessionId === null) return false
+    const jobStore = useJobStore()
+    if (expectedSessionId === null || hasPendingEditorSave.value || expectedJobId !== jobId.value) return false
+    if (editorGenerationJobId === expectedJobId && editor.value?.configured) return true
+    const context = captureEditorContext()
     const loaded = await loader(expectedSessionId)
-    if (context !== generationContext || sessionId.value !== expectedSessionId) return false
-    setEditor(loaded)
+    if (expectedJobId !== jobId.value || hasPendingEditorSave.value
+      || publishedGenerationId(jobStore.jobs[expectedJobId] ?? null) !== expectedJobId) return false
+    if (loaded.session_id !== expectedSessionId || !loaded.configured) throw new Error('Configuration is unavailable')
+    if (!isEditorContextCurrent(context)) {
+      if (sessionId.value === context.sessionId && sourceRevision.value === context.sourceRevision
+        && editor.value?.revision === context.editorRevision && hasDirtyEditor.value) markConflict()
+      return false
+    }
+    if (editor.value?.revision !== loaded.revision) {
+      const approval = generationDraftApproval
+      if (hasDirtyEditor.value && (approval === undefined || !isEditorContextCurrent(approval))) {
+        markConflict()
+        return false
+      }
+      setEditor(loaded)
+    }
+    editorGenerationJobId = expectedJobId
+    generationDraftApproval = undefined
     return true
   }
 
@@ -742,15 +903,15 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     expectedSessionId: number,
     overrides: Partial<ConfigWorkspaceHydrationDependencies> = {},
   ): Promise<void> {
-    if (!positiveInteger(expectedSessionId) || sessionId.value !== expectedSessionId) return
+    if (!positiveInteger(expectedSessionId) || sessionId.value !== expectedSessionId || hasPendingEditorSave.value) return
     const request = ++hydrationRequest
+    const context = captureEditorContext()
     const loadActiveSource = overrides.loadActiveSource ?? fetchActiveConfigSource
     const loadEditor = overrides.loadEditor ?? fetchConfigEditor
-    const [sourceResult, editorResult] = await Promise.allSettled([
+    const [sourceResult] = await Promise.allSettled([
       loadActiveSource(expectedSessionId),
-      loadEditor(expectedSessionId),
     ])
-    if (request !== hydrationRequest || sessionId.value !== expectedSessionId) return
+    if (request !== hydrationRequest || !isEditorContextCurrent(context) || hasPendingEditorSave.value) return
 
     if (sourceResult.status === 'fulfilled'
       && sourceResult.value.session_id === expectedSessionId) {
@@ -767,11 +928,9 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       duplicatesFlight = null
       duplicatesRequest += 1
     }
-    if (editorResult.status === 'fulfilled'
-      && editorResult.value.session_id === expectedSessionId) {
-      editor.value = editorResult.value
-    }
     await restoreLatestGenerationJob(request, overrides)
+    if (request !== hydrationRequest || sessionId.value !== expectedSessionId) return
+    await loadHydratedEditor(request, loadEditor)
     if (request !== hydrationRequest || sessionId.value !== expectedSessionId) return
     phase.value = derivePhase()
     persistSafeIndex()
@@ -819,6 +978,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     overrides: Partial<ConfigWorkspaceHydrationDependencies> = {},
     loadWorkspace = true,
   ): Promise<void> {
+    if (saveOperation.value !== null) return
     const raw = localStorage.getItem(CONFIG_WORKSPACE_STORAGE_KEY)
     const candidate = parsePersisted(raw)
     if (candidate === null) {
@@ -847,6 +1007,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     pendingGenerationMode.value = candidate.pendingGenerationMode ?? null
     pendingJobRequestToken.value = candidate.pendingJobRequestToken ?? null
     pendingJobRequestKind.value = candidate.pendingJobRequestKind ?? null
+    pendingEvidenceOperationId.value = candidate.pendingEvidenceOperationId ?? null
+    if (pendingEvidenceOperationId.value !== null) saveStatus.value = 'unknown'
     if (!loadWorkspace) {
       // Restore only safe metadata and submission guards outside exam setup.
       sourceId.value = candidate.sourceId
@@ -865,14 +1027,13 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       loadLatestJob: overrides.loadLatestJob ?? fetchLatestConfigGenerationJob,
       loadEditor: overrides.loadEditor ?? fetchConfigEditor,
     }
-    const [initialSourceResult, jobResult, editorResult] = await Promise.allSettled([
+    const [initialSourceResult, jobResult] = await Promise.allSettled([
       candidate.sourceId === null
         ? dependencies.loadActiveSource(candidate.sessionId)
         : dependencies.loadSource(candidate.sessionId, candidate.sourceId),
       candidate.jobId === null
         ? Promise.resolve<JobResponse | null>(null)
         : dependencies.loadJob(candidate.jobId),
-      dependencies.loadEditor(candidate.sessionId),
     ])
     if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
 
@@ -963,11 +1124,13 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       candidateChanged = true
     }
 
-    if (editorResult.status === 'fulfilled'
-      && editorResult.value.session_id === candidate.sessionId) {
-      editor.value = editorResult.value
-    }
-    await restoreLatestGenerationJob(request, overrides)
+    const recoveringSave = pendingEvidenceOperationId.value !== null
+    if (!recoveringSave) await restoreLatestGenerationJob(request, overrides)
+    if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
+    await loadHydratedEditor(request, dependencies.loadEditor)
+    if (pendingEvidenceOperationId.value !== null) await checkEditorSave(dependencies.loadEditor)
+    if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
+    if (recoveringSave) await restoreLatestGenerationJob(request, overrides)
     if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
     if (jobId.value !== null && jobId.value !== sanitized.jobId) {
       sanitized.jobId = jobId.value
@@ -977,11 +1140,13 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (phase.value !== 'editor') void loadSourceDuplicates()
     if (candidateChanged) {
       sanitized.phase = phase.value
+      if (pendingEvidenceOperationId.value === null) delete sanitized.pendingEvidenceOperationId
       localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(sanitized))
     }
   }
 
   function updateEditor(edit: ConfigEditorEdit): void {
+    if (editorDraftLocked.value) return
     const index = editorEdits.value.findIndex((item) => item.row_id === edit.row_id)
     if (index < 0) editorEdits.value.push({ ...edit })
     else editorEdits.value[index] = { ...editorEdits.value[index], ...edit }
@@ -989,11 +1154,12 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     const changedFields = new Set(Object.keys(edit).filter((key) => key !== 'row_id'))
     serverIssues.value = serverIssues.value.filter((issue) => issue.row_id !== null
       && (issue.row_id !== edit.row_id || !changedFields.has(issue.field)))
-    if (saveStatus.value === 'saving' || saveStatus.value === 'failure') saveStatus.value = 'idle'
+    editorDraftChanged()
     editorDirty.value = true
   }
 
   function addEditorCommand(command: ConfigEditorCommand): void {
+    if (editorDraftLocked.value) return
     if (command.kind === 'replace_question_structure') {
       editorCommands.value = editorCommands.value.filter(item => item.kind !== command.kind
         || item.question_id !== command.question_id)
@@ -1007,18 +1173,19 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     editorCommands.value.push(command)
     editorContextGeneration += 1
     serverIssues.value = []
-    if (saveStatus.value === 'saving' || saveStatus.value === 'failure') saveStatus.value = 'idle'
+    editorDraftChanged()
     editorDirty.value = true
   }
 
   function removeStructureCommand(questionId: string): void {
+    if (editorDraftLocked.value) return
     const remaining = editorCommands.value.filter(item => item.kind !== 'replace_question_structure'
       || item.question_id !== questionId)
     if (remaining.length === editorCommands.value.length) return
     editorCommands.value = remaining
     editorContextGeneration += 1
     serverIssues.value = []
-    if (saveStatus.value === 'saving' || saveStatus.value === 'failure') saveStatus.value = 'idle'
+    editorDraftChanged()
     editorDirty.value = editorEdits.value.length > 0 || editorCommands.value.length > 0
   }
 
@@ -1063,68 +1230,222 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     return true
   }
 
-  function noteSaveFailed(): void {
-    // A failed write must not clear teacher work.
-    saveStatus.value = 'failure'
+  function finishPendingSave(): void {
+    saveOperation.value = null
+    if (pendingEvidenceOperationId.value === null) return
+    pendingEvidenceOperationId.value = null
+    persistSafeIndex()
   }
 
-  function noteSaveUnknown(): void {
-    saveStatus.value = 'unknown'
+  function noteSaveFailed(reason = ''): void {
+    finishPendingSave()
+    saveFailureReason.value = reason
+    saveStatus.value = 'failure'
   }
 
   function buildSaveRequest(): ConfigEditorSaveRequest {
     if (editor.value === null) throw new Error('Config editor is not loaded')
-    return {
+    // Retain a copy of the JSON request body for read-only checks and explicit continuation.
+    return JSON.parse(JSON.stringify({
       revision: editor.value.revision,
-      edits: editorEdits.value.map((edit) => ({ ...edit })),
-      commands: editorCommands.value.map((command) => {
-        if (command.kind === 'replace_parts') {
-          return { ...command, parts: command.parts.map((part) => ({ ...part })) }
-        }
-        if (command.kind === 'replace_question_structure') {
-          return {
-            ...command,
-            parts: command.parts.map((part) => ({
-              ...part,
-              steps: part.steps.map((step) => ({ ...step,
-                ...(step.source_step_ids ? { source_step_ids: [...step.source_step_ids] } : {}),
-                ...(step.evidence ? { evidence: {
-                  ...step.evidence, depends_on: [...step.evidence.depends_on],
-                  equivalent_rules: [...step.evidence.equivalent_rules],
-                  counterexamples: [...step.evidence.counterexamples],
-                  links: step.evidence.links.map(link => ({ ...link })),
-                } } : {}),
-              })),
-            })),
-          }
-        }
-        return { ...command }
-      }),
-    }
+      edits: editorEdits.value,
+      commands: editorCommands.value,
+    }))
   }
 
-  function beginSave(): boolean {
-    if (saveStatus.value === 'saving' || saveStatus.value === 'unknown' || editor.value === null) return false
-    saveStatus.value = 'saving'
-    mappingStatus.value = null
-    serverIssues.value = []
-    return true
+  function operationIsCurrent(operation: ConfigEditorSaveOperation): boolean {
+    return saveOperation.value === operation && isEditorContextCurrent(operation.context)
+  }
+
+  function releaseStaleSave(operation: ConfigEditorSaveOperation): void {
+    if (saveOperation.value !== operation || operationIsCurrent(operation)) return
+    resetSave()
+  }
+
+  function editorDraftChanged(): void {
+    if (saveStatus.value === 'failure' || saveStatus.value === 'unchanged') saveStatus.value = 'idle'
   }
 
   function markConflict(): void {
+    finishPendingSave()
     saveStatus.value = 'conflict'
   }
 
-  function replaceWithAuthoritativeEditor(value: ConfigEditorSaveResponse): void {
-    setEditor(value)
-    saveStatus.value = 'success'
-    mappingStatus.value = value.save_result.mapping_status
+  function settleEditorSave(
+    operation: ConfigEditorSaveOperation,
+    value: ConfigEditorResponse,
+    saved: boolean,
+    mapping: ConfigMappingStatus | null = null,
+  ): void {
+    const editorResponse = { ...value }
+    delete editorResponse.evidence_save
+    saveOperation.value = null
+    pendingEvidenceOperationId.value = null
+    setEditor(editorResponse)
+    saveStatus.value = saved ? 'success' : 'unchanged'
+    mappingStatus.value = saved ? mapping : null
+    reconciledSave.value = saved && mapping === null
+    savedStructureQuestionIds.value = saved ? operation.request.commands
+      .filter(command => command.kind === 'replace_question_structure').map(command => command.question_id) : []
   }
 
-  function replaceWithReconciledEditor(value: ConfigEditorResponse): void {
-    setEditor(value)
-    saveStatus.value = 'success'
+  function restoreEditorSave(response: ConfigEditorResponse, operationId: string): ConfigEditorSaveOperation | null {
+    const { evidence_save: evidence, ...loadedEditor } = response
+    const request = evidence?.request
+    if (editor.value === null) {
+      editor.value = loadedEditor
+      phase.value = derivePhase()
+    }
+    if (request === undefined || evidenceOperationId(request) !== operationId) {
+      evidenceReceiptMissing.value = request === undefined && !evidence?.bank_saved && !evidence?.config_saved
+      persistSafeIndex()
+      return null
+    }
+    editorEdits.value = request.edits
+    editorCommands.value = request.commands
+    editorDirty.value = true
+    const restored = {
+      context: captureEditorContext(), sessionId: response.session_id, request, evidenceOperationId: operationId,
+    }
+    saveOperation.value = restored
+    persistSafeIndex()
+    return restored
+  }
+
+  async function checkEditorSave(
+    loader: typeof fetchConfigEditor = fetchConfigEditor,
+  ): Promise<void> {
+    let operation = saveOperation.value
+    const expectedSessionId = sessionId.value
+    const operationId = pendingEvidenceOperationId.value
+    if (expectedSessionId === null || (operation === null && operationId === null)
+      || !['unknown', 'newer_revision', 'same_revision', 'bank_saved'].includes(saveStatus.value)) return
+    const context = operation?.context ?? captureEditorContext()
+    if (!isEditorContextCurrent(context)) return
+    saveStatus.value = 'checking'
+    evidenceReceiptMissing.value = false
+    try {
+      const response = await (operationId === null ? loader(expectedSessionId) : loader(expectedSessionId, undefined, operationId))
+      if (!isEditorContextCurrent(context) || saveOperation.value !== operation
+        || pendingEvidenceOperationId.value !== operationId) return
+      if (response.session_id !== expectedSessionId || (operationId !== null && response.evidence_save === undefined)) {
+        saveStatus.value = 'unknown'
+        return
+      }
+      const evidence = response.evidence_save
+      bankSaved.value = evidence?.bank_saved ?? false
+      if (operation === null && operationId !== null) operation = restoreEditorSave(response, operationId)
+      if (operation === null) {
+        saveStatus.value = 'unknown'
+        return
+      }
+      if (evidence?.config_saved) {
+        if (response.configured && response.revision !== operation.request.revision) {
+          return settleEditorSave(operation, response, true)
+        }
+        saveStatus.value = 'unknown'
+        return
+      }
+      if (operationId === null && editorReflectsRequest(response, operation.request, editor.value?.rows ?? [])) {
+        return settleEditorSave(operation, response, true)
+      }
+      if (response.revision === operation.request.revision) {
+        saveStatus.value = evidence?.bank_saved ? 'bank_saved' : 'same_revision'
+      } else {
+        saveStatus.value = 'newer_revision'
+      }
+    } catch {
+      if (operation !== null ? operationIsCurrent(operation)
+        : isEditorContextCurrent(context) && pendingEvidenceOperationId.value === operationId) saveStatus.value = 'unknown'
+    } finally {
+      if (operation !== null) releaseStaleSave(operation)
+    }
+  }
+
+  async function saveEditorChanges(
+    saver: (sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>,
+    loader: typeof fetchConfigEditor,
+  ): Promise<void> {
+    let operation = saveOperation.value
+    const continuing = operation !== null
+    const continuingBankSave = saveStatus.value === 'bank_saved'
+    if (operation !== null) {
+      if (!['same_revision', 'bank_saved'].includes(saveStatus.value) || !operationIsCurrent(operation)) return
+    } else {
+      if (sessionId.value === null || editor.value === null || !hasDirtyEditor.value || hasPendingSubmission.value) return
+      const request = buildSaveRequest()
+      operation = {
+        context: captureEditorContext(),
+        sessionId: sessionId.value,
+        request,
+        evidenceOperationId: evidenceOperationId(request),
+      }
+      saveOperation.value = operation
+      if (operation.evidenceOperationId !== undefined) {
+        pendingEvidenceOperationId.value = operation.evidenceOperationId
+        persistSafeIndex()
+      }
+    }
+    saveStatus.value = 'saving'
+    saveFailureReason.value = ''
+    reconciledSave.value = false
     mappingStatus.value = null
+    serverIssues.value = []
+    try {
+      const response = await saver(operation.sessionId, operation.request)
+      if (!operationIsCurrent(operation)) return
+      if (response.session_id === operation.sessionId) {
+        const { save_result, ...editorResponse } = response
+        if (save_result.config_saved && (!response.configured || response.revision === operation.request.revision)) {
+          saveStatus.value = 'unknown'
+          return checkEditorSave(loader)
+        }
+        return settleEditorSave(operation, editorResponse, save_result.config_saved, save_result.mapping_status)
+      }
+    } catch (error) {
+      if (!operationIsCurrent(operation)) return
+      if (continuingBankSave && error instanceof ApiError && error.code === 'config_generation_in_progress') {
+        saveStatus.value = 'bank_saved'
+        saveFailureReason.value = '本场有任务正在运行。请等任务结束后继续保存。'
+        return
+      }
+      if (error instanceof ApiError && error.code === 'config_revision_conflict') {
+        if (continuing) {
+          saveStatus.value = 'unknown'
+          return checkEditorSave(loader)
+        }
+        markConflict()
+        return
+      }
+      if (!isAmbiguousWriteError(error) && !(error instanceof ApiError
+        && (error.kind === 'contract' || (error.status ?? 0) >= 500))) {
+        recordServerIssues(error)
+        noteSaveFailed(error instanceof ApiError && error.status === 422
+          ? '请查看评分依据检查结果。' : '请检查连接后重试。')
+        return
+      }
+    } finally {
+      releaseStaleSave(operation)
+    }
+    saveStatus.value = 'unknown'
+    return checkEditorSave(loader)
+  }
+
+  function acceptLatestEditor(value: ConfigEditorResponse): void {
+    if (sessionId.value !== value.session_id) return
+    if (hasPendingEditorSave.value) {
+      if (saveStatus.value !== 'newer_revision') return
+      saveOperation.value = null
+      pendingEvidenceOperationId.value = null
+    }
+    setEditor(value)
+  }
+
+  function stopUnconfirmedEvidenceSave(): void {
+    if (!evidenceReceiptMissing.value || saveStatus.value !== 'unknown'
+      || saveOperation.value !== null || pendingEvidenceOperationId.value === null) return
+    finishPendingSave()
+    resetSave()
   }
 
   return {
@@ -1133,7 +1454,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     pendingGenerationMode, pendingJobRequestToken, pendingJobRequestKind,
     sourceLoading, sourceError,
     sourceDuplicates, duplicatesUnavailable, loadSourceDuplicates,
-    saveStatus, mappingStatus, hasDirtyEditor, hasPendingSubmission,
+    saveStatus, saveFailureReason, bankSaved, reconciledSave, mappingStatus, evidenceReceiptMissing, savedStructureQuestionIds,
+    hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave,
     effectiveEditorRows, effectiveTotalScore,
     canGenerate, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
     selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource,
@@ -1143,8 +1465,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     markJobSubmissionPending, clearGenerationSubmissionPending,
     reloadEditorForGeneration, loadSelectedSessionWorkspace,
     updateEditor, addEditorCommand, removeStructureCommand, captureEditorContext,
-    isEditorContextCurrent, recordServerIssues, noteSaveFailed, noteSaveUnknown,
-    buildSaveRequest, beginSave, markConflict, replaceWithAuthoritativeEditor,
-    replaceWithReconciledEditor,
+    isEditorContextCurrent, buildSaveRequest, saveEditorChanges, checkEditorSave, acceptLatestEditor,
+    stopUnconfirmedEvidenceSave,
   }
 })

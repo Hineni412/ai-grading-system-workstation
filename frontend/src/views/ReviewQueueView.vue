@@ -27,7 +27,7 @@ import { useReviewStudentNav } from '../components/review/useReviewStudentNav'
 import '../styles/review-queue.css'
 import '../styles/review-evidence.css'
 import '../styles/review-scoring.css'
-import { useReviewDraftStore } from '../stores/review-drafts'
+import { useReviewDraftStore, type ReviewTarget } from '../stores/review-drafts'
 import {
   useReviewQueueStore,
   type ReviewSort,
@@ -45,6 +45,8 @@ const reviewPage = ref<HTMLElement | null>(null)
 const batchSubmitting = ref(false)
 const feedback = ref('')
 const feedbackTone = ref<'success' | 'warning' | 'error'>('success')
+const deepSaveRefresh = ref<{ target: ReviewTarget; state: 'loading' | 'failed' } | null>(null)
+let deepSelectionVersion = 0
 const { mode, deepSwitching } = storeToRefs(reviewStore)
 const { selectQuestionFromRoute: selectQuestion, updateScope, refreshServerState, openStudentQuestion, syncValidatedQuery } = reviewStore
 const batchScrollTop = ref(0)
@@ -70,6 +72,14 @@ const {
   openStudentNav,
 } = studentNavContext
 
+watch([
+  () => sessionStore.selectedSessionId, () => reviewStore.contextGeneration,
+  () => reviewStore.selectedQuestionId, () => reviewStore.selectedReviewItemId, mode,
+], () => {
+  deepSelectionVersion += 1
+  deepSaveRefresh.value = null
+}, { flush: 'sync' })
+
 const { onKeydown, focusBatchScore } = useReviewKeyboard({
   mode,
   reviewPage,
@@ -92,6 +102,11 @@ const isImportSession = ref(false)
 watch(() => sessionStore.selectedSessionId, async (sessionId) => {
   isImportSession.value = false
   if (sessionId === null) return
+  const kind = sessionStore.currentSession?.kind
+  if (kind) {
+    isImportSession.value = kind === 'zhixue_import'
+    return
+  }
   try {
     const state = await fetchScoreImportState(sessionId)
     if (sessionStore.selectedSessionId === sessionId) {
@@ -148,13 +163,14 @@ function openGradingRun(): void {
 }
 
 async function retry(): Promise<void> {
+  if (deepSaveRefresh.value !== null) {
+    const { target, state } = deepSaveRefresh.value
+    if (state === 'failed') await refreshDeepSave(target)
+    return
+  }
   const sessionId = sessionStore.selectedSessionId
   if (sessionId === null) return
-  await refreshServerState(
-    sessionId,
-    reviewStore.selectedQuestionId ?? '',
-    reviewStore.selectedReviewItemId,
-  )
+  await refreshServerState(sessionId, reviewStore.selectedQuestionId ?? '', reviewStore.selectedReviewItemId)
 }
 
 async function confirmBatch(
@@ -229,33 +245,40 @@ async function closeDeepReview(): Promise<void> {
   if (scrollingElement) scrollingElement.scrollTop = batchScrollTop.value
 }
 
-async function handleDeepConfirmed(payload: {
-  reviewItemId: string
-}): Promise<void> {
-  const sessionId = sessionStore.selectedSessionId
-  const questionId = reviewStore.selectedQuestionId
-  const selectedReviewItemId = reviewStore.selectedReviewItemId
-  const selectionChanged =
-    selectedReviewItemId !== null
-    && selectedReviewItemId !== payload.reviewItemId
-  if (sessionId !== null && questionId !== null) {
-    await refreshServerState(
-      sessionId,
-      questionId,
-      selectionChanged ? selectedReviewItemId : payload.reviewItemId,
-    )
+function handleDeepConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
+  if (isCurrent()) void refreshDeepSave(target)
+}
+
+async function refreshDeepSave(target: ReviewTarget): Promise<void> {
+  const version = deepSelectionVersion
+  const stillViewing = () => !unmounting && version === deepSelectionVersion && mode.value === 'deep'
+    && sessionStore.selectedSessionId === target.sessionId && reviewStore.selectedQuestionId === target.questionId
+    && reviewStore.selectedReviewItemId === target.reviewItemId
+  if (!stillViewing()) return
+  feedback.value = ''
+  deepSaveRefresh.value = { target, state: 'loading' }
+  let returnToBatch = false
+  const refreshed = await reviewStore.refreshConfirmedScore(target.sessionId, target.questionId, () => {
+    if (!stillViewing()) return false
+    deepSaveRefresh.value = null
+    feedbackTone.value = 'success'
+    feedback.value = '此份评分已保存。'
+    returnToBatch = !resultsReturnPath.value
+    if (returnToBatch) mode.value = 'batch'
+    return true
+  })
+  if (!refreshed) {
+    if (stillViewing()) deepSaveRefresh.value = { target, state: 'failed' }
+    return
   }
-  feedbackTone.value = reviewStore.itemLoadState === 'error' ? 'warning' : 'success'
-  feedback.value = reviewStore.itemLoadState === 'error'
-    ? '此份评分已确认，但页面刷新失败；可安全重新加载。'
-    : '此份评分已确认。'
   // 成绩明细入口确认后留在深查页继续复核；其他入口维持返回行为。
-  if (!resultsReturnPath.value && !selectionChanged) {
+  if (returnToBatch && !unmounting && mode.value === 'batch'
+    && sessionStore.selectedSessionId === target.sessionId && reviewStore.selectedQuestionId === target.questionId) {
     await closeDeepReview()
     return
   }
-  if (resultsReturnPath.value && !selectionChanged) {
-    await nextTick()
+  await nextTick()
+  if (stillViewing()) {
     reviewPage.value
       ?.querySelector<HTMLInputElement>('.review-quick-score input')
       ?.focus()
@@ -335,9 +358,9 @@ onBeforeUnmount(() => {
 
 
     <FeedbackBanner
-      v-if="hasRetainedContentError"
+      v-if="deepSaveRefresh?.state === 'failed' || hasRetainedContentError"
       tone="warning"
-      title="评分内容刷新失败"
+      :title="deepSaveRefresh?.state === 'failed' ? '此份评分已保存。页面暂时无法刷新。' : '评分内容刷新失败'"
       :description="reviewStore.errorMessage"
       action-label="重新加载"
       @action="retry"
@@ -385,6 +408,7 @@ onBeforeUnmount(() => {
       :answer-panel-open="answerPanelOpen"
       :switching="deepSwitching"
       :stay-after-confirm="resultsReturnPath !== null"
+      :refreshing-saved-score="deepSaveRefresh !== null"
       @back="closeDeepReview"
       @student-nav="openStudentNav"
       @student-pick="openStudentPick"

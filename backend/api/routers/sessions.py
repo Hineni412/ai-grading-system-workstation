@@ -676,14 +676,18 @@ def get_session_progress(
 @router.get(
     "/sessions/{session_id}/question-bank-status",
     response_model=SessionQuestionBankAnalysisStatus,
+    response_model_exclude_none=True,
 )
 def session_question_bank_status(
     session_id: int,
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     service: QuestionBankReadService = Depends(get_question_bank_read_service),
-    taxonomy_suggestions: Any = Depends(get_taxonomy_suggestion_service),
+    include_taxonomy: bool = True,
 ) -> SessionQuestionBankAnalysisStatus:
     _require_session(sessions, session_id)
+    status = service.session_analysis_status(session_id)
+    if not include_taxonomy:
+        return SessionQuestionBankAnalysisStatus(**status)
 
     def question_refs(question_ids: Sequence[int]) -> list[dict[str, Any]]:
         # Keep the full reader's boundary and its existing count fallback.
@@ -693,12 +697,12 @@ def session_question_bank_status(
             question_ids=tuple(question_ids), page_size=500,
         )).items
 
-    proposal_page = taxonomy_suggestions.proposal_summary(question_ref_loader=question_refs)
+    proposal_page = get_taxonomy_suggestion_service().proposal_summary(question_ref_loader=question_refs)
     pending_taxonomy_count = int(
         proposal_page.get("counts", {}).get("pending", 0)
     )
     return SessionQuestionBankAnalysisStatus(
-        **service.session_analysis_status(session_id),
+        **status,
         pending_taxonomy_count=pending_taxonomy_count,
     )
 
@@ -958,6 +962,12 @@ def retry_session_question_bank_sync(
             409,
             "question_bank_sync_in_progress",
             "Question-bank import or tagging is still running.",
+            {"job_id": int(job_id)},
+        )
+    if source_job.result.get("outcome") == "stale":
+        raise ApiError(
+            409, "question_bank_sync_retry_not_available",
+            "本次同步已失效，请查看当前考试的题库状态。",
             {"job_id": int(job_id)},
         )
     if (

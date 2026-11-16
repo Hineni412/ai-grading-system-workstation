@@ -21,7 +21,9 @@ from backend.domain_models import (
     SecondaryError,
     detail_ai_score,
 )
-from backend.grading_workflow import preflight_match_status, rubric_scoring_item_scores
+from backend.grading_workflow import (
+    preflight_match_status, resolve_legacy_scan_matches, rubric_scoring_item_scores, teacher_lock_scale_changed,
+)
 from backend.llm.execution import execution_snapshot_from_profile
 from backend.question_id_contract import QuestionIdCatalog
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
@@ -60,6 +62,7 @@ from backend.llm.request_pacer import RequestPacer
 from backend.scan_grading.scanner import (
     STUDENT_NAME_REGION_ALIASES,
     ScanAnalysis,
+    ScanIssue,
     Scanner,
     student_name_region_from_regions,
 )
@@ -230,17 +233,7 @@ class GradingService:
         current_max_scores = rubric_scoring_item_scores(rubric)
         for lock in teacher_locks:
             locked_question_id = str(lock["question_id"])
-            current_max_score = current_max_scores.get(locked_question_id)
-            if (
-                current_max_score is None
-                or abs(
-                    float(lock.get("max_score") or 0)
-                    - current_max_score
-                )
-                > 1e-6
-                or float(lock.get("score_awarded") or 0)
-                > current_max_score + 1e-6
-            ):
+            if teacher_lock_scale_changed(lock, current_max_scores):
                 raise ValueError(
                     "教师最终分所用满分与当前评分依据不一致，"
                     "请先在人工批改中重新确认后再启动 AI 批改"
@@ -1633,16 +1626,7 @@ def apply_scan_manual_decisions(
             )
         )
 
-    # Compatible scan snapshots may store only a name. Resolve it once, before
-    # duplicate checks and attendance, and never choose among homonyms.
-    for group in result:
-        if group.student_id is None:
-            candidates = [s for s in students if str(s.get("name") or "").strip() == group.student_name.strip()]
-            if len(candidates) != 1:
-                raise ValueError("答卷归属存在冲突，请返回扫描预检按学号和班级确认学生。")
-            group.student_id = int(candidates[0]["id"])
-
-    final = preflight_match_status({"groups": [
+    match_snapshot = {"groups": [
         {
             "id": str(index), "student_id": group.student_id,
             "student_name": group.student_name, "detected_name": group.detected_name,
@@ -1651,12 +1635,27 @@ def apply_scan_manual_decisions(
             "front_media_url": str(group.front_image), "back_media_url": str(group.back_image),
         }
         for index, group in enumerate(result)
-    ]}, students)
+    ]}
+    resolve_legacy_scan_matches(match_snapshot, students)
+    resolved = []
+    unresolved: list[ScanIssue] = []
+    for group, row in zip(result, match_snapshot["groups"], strict=True):
+        if row["student_id"] is None:
+            unresolved.append(ScanIssue(
+                issue_id=f"legacy_unmatched_{len(unresolved) + 1}", issue_type="needs_confirmation",
+                message="请按学号和班级确认学生。", front_image=group.front_image, back_image=group.back_image,
+                source_label=group.source_label, detected_name=group.detected_name or group.student_name,
+            ))
+            continue
+        group.student_id = row["student_id"]
+        resolved.append(group)
+    final = preflight_match_status(match_snapshot, students)
     if final["conflicts"]:
         # Before attendance, paper registration, score writes or model requests.
         raise ValueError("答卷归属存在冲突，请返回扫描预检处理后再批改。")
     analysis.issues = [issue for issue in analysis.issues if issue.issue_id not in decided_issue_ids]
-    return result
+    analysis.issues.extend(unresolved)
+    return resolved
 
 
 def _apply_manual_decisions(

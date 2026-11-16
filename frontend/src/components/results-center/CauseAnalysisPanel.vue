@@ -2,6 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
+import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
@@ -18,7 +19,7 @@ import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 
-const props = defineProps<{ sessionId: number | null }>()
+const props = defineProps<{ sessionId: number | null; pipelineJob?: JobResponse | null }>()
 
 const overview = ref<CauseOverview | null>(null)
 const loading = ref(false)
@@ -74,7 +75,12 @@ const themeOptions = computed(() => {
 
 async function load(): Promise<void> {
   controller?.abort()
-  if (props.sessionId === null) { overview.value = null; return }
+  if (props.sessionId === null) {
+    overview.value = null
+    loading.value = false
+    errorText.value = ''
+    return
+  }
   const current = new AbortController()
   controller = current
   loading.value = true
@@ -88,15 +94,23 @@ async function load(): Promise<void> {
     if (controller === current) loading.value = false
   }
 }
-watch([() => props.sessionId, scope], load, { immediate: true })
-watch([() => props.sessionId, scope], () => {
-  openTheme.value = null
-  detailTarget.value = null
-  themeEdit.value = null
-  expandedCategories.value.clear()
-  expandedStudents.value.clear()
-  showAllRepeatStudents.value = false
+const finishedPipelineId = computed(() => {
+  const job = props.pipelineJob
+  return job && TERMINAL_JOB_STATUSES.has(job.status) ? job.id : null
 })
+watch([() => props.sessionId, scope, finishedPipelineId], ([sessionId, className, jobId], [previousSession, previousClass]) => {
+  const newScope = sessionId !== previousSession || className !== previousClass
+  if (newScope) {
+    overview.value = null
+    openTheme.value = null
+    detailTarget.value = null
+    themeEdit.value = null
+    expandedCategories.value.clear()
+    expandedStudents.value.clear()
+    showAllRepeatStudents.value = false
+  }
+  if (newScope || jobId !== null) void load()
+}, { immediate: true })
 onBeforeUnmount(() => controller?.abort())
 
 function showDetail(target: CauseDetailTarget, event: Event): void {
@@ -144,11 +158,21 @@ async function saveThemeEdit(): Promise<void> {
       <span class="cause-overview__warn">含学生姓名，请勿直接外发</span>
     </div>
     <p class="cause-overview__caption">按涉及人数排序</p>
-    <StatePanel v-if="loading" kind="loading" title="正在读取错因分析" />
-    <StatePanel v-else-if="errorText" kind="error" title="错因分析暂时无法读取" :description="errorText" retry-label="重新加载" @retry="load" />
-    <StatePanel v-else-if="overview && !overview.categories.length" kind="empty" title="本场还没有整理错因" description="点页面顶部「AI 整理」。" />
+    <StatePanel
+      v-if="errorText"
+      kind="error"
+      :title="overview ? '错因分析刷新失败' : '错因分析暂时无法读取'"
+      :description="overview ? '仍显示上次读取的内容。' : errorText"
+      :detail="overview ? errorText : undefined"
+      retry-label="重新加载"
+      @retry="load"
+    />
+    <StatePanel v-if="loading && !overview" kind="loading" title="正在读取错因分析" />
+    <StatePanel v-else-if="overview && !overview.categories.length" kind="empty"
+      :title="errorText || loading ? '上次读取的内容没有错因' : '本场还没有整理错因'"
+      :description="errorText || loading ? undefined : '点页面顶部「AI 整理」。'" />
     <template v-else-if="overview">
-      <p v-if="overview.themes_state.unmapped_patterns > 0" class="cause-overview__banner" data-testid="cause-unmapped">
+      <p v-if="!errorText && !loading && overview.themes_state.unmapped_patterns > 0" class="cause-overview__banner" data-testid="cause-unmapped">
         本场有 {{ overview.themes_state.unmapped_patterns }} 条错法尚未归成主题，暂按原名称显示；点页面顶部「AI 整理」可归类（约 1 次小请求）。
       </p>
       <div class="cause-overview__cards">
@@ -228,7 +252,6 @@ async function saveThemeEdit(): Promise<void> {
         </aside>
       </div>
     </template>
-
     <CauseDetailDrawer v-if="overview" :session-id="overview.session.id" :session-name="overview.session.name" :themes="themes" :target="detailTarget" :class-name="scope" @close="detailTarget = null" @restore-focus="restoreDetailFocus" />
 
     <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">

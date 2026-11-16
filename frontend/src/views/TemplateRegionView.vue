@@ -23,7 +23,10 @@ const { confirm } = useConfirm()
 const routeSessionId = computed(() => Number(route.params.sessionId))
 const isImportSession = ref(false)
 const finishing = ref(false)
-const draftSaveLabel = computed(() => store.saveState === 'saving' ? '正在保存草稿…'
+const retryingSnapshot = ref(false)
+const draftSaveLabel = computed(() => store.draftSyncPending ? '草稿页序待同步'
+  : store.snapshotPending ? (store.hasUnsavedEdits ? '本页修改待保存' : '确认快照待补写')
+  : store.saveState === 'saving' ? '正在保存草稿…'
   : store.saveState === 'saved' && !store.hasUnsavedWork ? '草稿已保存'
     : ['error', 'conflict'].includes(store.saveState) ? '草稿尚未保存'
       : store.hasUnsavedWork ? '有未保存的更改' : '按原图像素记录')
@@ -41,7 +44,10 @@ function syncFocusLayout(enabled: boolean): void {
 
 function pageStats(page: PageRole) {
   const regions = store.editorState.regions.filter((item) => item.page === page)
-  const bound = regions.filter((item) => item.mapped_question_id !== null).length
+  const invalidBindings = new Set(store.workspace?.issues
+    .filter((issue) => issue.code === 'unknown_question_id').map((issue) => issue.region_uuid))
+  const bound = regions.filter((item) => item.mapped_question_id !== null
+    && !invalidBindings.has(item.region_uuid)).length
   const regionIds = new Set(regions.map((item) => item.region_uuid))
   const issues = store.workspace?.issues.filter((item) => item.region_uuid !== null
     && regionIds.has(item.region_uuid)).length ?? 0
@@ -81,12 +87,12 @@ function loadRoute(): void {
   }).catch(() => { void store.load(id) })
 }
 async function finish(): Promise<void> {
-  if (finishing.value || store.autoProposalState === 'loading') return
+  if (finishing.value || store.assignmentBusy || store.hasBindingIssues || store.autoProposalState === 'loading') return
   finishing.value = true
   try {
     if (!await confirm({ title: '保存为正式版本？', message: commitSummary.value, confirmLabel: '保存' })) return
     const result = await store.commit()
-    if (result?.committed && !result.snapshot_pending) await openGradingRun()
+    if (result?.committed && !result.snapshot_pending && store.templateReady) await openGradingRun()
   } finally {
     finishing.value = false
   }
@@ -100,8 +106,13 @@ async function reloadServerDraft(): Promise<void> {
   await store.load(routeSessionId.value)
 }
 async function retrySnapshotAndContinue(): Promise<void> {
-  await store.retrySnapshot()
-  if (store.readOnly && !store.snapshotPending) await openGradingRun()
+  if (retryingSnapshot.value) return
+  retryingSnapshot.value = true
+  try {
+    if (await store.retrySnapshot()) await openGradingRun()
+  } finally {
+    retryingSnapshot.value = false
+  }
 }
 async function openGradingRun(): Promise<void> {
   const id = routeSessionId.value
@@ -167,7 +178,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
           :generation-submitted="store.scoringConfigured"
           :editor-ready="store.scoringConfigured"
           :template-present="store.workspace !== null"
-          :template-ready="store.workspace?.template_ready === true"
+          :template-ready="store.templateReady"
           :import-session="isImportSession"
           @select="selectStage"
         />
@@ -190,10 +201,9 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <AppButton type="button" variant="ghost" size="small" @click="store.load(routeSessionId)">重新读取</AppButton>
     </div>
     <section v-else-if="store.workspace && !isImportSession" class="template-regions-view__workspace">
-      <div class="template-regions-view__ruler" :data-state="store.readOnly ? 'confirmed' : 'draft'">
-        <strong>{{ store.readOnly ? '正式版本 · 只读' : '草稿标定中' }}</strong>
+      <div class="template-regions-view__ruler" :data-state="store.templateReady && store.readOnly ? 'confirmed' : 'draft'">
+        <strong>{{ store.snapshotPending ? '正式题框 · 待完成确认' : store.readOnly ? '正式版本 · 只读' : '草稿标定中' }}</strong>
         <span>{{ draftSaveLabel }}</span>
-        <span v-if="store.snapshotPending">正式区域已保存，确认快照待补写</span>
         <div v-if="store.editorReady" class="template-regions-view__faces app-segmented" aria-label="正反面题框状态">
           <button type="button" :aria-pressed="store.editorState.active_page === 'front'"
             @click="store.showPage('front')">正面 {{ pageCounts.front.total }} 框 · 已绑定 {{ pageCounts.front.bound }} · 待处理 {{ pageCounts.front.pending }} · 异常 {{ pageCounts.front.issues }}</button>
@@ -217,9 +227,13 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
           <AppButton v-else type="button" variant="secondary" :disabled="!store.canAutoPropose" @click="regenerate">重新自动框题</AppButton>
         </div>
         <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
+        <FeedbackBanner v-if="store.draftSyncPending" role="alert" tone="warning"
+          :description="store.workspace.draft.reason ?? '样卷正反面已交换，请继续同步草稿。'" />
         <FeedbackBanner v-if="store.saveState === 'error'" role="alert" tone="error" :title="store.errorMessage" description="请保留当前页面，点击重试保存。保存成功后此提示会消失。" action-label="重试保存草稿" @action="store.flushDraft" />
         <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" :title="store.errorMessage" description="自动保存已暂停，当前画框仍保留在本页；读取服务器草稿前会再次确认。" action-label="读取服务器草稿" @action="reloadServerDraft" />
-        <FeedbackBanner v-if="store.draftChoiceRequired" role="status" tone="info" title="发现上次未完成的草稿" description="已保存的草稿可以继续查看。若样卷换过，使用前请核对题框位置。">
+        <FeedbackBanner v-if="store.draftChoiceRequired && !store.assignmentBusy" role="status" tone="info"
+          title="发现上次未完成的草稿" :description="store.workspace.draft.needs_template_check
+            ? '请先继续草稿，核对题框在当前样卷上的位置，再标定或交换正反面。' : '可继续上次保存的题框。'">
           <div class="template-regions-view__choice-actions">
             <AppButton type="button" variant="secondary" @click="store.continueDraft">继续上次草稿</AppButton>
             <AppButton type="button" variant="secondary" @click="store.restartFromFormal">从已确认题框重新开始</AppButton>
@@ -233,6 +247,9 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         :template="store.workspace.template"
         :status="store.uploadState"
         :assignment-status="store.assignmentState"
+        :draft-sync-pending="store.draftSyncPending"
+        :assignment-needs-retry="store.assignmentNeedsRetry"
+        :snapshot-pending="store.snapshotPending"
         @upload="replaceTemplate"
         @assign="store.assignFirstPageRole"
       />
@@ -244,8 +261,8 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         :manual-question-options="store.workspace.manual_question_options"
         :automatic-candidates="store.workspace.automatic_candidates"
         :issues="store.workspace.issues"
-        :read-only="store.readOnly || finishing"
-        :finish-disabled="finishing || store.autoProposalState === 'loading' || store.saveState === 'conflict'"
+        :read-only="store.readOnly || finishing || store.assignmentBusy"
+        :finish-disabled="finishing || store.hasBindingIssues || store.autoProposalState === 'loading' || store.saveState === 'conflict'"
         :active-page="store.editorState.active_page"
         :save-status="finishing ? '正在确认题框…' : draftSaveLabel"
         @update:model-value="store.updateEditor"
@@ -253,12 +270,14 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         @exit="router.push('/sessions')"
       />
       <div v-if="store.snapshotPending" class="template-regions-view__snapshot">
-        <p>答题区域已经正式保存，只差补写本机确认快照。</p>
-        <AppButton type="button" variant="secondary" @click="retrySnapshotAndContinue">重试生成确认快照</AppButton>
+        <p>{{ store.hasUnsavedEdits
+          ? '本页修改尚未保存。补写上一次确认快照后，系统会尝试继续保存本页草稿。'
+          : '题框已写入正式版本。请补写确认快照后继续批改。' }}</p>
+        <AppButton type="button" variant="secondary" :disabled="retryingSnapshot" @click="retrySnapshotAndContinue">重试生成确认快照</AppButton>
       </div>
-      <div v-else-if="store.readOnly" class="template-regions-view__snapshot template-regions-view__snapshot--confirmed">
+      <div v-else-if="store.readOnly && store.editorReady" class="template-regions-view__snapshot template-regions-view__snapshot--confirmed">
         <p>题框已保存，可重新编辑。</p>
-        <AppButton type="button" variant="secondary" @click="store.startEditingConfirmed">重新编辑题框草稿</AppButton>
+        <AppButton type="button" variant="secondary" :disabled="store.assignmentBusy" @click="store.startEditingConfirmed">重新编辑题框草稿</AppButton>
       </div>
     </section>
     <section v-else-if="!store.scoringConfigured" class="template-regions-view__prerequisite">

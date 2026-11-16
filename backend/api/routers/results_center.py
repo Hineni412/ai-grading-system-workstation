@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import asdict
-
 from fastapi import APIRouter, Depends
 
 from backend.api.dependencies import (
@@ -37,4 +35,4 @@ def get_results_center(
         session,
         manual_context=current_manual_context(session_id, workspace),
     )
-    return ResultsCenterResponse.model_validate(asdict(snapshot))
+    return ResultsCenterResponse.model_validate(snapshot, from_attributes=True)

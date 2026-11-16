@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ArrowLeft, ChevronRight, Pencil } from '@lucide/vue'
 import { vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
@@ -16,16 +17,21 @@ import {
 } from '../../api/class-analysis'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import type { KeyStepStats } from '../../api/step-diagnosis'
+import { fetchReviewItems, resolveReviewItem, type ResolvedReviewItem, type ReviewRubricSection } from '../../api/review'
 import { ApiError } from '../../api/errors'
-import { jobApi, TERMINAL_JOB_STATUSES } from '../../api/jobs'
+import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { formatPercent, formatScore } from '../../lib/format'
 import { useJobStore } from '../../stores/jobs'
 import { useResultsCenterStore } from '../../stores/results-center'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import ReviewAnswerPanel from '../review/ReviewAnswerPanel.vue'
+import { loadReviewRubric } from '../review/review-rubric-cache'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
+import PaperQuestionFocus from './PaperQuestionFocus.vue'
+import { buildStepMarks, hasStepMarks, teacherStepsFor, type StepMark } from './step-marks'
 import {
   combinedGroupMembers,
   groupStructureFor,
@@ -44,6 +50,7 @@ const props = defineProps<{
   focusQuestion?: string | null
   initialClass?: string | null
   importSession?: boolean
+  pipelineJob?: JobResponse | null
 }>()
 
 const emit = defineEmits<{
@@ -63,17 +70,28 @@ const selectedClass = ref(props.initialClass ?? '')
 const listRoot = ref<HTMLElement | null>(null)
 const sortMode = ref<'rate' | 'type' | 'step'>('rate')
 const selectedStepKey = ref<string | null>(null)
-const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const loadState = ref<'idle' | 'loading' | 'refreshing' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
 const questionDetail = ref<ClassAnalysisQuestion | null>(null)
 const questionDetailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 let questionController: AbortController | null = null
+let questionReadKey: string | null = null
 let loadGeneration = 0
 let loadController: AbortController | null = null
 const expandedBands = ref(new Set<string>())
 const expandedCauses = ref(new Set<string>())
 // 打开的 <details> 键；证据内容只在打开时渲染，减少长卷面的常驻 DOM。
 const openDetails = ref(new Set<string>())
+const causeSelection = ref<{ key: string; studentId: number | null } | null>(null)
+const causePreviewHeader = ref<HTMLElement | null>(null)
+const questionHeader = ref<HTMLElement | null>(null)
+let causeTrigger: HTMLElement | null = null
+const causePaperRetry = ref(0)
+const causePaper = ref<{
+  state: 'idle' | 'loading' | 'ready' | 'error'
+  item: ResolvedReviewItem | null
+  rubric: ReviewRubricSection | null
+}>({ state: 'idle', item: null, rubric: null })
 const patternEdit = ref<{
   questionId: string
   kind: string
@@ -92,13 +110,12 @@ const KIND_CATEGORIES: Record<string, readonly CauseCategory[]> = {
 const activeJobId = computed(() => analysis.value?.active_job_id ?? null)
 
 const activeJob = computed(() => (
-  activeJobId.value === null ? null : jobStore.jobs[activeJobId.value] ?? null
+  props.pipelineJob ?? (activeJobId.value === null ? null : jobStore.jobs[activeJobId.value] ?? null)
 ))
 
 const generating = computed(() => {
-  if (analysis.value?.status === 'generating') return true
-  return activeJob.value !== null
-    && !TERMINAL_JOB_STATUSES.has(activeJob.value.status)
+  if (activeJob.value) return !TERMINAL_JOB_STATUSES.has(activeJob.value.status)
+  return analysis.value?.status === 'generating'
 })
 
 const data = computed(() => analysis.value?.data ?? null)
@@ -109,17 +126,28 @@ const causeStatusText = computed(() => {
   const organizeTip = analysis.value?.auto_generate === false
     ? '点页面顶部「AI 整理」。'
     : '复核完成后自动整理，或点页面顶部「AI 整理」。'
-  const questionStates = state?.question_states
-  if (questionStates?.stale) return `${questionStates.stale} 题作答或批语已变化，显示上次整理结果；${organizeTip}`
-  if (!state || state.status === 'not_generated') return state?.failed_questions
-    ? `错因整理未完成，保留原始理由；${organizeTip}`
-    : state?.stale ? `作答、批语或题目依据已变化；${organizeTip}` : `当前按原始表述合并；${organizeTip}整理后可结合真实作答。`
-  if (state.status === 'partial') return `部分题目已整理，${state.pending_questions} 题仍显示原始理由；${organizeTip}`
-  return ''
+  if (!state || state.status === 'not_generated') return `当前按原始表述合并。${organizeTip}`
+  const notes: string[] = []
+  if (state.failed_update_question_ids.length) {
+    notes.push(`${state.failed_update_question_ids.join('、')} 更新失败，仍显示已保存的错因。需要再更新时，请勾选「更新本场已保存结果」。`)
+  }
+  const failedWithoutResult = state.failed_question_ids.filter(id => !state.failed_update_question_ids.includes(id))
+  if (failedWithoutResult.length) {
+    notes.push(`${failedWithoutResult.join('、')} 整理未完成，仍显示原始理由。点「AI 整理」可重新处理。`)
+  }
+  if (state.question_states.stale) {
+    notes.push(`${state.question_states.stale} 道题需要更新，仍显示已保存的错因。`)
+  }
+  if (notes.length === 0 && state.status === 'partial') {
+    notes.push(`${state.pending_questions} 道题仍显示原始理由。${organizeTip}`)
+  }
+  return notes.join(' ')
 })
 const diagnosticQuestions = computed(() => {
   const questions = (data.value?.questions ?? []).map((question) => (
-    question.question_id === questionDetail.value?.question_id ? questionDetail.value : question
+    question.question_id === questionDetail.value?.question_id
+      ? { ...questionDetail.value, key_steps: questionDetail.value.key_steps ?? question.key_steps }
+      : question
   ))
   return questions.map((question) => {
       const sub = subQuestionLabelFor(question.question_id, question.stem_summary, questions)
@@ -159,7 +187,9 @@ const diagnosticQuestions = computed(() => {
               ? evidenceStudentCount(entries.flatMap((cause) => cause.evidence ?? []))
               : entries.reduce((total, cause) => total + cause.count, 0)
           }`).join(' · ') : null
-        return { kind, label, key: `${question.question_id}:${kind}`, causes, count, categoryText }
+        const firstCategory = causes[0]?.category
+        const sharedCategory = causes.every((cause) => cause.category === firstCategory) ? firstCategory : undefined
+        return { kind, label, key: `${question.question_id}:${kind}`, causes, count, categoryText, sharedCategory }
       }).filter((section) => section.causes.length)
       return {
         ...question,
@@ -247,7 +277,9 @@ const hotspotQuestions = computed(() => {
   const rows: { questionId: string; step: KeyStepStats }[] = []
   for (const question of diagnosticQuestions.value) {
     for (const step of question.key_steps ?? []) {
-      if (step.key_steps.some((target) => target.key === key)) rows.push({ questionId: question.question_id, step })
+      if (Object.values(step.counts).some(Boolean) && step.key_steps.some((target) => target.key === key)) {
+        rows.push({ questionId: question.question_id, step })
+      }
     }
   }
   return rows.sort((a, b) => (b.step.counts.independent ?? 0) - (a.step.counts.independent ?? 0)
@@ -278,6 +310,127 @@ const selectedQuestion = computed(() => (
   sortedQuestions.value.find((question) => question.question_id === selectedQuestionId.value) ?? null
 ))
 
+function causeKey(cause: ClassCause): string {
+  return `${cause.kind ?? 'legacy'}:${cause.reason}`
+}
+
+function studentsForCause(question: ClassAnalysisQuestion, cause: ClassCause) {
+  const remaining = new Set(cause.evidence?.flatMap(evidence => evidence.student_ids))
+  return question.records.filter((record): record is QuestionRecord & { student_id: number } => (
+    record.student_id !== undefined && remaining.delete(record.student_id)
+  ))
+}
+
+const activeCause = computed(() => {
+  const key = causeSelection.value?.key
+  if (!key || !questionDetail.value) return null
+  return selectedQuestion.value?.causeSections.flatMap(section => section.causes)
+    .find(cause => causeKey(cause) === key) ?? null
+})
+
+const activeCauseStudents = computed(() => activeCause.value && selectedQuestion.value
+  ? studentsForCause(selectedQuestion.value, activeCause.value)
+  : [])
+
+const causeStudent = computed(() => activeCauseStudents.value.find(
+  student => student.student_id === causeSelection.value?.studentId,
+) ?? activeCauseStudents.value[0] ?? null)
+
+const causeObservations = computed(() => {
+  const cause = activeCause.value
+  if (!cause) return []
+  const variants = cause.manifestations?.length ? cause.manifestations
+    : [{ description: '', source_question_id: null, evidence: cause.evidence ?? [] }]
+  return variants.map(variant => ({
+    description: variant.description,
+    sourceQuestionId: variant.source_question_id,
+    rows: causeEvidenceRows(cause, variant, causeStudent.value?.student_id),
+  })).filter(observation => observation.rows.length > 0)
+})
+
+const extraCauseComment = computed(() => causeObservations.value.some(observation => observation.rows.some(row => row.comment))
+  ? ''
+  : causeStudent.value?.deduction_reason || causeStudent.value?.error_summary || '')
+
+const causeMarks = computed<StepMark[]>(() => {
+  const { item, rubric } = causePaper.value
+  const studentId = causeStudent.value?.student_id
+  if (!item || item.student_id !== studentId || item.question_id !== selectedQuestionId.value) return []
+  const teacherSteps = teacherStepsFor(item)
+  if (item.teacher_locked && !teacherSteps) return []
+  const marks = buildStepMarks(item, rubric, teacherSteps)
+  const selected = new Set<StepMark>()
+  for (const evidence of activeCause.value?.evidence ?? []) {
+    const step = evidence.matched_step
+    if (!step || !evidence.student_ids.includes(studentId)) continue
+    const matches = marks.filter(mark => mark.stepId === step.step_id
+      && (!step.part_id || !mark.partId || mark.partId === step.part_id))
+    const mark = matches[0]
+    if (matches.length !== 1 || !mark?.box) continue
+    const lost = teacherSteps
+      ? mark.displayScore < mark.maxScore
+      : mark.carriedFrom === null && mark.achievement !== 'full' && mark.achievement !== 'equivalent'
+    if (lost) selected.add(mark)
+  }
+  return [...selected].map(mark => ({ ...mark, tone: mark.tone === 'warning' ? 'warning' : 'danger' }))
+})
+
+async function selectCause(cause: ClassCause, event: MouseEvent): Promise<void> {
+  if (!cause.evidence?.length) return
+  if (activeCause.value === cause) {
+    causeSelection.value = null
+    return
+  }
+  causeTrigger = event.currentTarget as HTMLElement
+  causeSelection.value = { key: causeKey(cause), studentId: null }
+  await nextTick()
+  causePreviewHeader.value?.scrollIntoView?.({ block: 'nearest' })
+}
+
+async function selectCauseStudent(studentId: number): Promise<void> {
+  if (!causeSelection.value || causeStudent.value?.student_id === studentId) return
+  causeSelection.value = { ...causeSelection.value, studentId }
+  await nextTick()
+  causePreviewHeader.value?.scrollIntoView?.({ block: 'nearest' })
+}
+
+async function returnToQuestion(): Promise<void> {
+  causeSelection.value = null
+  await nextTick()
+  questionHeader.value?.scrollIntoView?.({ block: 'nearest' })
+  causeTrigger?.focus({ preventScroll: true })
+}
+
+watch([() => props.sessionId, selectedClass, selectedQuestionId, () => sortMode.value === 'step'], () => {
+  causeSelection.value = null
+  causeTrigger = null
+})
+
+watch(
+  [() => props.sessionId, selectedQuestionId, () => causeStudent.value?.student_id, questionDetail, causePaperRetry],
+  async ([sessionId, questionId, studentId, detail], _, onCleanup) => {
+    causePaper.value = { state: 'idle', item: null, rubric: null }
+    if (sessionId === null || questionId === null || studentId === undefined || !detail) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    causePaper.value.state = 'loading'
+    try {
+      const items = await fetchReviewItems(sessionId, questionId, { studentId, scope: 'all', signal: controller.signal })
+      if (controller.signal.aborted) return
+      const sameStudent = items.filter(item => item.student_id === studentId)
+      const entry = sameStudent.find(item => item.question_id === questionId)
+        ?? (sameStudent.length === 1 ? sameStudent[0] ?? null : null)
+      const item = entry ? resolveReviewItem(entry) : null
+      const rubric = item && hasStepMarks(item) && item.media.originals_available !== false
+        ? await loadReviewRubric(sessionId, item.question_id).catch(() => null)
+        : null
+      if (!controller.signal.aborted) causePaper.value = { state: 'ready', item, rubric }
+    } catch {
+      if (!controller.signal.aborted) causePaper.value.state = 'error'
+    }
+  },
+)
+
 function selectQuestion(questionId: string): void {
   if (sortMode.value === 'step') sortMode.value = 'rate'
   if (questionId === selectedQuestionId.value && route.query.question === questionId) return
@@ -297,26 +450,40 @@ watch(selectedQuestionId, async (questionId) => {
 
 watch(
   [selectedQuestionId, selectedClass, () => props.sessionId, analysis],
-  async ([questionId, className, sessionId]) => {
-    questionController?.abort()
-    questionDetail.value = null
-    questionDetailState.value = 'idle'
-    if (questionId === null || sessionId === null || analysis.value === null) return
-    const controller = new AbortController()
-    questionController = controller
-    questionDetailState.value = 'loading'
-    try {
-      const response = await classAnalysisApi.getClassAnalysis(
-        sessionId, controller.signal, className, 'summary', questionId,
-      )
-      if (controller.signal.aborted) return
-      questionDetail.value = response.data?.questions.find((question) => question.question_id === questionId) ?? null
-      questionDetailState.value = questionDetail.value ? 'ready' : 'error'
-    } catch {
-      if (!controller.signal.aborted) questionDetailState.value = 'error'
-    }
+  ([questionId, className, sessionId]) => {
+    if (analysis.value === null || loadState.value === 'loading') return
+    if (questionId === null || sessionId === null) clearQuestionDetail()
+    else void loadQuestionDetail(sessionId, className, questionId)
   },
 )
+
+function clearQuestionDetail(): void {
+  questionController?.abort()
+  questionController = null
+  questionReadKey = null
+  questionDetail.value = null
+  questionDetailState.value = 'idle'
+}
+
+async function loadQuestionDetail(sessionId: number, className: string, questionId: string): Promise<void> {
+  const key = JSON.stringify([loadGeneration, sessionId, className, questionId])
+  if (key === questionReadKey) return
+  clearQuestionDetail()
+  questionReadKey = key
+  const controller = new AbortController()
+  questionController = controller
+  questionDetailState.value = 'loading'
+  try {
+    const response = await classAnalysisApi.getClassAnalysis(
+      sessionId, controller.signal, className, 'summary', questionId, Boolean(props.importSession),
+    )
+    if (controller.signal.aborted) return
+    questionDetail.value = response.data?.questions.find((question) => question.question_id === questionId) ?? null
+    questionDetailState.value = questionDetail.value ? 'ready' : 'error'
+  } catch {
+    if (!controller.signal.aborted) questionDetailState.value = 'error'
+  }
+}
 
 function onListKeydown(event: KeyboardEvent): void {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -422,41 +589,56 @@ watch(
 )
 
 watch(
-  () => activeJob.value?.status,
-  (status) => {
+  [() => activeJob.value?.id, () => activeJob.value?.status],
+  ([, status]) => {
     if (status !== undefined && TERMINAL_JOB_STATUSES.has(status)) {
-      if (props.sessionId !== null) invalidateClassAnalysis(props.sessionId)
-      void load()
+      void load(true)
     }
   },
 )
 
-async function load(): Promise<void> {
+async function load(fresh = false): Promise<void> {
   const sessionId = props.sessionId
   const generation = ++loadGeneration
   loadController?.abort()
   const controller = new AbortController()
   loadController = controller
+  errorMessage.value = ''
   if (sessionId === null) {
+    clearQuestionDetail()
     analysis.value = null
     loadState.value = 'idle'
     return
   }
   const requestedClass = selectedClass.value
-  const cached = cachedClassAnalysis(sessionId, requestedClass)
+  const cached = fresh ? null : cachedClassAnalysis(sessionId, requestedClass)
   if (cached) {
     // 总览和题目导航共用摘要；详情按所选题单独读取。
     analysis.value = cached
     loadState.value = 'ready'
+    if (selectedQuestionId.value !== null) void loadQuestionDetail(sessionId, requestedClass, selectedQuestionId.value)
     void ensureTracked(cached.active_job_id)
     return
-  } else {
-    loadState.value = 'loading'
+  }
+  const keepSummary = fresh && analysis.value !== null
+    && (analysis.value.selected_class ?? '') === requestedClass
+  loadState.value = keepSummary ? 'refreshing' : 'loading'
+  if (!keepSummary) {
+    clearQuestionDetail()
     expandedBands.value = new Set()
     expandedCauses.value = new Set()
     openDetails.value = new Set()
   }
-  errorMessage.value = ''
+  if (!fresh && analysis.value === null && !props.importSession && sortMode.value === 'rate') {
+    // 成绩总览已有同范围的题序和得分率。正式诊断返回后仍以其选题为准。
+    const known = cachedClassAnalysis(sessionId, requestedClass, 'results_overview')
+    if (known && (known.selected_class ?? '') === requestedClass) {
+      const questions = known.data?.questions ?? []
+      const requested = questions.find((question) => question.question_id === requestedQuestionId.value)
+      const first = requested ?? [...questions].sort(rateCompare)[0]
+      if (first) void loadQuestionDetail(sessionId, requestedClass, first.question_id)
+    }
+  }
   try {
     const next = await classAnalysisApi.getClassAnalysis(sessionId, controller.signal, requestedClass, 'overview')
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
@@ -467,9 +649,11 @@ async function load(): Promise<void> {
     void ensureTracked(next.active_job_id)
   } catch {
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
-    if (cached) return
-    loadState.value = 'error'
-    errorMessage.value = '班级分析暂时无法读取，请稍后重试。'
+    if (!keepSummary) clearQuestionDetail()
+    loadState.value = keepSummary ? 'ready' : 'error'
+    errorMessage.value = keepSummary
+      ? '仍显示上次读取的内容。'
+      : '班级分析暂时无法读取，请稍后重试。'
   }
 }
 
@@ -508,13 +692,23 @@ function evidenceStudentCount(items: ClassCauseEvidence[]): number {
   return new Set(items.flatMap((item) => item.student_ids)).size
 }
 
-function previousAnswersFor(
-  cause: ClassCause,
-  sourceQuestionId: string | null,
-  item: ClassCauseEvidence,
-): NonNullable<ClassCauseEvidence['previous_answers']> {
-  if (cause.kind !== 'carry_forward' || sourceQuestionId === null) return []
-  return (item.previous_answers ?? []).filter((previous) => previous.question_id === sourceQuestionId)
+function causeEvidenceRows(cause: ClassCause, variant: NonNullable<ClassCause['manifestations']>[number], studentId?: number) {
+  const evidence = studentId === undefined ? variant.evidence : variant.evidence.filter(item => item.student_ids.includes(studentId))
+  const rows = evidence.map((item) => {
+    const answer = item.student_answer?.trim() ?? ''
+    const steps = item.evidence_steps?.join('；').trim() ?? ''
+    const stepText = steps === answer ? '' : steps
+    const previousAnswers = cause.kind === 'carry_forward' && variant.source_question_id !== null
+      ? (item.previous_answers ?? []).filter((previous) => previous.question_id === variant.source_question_id)
+      : []
+    // 不同失分步骤可引用同一份作答。当前学生的相同文字只显示一次。
+    const key = JSON.stringify([
+      answer, stepText, item.text,
+      previousAnswers.map((previous) => [previous.question_id, previous.student_answer]),
+    ])
+    return [key, { key, answer, stepText, comment: item.text, previousAnswers }] as const
+  })
+  return [...new Map(rows).values()].filter(row => row.answer || row.stepText || row.comment || row.previousAnswers.length)
 }
 
 function canEditPattern(cause: ClassCause): boolean {
@@ -654,7 +848,8 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
         <div v-if="analysis" class="class-analysis__toolbar">
           <div class="class-analysis__scope-row">
           <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
-            aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load" />
+            aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load()" />
+          <slot name="scope-actions" />
           <p v-if="data" class="class-analysis__exam-meta">
             满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
               v-if="data.roster_absent.length"
@@ -664,14 +859,23 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           </p>
           <AppHelpTooltip v-if="data" label="统计口径">
             <p v-if="data?.step_diagnosis" data-testid="step-diagnosis-scope">有逐步记录 {{ data.step_diagnosis.students }} 人；教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条；教师最终分无可用步骤未计入 {{ data.step_diagnosis.excluded_teacher_total_only }} 条。记录按学生与题计数。</p>
-            <p>错因人数按当前班级的学生去重：同一学生同类只计一次，不同类可重复出现。展开条目可核对本题表现、作答与批语。</p>
+            <p>错因人数按当前班级的学生去重：同一学生同类只计一次，不同类可重复出现。点错因可查看学生本题的作答与批语。</p>
           </AppHelpTooltip>
           <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
           </div>
           <p v-if="data?.step_diagnosis?.excluded_teacher_total_only" class="class-analysis__step-scope" data-testid="step-diagnosis-excluded">
             {{ data?.step_diagnosis?.excluded_teacher_total_only }} 条教师最终分没有步骤记录，未计入关键步骤统计。
           </p>
-          <p v-if="causeStatusText" class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
+          <StatePanel
+            v-if="loadState === 'ready' && errorMessage"
+            kind="error"
+            title="试题诊断刷新失败"
+            :description="errorMessage"
+            retry-label="重新加载"
+            @retry="load(true)"
+          />
+          <p v-else-if="loadState === 'refreshing'" class="class-analysis__cause-status" role="status">正在读取最新的试题诊断…</p>
+          <p v-else-if="loadState === 'ready' && causeStatusText" class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
         </div>
         <p v-if="analysis?.small_sample" class="class-analysis__note" data-testid="small-sample-note">
           当前范围参考人数较少，比率指标解读需谨慎。
@@ -688,7 +892,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           title="班级分析暂时无法读取"
           :description="errorMessage"
           retry-label="重新加载"
-          @retry="load"
+          @retry="load()"
         />
         <StatePanel
           v-else-if="analysis?.status === 'no_data'"
@@ -740,7 +944,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     class="class-analysis__list-row" :class="{ 'is-selected': hotspot.key === selectedHotspot?.key }"
                     :aria-selected="hotspot.key === selectedHotspot?.key" :data-step-key="hotspot.key"
                     @click="selectKeyStep(hotspot.key)">
-                    <span class="class-analysis__list-head"><strong>{{ hotspot.name }}</strong><span>{{ hotspotRate(hotspot.independent, hotspot.observed) }}</span></span>
+                    <span class="class-analysis__list-head"><strong>{{ hotspot.name }}</strong><span class="class-analysis__list-rate">{{ hotspotRate(hotspot.independent, hotspot.observed) }}</span></span>
                     <span class="class-analysis__ratebar class-analysis__ratebar--low" aria-hidden="true"><i :style="{ width: hotspotRate(hotspot.independent, hotspot.observed) }"></i></span>
                     <span class="class-analysis__list-meta">独立失分 {{ hotspot.independent }}/{{ hotspot.observed }} 人 · {{ hotspot.questions.length }} 题</span>
                   </button>
@@ -866,7 +1070,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               </div>
             </div>
             <div v-else-if="selectedQuestion" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
-              <header class="class-analysis__detail-header">
+              <header ref="questionHeader" class="class-analysis__detail-header">
                 <strong>{{ selectedQuestion.question_id }}</strong>
                 <span>满分 {{ formatScore(selectedQuestion.max_score) }} 分</span>
                 <span>得分率 {{ formatPercent(selectedQuestion.class_rate) }}</span>
@@ -886,18 +1090,51 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 </span>
               </header>
               <div class="class-analysis__detail-columns">
-                <ReviewAnswerPanel
-                  v-if="props.sessionId !== null"
-                  :key="selectedQuestion.question_id"
-                  :session-id="props.sessionId"
-                  :question-id="selectedQuestion.question_id"
-                  embedded
-                  :import-session="importSession"
-                  :step-stats="selectedQuestion.key_steps"
-                  :available-step-keys="hotspots.map(hotspot => hotspot.key)"
-                  @select-key-step="selectKeyStep"
-                  class="class-analysis__embedded-panel"
-                />
+                <div v-if="props.sessionId !== null" v-show="!activeCause" class="class-analysis__original">
+                  <ReviewAnswerPanel
+                    :key="selectedQuestion.question_id"
+                    :session-id="props.sessionId"
+                    :question-id="selectedQuestion.question_id"
+                    embedded
+                    compact-question
+                    :import-session="importSession"
+                    :step-stats="selectedQuestion.key_steps"
+                    :available-step-keys="hotspots.map(hotspot => hotspot.key)"
+                    @select-key-step="selectKeyStep"
+                  />
+                </div>
+                <section v-if="activeCause" class="class-analysis__cause-paper" aria-label="学生本题作答">
+                  <header ref="causePreviewHeader" class="class-analysis__cause-paper-head">
+                    <div>
+                      <h3>{{ causeStudent ? `${causeStudent.student_name} · ${selectedQuestion.question_id}` : '作答记录' }}</h3>
+                      <p v-if="causeStudent" class="class-analysis__cause-paper-meta">
+                        <template v-if="causeStudent.class_name">{{ causeStudent.class_name }} · </template>
+                        {{ causeStudent.score === null ? '未记分' : `得分 ${formatScore(causeStudent.score)} / ${formatScore(selectedQuestion.max_score)} 分` }}
+                      </p>
+                    </div>
+                    <AppButton variant="ghost" size="small" @click="returnToQuestion">
+                      <template #leading><ArrowLeft :size="14" aria-hidden="true" /></template>
+                      回到题目
+                    </AppButton>
+                  </header>
+                  <StatePanel v-if="causePaper.state === 'loading'" compact kind="loading" title="正在读取答卷…" />
+                  <StatePanel v-else-if="causePaper.state === 'error'" compact kind="error" title="答卷暂时无法读取"
+                    retry-label="重试" @retry="causePaperRetry += 1" />
+                  <PaperQuestionFocus v-else-if="causePaper.item" :key="causePaper.item.review_item_id"
+                    :item="causePaper.item" :step-marks="causeMarks" :scale="1" cause />
+                  <p v-else class="class-analysis__cause-paper-meta">{{ causeStudent ? '没有可查看的答卷图片' : '这条错因没有关联到具体学生' }}</p>
+                  <div v-for="(observation, index) in causeObservations" :key="index" class="class-analysis__cause-manifestation">
+                    <p v-if="observation.description" class="class-analysis__cause-observation"><strong>本题表现</strong><QuestionHtmlBlock :text="observation.description" inline typeset-text /></p>
+                    <p v-if="observation.sourceQuestionId" class="class-analysis__cause-paper-meta">延续自 {{ observation.sourceQuestionId }}</p>
+                    <div v-for="row in observation.rows" :key="row.key" class="class-analysis__cause-evidence">
+                      <p v-if="row.answer"><strong>作答记录</strong><QuestionHtmlBlock :text="row.answer" inline typeset-text /></p>
+                      <p v-if="row.stepText"><strong>步骤记录</strong><QuestionHtmlBlock :text="row.stepText" inline typeset-text /></p>
+                      <p v-if="row.comment"><strong>原始批语</strong><QuestionHtmlBlock :text="row.comment" inline typeset-text /></p>
+                      <p v-for="previous in row.previousAnswers" :key="previous.question_id"><strong>{{ previous.question_id }} 作答</strong><QuestionHtmlBlock :text="previous.student_answer || '未记录作答文字'" inline typeset-text /></p>
+                    </div>
+                  </div>
+                  <p v-if="extraCauseComment" class="class-analysis__cause-observation"><strong>原始批语</strong><QuestionHtmlBlock :text="extraCauseComment" inline typeset-text /></p>
+                </section>
                 <div class="class-analysis__outcome">
                   <section class="class-analysis__outcome-section" aria-label="失分情况">
                     <h3>失分情况</h3>
@@ -989,54 +1226,43 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   <section class="class-analysis__outcome-section" aria-label="错因">
                     <h3>错因</h3>
                     <details v-for="section in selectedQuestion.causeSections" :key="section.kind" class="class-analysis__cause-category" :data-kind="section.kind" :open="section.kind === 'error' || section.kind === 'legacy'">
-                      <summary>{{ section.label }}<span v-if="section.count !== null"> · {{ section.count }} 人</span><span v-if="section.categoryText" class="class-analysis__cause-categories">（{{ section.categoryText }}）</span></summary>
-                      <ol class="class-analysis__causes">
-                        <li v-for="(cause, causeIndex) in (expandedCauses.has(section.key) ? section.causes : section.causes.slice(0, 5))" :key="cause.reason">
-                          <details
-                            v-if="cause.evidence?.length"
-                            class="class-analysis__cause-detail"
-                            @toggle="syncDetailOpen($event, `${section.key}#${causeIndex}`)"
+                      <summary>{{ section.label }}<span v-if="section.count !== null"> · {{ section.count }} 人</span><span v-if="section.categoryText" class="class-analysis__cause-categories">（{{ section.count !== null && section.sharedCategory ? section.sharedCategory : section.categoryText }}）</span></summary>
+                      <ol class="class-analysis__causes class-analysis__cause-list">
+                        <li v-for="cause in (expandedCauses.has(section.key) ? section.causes : section.causes.slice(0, 5))" :key="cause.reason" class="class-analysis__cause-row">
+                          <component
+                            :is="cause.evidence?.length ? 'button' : 'div'"
+                            :type="cause.evidence?.length ? 'button' : undefined"
+                            class="class-analysis__cause-summary"
+                            :class="{ 'is-selected': activeCause === cause }"
+                            :aria-expanded="cause.evidence?.length ? activeCause === cause : undefined"
+                            @click="selectCause(cause, $event)"
                           >
-                            <summary>
-                              <span v-if="cause.category" class="class-analysis__cause-tag" data-testid="cause-category">{{ cause.category }}</span>
-                              <span v-if="cause.pattern_status === 'candidate'" class="class-analysis__cause-tag class-analysis__cause-tag--new">新错法</span>
-                              <span v-if="cause.teacher_edited" class="class-analysis__cause-tag class-analysis__cause-tag--edited" data-testid="cause-teacher-edited">老师改过</span>
-                              <QuestionHtmlBlock :text="cause.reason" inline typeset-text /><b>{{ cause.count }} 人</b>
-                              <AppButton
-                                v-if="canEditPattern(cause)"
-                                type="button"
-                                class="class-analysis__cause-confirm"
-                                data-testid="cause-edit"
-                                variant="ghost" size="small" @click.stop.prevent="openPatternEdit(selectedQuestion, cause)"
-                              >修改</AppButton>
-                            </summary>
-                            <template v-if="openDetails.has(`${section.key}#${causeIndex}`)">
-                            <div v-for="(variant, variantIndex) in (cause.manifestations ?? [{ description: '', source_question_id: null, evidence: cause.evidence }])" :key="variantIndex" class="class-analysis__cause-manifestation">
-                              <p v-if="variant.description" class="class-analysis__cause-observation">本题表现：<QuestionHtmlBlock :text="variant.description" inline typeset-text /></p>
-                              <p v-if="variant.source_question_id" class="class-analysis__note">延续自 {{ variant.source_question_id }}</p>
-                              <div v-for="(item, index) in variant.evidence" :key="index" class="class-analysis__cause-evidence">
-                                <p v-if="item.student_answer"><strong>作答记录：</strong><QuestionHtmlBlock :text="item.student_answer" inline typeset-text /></p>
-                                <p v-else-if="cause.kind" class="class-analysis__note">未保存作答文字，具体原因以已有证据为限。</p>
-                                <p v-if="item.evidence_steps?.length"><strong>已有步骤记录：</strong><QuestionHtmlBlock :text="item.evidence_steps.join('；')" inline typeset-text /></p>
-                                <p><strong v-if="cause.kind">原始批语：</strong><QuestionHtmlBlock :text="item.text" inline typeset-text /></p>
-                                <p v-for="previous in previousAnswersFor(cause, variant.source_question_id, item)" :key="previous.question_id"><strong>{{ previous.question_id }} 作答：</strong><QuestionHtmlBlock :text="previous.student_answer || '未记录作答文字'" inline typeset-text /></p>
-                                <small>{{ causeStudents(selectedQuestion, item.student_ids) }}</small>
-                              </div>
-                            </div>
-                            </template>
-                          </details>
-                          <template v-else>
-                            <span v-if="cause.category" class="class-analysis__cause-tag">{{ cause.category }}</span>
-                            <span v-if="cause.teacher_edited" class="class-analysis__cause-tag class-analysis__cause-tag--edited" data-testid="cause-teacher-edited">老师改过</span>
-                            <QuestionHtmlBlock :text="cause.reason" inline typeset-text /><b>{{ cause.count }} 人</b>
-                            <AppButton
-                              v-if="canEditPattern(cause)"
-                              type="button"
-                              class="class-analysis__cause-confirm"
-                              data-testid="cause-edit"
-                              variant="ghost" size="small" @click="openPatternEdit(selectedQuestion, cause)"
-                            >修改</AppButton>
-                          </template>
+                            <ChevronRight v-if="cause.evidence?.length" :size="14" class="class-analysis__cause-chevron" aria-hidden="true" />
+                            <span class="class-analysis__cause-copy">
+                              <QuestionHtmlBlock :text="cause.reason" inline typeset-text />
+                              <span class="class-analysis__cause-meta">
+                                <span v-if="cause.category && cause.category !== section.sharedCategory" data-testid="cause-category">{{ cause.category }}</span>
+                                <span v-if="cause.evidence?.length && cause.pattern_status === 'candidate'" class="class-analysis__cause-meta--new">新错法</span>
+                                <span v-if="cause.teacher_edited" class="class-analysis__cause-meta--edited" data-testid="cause-teacher-edited">老师改过</span>
+                              </span>
+                            </span>
+                            <b>{{ cause.count }} 人</b>
+                          </component>
+                          <AppIconButton
+                            v-if="canEditPattern(cause)"
+                            class="class-analysis__cause-confirm"
+                            data-testid="cause-edit"
+                            label="修改错因"
+                            size="compact"
+                            @click="openPatternEdit(selectedQuestion, cause)"
+                          ><Pencil :size="14" aria-hidden="true" /></AppIconButton>
+                          <div v-if="activeCause === cause && activeCauseStudents.length" class="class-analysis__score-list class-analysis__cause-roster" role="group" aria-label="该错因的学生">
+                            <button v-for="student in activeCauseStudents" :key="student.student_id" type="button" class="class-analysis__score-chip"
+                              :aria-pressed="student.student_id === causeStudent?.student_id" @click="selectCauseStudent(student.student_id)">
+                              <span>{{ student.student_name }}<small v-if="activeCauseStudents.some(other => other.student_id !== student.student_id && other.student_name === student.student_name)">（{{ student.class_name }} {{ student.student_code }}）</small></span>
+                              <b v-if="student.score !== null">{{ formatScore(student.score) }} 分</b>
+                            </button>
+                          </div>
                         </li>
                       </ol>
                       <AppButton v-if="section.causes.length > 5" type="button" class="class-analysis__causes-toggle" :aria-expanded="expandedCauses.has(section.key)" variant="ghost" size="small" @click="toggleCauses(section.key)">

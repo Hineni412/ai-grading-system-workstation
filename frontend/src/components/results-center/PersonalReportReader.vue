@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ResultsCenterStudent } from '../../api/results-center'
-import { personalReportsApi, personalReportStatusText, type PersonalReportExam } from '../../api/personal-reports'
+import { personalReportsApi, personalReportStatusText, type PersonalReportExam, type PersonalReportState } from '../../api/personal-reports'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import { useJobStore } from '../../stores/jobs'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -11,11 +11,11 @@ import StatePanel from '../design-system/StatePanel.vue'
 
 const props = withDefaults(defineProps<{
   students: ResultsCenterStudent[]
+  reportStates: PersonalReportState[]
   studentId: number
   sessionId: number
   reportSessionId?: number
   volumeId?: string | null
-  initiallyDataOnly?: boolean
   importSession?: boolean
 }>(), { importSession: false })
 const emit = defineEmits<{
@@ -30,17 +30,18 @@ const exams = ref<PersonalReportExam[]>([])
 const loading = ref(false)
 const error = ref('')
 const message = ref('')
-const dataOnly = ref(props.initiallyDataOnly ?? false)
 const iframe = ref<HTMLIFrameElement | null>(null)
 const back = ref<{ focus?: () => void } | null>(null)
 const ready = ref(false)
 const student = computed(() => props.students.find(s => s.student_id === currentStudentId.value))
 const position = computed(() => props.students.findIndex(s => s.student_id === currentStudentId.value))
-const exam = computed(() => exams.value.find(e => e.session_id === reportSession.value))
+const exam = computed(() => exams.value.find(e => e.session_id === reportSession.value)
+  ?? (loading.value && reportSession.value === props.sessionId
+    ? props.reportStates.find(state => state.student_id === currentStudentId.value)
+    : undefined))
 const canRead = computed(() => exam.value && ['current', 'stale', 'old_prompt', 'missing'].includes(exam.value.status))
-const effectiveDataOnly = computed(() => dataOnly.value || exam.value?.status === 'missing')
 const src = computed(() => student.value && canRead.value ? personalReportsApi.htmlUrl(reportSession.value,
-  student.value.student_id, effectiveDataOnly.value, reportSession.value === props.sessionId, exam.value?.generated_at ?? '') : '')
+  student.value.student_id, exam.value?.status === 'missing', reportSession.value === props.sessionId, exam.value?.generated_at ?? '') : '')
 let controller: AbortController | null = null
 let previousOverflow = ''
 async function load() {
@@ -52,19 +53,17 @@ async function load() {
   exams.value = []
   try {
     const value = await personalReportsApi.exams(currentStudentId.value, props.volumeId, next.signal)
-    if (!next.signal.aborted) {
-      exams.value = value
-      if (['current', 'stale', 'old_prompt'].includes(exam.value?.status ?? '')) dataOnly.value = false
-    }
+    if (!next.signal.aborted) exams.value = value
   } catch { if (!next.signal.aborted) error.value = '本学期报告暂时无法读取，请重试。' }
   finally { if (controller === next) loading.value = false }
 }
-watch(currentStudentId, (_id, previous) => {
-  if (previous !== undefined) dataOnly.value = false
-  void load()
-}, { immediate: true })
-watch(reportSession, () => { dataOnly.value = false; message.value = '' })
+watch(currentStudentId, () => void load(), { immediate: true })
+watch(reportSession, () => { message.value = '' })
 watch(src, () => { ready.value = false })
+function bodyLoaded() {
+  const document = iframe.value?.contentDocument
+  ready.value = Boolean(document && !document.getElementById('report-details-loading'))
+}
 const watchedJobs = new Set<number>()
 function affectsReport(job: { job_type: string; payload: Record<string, unknown> }): boolean {
   if (job.job_type === 'report_export' && job.payload.report_type === 'personal_analysis_html') return true
@@ -150,14 +149,14 @@ onBeforeUnmount(() => {
       <FeedbackBanner v-else-if="exam?.status === 'missing' && !exam.read_error && !importSession" tone="info" description="AI 分析部分尚未整理：可在成绩中心顶部点「AI 整理」。" />
       <FeedbackBanner v-if="message" role="status" tone="success" :description="message" />
       <FeedbackBanner v-if="error" role="alert" tone="info" :description="error" />
-      <StatePanel v-if="loading" kind="loading" title="正在读取个人报告…" />
+      <StatePanel v-if="loading && !canRead" kind="loading" title="正在读取个人报告…" />
       <StatePanel
         v-else-if="importSession && reportSession === sessionId"
         kind="empty"
         title="导入的考试不生成个人报告"
         description="智学网导入的成绩已是教师最终分，成绩与排名在成绩明细中查看。"
       />
-      <iframe v-else-if="canRead" ref="iframe" :key="src" :src="src" class="personal-reader__body" title="个人报告正文" @load="ready = true" />
+      <iframe v-else-if="canRead" ref="iframe" :key="src" :src="src" class="personal-reader__body" title="个人报告正文" @load="bodyLoaded" />
       <StatePanel
         v-else
         :kind="error ? 'error' : 'empty'"

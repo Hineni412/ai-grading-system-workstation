@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
 
+from backend.llm.usage import is_truncation_finish_reason, response_diagnostics
 from question_bank.database.schema import connect
 from question_bank.atomic_files import write_json_atomic
 from question_bank.training_criteria.analysis import (
@@ -36,6 +37,10 @@ class AnalysisResponseArchive:
         # Old writers counted at different boundaries. In particular, an old
         # sending/0 record cannot reliably establish that nothing was sent.
         return "outcome_unknown"
+
+    @staticmethod
+    def incomplete(record: Mapping[str, Any]) -> bool:
+        return bool(record.get("output_incomplete") or record.get("output_truncated"))
 
     def __init__(self, data_root: Path) -> None:
         self.root = Path(data_root) / "question_bank" / "analysis_responses"
@@ -122,18 +127,21 @@ class AnalysisResponseArchive:
 
     def prepare(self, *, operation_id: str, request_id: str, model_name: str,
                 batch: PlannedAnalysisBatch, projection: str,
-                 request: Mapping[str, Any], type_only_question_ids: Sequence[int] = ()) -> dict[str, Any] | None:
+                request: Mapping[str, Any], type_only_question_ids: Sequence[int] = (),
+                criterion_revisions: Mapping[str, int] | None = None) -> dict[str, Any] | None:
         return self.prepare_request(operation_id=operation_id, request_id=request_id,
             model_name=model_name, projection=projection, request=request,
             question_sources={str(q.question_id): q.source_content_hash for q in batch.questions},
             taxonomy_contracts={str(q.question_id): q.taxonomy_snapshot.to_dict() for q in batch.questions},
-            type_only_question_ids=sorted(set(type_only_question_ids) & set(batch.question_ids)))
+            type_only_question_ids=sorted(set(type_only_question_ids) & set(batch.question_ids)),
+            criterion_revisions=criterion_revisions)
 
     def prepare_request(self, *, operation_id: str, request_id: str, model_name: str,
                         projection: str, request: Mapping[str, Any],
                         question_sources: Mapping[str, str], taxonomy_contracts: Mapping[str, Any],
                         type_only_question_ids: Sequence[int] = (),
                         normalize_saved_input: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+                        criterion_revisions: Mapping[str, int] | None = None,
                         ) -> dict[str, Any] | None:
         existing = self.load(operation_id, request_id)
         sources = dict(question_sources)
@@ -150,10 +158,11 @@ class AnalysisResponseArchive:
                 saved_input = normalize_saved_input(saved_input)
             if (existing.get("taxonomy_contracts") != dict(taxonomy_contracts)
                     or existing.get("requested_model_name") != model_name
+                    or ("criterion_revisions" in existing and existing["criterion_revisions"] != criterion_revisions)
                     or saved_input != dict(request)):
                 raise AnalysisRecoveryError("原请求输入已变化，请重新确认。", category="local_storage")
             return None
-        self._write({
+        record = {
             "operation_id": operation_id, "request_id": request_id,
             "created_at_ns": time.time_ns(), "state": "not_sent",
             "model_name": model_name, "projection": projection,
@@ -162,7 +171,10 @@ class AnalysisResponseArchive:
             "taxonomy_contracts": dict(taxonomy_contracts),
             "request": dict(request), "attempt": 0,
             "type_only_question_ids": list(type_only_question_ids),
-        })
+        }
+        if criterion_revisions is not None:
+            record["criterion_revisions"] = dict(criterion_revisions)
+        self._write(record)
         return None
 
     def record_attempt(self, operation_id: str, request_id: str, attempt: int, *,
@@ -178,12 +190,26 @@ class AnalysisResponseArchive:
         return lambda: self._write(record)
 
     def receive(self, operation_id: str, request_id: str, *, raw_text: str,
-                model_name: str, usage: Mapping[str, Any], latency_ms: int) -> dict[str, Any]:
+                model_name: str, usage: Mapping[str, Any], latency_ms: int,
+                provider_response: object | None = None) -> dict[str, Any]:
         record = self.load(operation_id, request_id)
         if record is None:
             raise AnalysisRecoveryError("请求回执缺失，已收到的返回尚未可靠保存。", category="response_archive")
         record.update(state="received", raw_response=raw_text, model_name=model_name,
                       usage=dict(usage), latency_ms=latency_ms)
+        if provider_response is not None:
+            reason = str(response_diagnostics(provider_response)["finish_reason"])
+            status = (provider_response.get("status") if isinstance(provider_response, Mapping)
+                      else getattr(provider_response, "status", None))
+            if reason:
+                record["finish_reason"] = reason
+            incomplete_status = status in ("incomplete", "failed", "cancelled")
+            if incomplete_status:
+                record["response_status"] = status
+            if is_truncation_finish_reason(reason):
+                record["output_truncated"] = True
+            if incomplete_status or reason == "content_filter" or record.get("output_truncated"):
+                record["output_incomplete"] = True
         if not record.get("attempt"):
             record["attempt"] = 1
         record['call_id'] = hashlib.sha256(f"{request_id}\0{record['attempt']}".encode('utf-8')).hexdigest()[:24]
@@ -220,6 +246,14 @@ class CombinedAnalysisRepository:
                 "WHERE operation_id IN (?,?,?) OR operation_id GLOB ? ORDER BY created_at,operation_id",
                 (root_operation, root_operation + ":tag", root_operation + ":evidence",
                  root_operation + ":volume:*"))]
+
+    def request_question_ids(self, operation_id: str) -> set[int]:
+        with connect(self.db_path) as connection:
+            return {int(row[0]) for row in connection.execute(
+                "SELECT DISTINCT question.value FROM question_analysis_requests, "
+                "json_each(question_ids_json) AS question WHERE operation_id=?",
+                (operation_id,),
+            )}
 
     def reconcile_request_return(self, record: Mapping[str, Any], *, accepted: bool) -> None:
         usage = record.get("usage") or {}
@@ -396,6 +430,23 @@ class CombinedAnalysisRepository:
                     "analysis request is no longer running"
                 )
 
+    def record_type_correction(
+        self, connection: sqlite3.Connection, operation_id: str, question: QuestionAnalysisInput,
+        correction: Mapping[str, Any],
+    ) -> None:
+        """Keep the existing operation recoverable across its own type correction."""
+        source_hash = question.source_content_hash
+        target_hash = question.with_question_type(str(correction["suggested_type"])).source_content_hash
+        evidence = encode_stored_json(json.dumps({"question_type_suggestion": dict(correction)}, ensure_ascii=False))
+        connection.execute(
+            """
+            UPDATE question_analysis_items SET source_content_hash=?, criteria_payload_json=?
+            WHERE operation_id=? AND question_id=? AND source_content_hash=?
+              AND criteria_status IN ('pending','failed')
+            """,
+            (target_hash, evidence, operation_id, question.question_id, source_hash),
+        )
+
     def save_projection(
         self,
         *,
@@ -465,6 +516,12 @@ class CombinedAnalysisRepository:
                 raise AnalysisConflictError(
                     "successful projection is immutable"
                 )
+            if projection == "training_criteria" and row["projection_payload"] is not None:
+                previous = load_stored_json(row["projection_payload"])
+                correction = previous.get("question_type_suggestion") if isinstance(previous, Mapping) else None
+                if isinstance(correction, Mapping) and correction.get("action") == "applied":
+                    stored_payload = json.dumps({**(payload or {}), "question_type_suggestion": correction},
+                                                ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             connection.execute(
                 f"""
                 UPDATE question_analysis_items

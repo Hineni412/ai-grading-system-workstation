@@ -139,7 +139,7 @@ watch(
     if (previous?.[1] !== sessionId) {
       mergedController?.abort()
       mergedController = null
-      mergedAnalysis.value = cachedClassAnalysis(sessionId, '')
+      mergedAnalysis.value = cachedClassAnalysis(sessionId, '', 'results_overview')
       void loadReviewNotes(sessionId)
     }
     void loadScope(scopeKey, sessionId)
@@ -172,7 +172,7 @@ async function loadScope(
   const analysisKey = `${sessionId}::${apiScope}`
   const generation = ++loadGeneration
   scopeController?.abort()
-  const cached = cachedClassAnalysis(sessionId, apiScope)
+  const cached = cachedClassAnalysis(sessionId, apiScope, 'results_overview')
   if (cached) {
     analysis.value = cached
     analysisState.value = 'ready'
@@ -195,10 +195,10 @@ async function loadScope(
       sessionId,
       controller.signal,
       apiScope,
-      'overview',
+      'results_overview',
     )
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
-    rememberClassAnalysis(sessionId, apiScope, result)
+    rememberClassAnalysis(sessionId, apiScope, result, 'results_overview')
     analysis.value = result
     analysisState.value = 'ready'
     shownAnalysisKey = analysisKey
@@ -212,7 +212,7 @@ async function loadScope(
 
 async function ensureMerged(sessionId: number): Promise<void> {
   if (mergedAnalysis.value || mergedController) return
-  const cached = cachedClassAnalysis(sessionId, '')
+  const cached = cachedClassAnalysis(sessionId, '', 'results_overview')
   if (cached) {
     mergedAnalysis.value = cached
     return
@@ -224,9 +224,9 @@ async function ensureMerged(sessionId: number): Promise<void> {
       sessionId,
       controller.signal,
       '',
-      'overview',
+      'results_overview',
     )
-    rememberClassAnalysis(sessionId, '', result)
+    rememberClassAnalysis(sessionId, '', result, 'results_overview')
     if (!controller.signal.aborted && props.sessionId === sessionId) {
       mergedAnalysis.value = result
     }

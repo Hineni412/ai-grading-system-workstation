@@ -253,6 +253,10 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
         {'evidence_point_id': 'p1', 'target': '原判定点一'}, {'evidence_point_id': 'p2', 'target': '原判定点二'}]}]}
     with connect(service.db_path, data_root=service.data_root) as conn:
+        conn.execute('UPDATE questions SET difficulty=? WHERE id=?', ('5', qid))
+        conn.execute("INSERT INTO question_part_difficulty_features(question_id,part_id,features_json,"
+                     "formula_difficulty,formula_version,source_content_hash) VALUES(?,'part-1','{}',5,'TEST',?)",
+                     (qid, source_hash))
         conn.execute('INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(?,?,?)', (qid, types[0].rsplit('_t', 1)[0], '[]'))
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2','cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',?,'approved','combined_model','TEST-type-edit','test',?)",
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
@@ -309,10 +313,13 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     with connect(service.db_path, data_root=service.data_root) as conn:
         assert [tuple(row) for row in conn.execute("SELECT tag_type,tag_value,confidence,source,model_name FROM question_tags WHERE tag_type IN ('knowledge_point','secondary_type','prerequisite') ORDER BY tag_type,tag_value")] == protected_before
         assert [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links')] == links_before
+        assert conn.execute('SELECT difficulty FROM questions WHERE id=?', (qid,)).fetchone()[0] == '5'
+        assert tuple(conn.execute('SELECT formula_difficulty,is_active FROM question_part_difficulty_features '
+                                  'WHERE question_id=?', (qid,)).fetchone()) == (5, 1)
 
 
 
-def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write_seed):
+def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write_seed, monkeypatch):
     from tests.current_knowledge_support import install_current_knowledge
     from question_bank.training_criteria import QuestionAnalysisInputLoader, solution_evidence_source_content_hash
     service, _, _ = write_seed
@@ -492,6 +499,304 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
                                       data_root=service.data_root,
                                       publication_guard=contextlib.nullcontext)
     assert again == summary
+
+    # The mounted classification flow also reopens a paid task without starting another request.
+    from fastapi import Response
+    from backend.api.app import ApiError
+    from backend.api.routers.question_bank import find_submitted_question_bank_job, organize_classification_reserve
+    from backend.api.schemas.question_bank import ClassificationOrganizeRequest
+    from backend.jobs.classifications import classification_state_path
+    from backend.jobs.manager import JobManager
+    from backend.jobs.store import JobStore
+    from question_bank.atomic_files import write_json_atomic
+
+    job_store = JobStore(service.db_path.parent / "classification-jobs.db")
+    manager = JobManager(job_store, cleanup_interrupted=False)
+    original = {"field": "types", "item_keys": ["old"], "question_ids": [10, 11, 12],
+                "client_request_token": "1" * 32, "input_fingerprint": "a" * 64}
+    job, created = job_store.register_classification_request(original, create=True)
+    assert created
+    try:
+        handoff = ClassificationOrganizeRequest(
+            field="types", item_keys=["new"], client_request_token="2" * 32, input_fingerprint="b" * 64,
+        )
+        returned = organize_classification_reserve(handoff, service, None, manager)
+        assert returned.id == job.id
+        assert returned.payload["question_ids"] == [10, 11, 12]
+        assert returned.payload["classification_request_refs"][handoff.client_request_token] == {
+            "disposition": "existing_field", "input_fingerprint": "b" * 64, "item_keys": ["new"],
+        }
+        assert job_store.mark_running(job.id)
+        job_store.finish(job.id, "failed", error="interrupted after response")
+        held_result = {"outcome": "ready_for_review", "field": "types", "groups": [], "model_calls": 1}
+        write_json_atomic(classification_state_path(service.data_root, job.id),
+                          {"status": "ready_for_review", "result": held_result})
+        equal = ClassificationOrganizeRequest(
+            field="types", item_keys=["old"], client_request_token="3" * 32, input_fingerprint="a" * 64,
+            recover_only=True,
+        )
+        with pytest.raises(ApiError) as failure:
+            organize_classification_reserve(equal, service, None, manager)
+        assert failure.value.status_code == 404
+        response = Response()
+        found = find_submitted_question_bank_job("classification_organize", handoff.client_request_token, response, manager)
+        assert found.status == "failed" and found.result == {}
+        assert response.headers["cache-control"] == "no-store"
+        with pytest.raises(ApiError) as miss:
+            find_submitted_question_bank_job("classification_organize", equal.client_request_token, Response(), manager)
+        assert miss.value.status_code == 404
+
+        newer, created = job_store.register_classification_request(
+            {**original, "item_keys": ["newer"], "client_request_token": "4" * 32, "input_fingerprint": "d" * 64},
+            create=True,
+        )
+        assert created and job_store.mark_running(newer.id)
+        job_store.finish(newer.id, "succeeded", result={"outcome": "no_suggestions"})
+        reused = organize_classification_reserve(equal.model_copy(update={"recover_only": False}), service, None, manager)
+        assert reused.id == job.id and reused.result == held_result
+        found = find_submitted_question_bank_job("classification_organize", equal.client_request_token, Response(), manager)
+        assert found.payload["classification_request_refs"][equal.client_request_token]["disposition"] == "same_input"
+        with pytest.raises(ApiError) as conflict:
+            organize_classification_reserve(handoff.model_copy(update={"item_keys": ["other"]}), service, None, manager)
+        assert conflict.value.status_code == 409
+        restored = organize_classification_reserve(equal, service, None, manager)
+        assert restored.id == job.id and restored.payload["client_request_token"] == original["client_request_token"]
+        new_scope = handoff.model_copy(update={
+            "item_keys": ["remaining"], "client_request_token": "5" * 32, "input_fingerprint": "e" * 64,
+        })
+        found = organize_classification_reserve(new_scope, service, None, manager)
+        assert found.id == job.id and found.payload["question_ids"] == original["question_ids"]
+        assert found.payload["classification_request_refs"][new_scope.client_request_token]["disposition"] == "existing_field"
+        assert job_store.list_jobs(job_types=("classification_organize",))[1] == 2
+    finally:
+        manager.shutdown()
+
+    # An interrupted review of saved classification suggestions reopens by its original operation.
+    from backend.api.dependencies import (
+        get_job_manager, get_question_bank_read_service, get_skill_candidate_service,
+        get_taxonomy_review_service, get_taxonomy_suggestion_service,
+    )
+    from question_bank.services import taxonomy_review_service as review_module
+    from question_bank.services.skill_candidates import SkillCandidateService
+    from question_bank.services.taxonomy_review_service import TaxonomyReviewService
+    from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionService
+    from question_bank.services.question_revision import question_revisions
+
+    governance = TaxonomyGovernance(
+        state_path=service.db_path.parent / "TEST-taxonomy-review.json",
+        knowledge_graph_db_path=service.db_path,
+    )
+    review = TaxonomyReviewService(
+        review_state_path=service.db_path.parent / "TEST-review-receipts.json",
+        governance=governance, write_service=service,
+    )
+    reader = QuestionBankReadService(service.db_path, data_root=service.data_root)
+    skills = SkillCandidateService(
+        state_path=service.db_path.parent / "TEST-skills.json", db_path=service.db_path, read_service=reader,
+    )
+    write_json_atomic(skills.state_path, {
+        "schema_version": 1, "revision": 0, "runs": {}, "requests": {}, "dismissed": {}, "approved_skills": {},
+        "suggestions": {"processed": {"curriculum_volume_id": volume["id"], "status": "rejected"}},
+    })
+    suggestions = TaxonomySuggestionService(
+        state_path=service.db_path.parent / "TEST-suggestions.json", governance=governance,
+        question_loader=reader.get_questions,
+    )
+    target = next(term for term in governance.catalog()["dimensions"]["ability"] if term["name"] == "运算能力")
+    names = ["TEST-定位代数变形切入处", "TEST-计算过程中比较中间量"]
+    proposal_by_question = {}
+    for qid, name in zip((11, 1), names, strict=True):
+        drafted = governance.constrain(
+            {"proposed_tags": [{"dimension": "ability", "name": name}]},
+            {"persist_proposals": True, "question_ref": str(qid)},
+        )
+        proposal_id = drafted["proposals"][0]["id"]
+        proposal_by_question[qid] = proposal_id
+        governance.allocate_observation_sequences(generation_id=f"TEST-{qid}", question_ids=[str(qid)])
+        governance.record_successful_observation(
+            question_id=str(qid), generation_id=f"TEST-{qid}", proposal_ids=[proposal_id],
+            taxonomy_revision=drafted["taxonomy_revision"], graph_release_id=active.release_id,
+        )
+    snapshot = governance.observation_snapshot()
+    with connect(service.db_path, update_read_models=False) as conn:
+        approved_revisions = question_revisions(conn, [1, 11])
+    original_run_id = "a" * 32
+    run = {"run_id": original_run_id, **snapshot, "items": [
+        {"status": "suggested", "proposal_id": proposal_id, "question_refs": [qid], "suggestion": {}}
+        for qid, proposal_id in proposal_by_question.items()
+    ]}
+    monkeypatch.setattr(suggestions, "get_run", lambda run_id: run)
+    manager = JobManager(job_store, cleanup_interrupted=False)
+    client = _write_client(service)
+    client.app.dependency_overrides.update({
+        get_job_manager: lambda: manager,
+        get_question_bank_read_service: lambda: reader,
+        get_skill_candidate_service: lambda: skills,
+        get_taxonomy_review_service: lambda: TaxonomyReviewService(
+            review_state_path=review.review_state_path, governance=governance, write_service=service,
+        ),
+        get_taxonomy_suggestion_service: lambda: suggestions,
+    })
+    taxonomy_path = "/api/question-bank/taxonomy"
+    overview_path = "/api/question-bank/classification-reserve"
+    operation_path = f"{taxonomy_path}/review-operations"
+    original_token = "b" * 32
+    body = {
+        "base_revision": snapshot["taxonomy_revision"], "request_token": original_token,
+        "accepted_manual_decisions": [
+            {"proposal_id": proposal_id, "decision": "merge", "target_term_ids": [target["id"]]}
+            for proposal_id in proposal_by_question.values()
+        ],
+    }
+
+    def fail_receipt_write(status, *, after_question=False):
+        def write(path, value):
+            operation = next(reversed(value["receipts"].values()))["result"]
+            if operation["status"] == status and (
+                not after_question or operation["outbox"][0]["status"] == "applied"
+            ):
+                raise OSError("TEST-receipt write interrupted")
+            write_json_atomic(path, value)
+        return write
+
+    try:
+        with monkeypatch.context() as failure:
+            failure.setattr(review_module, "_write_json_atomic", fail_receipt_write("applying"))
+            failed = client.post(f"{taxonomy_path}/suggestions/{original_run_id}/apply", json=body)
+        assert failed.status_code == 503, failed.text
+        committed_revision = snapshot["taxonomy_revision"] + 1
+        assert governance.snapshot()["revision"] == committed_revision
+        for name in names:
+            assert governance.resolve_teacher_term("ability", name)["id"] == target["id"]
+        assert _load_tags(service.db_path, 1)[0]["tag_value"] == "旧标签"
+        disk_before_read = review.review_state_path.read_bytes()
+        overview = client.get(overview_path)
+        assert overview.status_code == 200, overview.text
+        assert overview.json()["legacy_skill_reviews"] == [{"volume_id": volume["id"], "proposal_count": 0}]
+        [original_receipt] = overview.json()["taxonomy_review_operations"]
+        operation_id = original_receipt["operation_id"]
+        operation_url = f"{operation_path}/{operation_id}"
+        assert original_receipt == {
+            "operation_id": operation_id, "taxonomy_revision": committed_revision,
+            "status": "applying", "applied_question_count": 0, "remaining_question_count": 2,
+            "undo_status": "available",
+        }
+        assert client.get(operation_url).json()["status"] == "applying"
+        assert review.review_state_path.read_bytes() == disk_before_read
+
+        # Older prepared receipts only have the original suggestion run.
+        saved = json.loads(disk_before_read)
+        result = saved["receipts"][original_token]["result"]
+        for field in ("question_refs", "question_revisions", "require_saved_question_revision"):
+            result.pop(field)
+        write_json_atomic(review.review_state_path, saved)
+        missing_scope = client.post(f"{operation_url}/continue")
+        assert missing_scope.status_code == 409
+        assert missing_scope.json()["error"]["code"] == "taxonomy_review_scope_unavailable"
+        assert client.get(operation_url).json()["status"] == "applying"
+        saved_run = {**run, "question_revisions": {str(qid): rev for qid, rev in approved_revisions.items()}}
+        write_json_atomic(suggestions.state_path, {"schema_version": 1, "requests": {}, "runs": {original_run_id: saved_run}})
+        governance.allocate_observation_sequences(generation_id="TEST-after-review", question_ids=["12"])
+        governance.record_successful_observation(
+            question_id="12", generation_id="TEST-after-review",
+            proposal_ids=[proposal_by_question[1]], taxonomy_revision=committed_revision,
+            graph_release_id=active.release_id,
+        )
+        later_question_revision = service.get_revision(12)
+
+        # SQLite commits the first question, then the application receipt write is interrupted.
+        with monkeypatch.context() as failure:
+            failure.setattr(review_module, "_write_json_atomic", fail_receipt_write("applying", after_question=True))
+            failed = client.post(f"{operation_url}/continue")
+        assert failed.status_code == 503, failed.text
+        revision_after_first_write = service.get_revision(1)
+        assert any(row["model_name"] == operation_id for row in _load_tags(service.db_path, 1))
+
+        with sqlite3.connect(service.db_path) as conn:
+            conn.execute("CREATE TRIGGER test_pause_second_review BEFORE INSERT ON taxonomy_review_applications "
+                         "WHEN NEW.question_id = 11 BEGIN SELECT RAISE(ABORT, 'TEST temporary write error'); END")
+        partial = client.post(f"{operation_url}/continue")
+        assert partial.status_code == 200, partial.text
+        assert partial.json()["status"] == "partial"
+        assert partial.json()["application"]["applied_question_ids"] == [1]
+        assert [row["question_id"] for row in partial.json()["application"]["failures"]] == [11]
+        assert service.get_revision(1) == revision_after_first_write
+        assert client.post(f"{taxonomy_path}/review-applications/retry", json={
+            "application_token": original_token, "request_token": "c" * 32, "question_ids": [11],
+        }).status_code == 404
+        with sqlite3.connect(service.db_path) as conn:
+            conn.execute("DROP TRIGGER test_pause_second_review")
+        continued = client.post(f"{operation_url}/continue")
+        assert continued.status_code == 200, continued.text
+        assert continued.json()["operation_id"] == operation_id
+        assert continued.json()["application"] == {
+            "status": "applied", "applied_question_ids": [1, 11], "failures": [],
+        }
+        assert service.get_revision(12) == later_question_revision
+        assert client.post(f"{operation_url}/continue").json() == continued.json()
+        assert client.get(overview_path).json()["taxonomy_review_operations"][0]["status"] == "applied"
+        with connect(service.db_path, update_read_models=False) as conn:
+            applied_rows = conn.execute(
+                "SELECT question_id, preexisting, undo_status FROM taxonomy_review_applications "
+                "WHERE operation_id = ? ORDER BY question_id", (operation_id,),
+            ).fetchall()
+            after_apply = question_revisions(conn, [1, 11])
+        assert [tuple(row) for row in applied_rows] == [(1, 0, "available"), (11, 1, "available")]
+        assert after_apply[1] == revision_after_first_write
+
+        undo = {"expected_revision": committed_revision, "request_token": "d" * 32}
+        with sqlite3.connect(service.db_path) as conn:
+            conn.execute("CREATE TRIGGER test_pause_review_undo BEFORE DELETE ON question_tags "
+                         "WHEN OLD.source='taxonomy_review' BEGIN SELECT RAISE(ABORT, 'TEST undo interrupted'); END")
+        failed_undo = client.post(f"{operation_url}/undo", json=undo)
+        assert failed_undo.status_code == 503, failed_undo.text
+        assert governance.snapshot()["revision"] == committed_revision + 1
+        assert client.get(operation_url).json()["status"] == "undoing"
+        assert client.post(f"{operation_url}/continue").status_code == 409
+        assert any(row["model_name"] == operation_id for row in _load_tags(service.db_path, 1))
+        with sqlite3.connect(service.db_path) as conn:
+            conn.execute("DROP TRIGGER test_pause_review_undo")
+        undone = client.post(f"{operation_url}/undo", json={**undo, "request_token": "e" * 32})
+        assert undone.status_code == 200, undone.text
+        assert undone.json()["status"] == "undone"
+        assert undone.json()["undo_taxonomy_revision"] == committed_revision + 1
+        assert client.post(f"{operation_url}/continue").json() == undone.json()
+        assert all(row["model_name"] != operation_id for row in _load_tags(service.db_path, 1))
+        assert any(row["tag_value"] == target["name"] and row["source"] == "ai"
+                   for row in _load_tags(service.db_path, 11))
+        assert client.get(overview_path).json()["taxonomy_review_operations"] == []
+
+        # Reopen the same proposal decisions and interrupt before vocabulary undo.
+        run.update(governance.observation_snapshot())
+        second = client.post(f"{taxonomy_path}/suggestions/{original_run_id}/apply", json={
+            **body, "base_revision": run["taxonomy_revision"], "request_token": "f" * 32,
+        })
+        assert second.status_code == 200, second.text
+        second_receipt = second.json()
+        second_url = f"{operation_path}/{second_receipt['operation_id']}"
+        undo_second = {"expected_revision": second_receipt["taxonomy_revision"], "request_token": "1" * 32}
+
+        def interrupt_before_governance(**_):
+            raise OSError("TEST-stop before vocabulary undo")
+
+        with monkeypatch.context() as failure:
+            failure.setattr(governance, "undo_review_batch", interrupt_before_governance)
+            assert client.post(f"{second_url}/undo", json=undo_second).status_code == 503
+        assert client.get(second_url).json()["status"] == "undoing"
+        newer_taxonomy = governance.constrain(
+            {"ability_tags": ["TEST-核对中间表达式"]},
+            {"persist_proposals": True, "question_ref": "1"},
+        )
+        tags_before_conflict = [tuple(row) for row in _load_tags(service.db_path, 1)]
+        assert client.post(f"{second_url}/undo", json={**undo_second, "request_token": "2" * 32}).status_code == 409
+        assert client.get(second_url).json()["status"] == "applied"
+        assert governance.snapshot()["revision"] == newer_taxonomy["taxonomy_revision"]
+        assert [tuple(row) for row in _load_tags(service.db_path, 1)] == tags_before_conflict
+    finally:
+        client.close()
+        manager.shutdown()
+
+
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
@@ -1517,6 +1822,10 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     writer = QuestionBankWriteService(question_import_duplicates_bank['db'],
         data_root=question_import_duplicates_bank['data_root'])
     corrections = {source_id: 'TEST-核对答案42', new_id: 'TEST-核对答案43'}
+    # The seeded difficulty on the source stands for a pre-feature analysis.
+    # The conflicting import did not inherit that difficulty.
+    assert original_rows[source_id]['difficulty'] == '4'
+    assert not original_rows[new_id]['difficulty']
     with pytest.raises(QuestionWriteConflict):
         writer.replace_reference_answers(corrections,
             expected_revisions={**revisions, new_id: 'outdated'})
@@ -1528,9 +1837,11 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     with connect(question_import_duplicates_bank['db']) as conn:
         for row in conn.execute('SELECT * FROM questions WHERE id IN (?,?)', (source_id, new_id)):
             assert row['answer_text'] == corrections[row['id']]
-            assert {key: row[key] for key in row.keys() if key not in {'answer_text', 'updated_at'}} == {
+            assert row['difficulty'] is None
+            changed_fields = {'answer_text', 'updated_at', 'difficulty'}
+            assert {key: row[key] for key in row.keys() if key not in changed_fields} == {
                 key: value for key, value in original_rows[row['id']].items()
-                if key not in {'answer_text', 'updated_at'}}
+                if key not in changed_fields}
         assert conn.execute('SELECT COUNT(*) FROM question_tags WHERE question_id=?',
                             (source_id,)).fetchone()[0] == 3
     assert reopened.get_question_for_preview(new_id)['answer_text'] == corrections[new_id]
@@ -1634,6 +1945,34 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     assert staged_source.read_bytes() == b"synthetic-paper-b"
     assert service.load_import_resource(request.request_id).source_path == staged_source
 
+    for filename, text, needs_ocr, file_status in (
+        ("TEST-scan.pdf", "", True, "needs_ocr"),
+        ("TEST-cover.pdf", "Mathematics practice cover", False, "no_questions"),
+    ):
+        import fitz
+
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((36, 60), text or "TEST scan fixture")
+            content = pdf.tobytes()
+        pending_upload = service.stage_upload(filename=filename, content=content)
+        pending_request = service.create_import_request(upload_id=pending_upload.upload_id)
+        pending_payload = {"request_id": pending_request.request_id}
+        pending_job = store.create_job("question_import", pending_payload)
+        with monkeypatch.context() as extracting:
+            extracting.setattr(batch_importer, "_extract_paper", lambda path, **_: ExtractedDocument(
+                source_file=str(path), page_range="1", text=text,
+                needs_ocr=needs_ocr, ocr_applied=needs_ocr,
+            ))
+            pending = run_question_import_job(
+                context=JobContext(pending_job.id, "question_import", pending_payload, store),
+                question_bank_db_path=db_path, data_root=data_root, write_service=service,
+            )
+        assert pending["outcome"] == "failed"
+        assert pending["imported_papers"] == pending["question_count"] == 0
+        assert pending["successful_question_ids"] == pending["duplicate_papers"] == []
+        assert [item["status"] for item in pending["files"]] == [file_status]
+        assert service.load_import_resource(pending_request.request_id).source_path.read_bytes() == content
+
     retry_job = store.create_job("question_import", payload)
     second = run_question_import_job(
         context=JobContext(retry_job.id, "question_import", payload, store),
@@ -1641,6 +1980,9 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     )
 
     assert second["outcome"] == "complete"
+    assert second["files"][0]["status"] == "imported"
+    assert second["files"][0]["answer_match_count"] == 1
+    assert second["files"][0]["questions_needing_review"] == 0
     assert second["exact_duplicate_count"] == 1
     assert second["exact_duplicates"] == [
         {
@@ -1678,6 +2020,9 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
         )
     assert replay["outcome"] == "complete"
     assert replay["imported_papers"] == 0
+    assert replay["files"][0]["status"] == "duplicate"
+    assert replay["imported_paper_ids"] == second["imported_paper_ids"]
+    assert replay["successful_question_ids"] == second["successful_question_ids"] == [source_id]
     extraction.assert_not_called()
 
     # 超过 30 天未归档的上传副本由后台回收；上传说明与请求记录保留，

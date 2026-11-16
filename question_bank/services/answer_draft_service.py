@@ -6,15 +6,13 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from question_bank.database.schema import connect
 from question_bank.services.ai_tagging_service import classify_tagging_error
-
-LOGGER = logging.getLogger(__name__)
+from question_bank.services.question_write_service import refresh_question_content_source
 
 AI_DRAFT_MARKER = "【AI 生成，待教师核对】"
 MODEL_NOT_CONFIGURED_CATEGORY = "model_not_configured"
@@ -120,7 +118,8 @@ class AnswerDraftService:
         text = str(answer_text or "").strip()
         if not text:
             raise ValueError("answer_text must be nonblank")
-        with connect(self.db_path) as conn:
+        root = self.data_root or self.db_path.parent.parent
+        with connect(self.db_path, data_root=self.data_root) as conn:
             cursor = conn.execute(
                 """
                 UPDATE questions
@@ -134,31 +133,7 @@ class AnswerDraftService:
             )
             applied = cursor.rowcount > 0
             if applied:
-                # Content identity is maintained at this write boundary.
-                from question_bank.services.duplicate_analysis_copy_service import upsert_content_index
-                upsert_content_index(conn, question_id=int(question_id), key="")
-                conn.execute(
-                    "UPDATE question_error_patterns SET confirm_token='source-stale' "
-                    "WHERE question_id=? AND source='ai_predicted'",
-                    (int(question_id),),
-                )
-                # 答案正文变化后，同事务把按旧题面保存的判定点标记为失效；
-                # 单题输入读取失败不阻挡教师保存。
-                try:
-                    from question_bank.training_criteria.versioning import (
-                        sync_criterion_source,
-                    )
-                    sync_criterion_source(
-                        self.db_path,
-                        self.data_root or self.db_path.parent.parent,
-                        conn,
-                        question_id,
-                    )
-                except Exception:
-                    LOGGER.debug(
-                        "criterion source sync skipped for question %s",
-                        question_id, exc_info=True,
-                    )
+                refresh_question_content_source(conn, self.db_path, root, int(question_id))
         return applied
 
     def draft_for_questions(

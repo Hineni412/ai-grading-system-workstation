@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -184,16 +185,11 @@ def _strip_code_fence(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def _extract_complete_object(text: str) -> str:
-    cleaned = text.strip()
-    start = cleaned.find("{")
-    if start < 0:
-        raise _safe_parse_error(cleaned, len(cleaned), _sha256(cleaned))
-    stack: list[str] = []
+def _unquoted_characters(text: str, start: int = 0) -> Iterator[tuple[int, str]]:
     in_string = False
     escaped = False
-    for index in range(start, len(cleaned)):
-        char = cleaned[index]
+    for index in range(start, len(text)):
+        char = text[index]
         if in_string:
             if escaped:
                 escaped = False
@@ -201,17 +197,34 @@ def _extract_complete_object(text: str) -> str:
                 escaped = True
             elif char == '"':
                 in_string = False
-            continue
-        if char == '"':
+        elif char == '"':
             in_string = True
-        elif char in "{[":
+        else:
+            yield index, char
+
+
+def _scan_brackets(text: str, start: int = 0) -> tuple[list[str], int | None]:
+    """Return open brackets and the stopping position, or None at end of input."""
+    stack: list[str] = []
+    for index, char in _unquoted_characters(text, start):
+        if char in "{[":
             stack.append(char)
         elif char in "}]":
             if not stack or (stack[-1], char) not in {("{", "}"), ("[", "]")}:
-                return cleaned[start:]
+                return stack, index
             stack.pop()
             if not stack:
-                return cleaned[start : index + 1]
+                return stack, index
+    return stack, None
+
+
+def _extract_complete_object(text: str) -> str:
+    cleaned = text.strip()
+    start = cleaned.find("{")
+    if start >= 0:
+        stack, stop = _scan_brackets(cleaned, start)
+        if stop is not None:
+            return cleaned[start:] if stack else cleaned[start:stop + 1]
     raise _safe_parse_error(cleaned, len(cleaned), _sha256(cleaned))
 
 
@@ -262,55 +275,27 @@ def _repair_string_escapes(text: str) -> tuple[str, set[str]]:
 
 def _remove_trailing_commas(text: str) -> tuple[str, int]:
     output: list[str] = []
+    kept_from = 0
     removed = 0
-    in_string = False
-    escaped = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            output.append(char)
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            index += 1
+    for index, char in _unquoted_characters(text):
+        if char != ",":
             continue
-        if char == '"':
-            in_string = True
-            output.append(char)
-            index += 1
-            continue
-        if char == ",":
-            lookahead = index + 1
-            while lookahead < len(text) and text[lookahead].isspace():
-                lookahead += 1
-            if lookahead < len(text) and text[lookahead] in "}]":
-                removed += 1
-                index += 1
-                continue
-        output.append(char)
-        index += 1
+        lookahead = index + 1
+        while lookahead < len(text) and text[lookahead].isspace():
+            lookahead += 1
+        if lookahead < len(text) and text[lookahead] in "}]":
+            output.append(text[kept_from:index])
+            kept_from = index + 1
+            removed += 1
+    output.append(text[kept_from:])
     return "".join(output), removed
 
 
 def _container_stack(text: str) -> list[str]:
+    # Parser-located repairs count nesting even if an earlier closer mismatched.
     stack: list[str] = []
-    in_string = escaped = False
-    for char in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            continue
-        if char == '"':
-            in_string = True
-        elif char in "{[":
+    for _, char in _unquoted_characters(text):
+        if char in "{[":
             stack.append(char)
         elif char in "}]" and stack:
             stack.pop()
@@ -416,35 +401,14 @@ def _apply_parser_located_repairs(text: str) -> tuple[str, list[str]]:
 
 def _repair_terminal_closer_sequence(text: str) -> tuple[str, bool]:
     """Replace a malformed closer-only suffix with its unique valid suffix."""
-    stack: list[str] = []
-    in_string = False
-    escaped = False
-    mismatch_at: int | None = None
-    for index, char in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            continue
-        if char == '"':
-            in_string = True
-        elif char in "{[":
-            stack.append(char)
-        elif char in "}]":
-            if not stack or (stack[-1], char) not in {("{", "}"), ("[", "]")}:
-                mismatch_at = index
-                break
-            stack.pop()
-    if mismatch_at is None or in_string or not stack:
+    stack, stop = _scan_brackets(text)
+    if stop is None or not stack:
         return text, False
-    suffix = text[mismatch_at:]
+    suffix = text[stop:]
     if len(suffix) > 64 or any(char not in "}] \t\r\n" for char in suffix):
         return text, False
     closers = "".join("}" if opener == "{" else "]" for opener in reversed(stack))
-    candidate = text[:mismatch_at] + closers
+    candidate = text[:stop] + closers
     return (candidate, True) if _loads_object(candidate) is not None else (text, False)
 
 

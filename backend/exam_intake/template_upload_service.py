@@ -18,6 +18,7 @@ import fitz
 from PIL import Image
 
 from backend.answer_regions.answer_region_draft_service import AnswerRegionDraftService
+from backend.answer_regions.answer_region_models import RegionSnapshotPendingError
 from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
 from backend.repositories.access import GradingRepositoryAccess
 from path_manager import resolve_stored_file_path
@@ -170,8 +171,7 @@ class TemplateUploadService:
                     finally:
                         document.close()
 
-                    # The identity hashes the stored template path strings of the
-                    # final version directory, not the image contents.
+                    # The stored template paths in the version directory identify the page order.
                     front_path = version_path / front_temp.name
                     back_path = version_path / back_temp.name
                     fingerprint = AnswerRegionDraftService(session_dir).template_revision(
@@ -309,6 +309,8 @@ class TemplateUploadService:
             template = db.templates.get_session_template(int(session_id))
             if template is None:
                 raise FileNotFoundError("session template is missing")
+            if template["regions_snapshot_pending"]:
+                raise RegionSnapshotPendingError("answer region confirmation snapshot is pending")
             paths = {
                 role: resolve_stored_file_path(
                     template.get(f"{role}_template_path"),
@@ -360,34 +362,30 @@ class TemplateUploadService:
                 )
 
             draft_result = draft_service.load(
-                expected_template_fingerprint=current_fingerprint
+                expected_session_id=int(session_id),
+                expected_template_fingerprint=current_fingerprint,
             )
-            if (
-                draft_result.draft is not None
-                and int(draft_result.draft.get("session_id", 0)) != int(session_id)
-            ):
-                raise TemplatePageAssignmentDraftConflictError(
-                    "answer region draft belongs to a different session"
-                )
-            recoverable_draft = bool(
-                requested_is_current
-                and draft_result.status == "incompatible"
-                and draft_result.draft is not None
-                and draft_result.draft.get("template_fingerprint")
-                == reversed_fingerprint
-            )
-            if draft_result.status in {"incompatible", "corrupt"} and not recoverable_draft:
+            if draft_result.status in {"incompatible", "corrupt"}:
                 raise TemplatePageAssignmentDraftConflictError(
                     "answer region draft must be resolved before page reassignment"
                 )
+            if draft_result.status == "swap_pending" and not requested_is_current:
+                raise TemplatePageAssignmentDraftConflictError(
+                    "answer region draft page swap must be completed first"
+                )
+            if draft_result.needs_template_check and not requested_is_current:
+                raise TemplatePageAssignmentDraftConflictError(
+                    "bind the saved draft to the current images before swapping pages"
+                )
 
+            draft = draft_result.draft
             if requested_is_current:
                 draft_sync_pending = False
-                if recoverable_draft and draft_result.draft is not None:
+                if draft_result.status == "swap_pending" and draft is not None:
                     draft_sync_pending = not _save_swapped_draft(
                         draft_service,
                         session_id=int(session_id),
-                        draft=draft_result.draft,
+                        draft=draft,
                         template_fingerprint=current_fingerprint,
                     )
                 return TemplatePageAssignmentResult(
@@ -408,11 +406,11 @@ class TemplateUploadService:
                 )
             current = self.load_current(db=db, session_id=session_id)
             draft_sync_pending = False
-            if draft_result.status == "compatible" and draft_result.draft is not None:
+            if draft is not None:
                 draft_sync_pending = not _save_swapped_draft(
                     draft_service,
                     session_id=int(session_id),
-                    draft=draft_result.draft,
+                    draft=draft,
                     template_fingerprint=current.template_fingerprint,
                 )
             return TemplatePageAssignmentResult(
@@ -541,11 +539,14 @@ def _save_swapped_draft(
         region["is_confirmed"] = False
         regions.append(region)
     try:
+        revision = int(draft["revision"])
         draft_service.save(
             session_id=int(session_id),
             template_fingerprint=template_fingerprint,
-            revision=int(draft.get("revision", 0)) + 1,
+            revision=revision + 1,
             regions=regions,
+            expected_revision=revision,
+            sync_page_swap=True,
         )
     except Exception:
         LOGGER.exception(

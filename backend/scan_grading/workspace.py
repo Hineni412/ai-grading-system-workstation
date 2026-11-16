@@ -11,13 +11,16 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO
-from uuid import uuid4
+from typing import Any, BinaryIO, Literal
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from backend.grading_workflow import effective_preflight_papers, preflight_match_status
+from backend.grading_workflow import (
+    build_grading_plan, effective_preflight_papers, preflight_match_blockers, preflight_match_status,
+    resolve_legacy_scan_matches,
+)
 from backend.scan_grading.grading_run_store import (
     ACTIVE_RUN_STATES, FINISHED_RUN_STATES, GradingRun, GradingRunStore,
-    grading_run_outcome, grading_state_for_display,
+    grading_run_outcome, grading_state_for_display, scan_batch_setting_key,
 )
 
 
@@ -69,6 +72,34 @@ class ScanReplacementCleanupIncompleteError(ScanGradingWorkspaceError):
     """新答卷已生效，但旧文件清理仍需安全重试。"""
 
 
+class ScanReplacementCommitUncertainError(ScanGradingWorkspaceError):
+    """旧回执没有记录阅卷数据库的提交结果。"""
+
+
+LEGACY_REPLACEMENT_REVIEW_MESSAGE = "旧版替换在中途结束，提交结果待核对。请核对本场答卷和成绩。"
+
+
+class ScanUploadActionUnavailable(ScanGradingWorkspaceError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class AppendRequiresFrozenError(ScanUploadActionUnavailable):
+    def __init__(self):
+        super().__init__("scan_append_requires_frozen_batch", "只有已冻结的答卷批次才能追加文件。")
+
+
+class ScanGradingBlockedError(ScanGradingWorkspaceError):
+    def __init__(self, blockers: list[dict[str, str]]):
+        super().__init__(blockers[0]["message"])
+        self.blockers = blockers
+
+
+class ScanPreflightUnavailableError(ScanGradingWorkspaceError):
+    """当前批次尚无可读取的预检记录。"""
+
+
 class LegacyGradingModeError(ScanGradingWorkspaceError):
     """旧批改方式的历史运行只能查看，不能继续执行。"""
 
@@ -108,7 +139,9 @@ class ScanGradingWorkspace:
         job_manager: Any | None = None,
         data_root: Path | None = None,
         replacement_storage_paths: Callable[[int], list[str]] | None = None,
-        replacement_reset: Callable[[int], list[str]] | None = None,
+        replacement_check: Callable[[int], None] | None = None,
+        replacement_reset: Callable[[int, str], object] | None = None,
+        replacement_clear_links: Callable[[int], object] | None = None,
         config_fingerprint_resolver: Callable[[int, str], str] | None = None,
         incomplete_result_counter: Callable[[int], int] | None = None,
         incomplete_item_counter: Callable[[int], int] | None = None,
@@ -120,7 +153,9 @@ class ScanGradingWorkspace:
         self.job_manager = job_manager
         self.data_root = Path(data_root).resolve() if data_root is not None else None
         self.replacement_storage_paths = replacement_storage_paths
+        self.replacement_check = replacement_check
         self.replacement_reset = replacement_reset
+        self.replacement_clear_links = replacement_clear_links
         self.config_fingerprint_resolver = config_fingerprint_resolver
         self.incomplete_result_counter = incomplete_result_counter
         self.incomplete_item_counter = incomplete_item_counter
@@ -128,22 +163,42 @@ class ScanGradingWorkspace:
 
     def get_workspace(self, session_id: int) -> dict[str, Any]:
         with self._lock(session_id):
-            self._recover_replacement_commit(session_id)
-            manifest = self._load_or_create_manifest(session_id)
+            replacement_recovery = None
+            try:
+                self._recover_replacement_commit(session_id)
+            except ScanReplacementCleanupIncompleteError:
+                replacement_recovery = "cleanup_pending"
+            except ScanReplacementCommitUncertainError:
+                replacement_recovery = "needs_review"
+            manifest = (
+                self._read_replacement_commit(session_id)["candidate"]
+                if replacement_recovery == "cleanup_pending" else self._load_or_create_manifest(session_id)
+            )
             scan_batch_id = str(manifest["batch_id"])
-            grading_job = self._grading_job(session_id, scan_batch_id)
+            grading_job = None if replacement_recovery else self._grading_job(session_id, scan_batch_id)
+            run = None if replacement_recovery else self.get_grading_run(session_id, manifest=manifest, latest_job=grading_job)
+            scan_job = None if replacement_recovery else self._scan_analysis_job(session_id, scan_batch_id)
+            if manifest.get("enhance_images") is None and scan_job and scan_job.error != "job scheduling failed":
+                manifest["enhance_images"] = bool(scan_job.payload.get("enhance_images", False))
+            candidate = (
+                self._load_replacement_manifest(session_id)
+                if replacement_recovery is None and self._replacement_manifest_path(session_id).exists()
+                else None
+            )
             return {
                 "session_id": int(session_id),
                 "upload_batch": self._public_batch(manifest),
-                "replacement_batch": self._public_batch(
-                    self._load_replacement_manifest(session_id)
-                ) if self._replacement_manifest_path(session_id).exists() else None,
-                "grading_run": self.get_grading_run(session_id, manifest=manifest, latest_job=grading_job),
+                "replacement_batch": self._public_batch(candidate) if candidate else None,
+                "grading_run": run,
                 "grading_job": self._grading_job_summary(grading_job, scan_batch_id),
-                "scan_analysis_job": self._scan_analysis_job_summary(
-                    session_id,
-                    scan_batch_id,
+                "scan_analysis_job": self._scan_analysis_job_summary(scan_job, scan_batch_id),
+                "upload_actions": self._upload_actions(
+                    session_id, manifest, candidate, run=run, scan_active=bool(
+                        scan_job and scan_job.status in {"queued", "running"}),
+                    grading_active=bool(grading_job and grading_job.status in {"queued", "running"}),
+                    replacement_recovery=replacement_recovery,
                 ),
+                "replacement_recovery": replacement_recovery,
             }
 
     def get_grading_run(
@@ -314,12 +369,8 @@ class ScanGradingWorkspace:
         )
         return jobs[0] if jobs else None
 
-    def _scan_analysis_job_summary(
-        self,
-        session_id: int,
-        batch_id: str,
-    ) -> dict[str, Any] | None:
-        job = self._scan_analysis_job(session_id, batch_id)
+    @staticmethod
+    def _scan_analysis_job_summary(job, batch_id: str) -> dict[str, Any] | None:
         if job is None:
             return None
         return {
@@ -335,33 +386,36 @@ class ScanGradingWorkspace:
         self,
         session_id: int,
         payload: dict[str, Any],
+        *,
+        expected_batch_id: str | None = None,
     ) -> Any:
         """Bind preflight submission to the current upload batch atomically."""
         if self.job_manager is None:
             raise ScanGradingWorkspaceError("scan analysis job manager is unavailable")
         with self._lock(session_id):
-            from backend.files.session_originals import originals_state, ScanSourcesReleased
-            if originals_state(self.data_root or self.exams_root.parent, session_id) != "complete":
-                raise ScanSourcesReleased()
+            self._require_no_replacement(session_id)
+            self._require_no_active_scan_work(session_id)
+            self._require_scan_sources(session_id)
             clean_payload = dict(payload)
             clean_payload["session_id"] = int(session_id)
             has_upload_batch = self.upload_batch_exists(session_id)
+            if expected_batch_id is not None and not has_upload_batch:
+                raise UploadBatchRevisionError("upload batch changed")
             if has_upload_batch:
-                scan_dir, scan_batch_id = self.frozen_scan_input(session_id)
-                clean_payload["exams_dir"] = str(scan_dir)
-                clean_payload["scan_batch_id"] = scan_batch_id
                 manifest = self._load_or_create_manifest(session_id)
+                self._require_batch_id(manifest, expected_batch_id)
+                if manifest["state"] != "frozen" or not manifest["files"]:
+                    raise ScanGradingWorkspaceError("请先上传并冻结本批答卷。")
+                clean_payload["exams_dir"] = str(self._batch_dir(session_id, manifest["batch_id"]) / "files")
+                clean_payload["scan_batch_id"] = str(manifest["batch_id"])
                 clean_payload["scan_upload_revision"] = int(manifest["revision"])
                 chosen = self.batch_enhance_images(session_id, manifest)
                 requested = bool(clean_payload.get("enhance_images", False))
                 if chosen is not None and chosen != requested:
                     raise ScanGradingWorkspaceError("本批已固定图像处理方式，请沿用当前选择；新批次可重新选择。")
-            job = self.job_manager.submit_unique_active(
-                "scan_analysis",
-                clean_payload,
-            )
-            if has_upload_batch:
-                manifest["enhance_images"] = bool(clean_payload.get("enhance_images", False))
+            job = self.job_manager.submit_unique_active("scan_analysis", clean_payload)
+            if has_upload_batch and manifest.get("enhance_images") is None:
+                manifest["enhance_images"] = requested
                 self._write_manifest(session_id, manifest)
             return job
 
@@ -373,8 +427,11 @@ class ScanGradingWorkspace:
         try:
             analysis = json.loads((self._session_dir(session_id) / "scan_analysis_latest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return None
+            analysis = None
         if not isinstance(analysis, dict) or str(analysis.get("scan_batch_id") or "") != str(manifest["batch_id"]):
+            job = self._scan_analysis_job(session_id, str(manifest["batch_id"]))
+            if job and job.error != "job scheduling failed":
+                return bool(job.payload.get("enhance_images", False))
             return None
         return bool(analysis.get("enhance_images", False))
 
@@ -521,13 +578,14 @@ class ScanGradingWorkspace:
         if manifest.get("state") != "frozen":
             raise ScanGradingWorkspaceError("scan upload batch is not frozen")
         if self._active_scan_analysis_job(session_id, str(manifest["batch_id"])) is not None:
-            raise ScanGradingWorkspaceError("scan preflight is still active")
+            raise ActiveScanAnalysisError("预检正在运行，请等待结束。")
         preflight = self.get_preflight(session_id)
         if preflight.get("input_changed"):
             raise ScanPreflightOutdatedError(
                 "scan input changed after the latest preflight"
             )
-        self.require_resolved_matches(preflight)
+        if preflight["grading_blockers"]:
+            raise ScanGradingBlockedError(preflight["grading_blockers"])
         payload = {
             "session_id": int(session_id),
             "grading_mode": run.grading_mode,
@@ -542,6 +600,7 @@ class ScanGradingWorkspace:
         if self.job_manager is None:
             raise ScanGradingWorkspaceError("grading job manager is unavailable")
         with self._lock(session_id):
+            self._require_no_replacement(session_id)
             payload = self.prepare_resume(session_id, run_id)
             manifest = self._load_or_create_manifest(session_id)
             payload["scan_batch_id"] = str(manifest["batch_id"])
@@ -555,6 +614,7 @@ class ScanGradingWorkspace:
         if self.job_manager is None:
             raise ScanGradingWorkspaceError("grading job manager is unavailable")
         with self._lock(session_id):
+            self._require_no_replacement(session_id)
             payload = self.prepare_failed_retry(session_id, run_id)
             manifest = self._load_or_create_manifest(session_id)
             payload["scan_batch_id"] = str(manifest["batch_id"])
@@ -564,6 +624,7 @@ class ScanGradingWorkspace:
         if self.job_manager is None:
             raise ScanGradingWorkspaceError("grading job manager is unavailable")
         with self._lock(session_id):
+            self._require_no_replacement(session_id)
             payload = self.prepare_supplement(session_id, run_id)
             manifest = self._load_or_create_manifest(session_id)
             payload["scan_batch_id"] = str(manifest["batch_id"])
@@ -574,102 +635,117 @@ class ScanGradingWorkspace:
         self,
         session_id: int,
         *,
-        grading_mode: str,
+        grading_mode: Literal["ai"],
         upload_revision: int,
         decision_revision: int,
         confirm_pending_issues: bool,
-        enhance_images: bool,
         max_workers: int | None,
         requests_per_minute: int | None,
+        expected_batch_id: str | None = None,
     ) -> dict[str, Any]:
-        with self._lock(session_id):
-            self._require_original_pages(session_id)
-            current_run = self.get_grading_run(session_id)
-            if current_run is not None:
-                raise ScanGradingWorkspaceError(
-                    "the current scan batch already has a grading run"
-                )
-            manifest = self._load_or_create_manifest(session_id)
-            if manifest.get("state") != "frozen":
-                raise ScanGradingWorkspaceError("scan upload batch is not frozen")
-            if int(upload_revision) != int(manifest["revision"]):
-                raise UploadBatchRevisionError("scan upload batch revision changed")
-            preflight = self.get_preflight(session_id)
-            if preflight.get("input_changed"):
-                raise ScanPreflightOutdatedError(
-                    "scan input changed after the latest preflight"
-                )
-            analysis, _identity = self._read_analysis(session_id)
-            current_template = self._require_current_preflight_template(
-                session_id,
-                analysis=analysis,
-            )
-            if int(decision_revision) != int(preflight["revision"]):
-                raise UploadBatchRevisionError("preflight decision revision changed")
-            self.require_resolved_matches(preflight)
-            if int(preflight["pending_issue_count"]) > 0 and not confirm_pending_issues:
-                raise PendingScanIssuesError("pending scan issues require confirmation")
-            if self.grading_db_path is None:
-                raise GradingConfigChangedError(
-                    "grading configuration binding cannot be verified"
-                )
-            from backend.repositories.grading_database import open_grading_repositories
+        manifest = self._load_or_create_manifest(session_id)
+        self._require_batch_id(manifest, expected_batch_id)
+        self._require_revision(manifest, upload_revision)
+        plan, binding, snapshot = self._start_plan(session_id, grading_mode, manifest, restore_legacy=True)
+        if decision_revision != plan["decision_revision"]:
+            raise UploadBatchRevisionError("preflight decision revision changed")
+        if plan["blockers"]:
+            raise ScanGradingBlockedError(plan["blockers"])
+        if plan["counts"]["skipped_papers"] > 0 and not confirm_pending_issues:
+            raise PendingScanIssuesError("pending scan issues require confirmation")
+        # The worker reads the persisted decisions for this analysis identity.
+        self._read_decision_state(session_id, *snapshot)
+        payload: dict[str, Any] = {
+            "session_id": int(session_id),
+            "grading_mode": "ai",
+            "failed_only": False,
+            **binding,
+            "scan_batch_id": manifest["batch_id"],
+            "exams_dir": str(self._batch_dir(session_id, manifest["batch_id"]) / "files"),
+        }
+        if max_workers is not None:
+            payload["max_workers"] = int(max_workers)
+        if requests_per_minute is not None:
+            payload["requests_per_minute"] = int(requests_per_minute)
+        return payload
 
-            repositories = open_grading_repositories(self.grading_db_path)
-            current_session = repositories.sessions.get_grading_session(int(session_id))
-            stored_template = repositories.templates.get_session_template(int(session_id))
-            config_revision = str(
-                analysis.get("config_revision") or ""
-            ).strip()
-            if (
-                current_session is None
-                or stored_template is None
-                or int(stored_template.get("id") or 0)
-                != int(current_template.template_id)
-                or not config_revision
-            ):
-                raise GradingConfigChangedError(
-                    "grading configuration binding cannot be verified"
-                )
-            if str(grading_mode) != "ai":
-                raise LegacyGradingModeError(LEGACY_GRADING_MODE_MESSAGE)
-            payload: dict[str, Any] = {
-                "session_id": int(session_id),
-                "grading_mode": "ai",
-                "failed_only": False,
-                "enhance_images": bool(analysis.get("enhance_images", False)),
-                "config_revision": config_revision,
-                "expected_rubric_path": str(
-                    current_session.get("rubric_path") or ""
-                ),
-                "expected_answer_key_path": str(
-                    current_session.get("answer_key_path") or ""
-                ),
-                "expected_template_id": int(current_template.template_id),
-                "expected_front_template_path": str(
-                    stored_template.get("front_template_path") or ""
-                ),
-                "expected_back_template_path": str(
-                    stored_template.get("back_template_path") or ""
-                ),
-            }
-            if max_workers is not None:
-                payload["max_workers"] = int(max_workers)
-            if requests_per_minute is not None:
-                payload["requests_per_minute"] = int(requests_per_minute)
-            return payload
+    def preview_plan(self, session_id: int, mode: Literal["ai", "manual"]) -> dict[str, Any]:
+        with self._lock(session_id):
+            manifest = self._load_or_create_manifest(session_id)
+            plan, _binding, _snapshot = self._start_plan(session_id, mode, manifest)
+            return plan
+
+    def _start_plan(
+        self, session_id: int, mode: Literal["ai", "manual"], manifest: dict[str, Any],
+        *, restore_legacy: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any], tuple[dict[str, Any], str]]:
+        from backend.config_workspace.publish import load_editor_config
+        from backend.question_id_contract import canonicalize_grading_config_payload
+        from backend.repositories.grading_database import open_grading_repositories
+        from backend.scan_grading.paper_assignment import graded_paper_assignments
+
+        self._require_no_replacement(session_id)
+        batch_id = str(manifest["batch_id"])
+        if mode == "ai":
+            job = self._grading_job(session_id, batch_id)
+            if (self.get_grading_run(session_id, manifest=manifest, latest_job=job) is not None
+                    or (job and job.status in {"queued", "running", "paused", "succeeded"})):
+                raise ScanGradingWorkspaceError("本批答卷已有 AI 批改任务，请查看当前批改进度。")
+        if manifest["state"] != "frozen":
+            raise ScanGradingWorkspaceError("请先上传答卷并运行预检。")
+        if self._active_scan_analysis_job(session_id, batch_id) is not None:
+            raise ActiveScanAnalysisError("预检正在运行，请等待结束。")
+        self._require_original_pages(session_id, restore_legacy=restore_legacy)
+        snapshot = self._read_analysis(session_id, manifest=manifest)
+        analysis, _identity = snapshot
+        if self._preflight_input_changed(manifest, analysis):
+            raise ScanPreflightOutdatedError("scan input changed after the latest preflight")
+        if self.grading_db_path is None:
+            raise GradingConfigChangedError("grading configuration binding cannot be verified")
+        db = open_grading_repositories(self.grading_db_path)
+        try:
+            config = load_editor_config(db, session_id)
+            rubric = canonicalize_grading_config_payload(config.payload)["rubric"]
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            raise GradingConfigChangedError("grading configuration binding cannot be verified") from exc
+        if analysis.get("config_revision") != config.revision:
+            raise GradingConfigChangedError("scan preflight grading configuration changed")
+        current_template = self._require_current_preflight_template(session_id, analysis=analysis, db=db)
+        stored_template = db.templates.get_session_template(session_id)
+        if stored_template is None or stored_template["id"] != current_template.template_id:
+            raise GradingConfigChangedError("grading template binding cannot be verified")
+        preflight, match_status = self._preflight_payload(session_id, manifest, snapshot, read_only=True)
+        blockers = list(preflight["grading_blockers"])
+        if mode == "ai" and any(row["student_id"] is None for row in graded_paper_assignments(db, session_id)):
+            blockers.append({"code": "unclaimed_graded_papers",
+                             "message": "本场有已批改的待认领答卷，请先认领或使用补批。"})
+        plan = build_grading_plan(
+            session_id=session_id, mode=mode, scan_batch_id=batch_id, upload_revision=manifest["revision"],
+            preflight=preflight, match_status=match_status, rubric=rubric,
+            teacher_locks=db.reviews.list_teacher_score_locks(session_id, batch_id),
+            objective_regions=db.templates.list_answer_regions(session_id), blockers=blockers,
+        )
+        return plan, {
+            "enhance_images": bool(analysis.get("enhance_images", False)),
+            "config_revision": config.revision,
+            "expected_rubric_path": str(config.session["rubric_path"]),
+            "expected_answer_key_path": str(config.session["answer_key_path"]),
+            "expected_template_id": current_template.template_id,
+            "expected_front_template_path": str(stored_template["front_template_path"]),
+            "expected_back_template_path": str(stored_template["back_template_path"]),
+        }, snapshot
 
     def submit_start(
         self,
         session_id: int,
         *,
-        grading_mode: str,
+        grading_mode: Literal["ai"],
         upload_revision: int,
         decision_revision: int,
         confirm_pending_issues: bool,
-        enhance_images: bool,
         max_workers: int | None,
         requests_per_minute: int | None,
+        expected_batch_id: str | None = None,
     ) -> Any:
         """Validate the current batch and create its only active job atomically."""
         if self.job_manager is None:
@@ -684,13 +760,10 @@ class ScanGradingWorkspace:
                     upload_revision=upload_revision,
                     decision_revision=decision_revision,
                     confirm_pending_issues=confirm_pending_issues,
-                    enhance_images=enhance_images,
                     max_workers=max_workers,
                     requests_per_minute=requests_per_minute,
+                    expected_batch_id=expected_batch_id,
                 )
-                manifest = self._load_or_create_manifest(session_id)
-                payload["scan_batch_id"] = str(manifest["batch_id"])
-                payload["exams_dir"] = str(self.frozen_scan_dir(session_id))
                 from backend.jobs.store import GradingSubmissionChangedError
 
                 try:
@@ -711,32 +784,14 @@ class ScanGradingWorkspace:
         from backend.files.storage_ledger import track_storage_paths
         with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id)):
             with self._lock(session_id):
-                current_manifest = self._load_or_create_manifest(session_id)
-                if self._active_scan_analysis_job(session_id) is not None:
-                    raise ActiveScanAnalysisError(
-                        "active scan analysis must be resolved first"
-                    )
-                current_run = self.get_grading_run(session_id)
-                active_job = self._active_grading_job(session_id)
-                if (
-                    current_run is not None
-                    and current_run["state"]
-                    in {
-                        "running",
-                        "pause_requested",
-                        "paused",
-                        "interrupted",
-                        "cancel_requested",
-                    }
-                ) or active_job is not None:
-                    raise ScanGradingWorkspaceError("active grading run must be resolved first")
-                previous_manifest = current_manifest
+                self._require_no_replacement(session_id)
+                self._require_no_active_scan_work(session_id)
+                self._require_scan_sources(session_id)
+                previous_manifest = self._load_or_create_manifest(session_id)
                 if not self._manifest_path(session_id).exists():
                     self._write_manifest(session_id, previous_manifest)
                 run_floor_id = int(previous_manifest.get("run_floor_id") or 0)
                 if self.grading_db_path is not None:
-                    from backend.scan_grading.grading_run_store import GradingRunStore
-
                     latest_run = GradingRunStore(self.grading_db_path).latest(int(session_id))
                     if latest_run is not None:
                         run_floor_id = max(run_floor_id, latest_run.id)
@@ -778,6 +833,7 @@ class ScanGradingWorkspace:
                     for source, target in archive_pairs:
                         os.replace(source, target)
                     self._write_manifest(session_id, manifest)
+                    self._record_batch_boundary(session_id, manifest)
                     self._transition_path(session_id).unlink()
                 except Exception as exc:
                     try:
@@ -818,6 +874,7 @@ class ScanGradingWorkspace:
         filename: str,
         media_type: str,
         source: BinaryIO,
+        expected_batch_id: str | None = None,
         replacement: bool = False,
         append: bool = False,
     ) -> dict[str, Any]:
@@ -826,11 +883,9 @@ class ScanGradingWorkspace:
             if replacement and append:
                 raise ScanGradingWorkspaceError("conflicting upload modes")
             with self._lock(session_id):
-                manifest = (
-                    self._load_or_create_replacement_manifest(session_id)
-                    if replacement
-                    else self._load_or_create_manifest(session_id)
-                )
+                manifest = self._upload_target(session_id, replacement=replacement,
+                                               create=replacement and expected_batch_id is None)
+                self._require_batch_id(manifest, expected_batch_id)
                 if append:
                     self._require_appendable(session_id, manifest)
                 else:
@@ -898,21 +953,27 @@ class ScanGradingWorkspace:
                 }
                 if append:
                     item["appended"] = True
+                    item["added_revision"] = manifest["revision"] + 1
                 manifest["files"].append(item)
                 manifest["revision"] += 1
                 self._write_target_manifest(session_id, manifest, replacement=replacement)
                 return {"duplicate": False, "file": self._public_file(item)}
 
-    def freeze_uploads(self, session_id: int, *, expected_revision: int) -> dict[str, Any]:
+    def freeze_uploads(
+        self, session_id: int, *, expected_revision: int, expected_batch_id: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock(session_id):
-            manifest = self._load_or_create_manifest(session_id)
+            manifest = self._upload_target(session_id, replacement=False)
+            self._require_batch_id(manifest, expected_batch_id)
+            if manifest["state"] == "frozen" and manifest.get("frozen_from_revision") == expected_revision:
+                return self._public_batch(manifest)
             self._require_draft(manifest)
-            if int(expected_revision) != int(manifest["revision"]):
-                raise UploadBatchRevisionError("upload batch revision changed")
+            self._require_revision(manifest, expected_revision)
             if not manifest["files"]:
                 raise ScanGradingWorkspaceError("upload batch is empty")
             manifest["state"] = "frozen"
             manifest["frozen_at"] = self._now()
+            manifest["frozen_from_revision"] = expected_revision
             manifest["revision"] += 1
             self._write_manifest(session_id, manifest)
             return self._public_batch(manifest)
@@ -923,21 +984,19 @@ class ScanGradingWorkspace:
         upload_id: str,
         *,
         expected_revision: int,
+        expected_batch_id: str | None = None,
         replacement: bool = False,
         append: bool = False,
     ) -> dict[str, Any]:
         from backend.files.storage_ledger import track_storage_paths
         with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
             with self._lock(session_id):
-                manifest = (
-                    self._load_replacement_manifest(session_id)
-                    if replacement
-                    else self._load_or_create_manifest(session_id)
-                )
+                manifest = self._upload_target(session_id, replacement=replacement)
                 if append:
                     self._require_appendable(session_id, manifest)
                 else:
                     self._require_draft(manifest)
+                self._require_batch_id(manifest, expected_batch_id)
                 self._require_revision(manifest, expected_revision)
                 removed = next(
                     (item for item in manifest["files"] if item["id"] == str(upload_id)),
@@ -945,9 +1004,9 @@ class ScanGradingWorkspace:
                 )
                 if removed is None:
                     raise ScanGradingWorkspaceError("upload file was not found")
-                if append and not removed.get("appended"):
+                if append and upload_id not in self._removable_appended_ids(session_id, manifest):
                     raise FrozenUploadBatchError(
-                        "original upload cannot be removed from a frozen batch"
+                        "只有尚未纳入预检的新增文件可以移除。"
                     )
                 manifest["files"] = [
                     item for item in manifest["files"] if item["id"] != str(upload_id)
@@ -962,17 +1021,15 @@ class ScanGradingWorkspace:
         session_id: int,
         *,
         expected_revision: int,
+        expected_batch_id: str | None = None,
         replacement: bool = False,
     ) -> dict[str, Any]:
         from backend.files.storage_ledger import track_storage_paths
         with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
             with self._lock(session_id):
-                manifest = (
-                    self._load_replacement_manifest(session_id)
-                    if replacement
-                    else self._load_or_create_manifest(session_id)
-                )
+                manifest = self._upload_target(session_id, replacement=replacement)
                 self._require_draft(manifest)
+                self._require_batch_id(manifest, expected_batch_id)
                 self._require_revision(manifest, expected_revision)
                 removed = list(manifest["files"])
                 manifest["files"] = []
@@ -984,53 +1041,86 @@ class ScanGradingWorkspace:
 
     def begin_replacement_upload(self, session_id: int) -> dict[str, Any]:
         with self._lock(session_id):
-            self._require_no_active_scan_work(session_id)
-            path = self._replacement_manifest_path(session_id)
-            manifest = (
-                self._load_replacement_manifest(session_id)
-                if path.exists()
-                else self._new_manifest()
-            )
-            if not path.exists():
-                self._write_target_manifest(session_id, manifest, replacement=True)
-            return self._public_batch(manifest)
+            return self._public_batch(self._upload_target(session_id, replacement=True, create=True))
 
-    def cancel_replacement_upload(self, session_id: int) -> None:
+    def cancel_replacement_upload(self, session_id: int, *, expected_batch_id: str | None = None) -> None:
         from backend.files.storage_ledger import track_storage_paths
         with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id), self.exams_root / f"session_{session_id}"):
             with self._lock(session_id):
+                if self._replacement_commit_path(session_id).exists():
+                    journal = self._read_replacement_commit(session_id)
+                    if self._replacement_committed(session_id, journal):
+                        raise ScanUploadActionUnavailable(
+                            "scan_replacement_recovery_required", "已确认的答卷替换仍在收尾，请刷新工作区。"
+                        )
+                    self._discard_replacement_commit(session_id, journal)
                 path = self._replacement_manifest_path(session_id)
                 if not path.exists():
                     return
                 manifest = self._load_replacement_manifest(session_id)
+                self._require_batch_id(manifest, expected_batch_id)
                 shutil.rmtree(
                     self._batch_dir(session_id, str(manifest["batch_id"])),
                     ignore_errors=True,
                 )
                 path.unlink(missing_ok=True)
 
+    def _upload_target(self, session_id: int, *, replacement: bool, create: bool = False) -> dict[str, Any]:
+        if not replacement:
+            self._require_no_replacement(session_id)
+            manifest = self._load_or_create_manifest(session_id)
+            if manifest["state"] == "draft":
+                self._require_no_active_scan_work(session_id)
+                self._require_scan_sources(session_id)
+            return manifest
+        if self._replacement_commit_path(session_id).exists():
+            raise ScanUploadActionUnavailable(
+                "scan_replacement_recovery_required", "已确认的答卷替换仍在收尾，请刷新工作区。"
+            )
+        self._require_no_active_scan_work(session_id)
+        if create:
+            return self._load_or_create_replacement_manifest(session_id)
+        return self._load_replacement_manifest(session_id)
+
     def commit_replacement_upload(
         self,
         session_id: int,
         *,
         expected_revision: int,
+        expected_batch_id: str | None = None,
+        enhance_images: bool | None = None,
     ) -> dict[str, Any]:
+        from backend.files.session_cleanup import SessionDerivedTrainingDataExists
+        from backend.repositories.sessions import SessionDeletionActiveWork
+
         with self._lock(session_id):
+            if self._replacement_commit_path(session_id).exists():
+                journal = self._read_replacement_commit(session_id)
+                candidate = journal["candidate"]
+                self._require_batch_id(candidate, expected_batch_id)
+                if candidate["revision"] != expected_revision + 1:
+                    raise UploadBatchRevisionError("replacement batch changed")
+                if self._replacement_committed(session_id, journal):
+                    return self._finish_replacement_commit(session_id, journal)
+                self._discard_replacement_commit(session_id, journal)
             self._require_no_active_scan_work(session_id)
             candidate = self._load_replacement_manifest(session_id)
             self._require_draft(candidate)
+            self._require_batch_id(candidate, expected_batch_id)
             self._require_revision(candidate, expected_revision)
             if not candidate["files"]:
                 raise ScanGradingWorkspaceError("replacement upload batch is empty")
             if self.replacement_reset is None:
                 raise ScanGradingWorkspaceError("replacement reset is unavailable")
+            if self.replacement_check is not None:
+                self.replacement_check(session_id)
             old = self._load_or_create_manifest(session_id)
             pending_storage_paths = (
                 self._normalize_cleanup_paths(
                     self.replacement_storage_paths(session_id)
                 )
                 if self.replacement_storage_paths is not None
-                else None
+                else []
             )
             candidate = {
                 **candidate,
@@ -1038,15 +1128,25 @@ class ScanGradingWorkspace:
                 "frozen_at": self._now(),
                 "revision": int(candidate["revision"]) + 1,
             }
+            if enhance_images is not None:
+                candidate["enhance_images"] = enhance_images
             journal = {
-                "version": 1,
+                "version": 2,
                 "old_batch_id": str(old["batch_id"]),
                 "candidate": candidate,
+                "pending_storage_paths": pending_storage_paths,
             }
-            if pending_storage_paths is not None:
-                journal["pending_storage_paths"] = pending_storage_paths
             self._atomic_write_json(self._replacement_commit_path(session_id), journal)
-            self._write_target_manifest(session_id, candidate, replacement=True)
+            try:
+                self.replacement_reset(session_id, str(candidate["batch_id"]))
+            except (SessionDeletionActiveWork, SessionDerivedTrainingDataExists):
+                self._discard_replacement_commit(session_id, journal)
+                raise
+            except Exception as exc:
+                if self._replacement_committed(session_id, journal):
+                    raise ScanReplacementCleanupIncompleteError("replacement cleanup is incomplete") from exc
+                self._discard_replacement_commit(session_id, journal)
+                raise
             return self._finish_replacement_commit(session_id, journal)
 
     def _require_appendable(
@@ -1055,75 +1155,166 @@ class ScanGradingWorkspace:
         manifest: dict[str, Any],
     ) -> None:
         if manifest.get("state") != "frozen":
-            raise ScanGradingWorkspaceError(
-                "appended uploads require a frozen batch"
-            )
+            raise AppendRequiresFrozenError()
         self._require_no_active_scan_work(session_id)
+        self._require_scan_sources(session_id)
+
+    def _require_no_replacement(self, session_id: int) -> None:
+        if self._replacement_commit_path(session_id).exists():
+            raise ScanUploadActionUnavailable(
+                "scan_replacement_recovery_required", "请先刷新工作区，接续已确认的答卷替换。"
+            )
+        if self._replacement_manifest_path(session_id).exists():
+            raise ScanUploadActionUnavailable(
+                "scan_replacement_in_progress", "请先确认或取消正在准备的整批替换。"
+            )
+
+    def _require_scan_sources(self, session_id: int) -> None:
+        from backend.files.session_originals import ScanSourcesReleased, originals_state
+
+        if originals_state(self.data_root or self.exams_root.parent, session_id) != "complete":
+            raise ScanSourcesReleased()
+
+    @staticmethod
+    def _scan_work_blocker(run, *, scan_active: bool, grading_active: bool) -> tuple[str, str] | None:
+        if scan_active:
+            return "scan_analysis_still_active", "预检正在运行，请等待结束。"
+        if grading_active or (run and run["state"] in {
+            "running", "pause_requested", "paused", "interrupted", "cancel_requested",
+        }):
+            return "grading_run_still_active", "请先完成、继续或取消当前批改。"
+        return None
 
     def _require_no_active_scan_work(self, session_id: int) -> None:
-        if self._active_scan_analysis_job(session_id) is not None:
-            raise ActiveScanAnalysisError("active scan analysis must be resolved first")
-        current_run = self.get_grading_run(session_id)
-        active_job = self._active_grading_job(session_id)
-        if (
-            current_run is not None
-            and current_run["state"] in {
-                "running",
-                "pause_requested",
-                "paused",
-                "interrupted",
-                "cancel_requested",
+        blocker = self._scan_work_blocker(
+            self.get_grading_run(session_id),
+            scan_active=self._active_scan_analysis_job(session_id) is not None,
+            grading_active=self._active_grading_job(session_id) is not None,
+        )
+        if blocker and blocker[0] == "scan_analysis_still_active":
+            raise ActiveScanAnalysisError(blocker[1])
+        if blocker:
+            raise ScanUploadActionUnavailable(*blocker)
+
+    def _upload_actions(
+        self, session_id: int, manifest: dict[str, Any], candidate: dict[str, Any] | None,
+        *, run, scan_active: bool, grading_active: bool, replacement_recovery: str | None,
+    ) -> dict[str, Any]:
+        from backend.files.session_originals import ScanSourcesReleased
+
+        if replacement_recovery:
+            return {
+                "allowed": [], "removable_appended_ids": [],
+                "message": LEGACY_REPLACEMENT_REVIEW_MESSAGE if replacement_recovery == "needs_review"
+                else "新答卷已生效，旧资料仍待清理。刷新工作区可继续清理。",
             }
-        ) or active_job is not None:
-            raise ScanGradingWorkspaceError("active grading run must be resolved first")
+        blocker = self._scan_work_blocker(run, scan_active=scan_active, grading_active=grading_active)
+        if blocker:
+            return {
+                "allowed": ["cancel_replacement"] if candidate else [],
+                "removable_appended_ids": [], "message": blocker[1],
+            }
+        if candidate:
+            return {
+                "allowed": [
+                    "upload_replacement", "cancel_replacement",
+                    *(["commit_replacement"] if candidate["files"] else []),
+                ],
+                "removable_appended_ids": [], "message": None,
+            }
+        try:
+            self._require_scan_sources(session_id)
+        except ScanSourcesReleased as exc:
+            return {
+                "allowed": ["begin_replacement"] if manifest["state"] == "frozen" else [],
+                "removable_appended_ids": [], "message": str(exc),
+            }
+        if manifest["state"] == "draft":
+            return {
+                "allowed": ["upload_draft", *(["freeze", "preflight"] if manifest["files"] else [])],
+                "removable_appended_ids": [], "message": None,
+            }
+        return {
+            "allowed": ["append", "begin_replacement", *(["preflight"] if manifest["files"] else [])],
+            "removable_appended_ids": self._removable_appended_ids(session_id, manifest),
+            "message": None,
+        }
+
+    def _removable_appended_ids(self, session_id: int, manifest: dict[str, Any]) -> list[str]:
+        appended = [item for item in manifest["files"] if item.get("appended")]
+        if not appended:
+            return []
+        try:
+            analysis, _ = self._read_analysis(session_id, manifest=manifest, include_identity=False)
+        except ScanPreflightUnavailableError:
+            return [item["id"] for item in appended]
+        except (ScanGradingWorkspaceError, OSError, ValueError):
+            return []
+        included_revision = analysis.get("scan_upload_revision")
+        if type(included_revision) is not int:
+            return [item["id"] for item in appended if type(item.get("added_revision")) is int]
+        return [
+            item["id"] for item in appended
+            if type(item.get("added_revision")) is int and item["added_revision"] > included_revision
+        ]
 
     def _recover_replacement_commit(self, session_id: int) -> None:
-        path = self._replacement_commit_path(session_id)
-        if not path.exists():
+        if not self._replacement_commit_path(session_id).exists():
             return
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict) or payload.get("version") != 1:
+        journal = self._read_replacement_commit(session_id)
+        if self._replacement_committed(session_id, journal):
+            self._finish_replacement_commit(session_id, journal)
+        else:
+            self._discard_replacement_commit(session_id, journal)
+
+    def _read_replacement_commit(self, session_id: int) -> dict[str, Any]:
+        payload = json.loads(self._replacement_commit_path(session_id).read_text(encoding="utf-8"))
+        candidate = payload.get("candidate") if isinstance(payload, dict) else None
+        if (not isinstance(candidate, dict) or payload.get("version") not in {1, 2}
+                or not re.fullmatch(r"[0-9a-f]{32}", str(candidate.get("batch_id") or ""))
+                or candidate.get("state") != "frozen"
+                or not isinstance(candidate.get("revision"), int)):
             raise ScanGradingWorkspaceError("replacement commit recovery failed")
-        self._finish_replacement_commit(session_id, payload)
+        return payload
+
+    def _replacement_committed(self, session_id: int, journal: dict[str, Any]) -> bool:
+        batch_id = journal["candidate"]["batch_id"]
+        if self._read_manifest(session_id).get("batch_id") == batch_id:
+            return True
+        if self.grading_db_path is None:
+            return False
+        from backend.repositories.grading_database import open_grading_repositories
+        db = open_grading_repositories(self.grading_db_path)
+        boundary = db.settings.get_app_setting(scan_batch_setting_key(session_id))
+        return bool(boundary and json.loads(boundary)["batch_id"] == batch_id)
+
+    def _discard_replacement_commit(self, session_id: int, journal: dict[str, Any]) -> None:
+        if journal["version"] == 1:
+            raise ScanReplacementCommitUncertainError(LEGACY_REPLACEMENT_REVIEW_MESSAGE)
+        self._replacement_commit_path(session_id).unlink(missing_ok=True)
 
     def _finish_replacement_commit(
         self,
         session_id: int,
         journal: dict[str, Any],
     ) -> dict[str, Any]:
+        from backend.files.page_archive import archive_receipt_path
+        from backend.files.session_originals import receipt_path
         from backend.files.storage_ledger import track_storage_paths
-        with track_storage_paths(self.data_root or self.exams_root.parent, self._session_dir(session_id)):
-            candidate = journal.get("candidate")
-            if not isinstance(candidate, dict):
-                raise ScanGradingWorkspaceError("replacement commit is invalid")
-            stored_paths = journal.get("pending_storage_paths")
-            reset_completed = False
-            if stored_paths is None:
-                if self.replacement_storage_paths is not None:
-                    stored_paths = self.replacement_storage_paths(session_id)
-                else:
-                    stored_paths = (
-                        self.replacement_reset(session_id)
-                        if self.replacement_reset
-                        else []
-                    )
-                    reset_completed = True
-                stored_paths = self._normalize_cleanup_paths(stored_paths)
-                journal = {
-                    **journal,
-                    "pending_storage_paths": stored_paths,
-                }
-                self._atomic_write_json(
-                    self._replacement_commit_path(session_id),
-                    journal,
-                )
-            else:
-                stored_paths = self._normalize_cleanup_paths(stored_paths)
-            if not reset_completed and self.replacement_reset is not None:
-                self.replacement_reset(session_id)
-            self._write_manifest(session_id, candidate)
-            session_dir = self._session_dir(session_id)
+        root = self.data_root or self.exams_root.parent
+        session_dir = self._session_dir(session_id)
+        candidate = journal["candidate"]
+        stored_paths = self._normalize_cleanup_paths(journal.get("pending_storage_paths", []))
+        with track_storage_paths(root, session_dir):
             try:
+                if self._read_manifest(session_id).get("batch_id") != candidate["batch_id"]:
+                    self._write_manifest(session_id, candidate)
+                if journal["version"] == 2 and not journal.get("links_cleared"):
+                    if self.replacement_clear_links is not None:
+                        self.replacement_clear_links(session_id)
+                    self._atomic_write_json(
+                        self._replacement_commit_path(session_id), {**journal, "links_cleared": True},
+                    )
                 self._replacement_manifest_path(session_id).unlink(missing_ok=True)
                 for name in (
                     "scan_analysis_latest.json",
@@ -1135,25 +1326,14 @@ class ScanGradingWorkspace:
                 self._remove_tree(session_dir / "scan_history")
                 old_batch_id = str(journal.get("old_batch_id") or "")
                 if re.fullmatch(r"[0-9a-f]{32}", old_batch_id):
-                    self._remove_tree(
-                        self._batch_dir(session_id, old_batch_id)
-                    )
+                    self._remove_tree(self._batch_dir(session_id, old_batch_id))
                 for raw_path in stored_paths:
                     self._unlink_owned_data_file(raw_path)
-            except OSError as exc:
-                raise ScanReplacementCleanupIncompleteError(
-                    "replacement cleanup is incomplete"
-                ) from exc
-            try:
-                from backend.files.session_originals import receipt_path
-                receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
-                from backend.files.page_archive import archive_receipt_path
-                archive_receipt_path(self.data_root or self.exams_root.parent, session_id).unlink(missing_ok=True)
-                self._replacement_commit_path(session_id).unlink(missing_ok=True)
-            except OSError as exc:
-                raise ScanReplacementCleanupIncompleteError(
-                    "replacement cleanup is incomplete"
-                ) from exc
+                receipt_path(root, session_id).unlink(missing_ok=True)
+                archive_receipt_path(root, session_id).unlink(missing_ok=True)
+                self._replacement_commit_path(session_id).unlink()
+            except Exception as exc:
+                raise ScanReplacementCleanupIncompleteError("replacement cleanup is incomplete") from exc
             return self._public_batch(candidate)
 
     @staticmethod
@@ -1218,44 +1398,13 @@ class ScanGradingWorkspace:
                 str(manifest["batch_id"]),
             )
 
-    def require_preflight_config_revision(
-        self,
-        session_id: int,
-        expected_revision: str,
-    ) -> None:
-        """Reject a preflight created for another grading configuration.
-
-        Older preflight files do not have this binding and are intentionally
-        treated as stale once this contract is active.
-        """
-        clean_revision = str(expected_revision or "").strip()
-        if not clean_revision:
-            raise GradingConfigChangedError(
-                "grading configuration revision is unavailable"
-            )
-        with self._lock(session_id):
-            analysis, _identity = self._read_analysis(session_id)
-            if str(analysis.get("config_revision") or "") != clean_revision:
-                raise GradingConfigChangedError(
-                    "scan preflight grading configuration changed"
-                )
-            self._require_current_preflight_template(
-                session_id,
-                analysis=analysis,
-            )
-
     def _require_current_preflight_template(
         self,
         session_id: int,
         *,
-        analysis: dict[str, Any] | None = None,
+        analysis: dict[str, Any],
+        db,
     ) -> Any:
-        if self.grading_db_path is None:
-            raise GradingConfigChangedError(
-                "session template binding cannot be verified"
-            )
-        if analysis is None:
-            analysis, _identity = self._read_analysis(session_id)
         expected_fingerprint = str(
             analysis.get("template_fingerprint") or ""
         ).strip()
@@ -1276,12 +1425,11 @@ class ScanGradingWorkspace:
                 "scan preflight template binding is unavailable"
             )
 
-        from backend.repositories.grading_database import open_grading_repositories
         from backend.exam_intake.template_upload_service import TemplateUploadError, TemplateUploadService
 
         try:
             current = TemplateUploadService(self.templates_root).load_current(
-                db=open_grading_repositories(self.grading_db_path),
+                db=db,
                 session_id=int(session_id),
             )
         except (FileNotFoundError, OSError, TemplateUploadError) as exc:
@@ -1304,6 +1452,8 @@ class ScanGradingWorkspace:
 
     def get_preflight(self, session_id: int, *, read_only: bool = False) -> dict[str, Any]:
         with self._lock(session_id):
+            if self._replacement_commit_path(session_id).exists():
+                raise ScanPreflightUnavailableError("答卷替换待收尾或核对。")
             if read_only:
                 try:
                     manifest = json.loads(self._manifest_path(session_id).read_text(encoding="utf-8"))
@@ -1315,110 +1465,72 @@ class ScanGradingWorkspace:
                 manifest = self._load_or_create_manifest(session_id)
             if manifest.get("state") != "frozen":
                 raise ScanGradingWorkspaceError("scan upload batch is not frozen")
-            analysis, identity = self._read_analysis(session_id, manifest=manifest)
-            state = self._read_decision_state(session_id, analysis, identity, persist=not read_only)
-            analysis_groups = [
-                item
-                for item in analysis.get("groups", [])
-                if isinstance(item, dict)
-            ]
-            analysis_issues = [
-                item
-                for item in analysis.get("issues", [])
-                if isinstance(item, dict)
-            ]
-            groups = [
-                self._public_group(session_id, item)
-                for item in analysis_groups
-            ]
-            issues = [
-                self._public_issue(session_id, item)
-                for item in analysis_issues
-            ]
-            absent = [
-                {
-                    key: item.get(key)
-                    for key in ("id", "name", "student_code", "class_name")
-                    if item.get(key) is not None
-                }
-                for item in analysis.get("absent_students", [])
-                if isinstance(item, dict)
-            ]
-            front_page_parity = str(
-                analysis.get("front_page_parity") or "odd"
-            )
-            if front_page_parity not in {"odd", "even"}:
-                front_page_parity = "odd"
-            first_page_role = str(
-                analysis.get("template_first_page_role")
-                or ("front" if front_page_parity == "odd" else "back")
-            )
-            if first_page_role not in {"front", "back"}:
-                first_page_role = (
-                    "front" if front_page_parity == "odd" else "back"
-                )
-            appended_files = [
-                item
-                for item in manifest.get("files", [])
-                if isinstance(item, dict) and item.get("appended")
-            ]
-            payload = {
-                "scan_batch_id": str(manifest["batch_id"]),
-                "revision": int(state["revision"]),
-                "enhance_images": bool(analysis.get("enhance_images", False)),
-                "input_changed": self._preflight_input_changed(manifest, analysis),
-                "appended_file_count": len(appended_files),
-                "summary": {
-                    "auto_matched": len(groups),
-                    "issues": len(issues),
-                    "absent_candidates": len(absent),
-                    "total_pages": int(analysis.get("total_pages") or 0),
-                },
-                "page_assignment": {
-                    "first_page_role": first_page_role,
-                    "front_page_parity": front_page_parity,
-                },
-                "groups": groups,
-                "issues": issues,
-                "absent_students": absent,
-                "warnings": [
-                    "扫描预检有需要注意的信息"
-                    for _ in analysis.get("warnings", [])
-                ],
-                "decisions": list(state.get("public_decisions", [])),
-            }
-            identity = analysis.get("identity")
-            if isinstance(identity, dict):
-                payload["identity"] = {
-                    "method": str(identity.get("method") or ""),
-                    "auto": int(identity.get("auto") or 0),
-                    "needs_confirmation": int(identity.get("needs_confirmation") or 0),
-                    "model_requests": int(identity.get("model_requests") or 0),
-                }
-            students = analysis.get("students")
-            if self.grading_db_path is not None:
-                from backend.repositories.grading_database import (
-                    open_grading_repositories,
-                )
-                students = open_grading_repositories(self.grading_db_path).students.list_students()
-            from backend.scan_grading.paper_assignment import overlay_graded_assignments
-            overlay_graded_assignments(self, session_id, analysis, payload)
-            status = preflight_match_status(payload, students)
-            payload["summary"].update(status["summary"])
-            payload["match_conflicts"] = status["conflicts"]
-            payload["pending_issue_count"] = status["pending_issue_count"]
-            if students is not None:
-                payload["absent_students"] = [
-                    {key: student.get(key) for key in ("id", "name", "student_code", "class_name")}
-                    for student in status["absent_students"]
-                ]
-                payload["summary"]["absent_candidates"] = len(payload["absent_students"])
+            snapshot = self._read_analysis(session_id, manifest=manifest)
+            payload, _status = self._preflight_payload(session_id, manifest, snapshot, read_only=read_only)
             return payload
 
-    @staticmethod
-    def require_resolved_matches(preflight: dict[str, Any]) -> None:
-        if preflight.get("match_conflicts"):
-            raise ScanMatchConflictError("答卷归属存在冲突，请返回扫描预检处理后再批改。")
+    def _preflight_payload(
+        self, session_id: int, manifest: dict[str, Any], snapshot: tuple[dict[str, Any], str], *, read_only: bool,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        analysis, identity = snapshot
+        state = self._read_decision_state(session_id, analysis, identity, persist=not read_only)
+        groups = [self._public_group(session_id, item) for item in analysis.get("groups", [])
+                  if isinstance(item, dict)]
+        issues = [self._public_issue(session_id, item) for item in analysis.get("issues", [])
+                  if isinstance(item, dict)]
+        front_page_parity = str(analysis.get("front_page_parity") or "odd")
+        if front_page_parity not in {"odd", "even"}:
+            front_page_parity = "odd"
+        first_page_role = str(analysis.get("template_first_page_role") or "")
+        if first_page_role not in {"front", "back"}:
+            first_page_role = "front" if front_page_parity == "odd" else "back"
+        payload = {
+            "scan_batch_id": str(manifest["batch_id"]),
+            "revision": int(state["revision"]),
+            "enhance_images": bool(analysis.get("enhance_images", False)),
+            "input_changed": self._preflight_input_changed(manifest, analysis),
+            "appended_file_count": sum(bool(item.get("appended")) for item in manifest["files"]),
+            "summary": {
+                "total_pages": int(analysis.get("total_pages") or 0),
+            },
+            "page_assignment": {
+                "first_page_role": first_page_role,
+                "front_page_parity": front_page_parity,
+            },
+            "groups": groups,
+            "issues": issues,
+            "warnings": ["扫描预检有需要注意的信息" for _ in analysis.get("warnings", [])],
+            "decisions": list(state.get("public_decisions", [])),
+        }
+        recognition = analysis.get("identity")
+        if isinstance(recognition, dict):
+            payload["identity"] = {
+                "method": str(recognition.get("method") or ""),
+                "auto": int(recognition.get("auto") or 0),
+                "needs_confirmation": int(recognition.get("needs_confirmation") or 0),
+                "model_requests": int(recognition.get("model_requests") or 0),
+            }
+        students = analysis.get("students")
+        if self.grading_db_path is not None:
+            from backend.repositories.grading_database import open_grading_repositories
+            students = open_grading_repositories(self.grading_db_path).students.list_students()
+        from backend.scan_grading.paper_assignment import overlay_graded_assignments
+        if students is not None:
+            resolve_legacy_scan_matches(payload, students)
+        auto_matched = sum(group.get("student_id") is not None for group in groups)
+        payload["summary"].update(auto_matched=auto_matched, issues=len(issues) + len(groups) - auto_matched)
+        overlay_graded_assignments(self, session_id, analysis, payload)
+        status = preflight_match_status(payload, students)
+        absent = status["absent_students"] if students is not None else analysis.get("absent_students", [])
+        payload["absent_students"] = [
+            {key: student.get(key) for key in ("id", "name", "student_code", "class_name")}
+            for student in absent if isinstance(student, dict)
+        ]
+        payload["summary"].update(status["summary"], absent_candidates=len(payload["absent_students"]))
+        payload["match_conflicts"] = status["conflicts"]
+        payload["pending_issue_count"] = status["pending_issue_count"]
+        payload["grading_blockers"] = preflight_match_blockers(status)
+        return payload, status
 
     def save_decisions(
         self,
@@ -1428,9 +1540,17 @@ class ScanGradingWorkspace:
         valid_student_ids: set[int],
         decisions: list[dict[str, Any]],
         allow_partial_matches: bool = False,
+        expected_batch_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock(session_id):
-            analysis, identity = self._read_analysis(session_id)
+            self._require_no_replacement(session_id)
+            manifest = self._load_or_create_manifest(session_id)
+            self._require_batch_id(manifest, expected_batch_id)
+            if self._active_scan_analysis_job(session_id, str(manifest["batch_id"])) is not None:
+                raise ActiveScanAnalysisError("预检正在运行，请等待结束。")
+            if self._active_grading_job(session_id) is not None:
+                raise ScanUploadActionUnavailable("grading_run_still_active", "请等当前批改结束后再修改归属。")
+            analysis, identity = self._read_analysis(session_id, manifest=manifest)
             state = self._read_decision_state(session_id, analysis, identity)
             if int(expected_revision) != int(state["revision"]):
                 raise UploadBatchRevisionError("preflight decision revision changed")
@@ -1485,6 +1605,8 @@ class ScanGradingWorkspace:
                         internal["student_id"] = student_id
                 elif target_type == "issue" and target_id in issue_ids and action in {"pending", "invalid", "match"}:
                     issue = issue_by_id[target_id]
+                    if action == "match" and not issue.get("back_image"):
+                        raise ScanGradingWorkspaceError("答卷缺少页面，请补齐后重新预检。")
                     internal = {
                         "issue_id": target_id,
                         "issue_source_label": str(issue.get("source_label") or ""),
@@ -1508,9 +1630,9 @@ class ScanGradingWorkspace:
             # The request is the complete decision set. Validate it together with
             # existing automatic assignments before either decision file is saved.
             snapshot = {
-                "groups": [self._public_group(session_id, g) for g in group_by_id.values()],
-                "issues": [self._public_issue(session_id, i) for i in analysis.get("issues", [])],
-                "decisions": state.get("public_decisions", []),
+                "groups": frozen["groups"],
+                "issues": frozen["issues"],
+                "decisions": frozen["decisions"],
             }
             old_conflicts = {
                 c["student_id"]: {(t["target_type"], t["target_id"]) for t in c["targets"]}
@@ -1555,7 +1677,8 @@ class ScanGradingWorkspace:
                     result["ready_to_grade"] = result["summary"]["ready_to_grade"]
                 else:
                     result = self.save_decisions(session_id, expected_revision=expected_revision,
-                                                 valid_student_ids=valid_student_ids, decisions=list(candidates.values()))
+                                                 valid_student_ids=valid_student_ids, decisions=list(candidates.values()),
+                                                 expected_batch_id=expected_batch_id)
                 result["rejected_conflicts"] = rejected_conflicts
                 return result
 
@@ -1580,6 +1703,7 @@ class ScanGradingWorkspace:
                 "summary": preflight["summary"],
                 "absent_students": preflight["absent_students"],
                 "match_conflicts": preflight["match_conflicts"],
+                "grading_blockers": preflight["grading_blockers"],
             }
 
     def resolve_preflight_media(self, session_id: int, media_ref: str) -> Path:
@@ -1627,7 +1751,11 @@ class ScanGradingWorkspace:
 
     def _load_or_create_manifest(self, session_id: int) -> dict[str, Any]:
         self._recover_batch_transition(session_id)
-        return self._read_manifest(session_id) or self._new_manifest()
+        manifest = self._read_manifest(session_id)
+        if manifest:
+            return manifest
+        batch_id = uuid5(NAMESPACE_URL, self._manifest_path(session_id).resolve().as_uri()).hex
+        return self._new_manifest(batch_id)
 
     def _read_manifest(self, session_id: int) -> dict[str, Any]:
         path = self._manifest_path(session_id)
@@ -1637,9 +1765,9 @@ class ScanGradingWorkspace:
                 return payload
         return {}
 
-    def _new_manifest(self) -> dict[str, Any]:
+    def _new_manifest(self, batch_id: str | None = None) -> dict[str, Any]:
         return {
-            "batch_id": uuid4().hex,
+            "batch_id": batch_id or uuid4().hex,
             "revision": 0,
             "state": "draft",
             "files": [],
@@ -1680,6 +1808,14 @@ class ScanGradingWorkspace:
 
     def _write_manifest(self, session_id: int, manifest: dict[str, Any]) -> None:
         self._atomic_write_json(self._manifest_path(session_id), manifest)
+
+    def _record_batch_boundary(self, session_id: int, manifest: dict[str, Any]) -> None:
+        if self.grading_db_path is not None:
+            from backend.repositories.grading_database import open_grading_repositories
+            db = open_grading_repositories(self.grading_db_path)
+            db.settings.set_app_setting(scan_batch_setting_key(session_id), json.dumps({
+                "batch_id": manifest["batch_id"], "run_floor_id": int(manifest.get("run_floor_id") or 0),
+            }))
 
     def _atomic_write_json(self, path: Path, payload: Any) -> None:
         from backend.files.storage_ledger import track_storage_files
@@ -1794,6 +1930,8 @@ class ScanGradingWorkspace:
                     with track_storage_files(move_from, move_to):
                         os.replace(move_from, move_to)
             from backend.files.storage_ledger import track_storage_files
+            if committed:
+                self._record_batch_boundary(session_id, next_manifest)
             with track_storage_files(transition_path):
                 transition_path.unlink()
             return committed
@@ -1859,18 +1997,19 @@ class ScanGradingWorkspace:
 
     def _read_analysis(
         self, session_id: int, *, manifest: dict[str, Any] | None = None,
+        include_identity: bool = True,
     ) -> tuple[dict[str, Any], str]:
         path = self._session_dir(session_id) / "scan_analysis_latest.json"
         if not path.exists():
-            raise ScanGradingWorkspaceError("scan preflight is not available")
+            raise ScanPreflightUnavailableError("scan preflight is not available")
         raw = path.read_bytes()
         payload = json.loads(raw.decode("utf-8"))
         if not isinstance(payload, dict):
             raise ScanGradingWorkspaceError("scan preflight is invalid")
         manifest = manifest if manifest is not None else self._load_or_create_manifest(session_id)
         if str(payload.get("scan_batch_id") or "") != str(manifest["batch_id"]):
-            raise ScanGradingWorkspaceError("scan preflight belongs to another batch")
-        return payload, hashlib.sha256(raw).hexdigest()
+            raise ScanPreflightUnavailableError("scan preflight belongs to another batch")
+        return payload, hashlib.sha256(raw).hexdigest() if include_identity else ""
 
     def _read_decision_state(
         self,
@@ -2005,7 +2144,15 @@ class ScanGradingWorkspace:
         except (TypeError, ValueError):
             analysis_revision = None
         if analysis_revision is not None:
-            return analysis_revision != int(manifest.get("revision") or 0)
+            revision = int(manifest["revision"])
+            if analysis_revision == revision:
+                return False
+            return analysis_revision > revision or any(
+                item.get("appended") and (
+                    type(item.get("added_revision")) is not int or item["added_revision"] > analysis_revision
+                )
+                for item in manifest["files"]
+            )
         return any(
             isinstance(item, dict) and item.get("appended")
             for item in manifest.get("files", [])
@@ -2064,7 +2211,7 @@ class ScanGradingWorkspace:
     def _media_url(session_id: int, target_type: str, target_id: str, side: str) -> str:
         return f"/api/sessions/{int(session_id)}/scan/preflight/media/{target_type}:{target_id}:{side}"
 
-    def _require_original_pages(self, session_id: int) -> None:
+    def _require_original_pages(self, session_id: int, *, restore_legacy: bool = True) -> None:
         from backend.files.session_originals import require_original_pages
         require_original_pages(self.data_root or self.exams_root.parent, session_id)
         from backend.files.page_archive import archive_receipt_path, restore_archived_pages
@@ -2078,7 +2225,8 @@ class ScanGradingWorkspace:
                         raise ScanGradingWorkspaceError(
                             "这场考试的答卷已压缩归档，请先在「设置 › 数据管理」恢复原图，再开始 AI 批改。")
                     return
-            restore_archived_pages(self.data_root or self.exams_root.parent, session_id)
+                if restore_legacy:
+                    restore_archived_pages(self.data_root or self.exams_root.parent, session_id)
         except ScanGradingWorkspaceError:
             raise
         except Exception as exc:
@@ -2102,6 +2250,11 @@ class ScanGradingWorkspace:
     def _require_revision(manifest: dict[str, Any], expected_revision: int) -> None:
         if int(expected_revision) != int(manifest["revision"]):
             raise UploadBatchRevisionError("upload batch revision changed")
+
+    @staticmethod
+    def _require_batch_id(manifest: dict[str, Any], expected_batch_id: str | None) -> None:
+        if expected_batch_id is not None and manifest["batch_id"] != expected_batch_id:
+            raise UploadBatchRevisionError("upload batch changed")
 
     @staticmethod
     def _public_file(item: dict[str, Any]) -> dict[str, Any]:

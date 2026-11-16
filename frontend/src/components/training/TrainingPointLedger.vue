@@ -11,7 +11,7 @@ import AppSelect from '../design-system/AppSelect.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import TrainingFeedbackSheet from './TrainingFeedbackSheet.vue'
 import TrainingScanIssueForm from './TrainingScanIssueForm.vue'
-const props = defineProps<{ row: ReturnRow; batch: TrainingScanBatch; paper?: PersonalizedPaperInstance; busy: boolean; notes: Record<string, string> }>()
+const props = defineProps<{ row: ReturnRow; batch: TrainingScanBatch; paper?: PersonalizedPaperInstance; busy: boolean; notes: Record<string, string>; hasNext: boolean }>()
 const emit = defineEmits<{
   viewInSheet: [order: number]
   lock: [q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint, state: TrainingPointState]
@@ -20,6 +20,8 @@ const emit = defineEmits<{
   resolve: [action: 'match' | 'replace' | 'dismiss', paperId: string, pageNumber: number]; openDraft: [id: string]
 }>()
 const body = ref<HTMLElement | null>(null)
+const publishButton = ref<InstanceType<typeof AppButton> | null>(null)
+const feedbackTab = ref<HTMLButtonElement | null>(null)
 const frozenItems = ref<TrainingPaperItemBlocks[]>([])
 watch(() => props.paper?.paper_instance_id, async id => {
   frozenItems.value = []
@@ -35,9 +37,22 @@ const feedback = computed(() => props.row.record?.feedback)
 const totals = computed(() => resultTotals(assessment.value))
 const editingDisabled = computed(() => props.busy || Boolean(props.row.record?.busy) || Boolean(props.row.record?.loading) || props.row.stage === 'running')
 const expanded = ref<Record<string, boolean>>({})
-const canPublish = computed(() => assessment.value && assessment.value.status !== 'running' && totals.value.completed > 0)
+const showReview = computed(() => Boolean(assessment.value) && ['review', 'update', 'done'].includes(props.row.stage))
+const showFeedback = computed(() => Boolean(feedback.value) && props.row.record?.view === 'feedback')
+const onlyPending = computed(() => props.row.stage === 'review' && Boolean(props.row.record?.onlyPending))
+const canPublish = computed(() => ['review', 'update'].includes(props.row.stage) && totals.value.completed > 0)
+const reviewStatus = computed(() => {
+  if (props.row.stage === 'done') return '已更新掌握度'
+  if (props.row.stage === 'update') return '待更新掌握度'
+  return totals.value.pending ? `待复核 ${totals.value.pending} 点` : '仍有题目待复核'
+})
 const staleFeedback = computed(() => feedback.value && feedback.value.status !== 'withdrawn' && feedback.value.source_review_revision !== assessment.value?.review_revision)
-const questions = computed(() => (assessment.value?.questions ?? []).map(q => ({ ...q, review_points: q.review_points.filter(p => !props.row.record?.onlyPending || needsReview(p)) })).filter(q => q.review_points.length || !props.row.record?.onlyPending))
+const questions = computed(() => {
+  const items = assessment.value?.questions ?? []
+  if (!onlyPending.value) return items
+  return items.map(q => ({ ...q, review_points: q.review_points.filter(needsReview) }))
+    .filter(q => q.review_points.length || q.review_status !== 'completed')
+})
 const states: TrainingPointState[] = ['met', 'not_met', 'unreadable']
 const manualRun = computed(() => Boolean(assessment.value?.issue_codes?.includes('teacher_manual')))
 const recoverable = computed(() => assessment.value?.workflow_status === 'recoverable')
@@ -52,21 +67,48 @@ function focusPending() {
   body.value.scrollTop += box.top - scrollbox.top - 8
   point.focus({ preventScroll: true })
 }
-watch(() => props.row.id, async () => { await nextTick(); focusPending() }, { immediate: true })
-watch(() => assessment.value?.review_revision, async (current, previous) => { if (current !== previous) { await nextTick(); focusPending() } })
+watch([() => props.row.id, showFeedback], async ([id, visible], previous) => {
+  await nextTick()
+  if (body.value) body.value.scrollTop = 0
+  if (visible && id === previous?.[0]) feedbackTab.value?.focus({ preventScroll: true })
+  if (!visible) focusPending()
+}, { immediate: true })
+watch([() => props.row.id, () => assessment.value?.review_revision], async ([id, revision], [previousId, previousRevision]) => {
+  if (id !== previousId || revision === previousRevision) return
+  await nextTick()
+  if (props.row.stage === 'update') publishButton.value?.focus()
+  else focusPending()
+})
 defineExpose({ focusPending })
 </script>
 <template>
   <section class="return-ledger" aria-label="判定点台账">
     <header class="return-ledger__header">
-      <strong v-if="row.page">异常页 · 上传文件第 {{ row.page.upload_page_number }} 页</strong>
-      <strong v-else-if="row.stage === 'scan_issue'">{{ row.submission?.missing_pages.length ? `缺少第 ${row.submission.missing_pages.join('、')} 页` : '需要核对' }}</strong>
-      <strong v-else-if="row.stage === 'unjudged'">整卷 {{ paper?.question_count ?? 0 }} 题 · {{ paper?.criterion_point_count ?? 0 }} 个判定点</strong>
-      <strong v-else-if="assessment && ['review', 'update', 'done'].includes(row.stage)">{{ row.stage === 'done' ? `${row.submission?.student_name || ''} · ` : '' }}达成 {{ totals.met }}/{{ totals.total }} 点 · {{ row.stage === 'done' ? '已完成' : totals.pending ? `待复核 ${totals.pending} 点` : '已全部确定' }}</strong>
-      <strong v-else>{{ row.label }}</strong>
-      <TCheckbox v-if="['review', 'update'].includes(row.stage)" class="only-pending" :checked="row.record?.onlyPending" @change="checked => emit('onlyPending', checked)">只看待复核</TCheckbox>
-      <details v-if="assessment" class="request-record"><summary>请求记录 · {{ assessment.expected_question_count }} 题 · 已请求 {{ assessment.request_count }} 次 · {{ (assessment.usage.total_tokens ?? 0).toLocaleString() }} tokens</summary><p>{{ manualRun ? '人工判定 · 未调用模型' : (assessment.model_name || '模型判定') }} · {{ assessment.action_message }}</p></details>
-      <nav v-if="feedback && ['review', 'update', 'done'].includes(row.stage)" class="ledger-view-tabs" aria-label="台账内容"><button type="button" :aria-pressed="row.record?.view === 'feedback'" @click="emit('view', 'feedback')">掌握度变化</button><button type="button" :aria-pressed="row.record?.view === 'points'" @click="emit('view', 'points')">逐点结果</button></nav>
+      <div class="ledger-heading">
+        <div v-if="showReview" class="ledger-student">
+          <h2>{{ row.submission?.student_name || row.submission?.student_code || row.submission?.student_id }}</h2>
+          <p role="status">{{ reviewStatus }} · 达成 {{ totals.met }}/{{ totals.total }} 点</p>
+        </div>
+        <strong v-else-if="row.page">异常页 · 上传文件第 {{ row.page.upload_page_number }} 页</strong>
+        <strong v-else-if="row.stage === 'scan_issue'">{{ row.submission?.missing_pages.length ? `缺少第 ${row.submission.missing_pages.join('、')} 页` : '需要核对' }}</strong>
+        <strong v-else-if="row.stage === 'unjudged'">整卷 {{ paper?.question_count ?? 0 }} 题 · {{ paper?.criterion_point_count ?? 0 }} 个判定点</strong>
+        <strong v-else>{{ row.label }}</strong>
+        <div v-if="canPublish || hasNext" class="ledger-actions">
+          <AppButton v-if="canPublish" ref="publishButton" size="small" :variant="row.stage === 'review' ? 'secondary' : 'primary'"
+            :disabled="editingDisabled" :loading="row.record?.busy === 'publish'" loading-label="正在更新掌握度" @click="emit('publish')">
+            {{ row.stage === 'review' ? `仅更新已完成的 ${totals.completed} 题` : '确认并更新掌握度' }}
+          </AppButton>
+          <AppButton v-if="hasNext" size="small" :variant="row.stage === 'done' ? 'primary' : 'ghost'" @click="emit('next')">下一份待处理</AppButton>
+        </div>
+      </div>
+      <div v-if="(feedback && showReview) || row.stage === 'review'" class="ledger-tools">
+        <nav v-if="feedback && showReview" class="ledger-view-tabs" aria-label="台账内容">
+          <button type="button" :aria-pressed="!showFeedback" @click="emit('view', 'points')">逐点结果</button>
+          <button ref="feedbackTab" type="button" :aria-pressed="showFeedback" @click="emit('view', 'feedback')">掌握度变化</button>
+        </nav>
+        <TCheckbox v-if="row.stage === 'review' && !showFeedback" class="only-pending" :checked="onlyPending" @change="checked => emit('onlyPending', checked)">只看待复核</TCheckbox>
+      </div>
+      <p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
     </header>
     <div ref="body" class="return-ledger__body"><FeedbackBanner v-if="staleFeedback" tone="warning" description="判定已修改，需重新确认并更新掌握度" />
       <TrainingScanIssueForm v-if="row.page" :key="row.id" :batch="batch" :page="row.page" :busy="busy" @resolve="(action, id, n) => emit('resolve', action, id, n)" />
@@ -83,7 +125,7 @@ defineExpose({ focusPending })
         <p v-if="assessment.action_message && assessment.status !== 'succeeded'" class="ledger-action">{{ assessment.action_message }}</p>
         <AppButton v-if="recoverable && row.stage !== 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
         <AppButton v-else-if="canRetry && ['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
-        <TrainingFeedbackSheet v-if="feedback && row.record?.view === 'feedback'" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
+        <TrainingFeedbackSheet v-if="feedback && showFeedback" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
         <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span><AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton></header>
           <QuestionContentRenderer v-if="itemBlocks(q)?.question_blocks?.length" :blocks="itemBlocks(q)!.question_blocks" compact dense class="ledger-stem" />
           <details v-if="itemBlocks(q)?.answer_blocks?.length" class="ledger-answer"><summary>参考答案</summary><QuestionContentRenderer :blocks="itemBlocks(q)!.answer_blocks" compact dense /></details>
@@ -100,13 +142,18 @@ defineExpose({ focusPending })
           </article><p v-if="!q.review_points.length && q.review_status !== 'completed'" class="point-warning">本题缺少判定点，仍需教师处理。</p>
         </li></ol>
       </template>
-      <p v-if="row.record?.message && row.stage !== 'running'" role="status" class="ledger-notice">{{ row.record.message }}</p><p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
+      <p v-if="row.record?.message && !showFeedback && row.stage !== 'running'" role="status" class="ledger-notice">{{ row.record.message }}</p>
+      <details v-if="assessment" class="request-record">
+        <summary>请求记录与快捷键</summary>
+        <p>{{ manualRun ? '人工判定' : (assessment.model_name || '模型判定') }} · {{ assessment.expected_question_count }} 题 · {{ assessment.request_count }} 次模型请求 · {{ (assessment.usage.total_tokens ?? 0).toLocaleString() }} tokens</p>
+        <p v-if="assessment.action_message">{{ assessment.action_message }}</p>
+        <p>J / K 切换学生。聚焦待复核点时，Tab 跳到下一点。1 / 2 / 3 对应达成、未达成、无法辨认。</p>
+      </details>
     </div>
-    <footer v-if="['unjudged', 'failed', 'review', 'update'].includes(row.stage)" class="return-ledger__footer">
+    <footer v-if="['unjudged', 'failed'].includes(row.stage)" class="return-ledger__footer">
       <div v-if="row.stage === 'unjudged'"><AppButton variant="primary" :disabled="editingDisabled" @click="emit('assess', 'assess')">判定这一份（1 次模型请求）</AppButton><AppButton variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'manual')">人工判定（不调用模型）</AppButton></div>
-      <AppButton v-else-if="row.stage === 'failed' && recoverable" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
-      <AppButton v-else-if="row.stage === 'failed' && canRetry" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
-      <template v-else-if="['review', 'update'].includes(row.stage)"><span>{{ totals.pending ? `本份待复核 ${totals.pending} 点` : '本份已全部确定' }}</span><div><AppButton variant="primary" :disabled="editingDisabled || !canPublish" @click="emit('publish')">{{ totals.pending ? `确认已完成的 ${totals.completed} 题并更新` : '确认并更新掌握度' }}</AppButton><AppButton variant="ghost" @click="emit('next')">下一份 ›</AppButton></div><small>J/K 切换学生 · Tab 下一个待复核点 · 1/2/3 达成/未达成/无法辨认</small></template>
+      <AppButton v-else-if="recoverable" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
+      <AppButton v-else-if="canRetry" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
     </footer>
   </section>
 </template>
@@ -114,11 +161,21 @@ defineExpose({ focusPending })
 .point-impact{display:flex;align-items:center;gap:var(--space-1);font-size:var(--font-size-caption);flex-wrap:wrap}.ledger-point:has(.point-impact){flex-wrap:wrap}.point-impact :deep(select){font-size:var(--font-size-caption)}
 .ledger-stem{margin-top:var(--space-2);font-size:var(--font-size-caption)}.ledger-answer{margin-top:var(--space-1);font-size:var(--font-size-caption);color:var(--color-text-secondary)}.ledger-sheet-link{flex:none;font-size:var(--font-size-caption)}
 .return-ledger{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--color-border-default);border-radius:var(--radius-panel);background:var(--color-bg-surface);font-size:var(--font-size-dense)}
-.return-ledger__header{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);flex:none;padding:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}.return-ledger__header>strong{font-size:var(--font-size-dense)}.only-pending{margin-left:auto;display:flex;gap:var(--space-1);align-items:center;font-size:var(--font-size-caption)}.request-record{flex-basis:100%;color:var(--color-text-muted);font-size:var(--font-size-caption)}summary{cursor:pointer}.request-record p{margin:var(--space-2) 0}.ledger-view-tabs{display:flex;gap:var(--space-4);width:100%}.ledger-view-tabs button{padding:var(--space-2) 0;border:0;border-bottom:2px solid transparent;background:transparent;font:inherit;color:var(--color-text-secondary);cursor:pointer}.ledger-view-tabs button[aria-pressed=true]{border-color:var(--color-accent);color:var(--color-accent)}
+.return-ledger__header{flex:none;padding:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}
+.ledger-heading,.ledger-tools{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+.ledger-student{min-width:0;overflow-wrap:anywhere}
+.ledger-student h2{margin:0;font-size:var(--font-size-body);font-weight:var(--font-weight-semibold)}
+.ledger-student p{margin:var(--space-1) 0 0;color:var(--color-text-secondary);font-size:var(--font-size-caption)}
+.ledger-actions{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-left:auto}
+.ledger-tools{margin-top:var(--space-2)}
+.only-pending{margin-left:auto;font-size:var(--font-size-caption)}
+.request-record{margin-top:var(--space-3);color:var(--color-text-secondary);font-size:var(--font-size-caption)}
+summary{cursor:pointer}.request-record p{margin:var(--space-2) 0}
+.ledger-view-tabs{display:flex;gap:var(--space-4)}.ledger-view-tabs button{padding:var(--space-2) 0;border:0;border-bottom:2px solid transparent;background:transparent;font:inherit;color:var(--color-text-secondary);cursor:pointer}.ledger-view-tabs button[aria-pressed=true]{border-color:var(--color-accent);color:var(--color-accent)}
 .return-ledger__body{flex:1;min-height:0;overflow-y:auto;padding:var(--space-3)}.return-ledger__body>div>p{line-height:var(--line-height-body);color:var(--color-text-secondary)}.stale-feedback{padding:var(--space-2);border:1px solid var(--color-warning);background:var(--color-warning-subtle);color:var(--color-warning);border-radius:var(--radius-control);font-size:var(--font-size-caption)}.ledger-action{color:var(--color-text-secondary);line-height:var(--line-height-body)}
 .ledger-questions{padding:0;margin:0;list-style:none}.ledger-questions>li{padding-block:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}.ledger-questions>li:first-child{padding-top:0}.ledger-questions header{display:flex;gap:var(--space-2);align-items:center}.ledger-questions header>span:last-child{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-muted)}.point-dots{display:flex;gap:3px;flex-wrap:wrap}.point-dots i{width:8px;height:8px;border-radius:50%;background:var(--color-text-muted)}.point-dots .is-met{background:var(--color-success)}.point-dots .is-not_met{background:var(--color-danger)}.point-dots .is-unreadable{background:var(--color-info)}.point-dots .is-uncertain{background:var(--color-warning)}.point-dots .is-pending{background:transparent;border:2px solid var(--color-warning)}
 .ledger-point{position:relative;display:flex;gap:var(--space-2);padding:var(--space-2);margin-top:var(--space-2);border:1px solid transparent;border-radius:var(--radius-control)}.ledger-point.is-pending{border-color:color-mix(in srgb,var(--color-warning) 55%,transparent);background:color-mix(in srgb,var(--color-warning-subtle) 55%,white)}.ledger-point:focus{outline:2px solid var(--color-accent);outline-offset:1px}.point-text{min-width:0;flex:1}.point-content{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:100%;padding:0;background:transparent;border:0;color:var(--color-text-primary);font:inherit;font-size:var(--font-size-caption);line-height:var(--line-height-body);text-align:left;cursor:pointer}.point-content.expanded{display:block}.point-text small{display:block;margin-top:var(--space-1);font-size:var(--font-size-caption);color:var(--color-text-muted);line-height:var(--line-height-body);overflow-wrap:anywhere}.point-warning{display:block;color:var(--color-warning);font-size:var(--font-size-caption);margin-top:var(--space-1)}
 .point-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;align-content:start;gap:var(--space-1);flex:0 0 164px}.point-segments{width:100%}.point-segments>button{flex:1;min-width:0}.point-controls>small{color:var(--color-text-muted);font-size:var(--font-size-caption)}.point-menu{font-size:var(--font-size-caption)}.point-menu summary{padding:0 var(--space-1);list-style:none}.point-menu[open]{flex-basis:100%}.point-menu label{display:grid;gap:var(--space-1)}.point-menu input{width:100%;min-width:0;font-size:var(--font-size-caption)}.point-menu :deep(button){font-size:var(--font-size-caption)}.point-saving{position:absolute;bottom:-6px;right:var(--space-2);font-size:var(--font-size-caption);color:var(--color-accent);background:var(--color-bg-surface)}
-.return-ledger__footer{flex:none;display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-3);border-top:1px solid var(--color-border-default);background:var(--color-bg-surface)}.return-ledger__footer>span{font-size:var(--font-size-caption);color:var(--color-text-muted)}.return-ledger__footer>div{display:flex;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}.return-ledger__footer small{font-size:var(--font-size-caption);line-height:1.6;color:var(--color-text-muted)}.ledger-error{color:var(--color-danger);font-size:var(--font-size-caption);line-height:var(--line-height-body)}.ledger-notice{color:var(--color-text-secondary);font-size:var(--font-size-caption);line-height:var(--line-height-body)}.ledger-skeleton{height:45px;margin-bottom:var(--space-3);background:var(--color-bg-subtle);border-radius:var(--radius-control);animation:ledger-loading 1s ease infinite alternate}@keyframes ledger-loading{to{opacity:.4}}@media(prefers-reduced-motion:reduce){.ledger-skeleton{animation:none}}
+.return-ledger__footer{flex:none;display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-3);border-top:1px solid var(--color-border-default);background:var(--color-bg-surface)}.return-ledger__footer>div{display:flex;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}.ledger-error{margin:var(--space-2) 0 0;color:var(--color-danger);font-size:var(--font-size-caption);line-height:var(--line-height-body)}.ledger-notice{color:var(--color-text-secondary);font-size:var(--font-size-caption);line-height:var(--line-height-body)}.ledger-skeleton{height:45px;margin-bottom:var(--space-3);background:var(--color-bg-subtle);border-radius:var(--radius-control);animation:ledger-loading 1s ease infinite alternate}@keyframes ledger-loading{to{opacity:.4}}@media(prefers-reduced-motion:reduce){.ledger-skeleton{animation:none}}
 @media(max-width:1023px){.return-ledger__body{max-height:65vh}.point-controls{flex-basis:180px}}@media(max-width:500px){.ledger-point{flex-wrap:wrap}.point-controls{flex-basis:100%}.point-segments{width:auto;flex:1}}
 </style>

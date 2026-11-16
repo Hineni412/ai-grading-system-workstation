@@ -33,6 +33,7 @@ from question_bank.training_criteria import (
     CombinedQuestionAnalysisModule,
     ExistingTagProjectionWriter,
     OpenAICombinedAnalysisGateway,
+    QuestionAnalysisInput,
     QuestionAnalysisInputLoader,
     QuestionAnalysisWorkItem,
     TrainingCriterionModule,
@@ -155,10 +156,15 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                     needed[qid] = [part for part in needed[qid] if part != 'training_criteria']
         reasons = {qid: _INPUT_FAILURE_MESSAGES.get(code, code) for qid, code in failures.items()}
         recovered_parts = set(derived_ids)
+
+        def replan_taxonomy(question: QuestionAnalysisInput) -> QuestionTaxonomySnapshot:
+            return _with_type_contracts([question], db, taxonomy_governance, junior_ids=junior)[0].taxonomy_snapshot
+
         for operation in operations:
             context.raise_if_cancelled()
             result = module.recover_saved_results(operation_id=operation, questions=questions,
-                response_archive=archive, needed=needed, type_only_question_ids=type_only)
+                response_archive=archive, needed=needed, type_only_question_ids=type_only,
+                replan_taxonomy=replan_taxonomy)
             recovered_parts.update(result['recovered_question_ids'])
             reasons.update({int(row["question_id"]): str(row["reason"]) for row in result["remaining"]})
         _, after_tags, _ = _load_tagging_candidates(db, ids, require_difficulty=True)

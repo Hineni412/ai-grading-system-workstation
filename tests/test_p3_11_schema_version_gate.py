@@ -149,6 +149,7 @@ def test_confirmed_update_reuses_protected_migration_and_rolls_back_both_databas
 def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from update_tools import apply_update
     import socket
@@ -187,23 +188,32 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
         "status": "rolled_back", "migrations_applied": 0,
         "backup_path": str(tmp_path / "TEST-controlled-backup.zip"),
     })
-    result = apply_update.apply_update(update, target)
-    assert result["success"] is False
-    assert result.get("migration_status") == "rolled_back", result
-    assert "已回退" in result["error"]
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", str(update), str(target)])
+        assert apply_update.main() == 1
+    installed = capsys.readouterr().out
+    assert "程序复制完成" in installed
+    assert "数据库升级失败，已回退到升级前的状态" in installed
+    assert "回退.bat" in installed
     assert (target / "probe.py").read_text(encoding="utf-8") == "new code"
     assert not (target / "runtime" / "python" / "old-only.py").exists()
     assert (target / "runtime" / "python" / "new-only.py").is_file()
     assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
     assert "my-logs" in (target / "config" / "app_config.yaml").read_text(encoding="utf-8")
-    backup = Path(result["code_backup_dir"])
+    (backup,) = target.glob("app_backup_*")
+    assert backup.name in installed
+    receipt_path = backup / "update_receipt.json"
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["migration_status"] == "rolled_back"
     assert (backup / "migrations" / "grading" / "000_old.sql").is_file()
     assert (backup / "update_tools" / "probe.py").read_text(encoding="utf-8") == "old updater"
     with monkeypatch.context() as patch:
         patch.setattr(apply_update.sys, "executable", str(target / "runtime/python/python.exe"))
         assert apply_update.rollback(target, backup.name)["success"] is False
     assert (target / "runtime/python/new-only.py").is_file()
-    assert apply_update.rollback(target, backup.name)["success"] is True
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", "--rollback", "--target-dir", str(target)])
+        assert apply_update.main() == 0
+    assert "已保留当前业务数据" in capsys.readouterr().out
     assert (target / "probe.py").read_text(encoding="utf-8") == "old code"
     assert (target / "migrations" / "grading" / "000_old.sql").is_file()
     assert not (target / "migrations" / "grading" / "000_new.sql").exists()
@@ -231,15 +241,54 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     with monkeypatch.context() as patch:
         patch.setattr(apply_update.sys, "argv", ["apply_update.py", str(update), str(target)])
         assert apply_update.main() == 1
+    assert "回退.bat" not in capsys.readouterr().out
     with monkeypatch.context() as patch:
         patch.setattr(apply_update.sys, "argv", ["apply_update.py", "--rollback", "--target-dir", str(target), "--backup-name", backup.name])
         assert apply_update.main() == 0
     assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
-    receipt_path = backup / "update_receipt.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     receipt["migration_status"] = "applied"
     receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
-    assert apply_update.rollback(target, backup.name)["success"] is False
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", "--rollback", "--target-dir", str(target), "--backup-name", backup.name])
+        assert apply_update.main() == 1
+    assert "数据库已升级" in capsys.readouterr().out
+    assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+
+    (update / "app" / "user_data" / preserved_data.name).unlink()
+    monkeypatch.setattr(apply_update, "_run_protected_migrations", lambda _target: {
+        "status": "applied", "migrations_applied": 2, "operation_id": "TEST-confirmed-upgrade",
+        "backup_path": str(tmp_path / "TEST-controlled-backup.zip"),
+    })
+    write_text = Path.write_text
+
+    def reject_final_receipt(path, content, *args, **kwargs):
+        if path.name == "update_receipt.json" and json.loads(content)["migration_status"] == "applied":
+            raise PermissionError("TEST: final update receipt write denied")
+        return write_text(path, content, *args, **kwargs)
+
+    previous_backups = set(target.glob("app_backup_*"))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", reject_final_receipt)
+        patch.setattr(apply_update.sys, "argv", ["apply_update.py", str(update), str(target)])
+        assert apply_update.main() == 1
+    installed = capsys.readouterr().out
+    assert "数据库已升级" in installed
+    assert "共应用 2 项数据库迁移" in installed
+    assert "TEST-confirmed-upgrade" in installed
+    assert "保存更新回执失败" in installed
+    assert "回退.bat" not in installed
+    (current_backup,) = set(target.glob("app_backup_*")) - previous_backups
+    current_receipt = json.loads((current_backup / "update_receipt.json").read_text(encoding="utf-8"))
+    assert current_receipt["migration_status"] == "unknown"
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_update.sys, "argv", [
+            "apply_update.py", "--rollback", "--target-dir", str(target), "--backup-name", current_backup.name,
+        ])
+        assert apply_update.main() == 1
+    assert "数据库状态待核对" in capsys.readouterr().out
+    assert (target / "probe.py").read_text(encoding="utf-8") == "new code"
     assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
 
 

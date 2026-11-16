@@ -15,6 +15,7 @@ import re
 import sqlite3
 import statistics
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Any
 from PIL import Image
 
 from backend.scan_grading.answer_key_utils import answer_forms_map
-from backend.analytics.service import load_session_score_type_maps
+from backend.analytics.service import score_type_maps_from_rubric
 from backend.repositories.access import (
     GradingRepositoryAccess,
     as_grading_repositories,
@@ -233,6 +234,8 @@ def assemble_session_analysis(
     include_answer_evidence: bool = False,
     include_knowledge: bool = False,
     evidence_question_ids: tuple[str, ...] | None = None,
+    include_question_details: bool = True,
+    answer_student_id: int | None = None,
 ) -> SessionAnalysisData:
     """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
     repositories = as_grading_repositories(db)
@@ -251,13 +254,16 @@ def assemble_session_analysis(
         bool(include_answer_evidence),
         bool(include_knowledge),
         evidence_question_ids,
+        include_question_details,
+        answer_student_id,
         str(qb_path) if qb_path is not None else "",
     )
     return get_or_compute_versioned(
         _SESSION_ANALYSIS_CACHE,
         key,
         lambda: _session_analysis_token(
-            repositories, int(session_id), resolved_data_root, qb_path
+            repositories, int(session_id), resolved_data_root, qb_path,
+            include_question_details=include_question_details,
         ),
         lambda: _assemble_session_analysis_uncached(
             repositories,
@@ -267,6 +273,8 @@ def assemble_session_analysis(
             include_answer_evidence=include_answer_evidence,
             include_knowledge=include_knowledge,
             evidence_question_ids=evidence_question_ids,
+            include_question_details=include_question_details,
+            answer_student_id=answer_student_id,
         ),
     )
 
@@ -285,6 +293,8 @@ def _session_analysis_token(
     session_id: int,
     data_root: Path | None,
     question_bank_path: Path | None,
+    *,
+    include_question_details: bool = True,
 ) -> tuple | None:
     """Version/file inputs for assemble_session_analysis; None disables cache."""
     grading = grading_read_token(repositories)
@@ -294,7 +304,6 @@ def _session_analysis_token(
     parts: list[Any] = [
         grading,
         _stored_file_state(session_row.get("rubric_path"), data_root),
-        _stored_file_state(session_row.get("answer_key_path"), data_root),
         file_state(
             Path(data_root)
             / "templates"
@@ -304,6 +313,8 @@ def _session_analysis_token(
         if data_root is not None
         else ("import_context", "no-data-root"),
     ]
+    if include_question_details:
+        parts.append(_stored_file_state(session_row.get("answer_key_path"), data_root))
     qb_path = question_bank_path
     if qb_path is not None:
         qb = question_bank_read_token(qb_path, "materials")
@@ -336,6 +347,8 @@ def _assemble_session_analysis_uncached(
     include_answer_evidence: bool = False,
     include_knowledge: bool = False,
     evidence_question_ids: tuple[str, ...] | None = None,
+    include_question_details: bool = True,
+    answer_student_id: int | None = None,
 ) -> SessionAnalysisData:
     """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
     repositories = as_grading_repositories(db)
@@ -345,15 +358,22 @@ def _assemble_session_analysis_uncached(
         question_bank_path=None if page_only and not include_knowledge else question_bank_db_path(repositories.db_path),
         include_answer_evidence=not page_only or include_answer_evidence,
         evidence_question_ids=evidence_question_ids,
+        include_secondary_errors=not page_only,
+        scores_only=not include_question_details,
+        answer_student_id=answer_student_id,
     )
     session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
     rubric = load_rubric(session_row, resolved_data_root)
-    score_map, type_map = load_session_score_type_maps(
-        session_row or None,
-        data_root=resolved_data_root,
-    )
-    stem_map = _stem_summary_map(rubric)
-    answer_map = _canonical_answer_map(session_row, resolved_data_root)
+    score_map, type_map = score_type_maps_from_rubric(rubric)
+    stem_map = _stem_summary_map(rubric) if include_question_details else {}
+    answer_map = _canonical_answer_map(session_row, resolved_data_root) if include_question_details else {}
+    report_question_ids: dict[str, str] = {}
+
+    def report_question_id(raw_id: str) -> str:
+        # All students in this snapshot share one set of formal question IDs.
+        if raw_id not in report_question_ids:
+            report_question_ids[raw_id] = resolve_known_question_id(raw_id, score_map) or raw_id
+        return report_question_ids[raw_id]
 
     attendance_by_identity = {
         (
@@ -382,10 +402,9 @@ def _assemble_session_analysis_uncached(
     locks_by_student_question = {
         (
             int(lock["student_id"]),
-            resolve_known_question_id(str(lock["question_id"]), score_map)
-            or str(lock["question_id"]),
+            report_question_id(str(lock["question_id"])),
         ): lock
-        for lock in snapshot.locks
+        for lock in snapshot.locks if include_question_details
     }
     students: list[StudentReportData] = []
     skipped: list[dict[str, Any]] = []
@@ -448,11 +467,15 @@ def _assemble_session_analysis_uncached(
                 }
             )
             continue
-        result_combined = raw_combined_scores(raw_payload)
+        result_combined = raw_combined_scores(raw_payload) if include_question_details else None
         if result_combined:
             combined_by_student[int(result.get("student_id") or 0)] = (
                 result_combined
             )
+        include_student_answers = (
+            (not page_only or include_answer_evidence)
+            and (answer_student_id is None or label["student_id"] == answer_student_id)
+        )
         students.append(
             StudentReportData(
                 result_id=result_id,
@@ -464,13 +487,11 @@ def _assemble_session_analysis_uncached(
                 needs_review=bool(result.get("needs_human_review")),
                 graded_at=str(result.get("graded_at") or "")[:10],
                 records=_merge_student_records(
-                    repositories,
-                    result_id,
                     details_by_result.get(result_id, []),
                     score_map,
-                    student_answers=_student_answer_map(raw_payload) if not page_only or include_answer_evidence else None,
-                    grading_evidence=_grading_detail_map(raw_payload) if not page_only or include_answer_evidence else None,
-                    include_secondary_errors=not page_only,
+                    report_question_id,
+                    student_answers=_student_answer_map(raw_payload) if include_student_answers else None,
+                    grading_evidence=_grading_detail_map(raw_payload) if include_student_answers else None,
                     teacher_reviews=(
                         raw_payload.get("teacher_reviews")
                         if isinstance(raw_payload, dict)
@@ -482,10 +503,10 @@ def _assemble_session_analysis_uncached(
                         if student_id == int(result.get("student_id") or 0)
                     },
                     rubric=rubric if isinstance(rubric, dict) else None,
-                ),
+                ) if include_question_details else [],
             )
         )
-    for student in students:
+    for student in students if include_question_details else ():
         for record in student.records:
             lock = locks_by_student_question.get((student.student_id, record.question_id))
             if lock is not None:
@@ -497,7 +518,7 @@ def _assemble_session_analysis_uncached(
         from backend.scan_grading.grading_completeness import is_objective_detail
         pending_review = False
         for detail in details_by_result.get(student.result_id, []):
-            qid = resolve_known_question_id(str(detail.get("question_id") or ""), score_map) or str(detail.get("question_id") or "")
+            qid = report_question_id(str(detail.get("question_id") or ""))
             lock = locks_by_student_question.get((student.student_id, qid))
             if lock is not None:
                 pending_review |= abs(float(lock.get("max_score") or 0) - float(score_map.get(qid) or 0)) > 1e-6
@@ -543,7 +564,7 @@ def _assemble_session_analysis_uncached(
     students = ordered
 
     questions: list[QuestionInfo] = []
-    for qid in natural_question_order([str(qid) for qid in score_map]):
+    for qid in natural_question_order([str(qid) for qid in score_map]) if include_question_details else ():
         questions.append(
             QuestionInfo(
                 question_id=qid,
@@ -553,7 +574,7 @@ def _assemble_session_analysis_uncached(
                 canonical_answer=answer_map.get(qid) or "",
             )
         )
-    groups = combined_scoring_groups(rubric)
+    groups = combined_scoring_groups(rubric) if include_question_details else []
     if groups:
         questions = _apply_combined_groups(
             questions,
@@ -623,18 +644,22 @@ def _assemble_session_analysis_uncached(
     )
 
 
-def split_session_analysis_by_class(
-    data: SessionAnalysisData,
-) -> dict[str, SessionAnalysisData]:
-    """个人报告、班级页面与班级导出共用的本班统计和同分名次。"""
+def session_analysis_class_names(data: SessionAnalysisData) -> list[str]:
     names = {student.class_name for student in data.students}
     names.update(item["class_name"] for item in data.skipped)
     names.update(data.attendance_by_class)
-    groups: dict[str, SessionAnalysisData] = {}
-    for name in sorted(names, key=lambda value: [
+    return sorted(names, key=lambda value: [
         (0, int(part)) if part.isdigit() else (1, part)
         for part in re.split(r"(\d+)", value)
-    ]):
+    ])
+
+
+def split_session_analysis_by_class(
+    data: SessionAnalysisData, *, class_names: list[str] | None = None,
+) -> dict[str, SessionAnalysisData]:
+    """个人报告、班级页面与班级导出共用的本班统计和同分名次。"""
+    groups: dict[str, SessionAnalysisData] = {}
+    for name in session_analysis_class_names(data) if class_names is None else class_names:
         students = sorted(
             (replace(student, material_notes=list(student.material_notes))
              for student in data.students if student.class_name == name),
@@ -646,14 +671,15 @@ def split_session_analysis_by_class(
             if previous_score is None or student.student_score < previous_score - 1e-9:
                 rank, previous_score = index, student.student_score
             student.rank = rank
+        scores_by_question: dict[str, list[float]] = {}
+        for student in students:
+            for record in student.records:
+                scores_by_question.setdefault(record.question_id, []).append(
+                    min(record.score, record.max_score or record.score))
         questions = []
         for question in data.questions:
-            records = [record for student in students for record in student.records
-                       if record.question_id == question.question_id]
-            questions.append(replace(
-                question, attempts=len(records),
-                score_sum=sum(min(record.score, record.max_score or record.score) for record in records),
-            ))
+            scores = scores_by_question.get(question.question_id, ())
+            questions.append(replace(question, attempts=len(scores), score_sum=sum(scores)))
         skipped = [item for item in data.skipped if item["class_name"] == name]
         counts = data.attendance_by_class.get(name)
         present = counts["present"] if counts else len(students)
@@ -1165,40 +1191,29 @@ def _apply_combined_groups(
 
 
 def _merge_student_records(
-    repositories: GradingRepositoryAccess,
-    result_id: int,
     details: list[dict[str, Any]],
     score_map: dict[str, float],
+    report_question_id: Callable[[str], str],
     student_answers: dict[str, str] | None = None,
     grading_evidence: dict[str, dict[str, Any]] | None = None,
-    include_secondary_errors: bool = True,
     teacher_reviews: dict[str, Any] | None = None,
     teacher_locks: dict[str, dict[str, Any]] | None = None,
     rubric: dict[str, Any] | None = None,
 ) -> list[StudentQuestionRecord]:
     """把同一学生同一题的多条明细合并为一条（兼容小问拆行存储）。"""
     secondary_map: dict[str, list[str]] = {}
-    try:
-        for row in repositories.results.get_result_details(result_id) if include_secondary_errors else []:
-            qid = str(row.get("question_id") or "").strip()
-            canonical = resolve_known_question_id(qid, score_map) or qid
-            errors = row.get("secondary_errors")
-            if canonical and isinstance(errors, list):
-                merged = secondary_map.setdefault(canonical, [])
-                for item in errors:
-                    text = _format_secondary_error(item)
-                    if text and text not in merged:
-                        merged.append(text)
-    except Exception:
-        secondary_map = {}
-
     merged: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for detail in details:
         raw_qid = str(detail.get("question_id") or "").strip()
         if not raw_qid:
             continue
-        qid = resolve_known_question_id(raw_qid, score_map) or raw_qid
+        qid = report_question_id(raw_qid)
+        for item in detail.get("secondary_errors", ()):
+            text = _format_secondary_error(item)
+            errors = secondary_map.setdefault(qid, [])
+            if text and text not in errors:
+                errors.append(text)
         if qid not in merged:
             merged[qid] = {
                 "score": 0.0,
@@ -1228,15 +1243,15 @@ def _merge_student_records(
                 bucket[bucket_key].append(text)
 
     answers = {
-        resolve_known_question_id(qid, score_map) or qid: text
+        report_question_id(qid): text
         for qid, text in (student_answers or {}).items()
     }
     evidence_by_qid = {
-        resolve_known_question_id(qid, score_map) or qid: item
+        report_question_id(qid): item
         for qid, item in (grading_evidence or {}).items()
     }
     reviews_by_qid = {
-        resolve_known_question_id(str(qid), score_map) or str(qid): item
+        report_question_id(str(qid)): item
         for qid, item in (teacher_reviews or {}).items()
         if isinstance(item, dict)
     }
@@ -1286,20 +1301,16 @@ def _merge_student_records(
     return records
 
 
-def _docx_question_figures(source: Any) -> dict[str, list[bytes]]:
+def _docx_question_figures(document: Any, source: Any) -> dict[str, list[bytes]]:
     """兼容原题重复出现在解析页的 Word：只取题干之后、解析开始之前的图。"""
-    if getattr(source, "suffix", None) != ".docx":
-        return {}
-    from docx import Document
-
     from backend.document_parsing.question_blocks import (
         _extract_question_marker_number,
         _looks_like_answer_section_heading,
     )
-    document = Document(io.BytesIO(source.private_source_bytes))
     stems = {
         str(item.get("question_id")): re.sub(r"\s+", "", str(item.get("question_text") or item.get("text") or ""))[:18]
         for item in source.private_blocks if isinstance(item, dict)
+        and not (source.private_question_images.get(str(item.get("question_id"))) or {}).get("question")
     }
     images: dict[str, list[bytes]] = {}
     current = None
@@ -1347,7 +1358,7 @@ def enrich_personal_questions(
 
     session = repositories.sessions.get_grading_session(data.session_id) or {}
     root = data_root or infer_data_root(repositories.db_path)
-    rubric = load_rubric(session, root)
+    rubric = data.rubric or load_rubric(session, root)
     try:
         answer_key = json.loads(resolve_stored_file_path(
             session.get("answer_key_path"), data_root=root,
@@ -1474,7 +1485,7 @@ def _active_source_record(root: Path, session_id: int, *, include_media: bool = 
         ),
         lambda: file_state(session_dir / "active.json"),
         lambda: ConfigSourceService(upload_config_dir).load_active_record(
-            session_id=int(session_id), include_media=include_media,
+            session_id=int(session_id), include_media=include_media, include_whole_pages=False,
         ),
     )
 
@@ -1491,10 +1502,15 @@ def _source_derived_maps(
     session_dir = _source_session_dir(root, session_id)
 
     def compute() -> tuple[dict[str, list[bytes]], dict[str, str]]:
-        figures = _docx_question_figures(source) if include_images else {}
+        if source.suffix != ".docx":
+            return {}, {}
+        from docx import Document
+
+        document = Document(io.BytesIO(source.private_source_bytes))
+        figures = _docx_question_figures(document, source) if include_images else {}
         # Use the native formula alongside the exact importer's HTML projection.
         # This preserves root indices and mixed fractions that plain text loses.
-        formulas = _source_formula_markup(source) if include_markup else {}
+        formulas = _source_formula_markup(document, source.private_blocks) if include_markup else {}
         return figures, formulas
 
     return get_or_compute_versioned(
@@ -1511,20 +1527,24 @@ def _source_derived_maps(
     )
 
 
-def _source_formula_markup(source: Any) -> dict[str, str]:
-    if getattr(source, 'suffix', None) != '.docx':
-        return {}
-    from docx import Document
-
+def _source_formula_markup(document: Any, blocks: tuple[dict[str, Any], ...]) -> dict[str, str]:
     from question_bank.importers.docx_importer import _math_text
     from question_bank.services.inline_math import omml_parts
     try:
-        document = Document(io.BytesIO(source.private_source_bytes))
+        question_markup = "\0".join(
+            markup for block in blocks if (markup := str(block.get("question_html") or ""))
+            and "data-latex=" not in markup
+        )
+        if not question_markup:
+            return {}
         variants: dict[str, set[tuple[str, str]]] = {}
         for node in document.element.xpath('.//m:oMath'):
-            formula = omml_parts(node)
             original = _math_text(node)
-            if formula and original and (len(original) > 2 or any(c in original for c in '√∛')):
+            if not original or original not in question_markup:
+                continue
+            if len(original) <= 2 and not any(c in original for c in '√∛'):
+                continue
+            if formula := omml_parts(node):
                 variants.setdefault(original, set()).add(formula)
         return {original: report_math_span(*next(iter(values)))
                 for original, values in variants.items() if len(values) == 1}
@@ -1656,6 +1676,7 @@ def enrich_personal_knowledge(
             profile = service.build_tag_profiles(
                 scope={'mode': 'selected', 'student_ids': [str(student.student_id) for student in selected], 'use_historical_fallback': False},
                 exam_scope={'mode': 'semester', 'curriculum_volume_id': volume},
+                include_group=False,
             )
             snapshot.update(catalog=profile.get('knowledge_catalog') or [],
                             associations=profile.get('knowledge_associations') or [],

@@ -17,6 +17,8 @@ const props = defineProps<{
   templateReady?: boolean
   importSession?: boolean
   importDone?: boolean
+  editorNextBlocked?: boolean
+  pendingEditorSave?: boolean
 }>()
 const emit = defineEmits<{
   select: [stage: StageId]
@@ -48,7 +50,7 @@ const steps = computed<StepProgressStep[]>(() => {
     {
       id: 'editor', label: props.importSession ? '原卷分值核对' : '本场赋分',
       status: props.editorReady ? 'done' : 'todo',
-      available: props.editorReady,
+      available: props.editorReady || props.pendingEditorSave === true,
       hint: props.editorReady ? '可检查分值' : '待入库成功',
     },
   ]
@@ -56,16 +58,16 @@ const steps = computed<StepProgressStep[]>(() => {
     shared.push({
       id: 'import', label: '导入成绩',
       status: props.importDone ? 'done' : props.editorReady ? 'todo' : 'todo',
-      available: props.editorReady,
+      available: props.editorReady && !props.editorNextBlocked,
       hint: props.importDone ? '已导入'
         : props.editorReady ? '可开始' : '待分析入库完成',
     })
-    return shared.filter(step => step.id !== 'editor')
+    return shared.filter(step => props.pendingEditorSave || step.id !== 'editor')
   }
   shared.push({
     id: 'template', label: '样卷题框',
     status: props.templateReady ? 'done' : props.templatePresent ? 'in_progress' : 'todo',
-    available: props.editorReady,
+    available: props.editorReady && !props.editorNextBlocked,
     hint: props.templateReady ? '已确认'
       : props.templatePresent ? '标定中'
         : props.editorReady ? '可开始' : '待本场赋分',

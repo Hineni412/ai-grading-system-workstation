@@ -208,6 +208,7 @@ export interface ConfigEditorResponse {
   total_score: number | null
   issues: ConfigEditorIssue[]
   source: ConfigEditorSource | null
+  evidence_save?: { bank_saved: boolean; config_saved: boolean; request?: ConfigEditorSaveRequest }
 }
 
 export interface ConfigEditorEdit {
@@ -250,10 +251,12 @@ export interface ConfigEditorSaveRequest {
   commands: ConfigEditorCommand[]
 }
 
+export type ConfigMappingStatus = 'not_present' | 'refreshed' | 'reconfirm_required'
+
 export interface ConfigEditorSaveResponse extends ConfigEditorResponse {
   save_result: {
     config_saved: boolean
-    mapping_status: 'not_present' | 'refreshed' | 'reconfirm_required'
+    mapping_status: ConfigMappingStatus
     mapping_message: string
   }
 }
@@ -696,9 +699,39 @@ export async function retryConfigGeneration(
   })
 }
 
-export async function fetchConfigEditor(sessionId: number, signal?: AbortSignal): Promise<ConfigEditorResponse> {
+export async function fetchConfigEditor(
+  sessionId: number, signal?: AbortSignal, evidenceOperationId?: string,
+): Promise<ConfigEditorResponse> {
   const id = requireSessionId(sessionId)
-  return apiClient.request(`/api/sessions/${id}/config/editor`, { decode: decodeEditor, signal })
+  if (evidenceOperationId === undefined) {
+    return apiClient.request(`/api/sessions/${id}/config/editor`, { decode: decodeEditor, signal })
+  }
+  const query = new URLSearchParams({ evidence_operation_id: evidenceOperationId })
+  return apiClient.request(`/api/sessions/${id}/config/editor?${query}`, {
+    signal,
+    decode(value) {
+      if (!isRecord(value)) throw new Error('Invalid evidence save lookup')
+      const { evidence_save, ...editorValue } = value
+      if (!isRecord(evidence_save) || !hasExactKeys(evidence_save, ['bank_saved', 'config_saved',
+        ...('request' in evidence_save ? ['request'] : []),
+      ])
+        || typeof evidence_save.bank_saved !== 'boolean' || typeof evidence_save.config_saved !== 'boolean') {
+        throw new Error('Invalid evidence save lookup')
+      }
+      const receipt = { bank_saved: evidence_save.bank_saved, config_saved: evidence_save.config_saved }
+      if (evidence_save.request == null) return { ...decodeEditor(editorValue), evidence_save: receipt }
+      const request = evidence_save.request
+      if (!isRecord(request) || !hasExactKeys(request, ['revision', 'edits', 'commands'])
+        || typeof request.revision !== 'string' || !request.revision || request.revision.length > 256
+        || !Array.isArray(request.edits) || !request.edits.every(edit => isRecord(edit) && typeof edit.row_id === 'string')
+        || !Array.isArray(request.commands) || !request.commands.every(command => isRecord(command)
+          && (command.kind === 'split' || command.kind === 'replace_parts' || command.kind === 'replace_question_structure')
+          && typeof command.question_id === 'string' && (command.kind === 'split' || Array.isArray(command.parts)))) {
+        throw new Error('Invalid original config save request')
+      }
+      return { ...decodeEditor(editorValue), evidence_save: { ...receipt, request: request as unknown as ConfigEditorSaveRequest } }
+    },
+  })
 }
 
 export async function saveConfigEditor(

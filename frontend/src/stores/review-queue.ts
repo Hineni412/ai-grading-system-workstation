@@ -407,7 +407,8 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     questionId: string,
     loader: ReviewItemsLoader = fetchReviewItems,
     needsReviewOnly?: boolean,
-  ): Promise<void> {
+    applyResult = true,
+  ): Promise<ReviewItemLike[] | null> {
     // Keep the legacy argument for existing callers; the intervention
     // workspace now always loads the complete question queue.
     void needsReviewOnly
@@ -425,20 +426,22 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
         scope: 'all',
       }
       const loadedItems = await loader(sessionId, questionId, options)
-      if (generation !== itemGeneration) return
-      replaceItems(
-        loadedItems,
-        selectedReviewItemId.value ?? selectedDetailId.value ?? undefined,
-      )
-      itemLoadState.value = 'ready'
-    } catch (error) {
-      if (generation !== itemGeneration) return
-      if (isCancelled(error)) {
-        itemLoadState.value = items.value.length > 0 ? 'ready' : 'idle'
-        return
+      if (generation !== itemGeneration) return null
+      if (applyResult) {
+        replaceItems(loadedItems, selectedReviewItemId.value ?? selectedDetailId.value)
       }
-      itemLoadState.value = 'error'
-      errorMessage.value = loadError('队列', items.value.length > 0)
+      itemLoadState.value = 'ready'
+      return loadedItems
+    } catch (error) {
+      if (generation === itemGeneration) {
+        if (isCancelled(error)) {
+          itemLoadState.value = items.value.length > 0 ? 'ready' : 'idle'
+        } else {
+          itemLoadState.value = 'error'
+          errorMessage.value = loadError('队列', items.value.length > 0)
+        }
+      }
+      return null
     } finally {
       if (itemController === controller) itemController = null
     }
@@ -638,6 +641,21 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     )
   }
 
+  async function refreshConfirmedScore(
+    sessionId: number,
+    questionId: string,
+    beforeApplying: () => boolean,
+  ): Promise<boolean> {
+    // Let the view finish confirmation before filtering out a newly confirmed answer.
+    const [, freshItems] = await Promise.all([
+      routeQuestionsLoader(sessionId),
+      routeItemsLoader(sessionId, questionId, undefined, undefined, false),
+    ])
+    if (freshItems === null || questionLoadState.value !== 'ready' || !beforeApplying()) return false
+    replaceItems(freshItems, selectedReviewItemId.value ?? selectedDetailId.value)
+    return true
+  }
+
   async function openStudentQuestion(
     questionId: string,
     reviewItemId: string,
@@ -767,6 +785,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     selectQuestionFromRoute,
     updateScope,
     refreshServerState,
+    refreshConfirmedScore,
     openStudentQuestion,
     questions,
     items,

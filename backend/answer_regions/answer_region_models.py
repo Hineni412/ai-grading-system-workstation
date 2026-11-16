@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
+from backend.question_id_contract import QuestionIdCatalog, QuestionIdContractError
 from backend.status_contracts import validate_status
 
 MIN_REGION_SIZE = 12
@@ -14,8 +15,13 @@ EDGE_SNAP_TOLERANCE = 8
 MappingStatus = Literal["auto", "manual", "unbound"]
 
 _STUDENT_NAME_REGION_ID = "__student_name__"
+_STUDENT_NAME_REGION_ALIASES = {_STUDENT_NAME_REGION_ID, "student_name", "name", "姓名", "姓名区域"}
 _VALID_MAPPING_STATUSES = {"auto", "manual", "unbound"}
 _PAGE_ORDER = {"front": 0, "back": 1}
+
+
+class RegionSnapshotPendingError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,7 @@ class QuestionBindingCatalog:
     automatic_candidates: tuple[str, ...]
     manual_options: tuple[QuestionBindingOption, ...]
     parent_question_ids: frozenset[str]
+    identifiers: QuestionIdCatalog | None = None
 
 
 def normalize_regions(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -119,19 +126,13 @@ def assign_sequential_question_ids(
 
 
 def load_question_binding_catalog(rubric_path: Path) -> QuestionBindingCatalog:
-    rubric: dict[str, Any] = {}
     try:
-        parsed = json.loads(rubric_path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict):
-            rubric = parsed
+        rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        rubric = {}
-
-    # 通过统一题号契约得到规范明细号；单小问大题折叠为父题号，多小问展开为 Q<n>(P<m>)。
-    from backend.question_id_contract import QuestionIdCatalog
+        rubric = None
 
     catalog = None
-    try:
+    if isinstance(rubric, dict):
         # The name box is a template binding, not a scored question.  Keep it
         # out of the strict scoring-ID catalog and add it back as the dedicated
         # manual option below.
@@ -147,9 +148,12 @@ def load_question_binding_catalog(rubric_path: Path) -> QuestionBindingCatalog:
                     == _STUDENT_NAME_REGION_ID
                 )
             ]
-        catalog = QuestionIdCatalog.from_document(scoring_rubric)
-    except Exception:
-        catalog = None
+        try:
+            catalog = QuestionIdCatalog.from_document(scoring_rubric)
+        except QuestionIdContractError:
+            pass
+    else:
+        rubric = {}
 
     if catalog is not None:
         automatic_candidates = list(catalog.detail_ids)
@@ -192,16 +196,53 @@ def load_question_binding_catalog(rubric_path: Path) -> QuestionBindingCatalog:
         automatic_candidates=tuple(automatic),
         manual_options=manual_options,
         parent_question_ids=frozenset(parent_ids),
+        identifiers=catalog,
     )
+
+
+def canonicalize_region_bindings(
+    regions: list[dict[str, Any]],
+    catalog: QuestionBindingCatalog,
+) -> tuple[RegionIssue, ...]:
+    identifiers = catalog.identifiers
+    if identifiers is None:
+        return (RegionIssue("question_catalog_invalid", "当前评分依据的题号无法读取，请检查评分依据。"),)
+
+    issues: list[RegionIssue] = []
+    for region in regions:
+        mapped = _optional_text(region.get("mapped_question_id"))
+        if mapped is None:
+            continue
+        canonical = _resolve_region_binding(identifiers, mapped)
+        if canonical is None:
+            issues.append(RegionIssue(
+                "unknown_question_id",
+                f"当前评分依据没有题号 {mapped}，请重新绑定该题框。",
+                region_uuid=_optional_text(region.get("region_uuid")),
+                question_id=mapped,
+            ))
+            continue
+        region["mapped_question_id"] = canonical
+        detected = _optional_text(region.get("detected_question_id"))
+        if detected is not None:
+            region["detected_question_id"] = _resolve_region_binding(identifiers, detected)
+    return tuple(issues)
+
+
+def _resolve_region_binding(catalog: QuestionIdCatalog, question_id: str) -> str | None:
+    if question_id in _STUDENT_NAME_REGION_ALIASES:
+        return _STUDENT_NAME_REGION_ID
+    return catalog.resolve(question_id)
 
 
 def validate_regions(
     regions: list[dict[str, Any]],
     *,
+    question_catalog: QuestionBindingCatalog,
     image_sizes: dict[str, tuple[int, int]],
     template_matches: bool,
 ) -> RegionValidationResult:
-    issues: list[RegionIssue] = []
+    issues = list(canonicalize_region_bindings(regions, question_catalog))
     if not template_matches:
         issues.append(RegionIssue("template_mismatch", "Draft regions do not match the current template."))
 

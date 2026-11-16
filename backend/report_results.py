@@ -29,9 +29,8 @@ def resolve_result_state(
     """按保存内容判定可读状态；更新提醒不影响读取。"""
     if kind not in _RESULT_KINDS:
         raise ValueError(f"unknown report result kind: {kind!r}")
-    has_result = isinstance(stored, Mapping) and (
-        stored.get("result") is not None or stored.get("narrative") is not None
-    )
+    result_key = "result" if kind == "causes" else "narrative"
+    has_result = isinstance(stored, Mapping) and isinstance(stored.get(result_key), dict)
     if not has_result:
         return {"status": "missing", "generated_at": None, "needs_update": False,
                 **({"read_error": stored["read_error"]} if stored and stored.get("read_error") else {})}
@@ -68,7 +67,7 @@ class PersonalReportStore:
         read_error = None
         try:
             payload = json.loads(self._path(session_id, student_id).read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and payload.get("narrative") is not None:
+            if isinstance(payload, dict) and isinstance(payload.get("narrative"), dict):
                 return payload
             read_error = "保存的报告内容无法读取，原文件已保留。"
         except FileNotFoundError:
@@ -103,14 +102,14 @@ class PersonalReportStore:
         if not isinstance(saved, dict):
             return None
         narrative = saved.get("narrative")
-        if narrative is None:
+        if not isinstance(narrative, dict):
             key = saved.get("cache_key")
             if isinstance(key, str) and key and Path(key).name == key:
                 for name in (".cache", ".analysis_narrative_cache"):
                     narrative = _legacy_cache_load(self.base_dir.parent / name, key)
-                    if narrative is not None:
+                    if isinstance(narrative, dict):
                         break
-        if narrative is None:
+        if not isinstance(narrative, dict):
             return {"narrative": None, "read_error": "索引中的报告正文无法读取，原文件已保留。"}
         return {"narrative": narrative, "generated_at": saved.get("generated_at"),
                 "needs_update": saved.get("needs_update") is True}
@@ -127,7 +126,7 @@ class PersonalReportStore:
     ) -> dict[str, Any]:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(self._path(session_id, student_id)) as storage_temporary:
-            if narrative is None:
+            if not isinstance(narrative, dict):
                 raise ValueError("a successful report narrative is required")
             entry = {"narrative": narrative, "needs_update": bool(needs_update),
                      "generated_at": generated_at or datetime.now().isoformat(timespec="seconds")}

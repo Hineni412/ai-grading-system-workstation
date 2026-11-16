@@ -50,8 +50,10 @@ export interface LessonDraft {
   student_count: number; revision: number; saved_at: string; source_id: string
   format: string; source_version: unknown; plan: LessonPlan
 }
-export interface LessonState { draft: LessonDraft | null; deck: LessonDeck | null; source_changed: boolean; can_restore_refresh: boolean; legacy_draft: boolean }
-export interface LessonRefresh { unchanged?: boolean; source_id: string; cards_before: number; cards_after: number; errors_to_review: number }
+export interface LessonState {
+  draft: LessonDraft | null; deck: LessonDeck | null
+  source_changed: boolean; legacy_draft: boolean; sample_review: string[]
+}
 export interface LessonCardContent { figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]; assets?: Record<string, string> }
 
 /* ---------- plan ---------- */
@@ -108,7 +110,8 @@ export function extractPlan(deck: LessonDeck): LessonPlan {
 /* ---------- api ---------- */
 
 function decodeState(value: unknown): LessonState {
-  if (!isRecord(value) || typeof value.source_changed !== 'boolean') throw new Error('Invalid lesson state')
+  if (!isRecord(value) || typeof value.source_changed !== 'boolean' || !Array.isArray(value.sample_review)
+    || !value.sample_review.every(label => typeof label === 'string')) throw new Error('Invalid lesson state')
   const draft = value.draft
   if (draft !== null && (!isRecord(draft) || !Number.isSafeInteger(draft.revision)
     || typeof draft.source_id !== 'string' || !isRecord(draft.plan) || !isRecord(draft.plan.cards))) {
@@ -116,9 +119,10 @@ function decodeState(value: unknown): LessonState {
   }
   return value as unknown as LessonState
 }
-function decodeRefresh(value: unknown): LessonRefresh {
-  if (!isRecord(value) || typeof value.source_id !== 'string') throw new Error('Invalid refresh')
-  return value as unknown as LessonRefresh
+function decodeExport(value: unknown) {
+  const job = decodeJobResponse(value)
+  const lesson = isRecord(value) && value.lesson != null ? decodeState(value.lesson) : null
+  return { job, lesson }
 }
 function decodeContent(value: unknown): LessonCardContent {
   if (!isRecord(value) || !Array.isArray(value.figures_q) || !Array.isArray(value.figures_a)) throw new Error('Invalid card content')
@@ -139,20 +143,20 @@ export const reviewLessonsApi = {
   save(sid: number, cls: string, revision: number, plan: LessonPlan) {
     return apiClient.request(root(sid, cls), { method: 'PUT', body: { revision, plan }, decode: decodeState })
   },
-  refreshPreview(sid: number, cls: string, revision: number) {
-    return apiClient.request(root(sid, cls, '/refresh'), { method: 'POST', body: { revision }, timeoutMs: 120000, decode: decodeRefresh })
+  syncScores(sid: number, cls: string, revision: number, signal?: AbortSignal) {
+    return apiClient.request(root(sid, cls, '/refresh'), {
+      method: 'POST', body: { revision, sync_scores: true }, timeoutMs: 120000, decode: decodeState, signal,
+    })
   },
-  refreshApply(sid: number, cls: string, revision: number, sourceId: string) {
-    return apiClient.request(root(sid, cls, '/refresh'), { method: 'POST', body: { revision, source_id: sourceId }, decode: decodeState })
-  },
-  restore(sid: number, cls: string, revision: number) {
-    return apiClient.request(root(sid, cls, '/restore-before-refresh'), { method: 'POST', body: { revision }, decode: decodeState })
-  },
-  cardContent(sid: number, cls: string, cardId: string) {
-    return apiClient.request(root(sid, cls, `/cards/${encodeURIComponent(cardId)}/content`), { readOnly: true, decode: decodeContent })
+  cardContent(sid: number, cls: string, cardId: string, sourceId?: string) {
+    const path = root(sid, cls, `/cards/${encodeURIComponent(cardId)}/content`)
+    const query = sourceId === undefined ? '' : `&source_id=${encodeURIComponent(sourceId)}`
+    return apiClient.request(path + query, { readOnly: true, decode: decodeContent })
   },
   export(sid: number, cls: string, revision: number) {
-    return apiClient.request(root(sid, cls, '/exports'), { method: 'POST', body: { revision }, decode: decodeJobResponse })
+    return apiClient.request(root(sid, cls, '/exports'), {
+      method: 'POST', body: { revision }, timeoutMs: 120000, decode: decodeExport,
+    })
   },
   htmlUrl(sid: number, cls: string, jobId: number) { return root(sid, cls, `/exports/${jobId}/html`) },
   assetUrl(sid: number, name: string) { return root(sid, '', `/assets/${encodeURIComponent(name)}`).split('?')[0] },

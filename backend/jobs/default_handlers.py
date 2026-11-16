@@ -631,6 +631,7 @@ def _build_taxonomy_suggestion_handler(
             taxonomy_governance=taxonomy_governance,
             question_loader=read_service.get_questions,
             ai_service_factory=ai_service_factory,
+            data_root=data_root,
         )
 
     return handler

@@ -2580,50 +2580,52 @@ class DeferredCombinedProjectionWriter:
         taxonomy_proposal_ids: tuple[str, ...] = ()
         taxonomy_review_required = False
         taxonomy_retry_required = False
-        try:
-            with self._write_phase():
-                self.tag_writer.write(
-                    question,
-                    item.tag_analysis,
-                    model_name=item.model_name,
-                    operation_id=item.operation_id,
-                )
-        except TaxonomyProjectionReviewRequired:
-            tag_status = "needs_taxonomy_review"
-        except Exception:
-            tag_error = "tag_validation"
-        else:
-            tag_status = "succeeded"
         # 分析阶段已采纳的题型建议随标签落库：未确认题型按模型真实题型订正，
         # 教师确认或显式小问冲突的项在分析阶段已排除，不重复处理。
         suggestion = item.question_type_suggestion
+        accepted_type_suggestion = None
         if (
             suggestion is not None
             and self.question_type_writer is not None
             and str(suggestion.get("action") or "") == "applied"
         ):
             try:
+                type_suggestion = QuestionTypeSuggestion(
+                    question_type=str(suggestion.get("suggested_type") or ""),
+                    reason=str(suggestion.get("reason") or ""),
+                    essay_subtype=str(suggestion.get("suggested_subtype") or "") or None,
+                )
                 with self._write_phase():
-                    self.question_type_writer.apply(
+                    type_audit = self.question_type_writer.apply(
                         question,
-                        QuestionTypeSuggestion(
-                            question_type=str(
-                                suggestion.get("suggested_type") or ""
-                            ),
-                            reason=str(suggestion.get("reason") or ""),
-                            essay_subtype=(
-                                str(suggestion.get("suggested_subtype") or "")
-                                or None
-                            ),
-                        ),
+                        type_suggestion,
                         model_name=item.model_name,
                         operation_id=item.operation_id,
                     )
+                if isinstance(type_audit, Mapping) and type_audit.get("action") in {"applied", "unchanged"}:
+                    question = question.with_question_type(type_suggestion.question_type)
+                    accepted_type_suggestion = type_suggestion
             except Exception:
                 LOGGER.exception(
                     "deferred question-type suggestion apply failed: %s",
                     item.source_question_ref,
                 )
+        try:
+            with self._write_phase():
+                self.tag_writer.write(question, item.tag_analysis, model_name=item.model_name,
+                                      operation_id=item.operation_id)
+                # 标签替换会清除非手工子类，按已订正的作答形式补写。
+                if accepted_type_suggestion is not None and accepted_type_suggestion.essay_subtype is not None:
+                    self.question_type_writer.apply(
+                        question, accepted_type_suggestion, model_name=item.model_name,
+                        operation_id=item.operation_id,
+                    )
+        except TaxonomyProjectionReviewRequired:
+            tag_status = "needs_taxonomy_review"
+        except Exception:
+            tag_error = "tag_validation"
+        else:
+            tag_status = "succeeded"
         try:
             with self._write_phase():
                 binding = self._bind_adoption_evidence(

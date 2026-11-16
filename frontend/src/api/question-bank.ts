@@ -25,7 +25,7 @@ export const QUESTION_BANK_TAG_TYPES = [
 export type QuestionBankTagType = (typeof QUESTION_BANK_TAG_TYPES)[number]
 
 export type QuestionRepairKind = 'skills' | 'analysis' | 'all'
-export type QuestionBankSubmittedJobType = 'question_bank_repair' | 'question_type_pool'
+export type QuestionBankSubmittedJobType = 'question_bank_repair' | 'question_type_pool' | 'classification_organize'
 export type QuestionRepairPart = 'tags' | 'evidence' | 'criteria' | 'skills' | 'types' | 'knowledge_points' | 'attributes'
 export type QuestionRepairBlock = '' | 'source' | 'review' | 'standard' | 'type_pending' | 'no_match' | 'type_pool'
 export type QuestionRepairNoMatchPart = 'types' | 'knowledge_points' | 'skills' | 'attributes'

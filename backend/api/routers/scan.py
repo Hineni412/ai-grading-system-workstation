@@ -26,6 +26,7 @@ from backend.api.schemas.scan import (
     ScanDecisionResponse,
     ScanGradingWorkspaceResponse,
     ScanPreflightResponse,
+    ScanReplacementCommitRequest,
     ScanStudentMatchOptionsResponse,
     ScanUploadBatchResponse,
     ScanUploadFreezeRequest,
@@ -49,7 +50,10 @@ from backend.scan_grading.workspace import (
     ScanGradingWorkspace,
     ScanGradingWorkspaceError,
     ScanMatchConflictError,
+    ScanPreflightOutdatedError,
     ScanReplacementCleanupIncompleteError,
+    ScanReplacementCommitUncertainError,
+    ScanUploadActionUnavailable,
     ScanUploadTooLargeError,
     UploadBatchRevisionError,
 )
@@ -59,6 +63,14 @@ from backend.exam_intake.template_upload_service import TemplateUploadError, Tem
 from backend.files.session_originals import ScanSourcesReleased
 
 router = APIRouter(prefix="/api", tags=["scan"])
+
+
+def _scan_action_error(exc: ActiveScanAnalysisError | ScanUploadActionUnavailable | ScanSourcesReleased) -> ApiError:
+    if isinstance(exc, ActiveScanAnalysisError):
+        return ApiError(409, "scan_analysis_still_active", str(exc))
+    if isinstance(exc, ScanSourcesReleased):
+        return ApiError(409, "scan_sources_released", str(exc))
+    return ApiError(409, exc.code, str(exc))
 
 
 @router.get("/sessions/{session_id}/paper-assignments")
@@ -179,6 +191,7 @@ async def upload_session_scan(
     response: Response,
     replacement: bool = False,
     append: bool = False,
+    expected_batch_id: str | None = None,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
     templates_dir: Path = Depends(get_templates_dir),
@@ -209,15 +222,14 @@ async def upload_session_scan(
                 filename=filename,
                 media_type=media_type,
                 source=upload,
+                expected_batch_id=expected_batch_id,
                 replacement=replacement,
                 append=append,
             )
-    except ActiveScanAnalysisError as exc:
-        raise ApiError(
-            409,
-            "scan_analysis_still_active",
-            "预检任务仍在运行，结束后才能追加答卷文件。",
-        ) from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
+    except UploadBatchRevisionError as exc:
+        raise ApiError(409, "scan_upload_revision_conflict", str(exc)) from exc
     except FrozenUploadBatchError as exc:
         raise ApiError(409, "scan_upload_batch_frozen", "Scan upload batch is frozen") from exc
     except ScanUploadTooLargeError as exc:
@@ -225,18 +237,6 @@ async def upload_session_scan(
     except InvalidScanUploadError as exc:
         raise ApiError(415, "invalid_scan_upload", "Scan upload type or metadata is invalid") from exc
     except ScanGradingWorkspaceError as exc:
-        if append and "frozen" in str(exc):
-            raise ApiError(
-                409,
-                "scan_append_requires_frozen_batch",
-                "只有已冻结的答卷批次才能追加文件。",
-            ) from exc
-        if append and "active" in str(exc):
-            raise ApiError(
-                409,
-                "scan_append_blocked",
-                "当前有预检或批改任务未结束，结束后才能追加答卷文件。",
-            ) from exc
         raise ApiError(422, "scan_upload_rejected", "Scan upload was rejected") from exc
     if result["duplicate"]:
         response.status_code = 200
@@ -248,6 +248,8 @@ def _mutate_draft_uploads(operation) -> ScanUploadBatchResponse:
         return ScanUploadBatchResponse.model_validate(operation())
     except UploadBatchRevisionError as exc:
         raise ApiError(409, "scan_upload_revision_conflict", "Scan upload batch changed") from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
     except FrozenUploadBatchError as exc:
         raise ApiError(409, "scan_upload_batch_frozen", "Scan upload batch is frozen") from exc
     except ScanGradingWorkspaceError as exc:
@@ -262,6 +264,7 @@ def remove_session_scan_upload(
     session_id: int,
     upload_id: str,
     expected_revision: int,
+    expected_batch_id: str | None = None,
     replacement: bool = False,
     append: bool = False,
     db: GradingRepositoryAccess = Depends(get_grading_db),
@@ -270,12 +273,15 @@ def remove_session_scan_upload(
 ) -> ScanUploadBatchResponse:
     _require_session(db.sessions, session_id)
     reject_if_import_session(templates_dir, session_id)
+    if append and replacement:
+        raise ApiError(422, "scan_upload_mode_conflict", "Conflicting upload modes")
     if not append:
         return _mutate_draft_uploads(
             lambda: workspace.remove_upload(
                 session_id,
                 upload_id,
                 expected_revision=expected_revision,
+                expected_batch_id=expected_batch_id,
                 replacement=replacement,
             )
         )
@@ -284,6 +290,7 @@ def remove_session_scan_upload(
             session_id,
             upload_id,
             expected_revision=expected_revision,
+            expected_batch_id=expected_batch_id,
             append=True,
         )
     except UploadBatchRevisionError as exc:
@@ -292,14 +299,10 @@ def remove_session_scan_upload(
         raise ApiError(
             409,
             "scan_append_file_not_removable",
-            "冻结批次中只能移除本次新增的文件。",
+            str(exc),
         ) from exc
-    except ActiveScanAnalysisError as exc:
-        raise ApiError(
-            409,
-            "scan_analysis_still_active",
-            "预检任务仍在运行，结束后才能移除新增文件。",
-        ) from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(
             409,
@@ -316,6 +319,7 @@ def remove_session_scan_upload(
 def clear_session_scan_uploads(
     session_id: int,
     expected_revision: int,
+    expected_batch_id: str | None = None,
     replacement: bool = False,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
@@ -327,6 +331,7 @@ def clear_session_scan_uploads(
         lambda: workspace.clear_uploads(
             session_id,
             expected_revision=expected_revision,
+            expected_batch_id=expected_batch_id,
             replacement=replacement,
         )
     )
@@ -349,9 +354,12 @@ def freeze_session_scan_uploads(
         batch = workspace.freeze_uploads(
             session_id,
             expected_revision=request.expected_revision,
+            expected_batch_id=request.expected_batch_id,
         )
     except UploadBatchRevisionError as exc:
         raise ApiError(409, "scan_upload_revision_conflict", "Scan upload batch changed") from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
     except FrozenUploadBatchError as exc:
         raise ApiError(409, "scan_upload_batch_frozen", "Scan upload batch is frozen") from exc
     except ScanGradingWorkspaceError as exc:
@@ -373,12 +381,8 @@ def start_new_session_scan_batch(
     reject_if_import_session(templates_dir, session_id)
     try:
         batch = workspace.start_new_upload_batch(session_id)
-    except ActiveScanAnalysisError as exc:
-        raise ApiError(
-            409,
-            "scan_analysis_still_active",
-            "Active scan analysis must finish before starting a new batch",
-        ) from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(409, "grading_run_still_active", "Active grading run must be resolved first") from exc
     return ScanUploadBatchResponse.model_validate(batch)
@@ -398,16 +402,8 @@ def begin_session_scan_replacement(
     reject_if_import_session(templates_dir, session_id)
     try:
         batch = workspace.begin_replacement_upload(session_id)
-    except ActiveScanAnalysisError as exc:
-        raise ApiError(409, "scan_analysis_still_active", "Scan analysis is still active") from exc
-    except SessionDerivedTrainingDataExists as exc:
-        raise ApiError(
-            409,
-            "scan_replacement_training_snapshot_exists",
-            "A saved training task still references this exam",
-        ) from exc
-    except SessionDeletionActiveWork as exc:
-        raise ApiError(409, "scan_replacement_active_work", "Exam work is still active") from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable) as exc:
+        raise _scan_action_error(exc) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(409, "grading_run_still_active", "Grading run is still active") from exc
     return ScanUploadBatchResponse.model_validate(batch)
@@ -418,13 +414,21 @@ def begin_session_scan_replacement(
 )
 def cancel_session_scan_replacement(
     session_id: int,
+    expected_batch_id: str | None = None,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> dict[str, bool]:
     _require_session(db.sessions, session_id)
     reject_if_import_session(templates_dir, session_id)
-    workspace.cancel_replacement_upload(session_id)
+    try:
+        workspace.cancel_replacement_upload(session_id, expected_batch_id=expected_batch_id)
+    except ScanReplacementCommitUncertainError as exc:
+        raise ApiError(409, "scan_replacement_needs_review", str(exc)) from exc
+    except ScanUploadActionUnavailable as exc:
+        raise _scan_action_error(exc) from exc
+    except UploadBatchRevisionError as exc:
+        raise ApiError(409, "scan_upload_revision_conflict", str(exc)) from exc
     return {"cancelled": True}
 
 
@@ -434,7 +438,7 @@ def cancel_session_scan_replacement(
 )
 def commit_session_scan_replacement(
     session_id: int,
-    request: ScanUploadFreezeRequest,
+    request: ScanReplacementCommitRequest,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
     templates_dir: Path = Depends(get_templates_dir),
@@ -445,28 +449,31 @@ def commit_session_scan_replacement(
         batch = workspace.commit_replacement_upload(
             session_id,
             expected_revision=request.expected_revision,
+            expected_batch_id=request.expected_batch_id,
+            enhance_images=request.enhance_images,
         )
     except UploadBatchRevisionError as exc:
         raise ApiError(409, "scan_upload_revision_conflict", "Replacement batch changed") from exc
-    except ActiveScanAnalysisError as exc:
-        raise ApiError(409, "scan_analysis_still_active", "Scan analysis is still active") from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable) as exc:
+        raise _scan_action_error(exc) from exc
     except SessionDerivedTrainingDataExists as exc:
         raise ApiError(
             409,
             "scan_replacement_training_snapshot_exists",
-            "A saved training task still references this exam",
+            "已有训练任务引用这场考试，正式答卷仍保留。",
         ) from exc
     except SessionDeletionActiveWork as exc:
-        raise ApiError(409, "scan_replacement_active_work", "Exam work is still active") from exc
+        raise ApiError(409, "scan_replacement_active_work", "这场考试还有任务在运行，请等任务结束。") from exc
     except ScanReplacementCleanupIncompleteError as exc:
         raise ApiError(
             409,
             "scan_replacement_cleanup_pending",
-            "最新答卷已经替换，但部分旧文件尚未清理；"
-            "请关闭正在查看的答卷或报告后刷新页面重试。",
+            "新答卷已生效，旧资料仍待清理。刷新工作区可继续清理。",
         ) from exc
+    except ScanReplacementCommitUncertainError as exc:
+        raise ApiError(409, "scan_replacement_needs_review", str(exc)) from exc
     except ScanGradingWorkspaceError as exc:
-        raise ApiError(409, "scan_replacement_rejected", "Scan replacement was rejected") from exc
+        raise ApiError(409, "scan_replacement_rejected", str(exc)) from exc
     return ScanUploadBatchResponse.model_validate(batch)
 
 
@@ -510,13 +517,18 @@ def save_session_scan_decisions(
             valid_student_ids=valid_student_ids,
             decisions=[item.model_dump() for item in request.decisions],
             allow_partial_matches=request.allow_partial_matches,
+            expected_batch_id=request.expected_batch_id,
         )
     except UploadBatchRevisionError as exc:
         raise ApiError(409, "scan_decision_revision_conflict", "Scan decisions changed") from exc
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable) as exc:
+        raise _scan_action_error(exc) from exc
+    except ScanPreflightOutdatedError as exc:
+        raise ApiError(409, "scan_preflight_outdated", str(exc)) from exc
     except ScanMatchConflictError as exc:
         raise ApiError(422, "scan_match_conflict", str(exc), {"conflicts": exc.conflicts}) from exc
     except ScanGradingWorkspaceError as exc:
-        raise ApiError(422, "scan_decision_invalid", "Scan decision is invalid") from exc
+        raise ApiError(422, "scan_decision_invalid", str(exc)) from exc
     return ScanDecisionResponse.model_validate(result)
 
 
@@ -606,9 +618,11 @@ def analyze_session_scans(
     if request.ocr_workers is not None:
         payload["ocr_workers"] = request.ocr_workers
     try:
-        job = workspace.submit_scan_analysis(session_id, payload)
-    except ScanSourcesReleased as exc:
-        raise ApiError(409, "scan_sources_released", str(exc)) from exc
+        job = workspace.submit_scan_analysis(session_id, payload, expected_batch_id=request.expected_batch_id)
+    except (ActiveScanAnalysisError, ScanUploadActionUnavailable, ScanSourcesReleased) as exc:
+        raise _scan_action_error(exc) from exc
+    except UploadBatchRevisionError as exc:
+        raise ApiError(409, "scan_upload_revision_conflict", str(exc)) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(
             409,

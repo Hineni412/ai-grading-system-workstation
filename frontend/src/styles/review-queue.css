@@ -84,6 +84,7 @@
 .review-answer-sheet__status { flex: none; }
 .review-answer-sheet__image-frame { display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-control); background: var(--color-bg-subtle); }
 .review-answer-sheet__image-frame img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; cursor: zoom-in; }
+.review-answer-sheet__image-frame .review-answer-sheet__crop--pending { min-height: 140px; }
 .review-contact-sheet[data-question-layout="compact"] .review-answer-sheet__image-frame img { height: 140px; }
 .review-answer-sheet__image-error { display: grid; place-items: center; gap: 8px; min-height: 140px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .review-answer-sheet__ai { display: grid; gap: 6px; min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }

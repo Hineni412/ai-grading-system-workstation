@@ -39,7 +39,7 @@ def source_input_key(row: Mapping[str, Any]) -> str:
         payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _input_source_hashes(question: Any, input_key: str = "") -> SourceHash:
+def input_source_hashes(question: Any, input_key: str = "") -> SourceHash:
     from question_bank.training_criteria.analysis import _reuse_source_content
 
     if type(input_key) is not str or len(input_key) > 256:
@@ -113,7 +113,7 @@ def source_alias(question: Any, expected: str) -> str | None:
 
     if solution_evidence_source_content_hash(question) == expected:
         return ""
-    return alias_from_hashes(_input_source_hashes(question), expected)
+    return alias_from_hashes(input_source_hashes(question), expected)
 
 
 def current_inputs(db_path: Path, ids: Sequence[int], connection: sqlite3.Connection, *,
@@ -134,60 +134,26 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                   source_hashes: MutableMapping[int, SourceHash] | None = None) -> dict[int, dict[str, Any]]:
     """Read saved evidence and difficulty for the selected questions.
 
-    Source comparison is available only to explicit generation/adoption callers.
-    Ordinary reads retain the saved evidence after question material changes.
+    Ordinary reads use the eligibility saved by the writer. Adoption can
+    additionally verify that the evidence matches the complete source.
     """
     if not ids:
         return {}
+    from question_bank.solution_evidence.repository import (
+        _classification_from_evidence_payload, current_evidence_rows,
+    )
     from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
 
     with reading(db_path, connection) as conn:
         marks = ",".join("?" for _ in ids)
-        current_rows = ""
-        selected_rows = ""
-        parameters = list(ids)
-        if not verify_source:
-            # Ordinary reads always choose the newest preferred row. Select
-            # its identity before fetching the potentially large JSON body.
-            current_rows = f"""WITH preferred AS (
-                SELECT rowid AS chosen_rowid,
-                       ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY
-                           status = 'approved' DESC, created_at DESC, rowid DESC) AS position
-                FROM question_solution_evidence_versions
-                WHERE status IN ('proposed', 'approved') AND question_id IN ({marks})
-            ) """
-            selected_rows = "AND v.rowid IN (SELECT chosen_rowid FROM preferred WHERE position=1)"
-            parameters = [*ids, *ids]
-        # created_at has second precision; when two usable versions tie, the
-        # most recently inserted row (max rowid) wins.
-        rows = [
-            row
-            for row in conn.execute(
-                current_rows + f"""SELECT v.question_id, v.evidence_version_id, v.evidence_json,
-                           v.source_content_hash AS evidence_source_hash,
-                           v.status AS evidence_status, v.graph_release_id,
-                           v.source_kind, v.source_reference, v.created_by,
-                           v.created_at, v.updated_at, v.decision_by,
-                           v.decision_note, v.decided_at
-                    FROM question_solution_evidence_versions v
-                    JOIN questions q ON q.id = v.question_id AND q.is_deleted = 0
-                    WHERE v.status IN ('proposed', 'approved')
-                      AND v.question_id IN ({marks})
-                      {selected_rows}
-                    ORDER BY v.status = 'approved', v.created_at, v.rowid""", parameters,
-            ).fetchall()
-        ]
-        seen: set[int] = set()
+        rows = current_evidence_rows(conn, ids, all_versions=verify_source)
+        if not rows:
+            return {}
         candidates: dict[int, list[Any]] = {}
-        deduped: list[Any] = []
-        for row in reversed(rows):
-            question_id = int(row["question_id"])
-            candidates.setdefault(question_id, []).append(row)
-            if question_id in seen:
-                continue
-            seen.add(question_id)
-            deduped.append(row)
-        rows = deduped
+        if verify_source:
+            for row in rows:
+                candidates.setdefault(int(row["question_id"]), []).append(row)
+            rows = [versions[0] for versions in candidates.values()]
         features: dict[int, dict[str, Any]] = {}
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='question_part_difficulty_features'").fetchone() is not None:
             for row in conn.execute(
@@ -224,7 +190,7 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
             if source_hashes is not None:
                 for question_id, question in inputs.items():
                     row = question_rows.get(question_id)
-                    source_hashes[question_id] = _input_source_hashes(
+                    source_hashes[question_id] = input_source_hashes(
                         question, source_input_key(row) if row is not None else "")
             selected = []
             for row in rows:
@@ -232,19 +198,16 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                 question = inputs.get(question_id)
                 if (source_hashes is None and question is not None
                         and question_id not in load_failures
-                        and str(row["evidence_source_hash"]) == solution_evidence_source_content_hash(question)):
+                        and str(row["source_content_hash"]) == solution_evidence_source_content_hash(question)):
                     selected.append(row)
                     continue
                 entry = (source_hashes.get(question_id) if source_hashes is not None
-                         else _input_source_hashes(question) if question is not None else None)
+                         else input_source_hashes(question) if question is not None else None)
                 if entry is not None and question_id not in load_failures:
                     row = next((candidate for candidate in candidates[question_id]
-                        if alias_from_hashes(entry, str(candidate["evidence_source_hash"])) is not None), row)
+                        if alias_from_hashes(entry, str(candidate["source_content_hash"])) is not None), row)
                 selected.append(row)
             rows = selected
-        from question_bank.solution_evidence.repository import (
-            _classification_from_evidence_payload,
-        )
         for row in rows:
             question_id = int(row["question_id"])
             if (verify_source and question_id not in inputs
@@ -271,7 +234,7 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                     "available": False, "reason": "evidence_unreadable",
                     "evidence": {}, "parts": [], "revision": ""}
                 continue
-            evidence_source_hash = str(row["evidence_source_hash"])
+            evidence_source_hash = str(row["source_content_hash"])
             alias = ""
             if verify_source:
                 if source_hashes is not None and question_inputs is None:
@@ -335,6 +298,7 @@ def load_profiles(db_path: Path, ids: Sequence[int], *, connection: sqlite3.Conn
                 "reason": None if available else "part_assessment_source_changed",
                 "revision": revision,
                 "parts": parts,
+                "evidence_order": (int(row["evidence_status"] == "approved"), str(row["created_at"]), int(row["evidence_rowid"])),
                 **{key: row[key] for key in ("source_kind", "source_reference", "created_by",
                     "created_at", "updated_at", "decision_by", "decision_note", "decided_at")},
             }
@@ -361,6 +325,19 @@ def exam_assessment_state(assessment: Mapping[str, Any], metadata: Mapping[str, 
     return result
 
 
+def rubric_step_matches_point(step: Mapping[str, Any], point: Mapping[str, Any]) -> bool:
+    observable = {str(point.get("observable_evidence") or "").strip()} - {""}
+    required = observable | {
+        str(point.get(key) or "").strip() for key in ("justification", "answer_anchor")
+    } - {""}
+    return (
+        str(step.get("core_goal")) == str(point.get("target"))
+        and set(step.get("required_elements") or []) in (required, observable)
+        and set(step.get("counterexamples") or []) == set(point.get("counterexamples") or [])
+        and set(step.get("equivalent_rules") or []) == set(point.get("equivalent_rules") or [])
+    )
+
+
 def match_rubric_parts(rubric_question: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Match complete step obligations uniquely, never by count, label or array position."""
     parts = evidence.get("parts", [])
@@ -384,23 +361,8 @@ def match_rubric_parts(rubric_question: Mapping[str, Any], evidence: Mapping[str
             by_goal = {str(point.get("target")): point for point in points}
             if len(by_goal) != len(points):
                 continue
-            valid = True
-            for step in steps:
-                point = by_goal.get(str(step.get("core_goal")))
-                if point is None:
-                    valid = False
-                    break
-                required = list(dict.fromkeys(str(point[k]).strip() for k in ("justification", "answer_anchor", "observable_evidence") if str(point.get(k) or "").strip()))
-                # Current skeletons keep only observable student work here;
-                # older skeletons also included explanation and answer anchors.
-                observable = {str(point.get("observable_evidence") or "").strip()} - {""}
-                if set(step.get("required_elements") or []) not in (set(required), observable):
-                    valid = False
-                    break
-                if set(step.get("counterexamples") or []) != set(point.get("counterexamples") or []) or set(step.get("equivalent_rules") or []) != set(point.get("equivalent_rules") or []):
-                    valid = False
-                    break
-            if valid:
+            if all(rubric_step_matches_point(step, by_goal.get(str(step.get("core_goal")), {}))
+                   for step in steps):
                 candidates.append(part)
         if len(candidates) != 1 or candidates[0]["part_id"] in used:
             return {}

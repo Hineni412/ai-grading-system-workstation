@@ -34,7 +34,9 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   window.addEventListener('api-data-written', invalidate)
   onScopeDispose(() => window.removeEventListener('api-data-written', invalidate))
 
-  async function load(volumeId: string | null, force = false, persistScope = true): Promise<void> {
+  async function load(
+    volumeId: string | null, force = false, persistScope = true, view: 'full' | 'summary' = 'full',
+  ): Promise<void> {
     if (keyStepKey) {
       if (force) keyStepKey = ''
       ensureKeySteps(volumeId)
@@ -44,7 +46,8 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
       refreshing.value = false; refreshMessage.value = ''
       return
     }
-    const key = JSON.stringify([volumeId, scopeSelection.value])
+    const scopeKey = JSON.stringify([volumeId, scopeSelection.value])
+    const key = view === 'full' ? scopeKey : `${scopeKey}:summary`
     const scope = scopeSelection.value === 'all' ? { mode: 'all' as const }
       : { mode: 'class' as const, class_id: scopeSelection.value, class_ids: [scopeSelection.value] }
     const query = semesterEvidenceQuery(scope, volumeId)
@@ -52,7 +55,7 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
     if (!force && key === resultKey && loadState.value === 'ready' && results.get(key) === overview.value) return
     if (!force && key === requestKey && request) return request
     controller?.abort()
-    const cached = results.get(key)
+    const cached = results.get(scopeKey) ?? results.get(key)
     if (!force && cached) {
       overview.value = cached; resultKey = key; loadState.value = 'ready'
       refreshing.value = false; refreshMessage.value = ''; errorMessage.value = ''
@@ -72,7 +75,8 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
         await requestWithRefresh(
           onRefreshing => trainingApi.overview(
             { scope: { student_ids: [], ...query.scope },
-              exam_scope: { session_ids: [], ...query.exam_scope } },
+              exam_scope: { session_ids: [], ...query.exam_scope },
+              ...(view === 'summary' ? { include_student_detail: false } : {}) },
             current.signal, onRefreshing),
           {
             apply: value => { overview.value = value; resultKey = key; loadState.value = 'ready' },
@@ -88,7 +92,7 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
         if (overview.value && !refreshing.value) {
           results.delete(key); results.set(key, overview.value)
           while (results.size > 16) results.delete(results.keys().next().value!)
-          if (sawRefreshing && keyStepKey === key) {
+          if (sawRefreshing && keyStepKey === scopeKey) {
             keyStepKey = ''
             ensureKeySteps(volumeId)
           }
@@ -121,10 +125,10 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
     const classes = saved?.class_ids?.length ? saved.class_ids : saved?.class_id ? [saved.class_id] : []
     scopeSelection.value = saved?.mode === 'class' && classes.length === 1 ? classes[0]! : 'all'
   }
-  function peek(volumeId: string | null, includeKeySteps = false) {
+  function peek(volumeId: string | null, includeKeySteps = false, view: 'full' | 'summary' = 'full') {
     restoreScope()
     if (includeKeySteps) ensureKeySteps(volumeId)
-    return load(volumeId, false, false)
+    return load(volumeId, false, false, view)
   }
   function activate(volumeId: string | null) {
     restoreScope()

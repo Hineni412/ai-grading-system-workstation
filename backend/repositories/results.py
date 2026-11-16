@@ -630,19 +630,19 @@ class ResultRepository:
         session_ids: list[int],
         include_diagnostics: bool = True,
         include_assessment_state: bool = True,
+        question_ids: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         diagnostic_columns = """
                 sd.knowledge_ids, sd.deduction_reason, sd.error_category,
                 sd.error_summary, sd.secondary_errors_json,
                 gs.created_at AS exam_created_at, sr.student_score, sr.total_score,
                 s.student_code, s.name AS student_name, s.class_name,
-                ep.front_image, ep.back_image, sd.id AS detail_id,
-                sr.graded_at,
+                ep.front_image, ep.back_image,
         """ if include_diagnostics else ""
         params: list[Any] = []
         lock_table = "teacher_score_locks"
         lock_prefix = ""
-        if not include_assessment_state:
+        if not include_diagnostics or not include_assessment_state:
             lock_filters = []
             for column, values in (("session_id", session_ids), ("student_id", student_ids)):
                 if values:
@@ -666,6 +666,8 @@ class ResultRepository:
                 sr.id AS result_id,
                 sr.student_id,
                 sd.question_id,
+                sd.id AS detail_id,
+                sr.graded_at,
                 {diagnostic_columns}
                 COALESCE(tsl.score_awarded, sd.score_awarded) AS score_awarded,
                 tsl.max_score AS teacher_final_max_score,
@@ -689,7 +691,12 @@ class ResultRepository:
             placeholders = ",".join("?" for _ in session_ids)
             query += f" AND sr.session_id IN ({placeholders})"
             params.extend(int(value) for value in session_ids)
+        if question_ids is not None:
+            query += " AND sd.question_id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(question_ids))
         query += " ORDER BY sr.session_id, sr.student_id, sd.id"
+        if lock_prefix:
+            query += ", tsl.scan_batch_id"
         rows = self.session.connection.execute(query, params).fetchall()
         if not include_assessment_state:
             return [
@@ -1338,6 +1345,7 @@ class ResultRepositoryGateway:
         session_ids: list[int],
         include_diagnostics: bool = True,
         include_assessment_state: bool = True,
+        question_ids: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_active_assessment_rows(
@@ -1345,6 +1353,7 @@ class ResultRepositoryGateway:
                 session_ids=session_ids,
                 include_diagnostics=include_diagnostics,
                 include_assessment_state=include_assessment_state,
+                question_ids=question_ids,
             )
 
     def get_active_error_point_rows(

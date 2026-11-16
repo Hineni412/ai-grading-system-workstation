@@ -8,6 +8,7 @@ import {
 
 export interface ReportPipelineCausesStatus {
   pending_questions: number
+  pending_question_ids: string[]
   total_questions: number
   call_count: number
   estimated_tokens: number
@@ -59,6 +60,8 @@ function decodeStatus(value: unknown): ReportPipelineStatus {
     || !isNonnegativeInteger(value.review_pending)
     || !isRecord(value.causes)
     || !isNonnegativeInteger(value.causes.pending_questions)
+    || !Array.isArray(value.causes.pending_question_ids)
+    || !value.causes.pending_question_ids.every(id => typeof id === 'string')
     || !isNonnegativeInteger(value.causes.total_questions)
     || !isNonnegativeInteger(value.causes.call_count)
     || !isNonnegativeInteger(value.causes.estimated_tokens)
@@ -95,6 +98,39 @@ function requireSessionId(sessionId: number): number {
     throw new Error('Invalid session id')
   }
   return sessionId
+}
+
+export function reportPipelineOutcome(result: JobResponse['result']): string {
+  const causes = isRecord(result.causes) ? result.causes : {}
+  const personal = isRecord(result.personal_reports) ? result.personal_reports : {}
+  const saved = Array.isArray(causes.saved_question_ids)
+    ? causes.saved_question_ids.filter((id): id is string => typeof id === 'string')
+    : []
+  const failed = Array.isArray(causes.failed_question_ids)
+    ? causes.failed_question_ids.filter((id): id is string => typeof id === 'string')
+    : []
+  const auxiliary = Array.isArray(causes.auxiliary_failed_question_ids)
+    ? causes.auxiliary_failed_question_ids.filter((id): id is string => typeof id === 'string')
+    : []
+  const themes = isRecord(causes.themes) ? causes.themes : {}
+  const notes: string[] = []
+  if (saved.length) notes.push(`已保存 ${saved.join('、')} 的错因`)
+  if (causes.status === 'error') notes.push('错因整理中断')
+  if (failed.length) notes.push(`这些题的本次错因整理未完成：${failed.join('、')}`)
+  else if (typeof causes.failed_questions === 'number' && causes.failed_questions > 0) {
+    notes.push(`${causes.failed_questions} 道题的错因整理未完成`)
+  }
+  if (auxiliary.length) notes.push(`附带资料保存失败：${auxiliary.join('、')}`)
+  if (themes.status === 'failed') notes.push('错法主题归类未完成')
+  if (typeof personal.failed === 'number' && personal.failed > 0) {
+    notes.push(`${personal.failed} 人的个人报告未完成生成`)
+  }
+  if (typeof personal.render_failed === 'number' && personal.render_failed > 0) {
+    const saved = typeof personal.generated === 'number' && personal.generated > 0
+      ? `已生成 ${personal.generated} 份个人报告正文，` : ''
+    notes.push(`${saved}临时 HTML 渲染失败 ${personal.render_failed} 份`)
+  }
+  return notes.join('。')
 }
 
 export const reportPipelineApi = {

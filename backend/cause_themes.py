@@ -51,6 +51,10 @@ def _themes_state(state: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _theme_reason(group: dict[str, Any]) -> str:
+    return str(group.get("reason") or "").strip() if str(group.get("kind") or "") in _THEME_KINDS else ""
+
+
 def _allowed_reasons(state: dict[str, Any] | None) -> set[str]:
     """cause_analysis 已存结果里 error/process 组的错法名集合。"""
     out: set[str] = set()
@@ -58,10 +62,8 @@ def _allowed_reasons(state: dict[str, Any] | None) -> set[str]:
     for saved in questions.values():
         result = (saved or {}).get("result") or {}
         for group in result.get("groups") or []:
-            if (isinstance(group, dict)
-                    and str(group.get("kind") or "") in _THEME_KINDS
-                    and str(group.get("reason") or "").strip()):
-                out.add(str(group["reason"]).strip())
+            if isinstance(group, dict) and (reason := _theme_reason(group)):
+                out.add(reason)
     return out
 
 
@@ -255,15 +257,59 @@ def classify_cause_themes(*, store: Any, repositories: Any, session_id: int,
         return {"status": "failed"}
 
 
-def theme_plan(state: dict[str, Any] | None, *, cause_calls_planned: bool,
-               manual: bool) -> dict[str, Any]:
-    """主题归类的调用预估：手动口径补全部未归类；自动口径只在有错因调用时顺带。"""
+def _with_missing_cause_members(
+    state: dict[str, Any], *, data: Any, repositories: Any, session_id: int,
+    regenerate_existing: bool,
+) -> dict[str, Any]:
+    """只投影可能增加待归类错法的旧正文，用于手动确认的费用预估。"""
+    from backend.class_analysis import (
+        build_cause_inputs, cause_questions_to_restore_members, cause_rows_from_saved,
+    )
+    from backend.session_analysis import assemble_session_analysis
+
+    if not (state.get("cause_analysis") or {}).get("questions") or regenerate_existing:
+        return state
+    eligible = {record.question_id for student in data.students for record in student.records
+                if record.lost and not (record.teacher_step_reviewed and not record.failed_steps)}
+    eligible.intersection_update(info.question_id for info in data.questions)
+    missing = cause_questions_to_restore_members(state, eligible, regenerate_existing=regenerate_existing)
+    mapped = _themes_state(state)["patterns"]
+    candidates = {qid: saved for qid, saved in missing.items()
+                  if any(isinstance(group, dict) and (reason := _theme_reason(group)) and reason not in mapped
+                         for group in saved["result"].get("groups") or [])}
+    if not candidates:
+        return state
+
+    # 已附成员编号的旧输入直接复用；其余只补读相关题目及前问的作答文字。
+    needs_evidence = tuple(sorted(
+        qid for qid, saved in candidates.items()
+        if not isinstance(source := saved.get("input"), dict)
+        or not isinstance(source.get("evidence_students"), dict)
+    ))
+    if needs_evidence:
+        data = assemble_session_analysis(repositories, session_id, page_only=True,
+                                         include_answer_evidence=True, evidence_question_ids=needs_evidence)
+    without_input = {qid for qid, saved in candidates.items() if not isinstance(saved.get("input"), dict)}
+    sources = {source["question_id"]: source for source in build_cause_inputs(data, question_ids=without_input)} if without_input else {}
+    records = dict(state.get("error_records") or {})
+    for qid, saved in sorted(candidates.items()):
+        source = saved.get("input") if isinstance(saved.get("input"), dict) else sources.get(qid)
+        if source is not None:
+            records[qid] = {"records": cause_rows_from_saved(data, source, saved)}
+    return {**state, "error_records": records}
+
+
+def theme_plan(state: dict[str, Any], *, cause_work_planned: bool,
+               manual: bool, configured: bool, data: Any, repositories: Any,
+               session_id: int, regenerate_existing: bool) -> dict[str, Any]:
+    """本次可能保存新错因时预留主题归类，含本地选项或答案匹配。"""
+    if configured and manual and not state.get("read_error"):
+        state = _with_missing_cause_members(state, data=data, repositories=repositories,
+                                            session_id=session_id, regenerate_existing=regenerate_existing)
     saved = _themes_state(state)["patterns"]
     patterns = session_patterns(state)
     unmapped = [reason for reason in patterns if reason not in saved]
-    call_count = 1 if (
-        (manual and (unmapped or cause_calls_planned))
-        or (not manual and cause_calls_planned)) else 0
+    call_count = int(configured and (cause_work_planned or (manual and bool(unmapped))))
     estimated = 0
     if call_count:
         payload = {"patterns": [{"reason": r, **patterns[r]} for r in unmapped]}

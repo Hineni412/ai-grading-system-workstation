@@ -119,6 +119,10 @@ export function walkthroughDataFor(results: ResultsCenterResponse): WalkthroughD
   return cache
 }
 
+export function invalidateWalkthroughData(results: ResultsCenterResponse): void {
+  dataCaches.delete(results)
+}
+
 const MIN_GROUP_SIZE = 2
 const FULL_SHARE_HIGH = 0.75
 const FULL_SHARE_LOW = 0.3

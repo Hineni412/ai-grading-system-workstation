@@ -60,6 +60,15 @@ watch(() => store.selectedQuestionId, (id) => {
 }, { immediate: true })
 onBeforeUnmount(() => controller.abort())
 const points = computed(() => evidence.value?.available ? evidence.value.evidence?.parts.flatMap((part) => part.evidence_points) ?? [] : [])
+const historicalEvidenceNote = computed(() => {
+  if (evidence.value?.available) return ''
+  switch (evidence.value?.status) {
+    case 'stale': return '题目内容已变化，旧判定点需更新。'
+    case 'rejected': return '上一版判定点已驳回，请核对。'
+    case 'superseded': return '这道题只有历史判定点，请核对。'
+    default: return ''
+  }
+})
 const evidenceAnswer = computed(() => {
   if (!evidence.value?.available || !evidence.value.evidence) return ''
   const parts = evidence.value.evidence.parts
@@ -552,7 +561,7 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
             </header>
             <p v-if="editing" class="qb-help">修改不会改写已有考试成绩与报告</p>
             <FeedbackBanner v-if="evidenceError" role="alert" tone="error" :description="evidenceError" />
-            <p v-else-if="!points.length" class="qb-help">尚无可用判定点，请核对判定点。</p>
+            <p v-else-if="!points.length" class="qb-help">{{ historicalEvidenceNote || '尚无可用判定点，请核对判定点。' }}</p>
             <template v-for="part in evidence?.available ? evidence.evidence?.parts ?? [] : []" :key="part.part_id">
             <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }} <StatusBadge v-if="partCorrectionNote(part.part_id)" tone="warning" label="已校正" :title="partCorrectionNote(part.part_id)" /></p>
             <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id" class="qb-evidence-row">

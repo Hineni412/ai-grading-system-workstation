@@ -7,6 +7,7 @@ step texts, error-card settings and crop-pool cards added to steps.
 from __future__ import annotations
 
 import copy
+from collections import defaultdict
 
 from question_bank.services.calculation_layout import reflow_calculation_markup
 
@@ -26,6 +27,18 @@ def _item_steps(item):
     return [s for p in item["parts"] for s in p["steps"]]
 
 
+def _error_plan(error):
+    return {
+        "included": bool(error["included"]),
+        "sample": error["samples"][0]["key"] if error["samples"] else None,
+        "focus": list(error["focus"]) if error["focus"] else None,
+        "title": str(error["title"]),
+        "transcript_html": str(error["transcript_html"]),
+        "details": [str(d) for d in error["details"]],
+        "fix_html": str(error["fix_html"]),
+    }
+
+
 def extract_plan(deck):
     plan = {"view": deck.get("view") if deck.get("view") in VIEWS else "chapter",
             "orders": {}, "cards": {}}
@@ -35,17 +48,6 @@ def extract_plan(deck):
     for cid, card in deck["cards"].items():
         items = {}
         for item in card["items"]:
-            errors = {}
-            for ec in _item_error_cards(item):
-                errors[ec["id"]] = {
-                    "included": bool(ec["included"]),
-                    "sample": ec["samples"][0]["key"] if ec["samples"] else None,
-                    "focus": list(ec["focus"]) if ec["focus"] else None,
-                    "title": str(ec["title"]),
-                    "transcript_html": str(ec["transcript_html"]),
-                    "details": [str(d) for d in ec["details"]],
-                    "fix_html": str(ec["fix_html"]),
-                }
             items[item["id"]] = {
                 "parts": {p["key"]: bool(p["included"]) for p in item["parts"]},
                 "steps": {s["id"]: {"prompt_html": str(s["prompt_html"]),
@@ -53,7 +55,7 @@ def extract_plan(deck):
                                     "task_html": str(s["task_html"]),
                                     "results_html": [str(r) for r in s["results_html"]]}
                           for s in _item_steps(item)},
-                "errors": errors,
+                "errors": {e["id"]: _error_plan(e) for e in _item_error_cards(item)},
                 "added": [],
             }
         plan["cards"][cid] = {"tier": card["tier"],
@@ -272,3 +274,64 @@ def carry_over(old_plan, new_source):
                 if isinstance(e, dict) and e.get("included"))
             errors_to_review += len(old_i.get("added") or [])
     return plan, errors_to_review
+
+
+def _error_groups(item):
+    groups = defaultdict(list)
+    entries = [(s["id"], e) for s in _item_steps(item) for e in s["errors"]]
+    entries.extend((None, e) for e in item["errors_unplaced"])
+    for step_id, error in entries:
+        # Sorted cause positions are not stable when the number of students changes.
+        key = (step_id, error["source"], error["category"], error["title"])
+        if error["predicted"]:
+            key += (error["id"],)
+        groups[key].append(error)
+    return groups
+
+
+def _sync_item_choices(old_item, new_item, plan):
+    old_groups = _error_groups(old_item)
+    kept = set()
+    needs_review = False
+    before = plan["errors"]
+    plan["errors"] = {}
+    for key, current in _error_groups(new_item).items():
+        previous = old_groups.get(key, [])
+        match = previous[0] if len(previous) == len(current) == 1 else None
+        for error in current:
+            settings = _error_plan(error)
+            plan["errors"][error["id"]] = settings
+            if match is None:
+                settings["included"] = False
+                continue
+            kept.add(match["id"])
+            saved = before[match["id"]]
+            settings["included"] = saved["included"]
+            for field in ("title", "transcript_html", "details", "fix_html"):
+                if saved[field] != match[field]:
+                    settings[field] = saved[field]
+            sample = saved["sample"]
+            if sample and any(s["key"] == sample for s in error["samples"]):
+                settings["sample"] = sample
+                settings["focus"] = saved["focus"]
+            elif sample and saved["included"]:
+                settings["included"] = False
+                needs_review = True
+
+    valid_samples = {sample["key"] for sample in new_item["crop_pool"]}
+    added = plan["added"]
+    plan["added"] = [entry for entry in added if entry["key"] in valid_samples]
+    return (needs_review or any(e["included"] for eid, e in before.items() if eid not in kept)
+            or any(entry["included"] for entry in added if entry["key"] not in valid_samples))
+
+
+def sync_score_plan(plan, old_deck, new_deck):
+    """Keep the teaching plan and retire only choices whose evidence changed."""
+    updated = copy.deepcopy(plan)
+    review_items = []
+    for cid in new_deck["card_order"]:
+        for previous, current in zip(old_deck["cards"][cid]["items"], new_deck["cards"][cid]["items"]):
+            item_plan = updated["cards"][cid]["items"][current["id"]]
+            if _sync_item_choices(previous, current, item_plan):
+                review_items.append(current["label"])
+    return updated, review_items

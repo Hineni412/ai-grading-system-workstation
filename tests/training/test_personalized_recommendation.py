@@ -725,7 +725,7 @@ def _make_direct(module, *, diagnosis=None, token="a", **settings):
 
 
 
-def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
+def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatch):
     draft = _make_direct(direct_module, difficulty_max=10)
     item = next(
         q for q in draft["students"][0]["items"] if q["question_id"] in range(100, 114)
@@ -749,7 +749,19 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
         direct_module.edit(draft["draft_id"], lock)
     with pytest.raises(RecommendationEditInvalid):
         direct_module.edit(draft["draft_id"], command("replace", "c", 2))
-    unlocked = direct_module.edit(draft["draft_id"], command("unlock", "d", 2))
+    with pytest.raises(RecommendationEditInvalid):
+        direct_module.edit(draft["draft_id"], command("exclude", "c", 2))
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+
+    def unavailable(*args, **kwargs):
+        raise QuestionBankSnapshotUnavailable("TEST candidate index unavailable")
+
+    with monkeypatch.context() as source:
+        source.setattr(direct_module, "_source_snapshot", unavailable)
+        unlocked = direct_module.edit(draft["draft_id"], command("unlock", "d", 2))
+    assert unlocked["revision"] == 3
+    assert direct_module.get(draft["draft_id"]) == unlocked
+    assert not next(q for q in unlocked["students"][0]["items"] if q["item_id"] == item["item_id"])["locked"]
     with pytest.raises(RecommendationEditInvalid):
         direct_module.edit(draft["draft_id"], command("replace", "e", 3, 46))
     other = next(q for q in draft["students"][0]["items"] if q["question_id"] == 300)
@@ -781,6 +793,7 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
     assert [q["difficulty"] for q in items] == sorted(q["difficulty"] for q in items)
     assert [q["item_order"] for q in items] == list(range(1, len(items) + 1))
     assert direct_module.get(draft["draft_id"]) == replaced
+    assert replaced["students"][0]["coverage"] == draft["students"][0]["coverage"]
     removed = direct_module.edit(draft["draft_id"], command("exclude", "1", 4))
     assert (
         len(removed["students"][0]["items"]) == len(draft["students"][0]["items"]) - 1
@@ -845,6 +858,32 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module):
     assert changed["students"][0]["items"][0]["practice_purpose"] == "new"
     assert changed["students"][0]["structure"]["new_practice_count"] == 1
     assert direct_module.get(probe["draft_id"]) == changed
+
+    one_question = _make_direct(direct_module, token="2", purpose="handout", question_count=1,
+                                max_questions_per_skill=1, max_written_questions=1, difficulty_max=8)
+    student = one_question["students"][0]
+    assert len(student["items"]) == student["coverage"]["covered_count"] == 1
+    empty = direct_module.edit(one_question["draft_id"], RecommendationEditCommand(
+        request_token="3" * 32, expected_revision=1, action="exclude", student_id="A",
+        item_id=student["items"][0]["item_id"], actor_ref="synthetic", reason="排除唯一补弱题"))
+    assert empty["students"][0]["items"] == []
+    assert empty["students"][0]["coverage"]["covered_count"] == 0
+    assert empty["students"][0]["coverage"]["loss_target_count"] == 1
+    missing = empty["students"][0]["coverage"]["uncovered"]
+    assert [entry["stable_key"] for entry in missing] == [BNU_TARGET]
+    assert any(missing[0]["display_name"] in warning for warning in empty["students"][0]["warnings"])
+    assert any(missing[0]["display_name"] in warning for warning in empty["warnings"])
+    assert direct_module.get(one_question["draft_id"]) == empty
+
+    retained, target = updated["students"][0]["items"][:2]
+    with connect(direct_module.db_path) as connection:
+        connection.execute("UPDATE questions SET is_deleted=1, updated_at='2030-01-01' WHERE id=?",
+                           (retained["question_id"],))
+    failed_replace = direct_module.edit(draft["draft_id"], RecommendationEditCommand(
+        request_token="4" * 32, expected_revision=updated["revision"], action="replace", student_id="A",
+        item_id=target["item_id"], actor_ref="synthetic", reason="保留题来源失效时尝试换题"))
+    assert failed_replace == {**updated, "needs_update": True}
+    assert direct_module.get(draft["draft_id"]) == failed_replace
 
 
 

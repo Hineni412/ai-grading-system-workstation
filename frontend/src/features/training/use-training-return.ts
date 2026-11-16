@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { trainingApi, type PersonalizedPaperInstance, type TrainingAssessmentOutcome, type TrainingAssessmentPoint, type TrainingAssessmentQuestion, type TrainingPointState, type TrainingScanBatch, type TrainingScanBatchSummary, type TrainingScanPage, type TrainingSubmission } from '../../api/training'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
-import { buildQueue, initialSelection, nextPending, pointKey, requestToken, reviewBody, submissionKey, type InitialFocus, type ReturnRecord } from './training-return'
+import { buildQueue, initialSelection, pointKey, requestToken, reviewBody, submissionKey, type InitialFocus, type ReturnRecord } from './training-return'
 
 export function safeError(error: unknown): string {
   if (error instanceof ApiError && error.code === 'training_submission_revision_conflict') return '归卷状态已在另一处变化，请刷新该批次后再操作。'
@@ -61,7 +61,6 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   function newBatch() {
     invalidate(); batch.value = null; selectedId.value = ''; records.value = {}; notes.value = {}; message.value = ''; errorMessage.value = ''
   }
-  function next() { selectedId.value = nextPending(rows.value, selectedId.value) || selectedId.value }
   function selectInitial() {
     if (!selectedInitially && batch.value && !Object.values(records.value).some(r => r.loading)) {
       selectedId.value = initialSelection(rows.value, focus.value); selectedInitially = true
@@ -347,6 +346,6 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   watch(() => paperBatchIds.value.join(','), restoreBatches, { immediate: true })
   onBeforeUnmount(() => { active = false; invalidate() })
   return { batch, batches, records, notes, rows, selectedId, selected, busy, historyLoaded, message, errorMessage, bulk,
-    next, newBatch, restoreBatches, openBatch, importFiles, resolve, cancelSubmission, queryResult, loadSubmission,
+    newBatch, restoreBatches, openBatch, importFiles, resolve, cancelSubmission, queryResult, loadSubmission,
     lockPoint, assess, syncEvidence, replayEvidence, runBulk, stopRemaining }
 }

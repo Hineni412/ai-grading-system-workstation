@@ -806,6 +806,13 @@ export const questionBankTaxonomyApi = {
     )
   },
 
+  continueReviewOperation(operationId: string): Promise<TaxonomyReviewOperation> {
+    return apiClient.request(
+      `/api/question-bank/taxonomy/review-operations/${encodeURIComponent(operationId)}/continue`,
+      { method: 'POST', decode: decodeReviewOperation },
+    )
+  },
+
   undoReviewOperation(
     operationId: string,
     expectedRevision: number,

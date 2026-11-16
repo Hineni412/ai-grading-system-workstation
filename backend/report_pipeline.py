@@ -34,6 +34,7 @@ LOGGER = logging.getLogger(__name__)
 
 PIPELINE_KIND = "pipeline"
 PERSONAL_ANALYSIS_REPORT_TYPE = "personal_analysis_html"
+_PERSONAL_RESULT_COUNTS = ("generated", "failed", "skipped", "render_failed")
 
 
 def run_report_pipeline(
@@ -49,14 +50,15 @@ def run_report_pipeline(
 
     session_id = int(context.payload["session_id"])
     mode = "auto" if str(context.payload.get("mode") or "") == "auto" else "manual"
+    regenerate_existing = context.payload.get("regenerate_existing") is True and mode == "manual"
     store = ClassAnalysisStateStore(Path(reports_dir))
     if (state := store.load(session_id)) and state.get("read_error"):
         raise ValueError(state["read_error"])
-    db = open_grading_repositories(Path(db_path))
-
     # 成绩导入考试只走选择题选项映射（题库错法已有时零调用），且不生成个人报告。
     from backend.score_import.context import is_import_session_data_root
+    from backend.session_analysis import infer_data_root
 
+    data_root = data_root or infer_data_root(Path(db_path))
     import_option_only = is_import_session_data_root(data_root, session_id)
 
     client = llm_client_factory() if llm_client_factory is not None else None
@@ -75,47 +77,50 @@ def run_report_pipeline(
             "status": "not_configured",
         }
 
-    context.raise_if_cancelled()
-    context.report(0.02, "report_pipeline", "正在整理错因")
+    db = open_grading_repositories(Path(db_path))
     try:
-        causes = run_cause_analysis(
-            context,
-            db=db,
-            data_root=data_root,
-            store=store,
-            llm_client_factory=lambda: client,
-            retry_failed=(mode == "manual"),
-            regenerate_existing=context.payload.get("regenerate_existing") is True and mode == "manual",
-            progress_band=(0.02, 0.45),
-            progress_stage="report_pipeline",
-        )
-    except Exception:
         context.raise_if_cancelled()
-        # 整理整体异常不阻断个人报告阶段，结果中如实记录。
-        LOGGER.warning("report pipeline causes stage failed", exc_info=True)
-        causes = {"kind": "causes", "status": "error"}
+        context.report(0.02, "report_pipeline", "正在整理错因")
+        try:
+            causes = run_cause_analysis(
+                context,
+                db=db,
+                data_root=data_root,
+                store=store,
+                llm_client_factory=lambda: client,
+                retry_failed=(mode == "manual"),
+                regenerate_existing=regenerate_existing,
+                progress_band=(0.02, 0.45),
+                progress_stage="report_pipeline",
+            )
+        except Exception:
+            context.raise_if_cancelled()
+            LOGGER.warning("report pipeline causes stage failed", exc_info=True)
+            causes = {"kind": "causes", "status": "error"}
 
-    context.raise_if_cancelled()
-    if import_option_only:
-        personal_summary = {"generated": 0, "failed": 0, "skipped": 0}
-    else:
-        context.report(0.5, "report_pipeline", "正在生成个人报告")
-        personal_summary = generate_pending_personal_reports(
-            context,
-            db=db,
-            session_id=session_id,
-            reports_dir=Path(reports_dir),
-            data_root=data_root,
-            client=client,
-            exporter_factory=exporter_factory,
-            regenerate_existing=context.payload.get("regenerate_existing") is True and mode == "manual",
-            progress_band=(0.5, 0.98),
-            progress_stage="report_pipeline",
-        )
+        context.raise_if_cancelled()
+        personal_summary = dict.fromkeys(_PERSONAL_RESULT_COUNTS, 0)
+        if not import_option_only:
+            context.report(0.5, "report_pipeline", "正在生成个人报告")
+            personal_summary = generate_pending_personal_reports(
+                context,
+                db=db,
+                session_id=session_id,
+                reports_dir=Path(reports_dir),
+                data_root=data_root,
+                client=client,
+                exporter_factory=exporter_factory,
+                regenerate_existing=regenerate_existing,
+                progress_band=(0.5, 0.98),
+                progress_stage="report_pipeline",
+            )
+    finally:
+        db.close()
 
     ready = (
         causes.get("status") == "ready"
-        and int(personal_summary.get("failed") or 0) == 0
+        and (causes.get("themes") or {}).get("status") != "failed"
+        and not any(personal_summary[key] for key in ("failed", "render_failed"))
     )
     context.report(0.99, "report_pipeline", "ready" if ready else "partial")
     return {
@@ -123,9 +128,7 @@ def run_report_pipeline(
         "kind": PIPELINE_KIND,
         "mode": mode,
         "causes": causes,
-        "personal_reports": {
-            key: personal_summary.get(key, 0) for key in ("generated", "failed", "skipped")
-        },
+        "personal_reports": personal_summary,
         "status": "ready" if ready else "partial",
     }
 
@@ -144,16 +147,14 @@ def generate_pending_personal_reports(
     progress_stage: str = "report_pipeline",
 ) -> dict[str, int]:
     """默认补缺失，明确选择更新时生成新正文，失败保持上次成功结果。"""
-    from backend.personal_reports import personal_report_states
+    from backend.personal_reports import pending_personal_report_ids, personal_report_states
 
-    states = personal_report_states(db, int(session_id), Path(reports_dir))
-    targets = sorted(
-        int(entry["student_id"])
-        for entry in states["students"]
-        if (entry["status"] == "missing" and not entry.get("read_error")) or (regenerate_existing and entry["status"] != "unavailable")
+    states = personal_report_states(db, int(session_id), Path(reports_dir), include_generation_scope=True)
+    targets = pending_personal_report_ids(
+        states["students"], regenerate_existing=regenerate_existing,
     )
     if not targets:
-        return {"generated": 0, "failed": 0, "skipped": 0}
+        return dict.fromkeys(_PERSONAL_RESULT_COUNTS, 0)
     if exporter_factory is None:
         from backend.reporting.analysis_report_exporter import AnalysisReportGenerator
 
@@ -176,7 +177,7 @@ def generate_pending_personal_reports(
         exporter.export_session(
             int(session_id),
             PERSONAL_ANALYSIS_REPORT_TYPE,
-            student_ids=set(targets),
+            student_ids=targets,
             regenerate_existing=regenerate_existing,
             html_only=True,
             progress_callback=lambda done: context.report(
@@ -188,7 +189,7 @@ def generate_pending_personal_reports(
         )
     return {
         key: int(exporter.last_personal_summary.get(key, 0))
-        for key in ("generated", "failed", "skipped")
+        for key in _PERSONAL_RESULT_COUNTS
     }
 
 
@@ -211,14 +212,10 @@ def pending_review_count(
     manual_context = current_manual_context(
         int(session_id), workspace, read_only=True
     )
-    return sum(
-        int(question.needs_review_count)
-        + int(question.ungraded_count)
-        + int(question.failed_count)
-        for question in service.list_questions(
-            int(session_id), session, manual_context=manual_context
-        )
-    )
+    return len(service.list_items(
+        int(session_id), session,
+        scope="teacher_pending", manual_context=manual_context, include_evidence=False,
+    ))
 
 
 _PIPELINE_STATUS_CACHE = ResultCache(16, max_bytes=8 * 1024 * 1024)
@@ -236,7 +233,7 @@ def build_report_pipeline_status(
 ) -> dict[str, Any]:
     """「AI 整理」状态：配置、复核待办与两阶段待补数量（默认按手动口径）。
 
-    待补 = stale + missing；old_prompt 的结果仍可读，不计入待补、不自动重算。
+    默认待补缺失正文。已有正文由教师明确选择更新。
     """
     repositories = as_grading_repositories(db)
     planned = get_or_compute_versioned(
@@ -377,7 +374,7 @@ def _report_pipeline_plan(
         content_generation_public_info,
         resolve_content_generation_settings,
     )
-    from backend.personal_reports import personal_report_states
+    from backend.personal_reports import pending_personal_report_ids, personal_report_states
     from backend.reporting.analysis_report_exporter import (
         build_analysis_preflight,
         plan_cause_calls,
@@ -388,10 +385,22 @@ def _report_pipeline_plan(
     configured = resolve_content_generation_settings() is not None
     service_name, model_name = content_generation_public_info()
 
-    from backend.session_analysis import assemble_session_analysis
+    from backend.session_analysis import assemble_session_analysis, enrich_personal_questions
 
-    # 同一份成绩快照只装配一次，错因预估与个人报告状态共用。
     cause_data = assemble_session_analysis(repositories, int(session_id), page_only=True)
+    personal_states = personal_report_states(
+        repositories, int(session_id), Path(reports_dir), data=cause_data, include_generation_scope=True,
+    )["students"]
+    personal_pending_ids = pending_personal_report_ids(
+        personal_states, regenerate_existing=regenerate_existing,
+    )
+    personal_total = sum(entry["can_generate"] for entry in personal_states)
+    report_data = None
+    if personal_pending_ids:
+        # 个人报告需要作答、题面和题库依据。错因预估可共用这份文字数据。
+        report_data = assemble_session_analysis(repositories, int(session_id))
+        enrich_personal_questions(repositories, report_data, None,
+                                  include_images=False, include_markup=False)
     cause_plan = plan_cause_calls(
         repositories,
         int(session_id),
@@ -399,31 +408,7 @@ def _report_pipeline_plan(
         retry_failed=retry_failed,
         regenerate_existing=regenerate_existing,
         cause_data=cause_data,
-    )
-
-    # 成绩导入考试不生成个人报告。
-    from backend.score_import.context import is_import_session_data_root
-    from backend.session_analysis import infer_data_root
-
-    import_option_only = is_import_session_data_root(
-        infer_data_root(repositories.db_path),
-        session_id,
-    )
-
-    personal_states = personal_report_states(
-        repositories, int(session_id), Path(reports_dir), data=cause_data
-    )["students"]
-    personal_pending_ids = (
-        set()
-        if import_option_only
-        else {
-            int(entry["student_id"])
-            for entry in personal_states
-            if (entry["status"] == "missing" and not entry.get("read_error")) or (regenerate_existing and entry["status"] != "unavailable")
-        }
-    )
-    personal_total = sum(
-        1 for entry in personal_states if entry["status"] != "unavailable"
+        prepared_data=report_data,
     )
     personal_plan = build_analysis_preflight(
         repositories,
@@ -434,6 +419,7 @@ def _report_pipeline_plan(
         # 错因预估已在上面按手动口径算过，这里不重复计算。
         include_causes=False,
         regenerate_existing=regenerate_existing,
+        prepared_data=report_data,
     ) if personal_pending_ids else {
         "call_count": 0,
         "cache_hits": 0,
@@ -443,8 +429,13 @@ def _report_pipeline_plan(
 
     themes = theme_plan(
         state,
-        cause_calls_planned=int(cause_plan["call_count"]) > 0,
+        cause_work_planned=bool(cause_plan["pending_question_ids"]),
         manual=bool(retry_failed),
+        configured=configured,
+        data=cause_data,
+        repositories=repositories,
+        session_id=int(session_id),
+        regenerate_existing=regenerate_existing,
     )
     # 手动口径：未归类错法也视为未完成；自动口径不因旧场次主题额外触发。
     complete = (
@@ -459,6 +450,7 @@ def _report_pipeline_plan(
         "model_name": model_name if configured else None,
         "causes": {
             "pending_questions": int(cause_plan["pending_questions"]),
+            "pending_question_ids": cause_plan["pending_question_ids"],
             "total_questions": int(cause_plan["total_questions"]),
             "call_count": int(cause_plan["call_count"]),
             "estimated_tokens": int(cause_plan["estimated_tokens"]),

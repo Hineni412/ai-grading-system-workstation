@@ -24,18 +24,19 @@ from backend.api.schemas.grading import (
 )
 from backend.api.schemas.jobs import JobResponse
 from backend.api.schemas.scan import GradingRunSummaryResponse
-from backend.config_workspace.publish import load_editor_config
 from backend.exam_intake import exam_intake_blocks_progress
-from backend.grading_workflow import build_grading_plan
 from backend.scan_grading.workspace import (
+    ActiveScanAnalysisError,
     GradingConfigChangedError,
     GradingJobRunMismatchError,
     LegacyGradingModeError,
     PendingScanIssuesError,
+    ScanGradingBlockedError,
     ScanGradingWorkspace,
     ScanGradingWorkspaceError,
-    ScanMatchConflictError,
     ScanPreflightOutdatedError,
+    ScanPreflightUnavailableError,
+    ScanUploadActionUnavailable,
     UploadBatchRevisionError,
 )
 
@@ -48,7 +49,6 @@ from backend.jobs.manager import (
     UnsupportedJobTypeError,
 )
 from backend.repositories.access import GradingRepositoryAccess
-from path_manager import resolve_stored_file_path
 from backend.files.session_originals import OriginalPagesCleared
 
 router = APIRouter(prefix="/api", tags=["grading"])
@@ -89,21 +89,20 @@ def _require_exam_intake_complete(
     )
 
 
-def _require_current_preflight_config(
-    *,
-    session_id: int,
-    db: GradingRepositoryAccess,
-    workspace: ScanGradingWorkspace,
-) -> None:
-    try:
-        revision = load_editor_config(db, session_id).revision
-        workspace.require_preflight_config_revision(session_id, revision)
-    except (GradingConfigChangedError, KeyError, OSError, TypeError, ValueError) as exc:
-        raise ApiError(
-            409,
-            "grading_preflight_stale",
-            "The grading configuration changed; run scan preflight again",
-        ) from exc
+def _grading_input_error(exc: ScanGradingWorkspaceError) -> ApiError:
+    if isinstance(exc, ScanGradingBlockedError):
+        return ApiError(409, exc.blockers[0]["code"], str(exc), {"blockers": exc.blockers})
+    if isinstance(exc, GradingConfigChangedError):
+        return ApiError(409, "grading_preflight_stale", "评分依据或题框已变更，请重新运行预检。")
+    if isinstance(exc, ScanPreflightOutdatedError):
+        return ApiError(409, "scan_preflight_outdated", SCAN_PREFLIGHT_OUTDATED_MESSAGE)
+    if isinstance(exc, ActiveScanAnalysisError):
+        return ApiError(409, "scan_analysis_still_active", str(exc))
+    if isinstance(exc, ScanUploadActionUnavailable):
+        return ApiError(409, exc.code, str(exc))
+    if isinstance(exc, ScanPreflightUnavailableError):
+        return ApiError(409, "grading_input_not_ready", "请先运行扫描预检。")
+    return ApiError(409, "grading_input_not_ready", str(exc))
 
 
 @router.post(
@@ -117,76 +116,15 @@ def preview_session_grading(
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> GradingPlanResponse:
-    session = _require_session(db.sessions, session_id)
+    _require_session(db.sessions, session_id)
     reject_if_import_session(templates_dir, session_id)
     _require_exam_intake_complete(db, session_id)
     try:
-        workspace_state = workspace.get_workspace(session_id)
-        upload_batch = workspace_state["upload_batch"]
-        if str(upload_batch.get("state") or "") != "frozen":
-            raise ScanGradingWorkspaceError("scan upload batch is not frozen")
-        preflight = workspace.get_preflight(session_id)
-        if preflight.get("input_changed"):
-            raise ScanPreflightOutdatedError("scan preflight is outdated")
+        return GradingPlanResponse.model_validate(workspace.preview_plan(session_id, request.grading_mode))
     except OriginalPagesCleared as exc:
-        raise ApiError(409, "original_pages_cleared", "这场考试的原卷已清理，不能再让 AI 批改。") from exc
-    except ScanPreflightOutdatedError as exc:
-        raise ApiError(
-            409,
-            "scan_preflight_outdated",
-            SCAN_PREFLIGHT_OUTDATED_MESSAGE,
-        ) from exc
+        raise ApiError(409, "original_pages_cleared", str(exc)) from exc
     except ScanGradingWorkspaceError as exc:
-        raise ApiError(
-            409,
-            "grading_input_not_ready",
-            "Grading input is not ready",
-        ) from exc
-    _require_current_preflight_config(
-        session_id=session_id,
-        db=db,
-        workspace=workspace,
-    )
-
-    data_root = (
-        db.db_path.parent.parent
-        if db.db_path.parent.name == "databases"
-        else None
-    )
-    try:
-        rubric_path = resolve_stored_file_path(
-            session.get("rubric_path"),
-            data_root=data_root,
-        )
-        rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
-    except (OSError, TypeError, ValueError) as exc:
-        raise ApiError(
-            409,
-            "grading_rubric_not_ready",
-            "Grading rubric is not ready",
-        ) from exc
-    if not isinstance(rubric, dict):
-        raise ApiError(
-            409,
-            "grading_rubric_not_ready",
-            "Grading rubric is not ready",
-        )
-
-    scan_batch_id = str(upload_batch["batch_id"])
-    teacher_locks = db.reviews.list_teacher_score_locks(
-        session_id,
-        scan_batch_id,
-    )
-    plan = build_grading_plan(
-        session_id=session_id,
-        mode=request.grading_mode,
-        scan_batch_id=scan_batch_id,
-        upload_revision=int(upload_batch["revision"]),
-        preflight=preflight,
-        rubric=rubric,
-        teacher_locks=teacher_locks,
-    )
-    return GradingPlanResponse.model_validate(plan)
+        raise _grading_input_error(exc) from exc
 
 
 @router.post(
@@ -278,6 +216,8 @@ def resume_session_grading(
         ) from exc
     except OriginalPagesCleared as exc:
         raise ApiError(409, "original_pages_cleared", "这场考试的原卷已清理，不能再让 AI 批改。") from exc
+    except ScanUploadActionUnavailable as exc:
+        raise _grading_input_error(exc) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(409, "grading_run_not_resumable", "Grading run cannot be resumed") from exc
 
@@ -317,6 +257,8 @@ def retry_failed_session_grading(
         ) from exc
     except OriginalPagesCleared as exc:
         raise ApiError(409, "original_pages_cleared", "这场考试的原卷已清理，不能再让 AI 批改。") from exc
+    except ScanUploadActionUnavailable as exc:
+        raise _grading_input_error(exc) from exc
     except ScanGradingWorkspaceError as exc:
         raise ApiError(409, "grading_run_not_retryable", "Grading run has no retryable failures") from exc
 
@@ -360,12 +302,8 @@ def supplement_session_grading(
             "grading_config_changed",
             "Grading configuration changed; newly matched scans cannot be supplemented",
         ) from exc
-    except ScanPreflightOutdatedError as exc:
-        raise ApiError(
-            409,
-            "scan_preflight_outdated",
-            SCAN_PREFLIGHT_OUTDATED_MESSAGE,
-        ) from exc
+    except (ScanGradingBlockedError, ScanPreflightOutdatedError, ScanUploadActionUnavailable, ActiveScanAnalysisError) as exc:
+        raise _grading_input_error(exc) from exc
     except OriginalPagesCleared as exc:
         raise ApiError(409, "original_pages_cleared", "这场考试的原卷已清理，不能再让 AI 批改。") from exc
     except ScanGradingWorkspaceError as exc:
@@ -429,11 +367,6 @@ def run_session_grading(
                 "grading_confirmation_required",
                 "Current upload and preflight revisions are required",
             )
-        _require_current_preflight_config(
-            session_id=session_id,
-            db=db,
-            workspace=workspace,
-        )
         try:
             job = workspace.submit_start(
                 session_id,
@@ -441,32 +374,18 @@ def run_session_grading(
                 upload_revision=request.upload_revision,
                 decision_revision=request.decision_revision,
                 confirm_pending_issues=request.confirm_pending_issues,
-                enhance_images=request.enhance_images,
                 max_workers=request.max_workers,
                 requests_per_minute=request.requests_per_minute,
+                expected_batch_id=request.expected_batch_id,
             )
-        except ScanMatchConflictError as exc:
-            raise ApiError(409, "scan_match_conflict", str(exc)) from exc
         except PendingScanIssuesError as exc:
             raise ApiError(
                 409,
                 "pending_scan_issues_not_confirmed",
-                "Confirm the pending scan issues before grading",
+                "请先确认本轮跳过待处理的异常答卷。",
             ) from exc
         except UploadBatchRevisionError as exc:
             raise ApiError(409, "grading_input_changed", "Grading input changed") from exc
-        except ScanPreflightOutdatedError as exc:
-            raise ApiError(
-                409,
-                "scan_preflight_outdated",
-                SCAN_PREFLIGHT_OUTDATED_MESSAGE,
-            ) from exc
-        except GradingConfigChangedError as exc:
-            raise ApiError(
-                409,
-                "grading_preflight_stale",
-                "The grading configuration changed; run scan preflight again",
-            ) from exc
         except LegacyGradingModeError as exc:
             raise ApiError(
                 409,
@@ -476,7 +395,7 @@ def run_session_grading(
         except OriginalPagesCleared as exc:
             raise ApiError(409, "original_pages_cleared", "这场考试的原卷已清理，不能再让 AI 批改。") from exc
         except ScanGradingWorkspaceError as exc:
-            raise ApiError(409, "grading_input_not_ready", "Grading input is not ready") from exc
+            raise _grading_input_error(exc) from exc
         except ActiveJobExistsError as exc:
             raise ApiError(
                 409,

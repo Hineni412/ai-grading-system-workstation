@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from itertools import chain
 from math import ceil
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from backend.api.app import ApiError
 from backend.analysis_review_notes import load_session_notes
@@ -88,27 +89,31 @@ def get_personal_report_states(session_id: int, db=Depends(get_grading_db), repo
     return personal_report_states(db, session_id, reports_dir)
 
 
-@router.get("/sessions/{session_id}/personal-reports/{student_id}/html")
+@router.get("/sessions/{session_id}/personal-reports/{student_id}/html", response_class=HTMLResponse)
 def get_personal_report_html(session_id: int, student_id: int,
         narrative: Literal["auto", "none"] = Query(default="auto"), review_links: bool = Query(default=False),
         db=Depends(get_grading_db), reports_dir: Path = Depends(get_reports_dir)):
-    from backend.personal_reports import render_personal_report, personal_report_states
+    from backend.personal_reports import personal_report_html_parts, personal_report_states
     _require_session(db.sessions, session_id)
     try:
-        html = render_personal_report(db, session_id, student_id, reports_dir,
-                                     narrative_mode=narrative, review_links=review_links)
+        parts = personal_report_html_parts(
+            db, session_id, student_id, reports_dir,
+            narrative_mode=narrative, review_links=review_links, streaming=True,
+        )
+        opening = next(parts)
     except ValueError as exc:
         if str(exc) not in {"personal_report_missing", "personal_report_unavailable", "personal_report_read_error"}:
             raise
         states = personal_report_states(db, session_id, reports_dir)["students"]
         reason = next((s["reason"] for s in states if s["student_id"] == student_id), "本场没有该生成绩")
         raise ApiError(409, str(exc), reason or "本场报告尚未生成", {"reason": reason}) from exc
-    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+    return StreamingResponse(chain((opening,), parts), media_type="text/html",
+                             headers={"Cache-Control": "no-store"})
 
 
 @router.get("/sessions/{session_id}/personal-reports/{student_id}/shots/{shot_key}")
 def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
-        db=Depends(get_grading_db), reports_dir: Path = Depends(get_reports_dir)):
+        db=Depends(get_grading_db)):
     from fastapi.responses import Response
     from backend.reporting.analysis_report_exporter import lost_question_shot_specs
     from backend.personal_reports import personal_render_context, crop_personal_report_shot
@@ -119,7 +124,7 @@ def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
     root = infer_data_root(db.db_path)
     if originals_state(root, session_id) in {"clearing", "cleared"}:
         raise ApiError(410, "session_originals_unavailable", "原卷已释放，无法显示作答图；分数与批语不受影响")
-    context = personal_render_context(db, session_id, reports_dir)
+    context = personal_render_context(db, session_id)
     student = next((s for s in context["data"].students if s.student_id == student_id), None)
     if student is None:
         raise ApiError(404, "personal_report_shot_not_found", "没有这张作答图")
@@ -336,9 +341,11 @@ def get_analysis_review_notes(
     """个人报告"建议核对"清单：教师复核（最终分锁修订号上升）后标为已核对。"""
     session = _require_session(db.sessions, session_id)
     payload = load_session_notes(Path(reports_dir), int(session_id))
-    if payload is None:
+    if payload is None or not payload["items"]:
         return AnalysisReviewNotesResponse(
-            session_id=int(session_id), generated_at=None, items=[]
+            session_id=int(session_id),
+            generated_at=payload["generated_at"] if payload is not None else None,
+            items=[],
         )
     lock_revisions: dict[tuple[int, str], int] = {}
     for lock in db.reviews.list_teacher_score_locks(int(session_id)):
@@ -410,11 +417,12 @@ def get_analysis_review_notes(
 def get_class_analysis(
     session_id: int,
     class_name: str | None = Query(default=None),
-    view: Literal["full", "summary", "overview"] = Query(default="full"),
+    view: Literal["full", "summary", "overview", "results_overview"] = Query(default="full"),
     question_id: str | None = Query(default=None),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manager: JobManager = Depends(get_job_manager),
     reports_dir: Path = Depends(get_reports_dir),
+    include_step_overview: bool = True,
 ) -> ClassAnalysisResponse:
     from backend.reporting.analysis_report_exporter import build_class_page_data
     from backend.class_analysis import (
@@ -422,11 +430,15 @@ def get_class_analysis(
         apply_cause_results,
         display_cause_inputs,
     )
-    from backend.session_analysis import assemble_session_analysis, split_session_analysis_by_class
+    from backend.session_analysis import (
+        assemble_session_analysis, session_analysis_class_names, split_session_analysis_by_class,
+    )
 
     _require_session(db.sessions, session_id)
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
+    results_overview = view == "results_overview"
+    overview = view == "overview" or results_overview
     evidence_question_ids = (question_id,) if question_id is not None else None
     if view == "overview":
         saved_questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
@@ -440,30 +452,25 @@ def get_class_analysis(
                 or not source.get("evidence")
                 or not isinstance(source.get("evidence_students"), dict)
             )
-        ))
+        )) or None
     # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
     data = assemble_session_analysis(
         db, int(session_id), page_only=True,
-        include_answer_evidence=view != "overview" or bool(evidence_question_ids),
-        evidence_question_ids=evidence_question_ids,
+        include_answer_evidence=not overview or (not results_overview and bool(evidence_question_ids)),
+        evidence_question_ids=None if results_overview else evidence_question_ids,
     )
     from backend.session_analysis import question_bank_db_path
 
-    cause_inputs = display_cause_inputs(
+    cause_inputs = [] if results_overview else display_cause_inputs(
         data, state, question_ids={question_id} if question_id is not None else None,
     )
-    groups = split_session_analysis_by_class(data)
-    class_names = list(groups)
+    class_names = session_analysis_class_names(data)
     # 空字符串明确表示全场合并；省略参数仍兼容原来的首班读取。
     selected_class = None if class_name == "" else (
         class_name if class_name in class_names else next(iter(class_names), None)
     )
     if selected_class is not None:
-        if selected_class in groups:
-            data = groups[selected_class]
-        else:
-            from dataclasses import replace
-            data = replace(data, class_name=selected_class, students=[])
+        data = split_session_analysis_by_class(data, class_names=[selected_class])[selected_class]
     has_data = bool(data.students)
     active_jobs, _total = manager.list(
         session_id=int(session_id),
@@ -478,20 +485,20 @@ def get_class_analysis(
             raise ApiError(404, "question_not_found", "Question not found")
         data = replace(data, questions=[info for info in data.questions if info.question_id == question_id])
     page_data = build_class_page_data(
-        data, compact=view != "full", include_records=view != "overview",
+        data, compact=view != "full", include_records=not overview, include_causes=not results_overview,
     ) if has_data else None
     from backend.score_import.context import is_import_session_data_root
     from backend.session_analysis import infer_data_root
 
-    cause_analysis = apply_cause_results(
+    cause_analysis = None if results_overview else apply_cause_results(
         page_data, data, cause_inputs, state,
         session_id=int(session_id),
         question_bank_path=question_bank_db_path(Path(db.db_path)),
         option_only=is_import_session_data_root(
             infer_data_root(Path(db.db_path)), int(session_id)),
-        include_evidence_details=view != "overview",
+        include_evidence_details=not overview,
     )
-    if view != "overview":
+    if not overview:
         apply_answer_distribution(page_data, data, state)
     bank_path = question_bank_db_path(Path(db.db_path))
     if page_data is not None:
@@ -509,16 +516,26 @@ def get_class_analysis(
                     parent_question_id(str(question.get("question_id") or ""))
                 )
             )
-    if page_data is not None and bank_path is not None:
+    needs_step_overview = (include_step_overview or view != "summary" or question_id is None
+                           or data.session_kind == "zhixue_import")
+    if page_data is not None and bank_path is not None and not results_overview and needs_step_overview:
         from backend.step_diagnosis import build_session_step_diagnosis, apply_step_diagnosis
         step_diagnosis = build_session_step_diagnosis(
             db, int(session_id), student_ids=[student.student_id for student in data.students],
             include_patterns=True, question_bank_path=bank_path,
+            use_saved_step_history=data.session_kind != "zhixue_import",
         )
         apply_step_diagnosis(
             page_data, step_diagnosis,
             student_names={student.student_id: student.student_name for student in data.students},
         )
+        if data.session_kind == "zhixue_import" and question_id is not None:
+            from backend.step_diagnosis import restore_imported_step_labels
+
+            restore_imported_step_labels(
+                page_data, data.rubric,
+                session_id=session_id, bank_path=bank_path, question_id=question_id,
+            )
     return ClassAnalysisResponse(
         status=(
             "generating"
@@ -720,6 +737,7 @@ def submit_report_pipeline(
         resolve_content_generation_settings,
     )
 
+    regenerate_existing = bool(request and request.regenerate_existing)
     if resolve_content_generation_settings() is None:
         # 成绩导入考试的整理在题库错法齐全时不需要模型，可照常提交。
         from backend.reporting.analysis_report_exporter import plan_cause_calls
@@ -731,8 +749,8 @@ def submit_report_pipeline(
                 infer_data_root(Path(db.db_path)), int(session_id))
             and plan_cause_calls(
                 db, int(session_id), reports_dir=Path(reports_dir),
-                retry_failed=bool(request and request.regenerate_existing),
-                regenerate_existing=bool(request and request.regenerate_existing),
+                retry_failed=True,
+                regenerate_existing=regenerate_existing,
             )["call_count"] == 0
         )
         if not free_run:
@@ -745,7 +763,7 @@ def submit_report_pipeline(
         manager=manager,
         session_id=int(session_id),
         mode="manual",
-        regenerate_existing=bool(request and request.regenerate_existing),
+        regenerate_existing=regenerate_existing,
     )
     return _job_response(job)
 

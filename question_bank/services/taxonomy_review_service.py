@@ -1,27 +1,30 @@
 from __future__ import annotations
 
-from question_bank.atomic_files import write_json_atomic
-
 import copy
 import hashlib
 import json
 import re
+import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect
-from question_bank.services.question_revision import question_revision
 from question_bank.services.question_projection import read_model_write_batch
+from question_bank.services.question_revision import question_revision, question_revisions
 from question_bank.services.question_write_service import (
     ConfirmedQuestionTag,
     QuestionBankWriteService,
     QuestionWriteNotFound,
 )
+from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionNotFound
 from question_bank.taxonomy.governance import (
     TaxonomyGovernance,
     TaxonomyProposalNotFound,
+    TaxonomyRevisionConflict,
+    TaxonomyValidationError,
 )
 
 _DIMENSION_TAG_TYPES = {
@@ -34,6 +37,7 @@ _DIMENSION_TAG_TYPES = {
     "special_type": "special_type",
 }
 _STATE_LOCK = threading.RLock()
+_OPERATION_PAGE_SIZE = 20
 
 
 class TaxonomyReviewRequestConflict(RuntimeError):
@@ -50,6 +54,10 @@ class TaxonomyReviewApplicationNotFound(LookupError):
 
 class TaxonomyReviewUndoConflict(RuntimeError):
     """A later taxonomy or question edit prevents safe automatic undo."""
+
+
+class TaxonomyReviewScopeUnavailable(RuntimeError):
+    """An older review receipt has no verifiable list of selected questions."""
 
 
 class TaxonomyReviewService:
@@ -190,6 +198,7 @@ class TaxonomyReviewService:
         request_token: str,
         accepted_manual_decisions: Sequence[Mapping[str, Any]] = (),
         policy_version: str = "strict-exact-v1",
+        load_saved_scope: Callable[[str], Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         token = _request_token(request_token)
         command = {
@@ -202,9 +211,10 @@ class TaxonomyReviewService:
             ],
         }
         fingerprint = _fingerprint(command)
-        replay = self._receipt_replay(token, fingerprint)
-        if replay is not None:
-            return self._resume_receipt(replay)
+        with _STATE_LOCK:
+            replay = self._receipt_replay(token, fingerprint)
+            if replay is not None:
+                return self._resume_application(replay, run_id=command["run_id"], load_saved_scope=load_saved_scope)
         preview = self.preview_suggestion_batch(
             run,
             base_revision=base_revision,
@@ -255,6 +265,15 @@ class TaxonomyReviewService:
             )
         if not commands:
             raise TaxonomyReviewSelectionInvalid("Batch has no accepted decisions")
+        tagging_proposals = {
+            item["proposal_id"] for item in commands if item["decision"] != "reject"
+        }
+        refs = {
+            item["proposal_id"]: item["question_ids"]
+            for item in preview["items"] if item["proposal_id"] in tagging_proposals
+        }
+        with connect(self.write_service.db_path, update_read_models=False) as conn:
+            revisions = question_revisions(conn, [qid for ids in refs.values() for qid in ids])
         receipt = {
             "operation_id": "",
             "request_token": token,
@@ -266,27 +285,100 @@ class TaxonomyReviewService:
             "skipped": skipped,
             "remaining_count": len(preview["items"]) - len(commands),
             "governance_commands": commands,
+            "question_refs": refs,
+            "question_revisions": {str(qid): revision for qid, revision in revisions.items()},
+            "require_saved_question_revision": True,
             "outbox": [],
             "undo_status": "available",
         }
-        self._remember_receipt(
-            token,
-            fingerprint=fingerprint,
-            command=command,
-            result=receipt,
-        )
-        return self._resume_receipt(receipt)
+        with _STATE_LOCK:
+            replay = self._receipt_replay(token, fingerprint)
+            if replay is None:
+                self._remember_receipt(token, fingerprint=fingerprint, command=command, result=receipt)
+            return self._resume_application(
+                replay if replay is not None else receipt,
+                run_id=command["run_id"],
+                load_saved_scope=load_saved_scope,
+            )
 
-    def read_operation(self, operation_id: str) -> dict[str, Any]:
+    def _batch_operations(self) -> list[dict[str, Any]]:
+        originals = [
+            (token, receipt["command"].get("run_id", ""), receipt["result"])
+            for token, receipt in self._read_state()["receipts"].items()
+            if isinstance(receipt, Mapping)
+            and isinstance(receipt.get("command"), Mapping)
+            and receipt["command"].get("kind") == "suggestion_batch"
+            and isinstance(receipt.get("result"), dict)
+        ]
+        prepared = [token for token, _, result in originals if result["status"] == "prepared"]
+        commits = self.governance.read_batch_commits(prepared) if prepared else {}
+        return [
+            {**result, "run_id": run_id, **commits.get(token, {})}
+            for token, run_id, result in originals
+            if token in commits or (result.get("operation_id") and result["status"] != "prepared")
+        ]
+
+    def _find_operation(self, operation_id: str) -> dict[str, Any]:
         wanted = str(operation_id or "").strip()
-        state = self._read_state()
-        for receipt in state["receipts"].values():
-            result = receipt.get("result") if isinstance(receipt, Mapping) else None
-            if isinstance(result, Mapping) and result.get("operation_id") == wanted:
-                return self._resume_receipt(copy.deepcopy(dict(result)))
+        for result in self._batch_operations():
+            if result["operation_id"] == wanted:
+                return result
         raise TaxonomyReviewApplicationNotFound(
             "Taxonomy review operation does not exist"
         )
+
+    def list_operations(self, offset: int) -> tuple[list[dict[str, Any]], int, int]:
+        operations = sorted(
+            self._batch_operations(),
+            key=lambda op: (-int(op["taxonomy_revision"]), op["operation_id"]),
+        )
+        visible = []
+        has_applied = False
+        for operation in operations:
+            if operation["status"] in {"prepared", "applying", "partial", "undoing"}:
+                visible.append(operation)
+            elif operation["status"] == "applied" and operation["undo_status"] == "available" and not has_applied:
+                visible.append(operation)
+                has_applied = True
+        total = len(visible)
+        last_offset = max(0, total - 1) // _OPERATION_PAGE_SIZE * _OPERATION_PAGE_SIZE
+        offset = min(offset // _OPERATION_PAGE_SIZE * _OPERATION_PAGE_SIZE, last_offset)
+        rows = []
+        for operation in visible[offset:offset + _OPERATION_PAGE_SIZE]:
+            status = operation["status"]
+            groups = _tag_groups(operation)
+            remaining = 0
+            if status == "prepared":
+                frozen_refs = operation.get("question_refs", {})
+                remaining = len({qid for ids in frozen_refs.values() for qid in ids})
+            elif status in {"applying", "partial"}:
+                remaining = sum(group["status"] != "applied" for group in groups)
+            rows.append({
+                "operation_id": operation["operation_id"],
+                "taxonomy_revision": operation["taxonomy_revision"],
+                "status": "applying" if status == "prepared" else status,
+                "applied_question_count": sum(group["status"] == "applied" for group in groups),
+                "remaining_question_count": remaining,
+                "undo_status": operation["undo_status"],
+            })
+        return rows, total, offset
+
+    def read_operation(self, operation_id: str) -> dict[str, Any]:
+        result = self._find_operation(operation_id)
+        if result["status"] == "prepared":
+            result["status"] = "applying"
+        return result
+
+    def continue_operation(
+        self, operation_id: str, *, load_saved_scope: Callable[[str], Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        with _STATE_LOCK:
+            receipt = self._find_operation(operation_id)
+            if receipt["status"] == "undoing":
+                raise TaxonomyReviewUndoConflict("Continue the pending undo instead")
+            return self._resume_application(
+                receipt, run_id=receipt.pop("run_id", ""), load_saved_scope=load_saved_scope
+            )
 
     def undo_operation(
         self,
@@ -295,26 +387,17 @@ class TaxonomyReviewService:
         expected_revision: int,
         request_token: str,
     ) -> dict[str, Any]:
-        receipt = self.read_operation(operation_id)
-        if receipt.get("undo_status") == "completed":
-            return receipt
-        if int(receipt["taxonomy_revision"]) != int(expected_revision):
-            raise TaxonomyReviewUndoConflict("A later taxonomy revision exists")
-        self._preflight_undo(receipt)
-        with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
-            receipt["status"] = "undoing"
-            self._replace_receipt_result(receipt["request_token"], receipt)
-            undone = self.governance.undo_review_batch(
-                operation_id=operation_id,
-                expected_revision=int(expected_revision),
-                request_token=_request_token(request_token),
-            )
-            receipt["undo_taxonomy_revision"] = int(undone["taxonomy_revision"])
-            self._drain_undo(receipt)
-            receipt["status"] = "undone"
-            receipt["undo_status"] = "completed"
-            self._replace_receipt_result(receipt["request_token"], receipt)
-            return copy.deepcopy(receipt)
+        token = _request_token(request_token)
+        with _STATE_LOCK:
+            receipt = self._find_operation(operation_id)
+            if receipt["status"] == "undone":
+                return receipt
+            if receipt["taxonomy_revision"] != expected_revision:
+                raise TaxonomyReviewUndoConflict("A later taxonomy revision exists")
+            if receipt["status"] in {"prepared", "applying"}:
+                raise TaxonomyReviewUndoConflict("Finish the current application before undo")
+            receipt.pop("run_id", None)
+            return self._resume_undo(receipt, token)
 
 
     def review_proposal(
@@ -410,7 +493,7 @@ class TaxonomyReviewService:
                 "Taxonomy review application does not exist"
             )
         source_result = source.get("result")
-        if not isinstance(source_result, Mapping):
+        if not isinstance(source_result, Mapping) or source_result.get("operation_id"):
             raise TaxonomyReviewApplicationNotFound(
                 "Taxonomy review application is unavailable"
             )
@@ -511,9 +594,10 @@ class TaxonomyReviewService:
     def _build_outbox(
         self,
         decisions: Sequence[Mapping[str, Any]],
-        operation_id: str,
+        receipt: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
-        refs = self.governance.observation_snapshot()["current_question_refs"]
+        refs = receipt["question_refs"]
+        revisions = receipt.get("question_revisions", {})
         by_question: dict[int, dict[str, Any]] = {}
         for decision in decisions:
             proposal = decision.get("proposal")
@@ -524,13 +608,15 @@ class TaxonomyReviewService:
                 for item in decision.get("approved_terms", [])
                 if isinstance(item, Mapping)
             ]
+            if not approved:
+                continue
             for question_id in refs.get(str(proposal.get("id") or ""), []):
                 group = by_question.setdefault(
                     int(question_id),
                     {
                         "question_id": int(question_id),
                         "status": "pending",
-                        "before_revision": None,
+                        "before_revision": revisions.get(str(question_id)),
                         "after_revision": None,
                         "error": None,
                         "tags": [],
@@ -562,10 +648,17 @@ class TaxonomyReviewService:
                     )
         return [by_question[key] for key in sorted(by_question)]
 
-    def _resume_receipt(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
-        result = copy.deepcopy(dict(receipt))
-        if result.get("status") not in {"prepared", "applying", "undoing"}:
+    def _resume_application(
+        self,
+        result: dict[str, Any],
+        *,
+        run_id: str,
+        load_saved_scope: Callable[[str], Mapping[str, Any]] | None,
+    ) -> dict[str, Any]:
+        if result["status"] not in {"prepared", "applying", "partial"}:
             return result
+        if result["status"] == "prepared" and "question_refs" not in result:
+            self._restore_prepared_scope(result, run_id, load_saved_scope)
         with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
             if result.get("status") == "prepared":
                 reviewed = self.governance.review_batch(
@@ -579,134 +672,211 @@ class TaxonomyReviewService:
                     reviewed["taxonomy_revision"]
                 )
                 result["outbox"] = self._build_outbox(
-                    reviewed["decisions"], operation_id
+                    reviewed["decisions"], result
                 )
                 result["status"] = "applying"
                 self._replace_receipt_result(result["request_token"], result)
-            if result.get("status") == "applying":
-                for group in result.get("outbox", []):
-                    if isinstance(group, dict) and group.get("status") != "applied":
-                        self._apply_outbox_group(result["operation_id"], group)
-                        self._replace_receipt_result(result["request_token"], result)
-                failures = [
-                    group
-                    for group in result.get("outbox", [])
-                    if isinstance(group, Mapping) and group.get("status") != "applied"
-                ]
-                result["status"] = "partial" if failures else "applied"
-                result["application"] = {
-                    "status": result["status"],
-                    "applied_question_ids": [
-                        int(group["question_id"])
-                        for group in result.get("outbox", [])
-                        if isinstance(group, Mapping) and group.get("status") == "applied"
-                    ],
-                    "failures": [
-                        {
-                            "question_id": int(group["question_id"]),
-                            "category": "write_failed",
-                            "message": str(group.get("error") or "标签待补写"),
-                        }
-                        for group in failures
-                    ],
-                }
-                self._replace_receipt_result(result["request_token"], result)
-            elif result.get("status") == "undoing":
-                self._drain_undo(result)
-                result["status"] = "undone"
-                result["undo_status"] = "completed"
-                self._replace_receipt_result(result["request_token"], result)
-            return copy.deepcopy(result)
+            for group in _tag_groups(result):
+                if group["status"] != "applied":
+                    self._apply_outbox_group(
+                        result["operation_id"], group,
+                        require_saved_revision=bool(result.get("require_saved_question_revision")),
+                    )
+                    self._replace_receipt_result(result["request_token"], result)
+            self._summarize_application(result)
+            result["status"] = result["application"]["status"]
+            self._replace_receipt_result(result["request_token"], result)
+            return result
+
+    @staticmethod
+    def _restore_prepared_scope(
+        receipt: dict[str, Any],
+        run_id: str,
+        load_saved_scope: Callable[[str], Mapping[str, Any]] | None,
+    ) -> None:
+        proposal_ids = {
+            command["proposal_id"]
+            for command in receipt["governance_commands"] if command["decision"] != "reject"
+        }
+        if not proposal_ids:
+            receipt["question_refs"] = {}
+            return
+        saved_scope: Mapping[str, Any] = {}
+        if run_id and load_saved_scope is not None:
+            try:
+                saved_scope = load_saved_scope(run_id)
+            except TaxonomySuggestionNotFound:
+                pass
+        refs = saved_scope.get("question_refs")
+        if (saved_scope.get("taxonomy_revision") != receipt["base_revision"]
+                or not isinstance(refs, Mapping)
+                or not all(isinstance(refs.get(proposal_id), list) for proposal_id in proposal_ids)):
+            raise TaxonomyReviewScopeUnavailable("原审核记录缺少当时确认的题目范围，请人工核对。")
+        receipt["question_refs"] = {proposal_id: _unique_positive_ids(refs[proposal_id]) for proposal_id in proposal_ids}
+        receipt["question_revisions"] = saved_scope.get("question_revisions") or {}
+        receipt["require_saved_question_revision"] = True
+
+    @staticmethod
+    def _summarize_application(receipt: dict[str, Any]) -> None:
+        groups = _tag_groups(receipt)
+        failures = [
+            {
+                "question_id": int(group["question_id"]),
+                "category": group.get("error_category") or "write_failed",
+                "message": str(group.get("error") or "标签待补写"),
+            }
+            for group in groups if group["status"] != "applied"
+        ]
+        receipt["application"] = {
+            "status": "partial" if failures else "applied",
+            "applied_question_ids": [
+                int(group["question_id"]) for group in groups if group["status"] == "applied"
+            ],
+            "failures": failures,
+        }
 
 
     def _apply_outbox_group(
         self,
         operation_id: str,
         group: dict[str, Any],
+        *,
+        require_saved_revision: bool,
     ) -> None:
-        question_id = int(group["question_id"])
         try:
             with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    """
-                    SELECT q.id
-                    FROM questions q
-                    LEFT JOIN papers p ON p.id = q.paper_id
-                    WHERE q.id = ?
-                      AND COALESCE(q.is_deleted, 0) = 0
-                      AND COALESCE(p.import_status, '') <> 'deleted'
-                    """,
-                    (question_id,),
-                ).fetchone()
-                if row is None:
-                    raise QuestionWriteNotFound("Question is not active")
-                before_revision = question_revision(conn, question_id)
-                if before_revision is None:
-                    raise QuestionWriteNotFound("Question not found")
-                stored_before = group.get("before_revision")
-                if stored_before and stored_before != before_revision:
-                    raise TaxonomyReviewUndoConflict(
-                        "Question changed before taxonomy tags were applied"
-                    )
-                group["before_revision"] = before_revision
-                for tag in group["tags"]:
-                    existing = conn.execute(
-                        """
-                        SELECT id, source, model_name
-                        FROM question_tags
-                        WHERE question_id = ? AND tag_type = ? AND tag_value = ?
-                        ORDER BY id LIMIT 1
-                        """,
-                        (question_id, tag["tag_type"], tag["tag_value"]),
-                    ).fetchone()
-                    if existing is not None:
-                        inserted_by_operation = (
-                            str(existing["source"] or "") == "taxonomy_review"
-                            and str(existing["model_name"] or "") == operation_id
-                        )
-                        tag["tag_id"] = int(existing["id"])
-                        tag["preexisting"] = not inserted_by_operation
-                        continue
-                    cursor = conn.execute(
-                        """
-                        INSERT INTO question_tags (
-                            question_id, tag_type, tag_value, confidence,
-                            source, model_name
-                        ) VALUES (?, ?, ?, NULL, 'taxonomy_review', ?)
-                        """,
-                        (
-                            question_id,
-                            tag["tag_type"],
-                            tag["tag_value"],
-                            operation_id,
-                        ),
-                    )
-                    tag["tag_id"] = int(cursor.lastrowid)
-                    tag["preexisting"] = False
-                conn.execute(
-                    "UPDATE questions SET updated_at = datetime('now','localtime') WHERE id = ?",
-                    (question_id,),
-                )
-                group["after_revision"] = question_revision(conn, question_id)
-                self._write_application_ledger(conn, operation_id, group)
+                self._apply_tag_group(conn, operation_id, group, require_saved_revision)
             group["status"] = "applied"
             group["error"] = None
+            group.pop("error_category", None)
+        except QuestionWriteNotFound:
+            group["status"] = "pending"
+            group["error_category"] = "question_not_found"
+            group["error"] = "关联题目不存在或已移出题库。"
+        except TaxonomyReviewScopeUnavailable as exc:
+            group["status"] = "pending"
+            group["error_category"] = "write_failed"
+            group["error"] = str(exc)
+        except TaxonomyReviewUndoConflict:
+            group["status"] = "pending"
+            group["error_category"] = "write_failed"
+            group["error"] = "题目已有后续修改，保留现有标签。"
         except Exception as exc:
             group["status"] = "pending"
+            group["error_category"] = "write_failed"
             group["error"] = type(exc).__name__
+
+    def _apply_tag_group(
+        self, conn: sqlite3.Connection, operation_id: str, group: dict[str, Any],
+        require_saved_revision: bool,
+    ) -> None:
+        question_id = int(group["question_id"])
+        stored = self._applied_tag_records(conn, operation_id, question_id)
+        if stored:
+            self._restore_applied_group(group, stored)
+            return
+        row = conn.execute(
+            """
+            SELECT q.id
+            FROM questions q
+            LEFT JOIN papers p ON p.id = q.paper_id
+            WHERE q.id = ?
+              AND COALESCE(q.is_deleted, 0) = 0
+              AND COALESCE(p.import_status, '') <> 'deleted'
+            """,
+            (question_id,),
+        ).fetchone()
+        if row is None:
+            raise QuestionWriteNotFound("Question is not active")
+        before_revision = question_revision(conn, question_id)
+        stored_before = group.get("before_revision")
+        if require_saved_revision and not stored_before:
+            raise TaxonomyReviewScopeUnavailable("原批次缺少本题确认时的修订号，请人工核对。")
+        if stored_before and stored_before != before_revision:
+            raise TaxonomyReviewUndoConflict("Question changed before taxonomy tags were applied")
+        group["before_revision"] = before_revision
+        for tag in group["tags"]:
+            existing = conn.execute(
+                """
+                SELECT id, source, model_name
+                FROM question_tags
+                WHERE question_id = ? AND tag_type = ? AND tag_value = ?
+                ORDER BY id LIMIT 1
+                """,
+                (question_id, tag["tag_type"], tag["tag_value"]),
+            ).fetchone()
+            if existing is not None:
+                inserted_by_operation = (
+                    str(existing["source"] or "") == "taxonomy_review"
+                    and str(existing["model_name"] or "") == operation_id
+                )
+                tag["tag_id"] = int(existing["id"])
+                tag["preexisting"] = not inserted_by_operation
+                continue
+            cursor = conn.execute(
+                """
+                INSERT INTO question_tags (
+                    question_id, tag_type, tag_value, confidence,
+                    source, model_name
+                ) VALUES (?, ?, ?, NULL, 'taxonomy_review', ?)
+                """,
+                (question_id, tag["tag_type"], tag["tag_value"], operation_id),
+            )
+            tag["tag_id"] = int(cursor.lastrowid)
+            tag["preexisting"] = False
+        conn.execute(
+            "UPDATE questions SET updated_at = datetime('now','localtime') WHERE id = ?",
+            (question_id,),
+        )
+        group["after_revision"] = question_revision(conn, question_id)
+        self._write_application_ledger(conn, operation_id, group)
+        group["after_revision"] = question_revision(conn, question_id)
+
+    @staticmethod
+    def _applied_tag_records(
+        conn: sqlite3.Connection, operation_id: str, question_id: int
+    ) -> list[sqlite3.Row]:
+        return conn.execute(
+            """
+            SELECT proposal_id, question_tag_id, tag_type, tag_value, preexisting,
+                   before_revision, after_revision, undo_status
+            FROM taxonomy_review_applications
+            WHERE operation_id = ? AND question_id = ? AND write_status = 'applied'
+            ORDER BY id
+            """,
+            (operation_id, question_id),
+        ).fetchall()
+
+    @staticmethod
+    def _restore_applied_group(group: dict[str, Any], rows: Sequence[sqlite3.Row]) -> None:
+        group["before_revision"] = rows[0]["before_revision"]
+        # Ledger insertion advances the question revision once per tag.
+        revision = rows[0]["after_revision"]
+        prefix, _, version = str(revision or "").partition(":")
+        group["after_revision"] = f"{prefix}:{int(version) + len(rows)}" if version.isdigit() else revision
+        group["tags"] = [
+            {
+                "proposal_id": item["proposal_id"],
+                "tag_type": item["tag_type"],
+                "tag_value": item["tag_value"],
+                "tag_id": item["question_tag_id"],
+                "preexisting": bool(item["preexisting"]),
+            }
+            for item in rows
+        ]
+        group["status"] = "applied"
+        group["error"] = None
+        group.pop("error_category", None)
+        if all(row["undo_status"] in {"removed", "preserved"} for row in rows):
+            group["undo_status"] = "completed"
 
     @staticmethod
     def _write_application_ledger(
-        conn: Any,
+        conn: sqlite3.Connection,
         operation_id: str,
         group: Mapping[str, Any],
     ) -> None:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='taxonomy_review_applications'"
-        ).fetchone()
-        if exists is None:
-            return
         for tag in group.get("tags", []):
             conn.execute(
                 """
@@ -715,13 +885,6 @@ class TaxonomyReviewService:
                     tag_type, tag_value, preexisting, before_revision,
                     after_revision, write_status, undo_status
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'applied', 'available')
-                ON CONFLICT(operation_id, proposal_id, question_id, tag_type, tag_value)
-                DO UPDATE SET
-                    question_tag_id=excluded.question_tag_id,
-                    preexisting=excluded.preexisting,
-                    before_revision=excluded.before_revision,
-                    after_revision=excluded.after_revision,
-                    write_status='applied'
                 """,
                 (
                     operation_id,
@@ -736,81 +899,110 @@ class TaxonomyReviewService:
                 ),
             )
 
-    def _preflight_undo(self, receipt: Mapping[str, Any]) -> None:
-        if int(self.governance.snapshot()["revision"]) != int(
-            receipt["taxonomy_revision"]
-        ):
-            raise TaxonomyReviewUndoConflict("A later taxonomy revision exists")
-        with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
-            for group in receipt.get("outbox", []):
-                if not isinstance(group, Mapping) or group.get("status") != "applied":
-                    continue
-                question_id = int(group["question_id"])
-                if question_revision(conn, question_id) != group.get("after_revision"):
-                    raise TaxonomyReviewUndoConflict(
-                        "A question changed after this taxonomy batch"
-                    )
-                for tag in group.get("tags", []):
-                    if tag.get("preexisting"):
-                        continue
-                    row = conn.execute(
-                        "SELECT source, model_name FROM question_tags WHERE id = ?",
-                        (tag.get("tag_id"),),
-                    ).fetchone()
+    def _resume_undo(self, receipt: dict[str, Any], token: str) -> dict[str, Any]:
+        original_status = receipt["status"]
+        operation_id = receipt["operation_id"]
+        receipt_token = receipt["request_token"]
+        with read_model_write_batch(self.write_service.db_path, self.write_service.data_root):
+            with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    groups = self._undo_groups(conn, receipt)
+                except TaxonomyReviewUndoConflict:
                     if (
-                        row is None
-                        or str(row["source"] or "") != "taxonomy_review"
-                        or str(row["model_name"] or "") != receipt["operation_id"]
-                    ):
-                        raise TaxonomyReviewUndoConflict(
-                            "A taxonomy tag changed after this batch"
+                        original_status == "undoing"
+                        and not self.governance.undo_committed(
+                            operation_id, expected_revision=receipt["taxonomy_revision"]
                         )
+                    ):
+                        self._restore_application_status(receipt)
+                    raise
+                if original_status != "undoing":
+                    receipt["undo_from_status"] = original_status
+                    receipt["status"] = "undoing"
+                    receipt["undo_request_token"] = token
+                    self._replace_receipt_result(receipt_token, receipt)
+                try:
+                    undone = self.governance.undo_review_batch(
+                        operation_id=operation_id,
+                        expected_revision=receipt["taxonomy_revision"],
+                        request_token=receipt.get("undo_request_token") or token,
+                    )
+                except (TaxonomyRevisionConflict, TaxonomyValidationError) as exc:
+                    # The governance method returns the committed undo before
+                    # checking revisions, so these conflicts precede its write.
+                    self._restore_application_status(receipt)
+                    raise TaxonomyReviewUndoConflict(str(exc)) from exc
+                receipt["undo_taxonomy_revision"] = undone["taxonomy_revision"]
+                self._drain_undo(conn, operation_id, groups)
+            self._summarize_application(receipt)
+            receipt["status"] = "undone"
+            receipt["undo_status"] = "completed"
+            self._replace_receipt_result(receipt_token, receipt)
+            return receipt
 
-    def _drain_undo(self, receipt: dict[str, Any]) -> None:
-        with connect(self.write_service.db_path, data_root=self.write_service.data_root) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            has_ledger = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='taxonomy_review_applications'"
-            ).fetchone() is not None
-            for group in receipt.get("outbox", []):
-                if not isinstance(group, dict) or group.get("undo_status") == "completed":
-                    continue
-                question_id = int(group["question_id"])
-                if has_ledger:
-                    conn.execute(
-                        """
-                        UPDATE taxonomy_review_applications
-                        SET question_tag_id = CASE
-                                WHEN preexisting = 0 THEN NULL
-                                ELSE question_tag_id
-                            END,
-                            undo_status = CASE
-                                WHEN preexisting = 1 THEN 'preserved'
-                                ELSE 'removed'
-                            END,
-                            updated_at = datetime('now','localtime')
-                        WHERE operation_id = ? AND question_id = ?
-                        """,
-                        (receipt["operation_id"], question_id),
-                    )
-                deleted_any = False
-                for tag in group.get("tags", []):
-                    if tag.get("preexisting"):
+    def _restore_application_status(self, receipt: dict[str, Any]) -> None:
+        self._summarize_application(receipt)
+        receipt["status"] = receipt.pop("undo_from_status", None) or receipt["application"]["status"]
+        receipt.pop("undo_request_token", None)
+        self._replace_receipt_result(receipt["request_token"], receipt)
+
+    def _undo_groups(self, conn: sqlite3.Connection, receipt: dict[str, Any]) -> list[dict[str, Any]]:
+        operation_id = receipt["operation_id"]
+        groups = []
+        for group in _tag_groups(receipt):
+            question_id = int(group["question_id"])
+            rows = self._applied_tag_records(conn, operation_id, question_id)
+            if not rows:
+                if group["status"] == "applied" and any(not tag["preexisting"] for tag in group["tags"]):
+                    raise TaxonomyReviewUndoConflict("The recorded tags are no longer available")
+                continue
+            self._restore_applied_group(group, rows)
+            if group.get("undo_status") == "completed":
+                continue
+            if any(not tag["preexisting"] for tag in group["tags"]):
+                if question_revision(conn, question_id) != group["after_revision"]:
+                    raise TaxonomyReviewUndoConflict("A question changed after this taxonomy batch")
+                for tag in group["tags"]:
+                    if tag["preexisting"]:
                         continue
-                    cursor = conn.execute(
+                    belongs = conn.execute(
                         """
-                        DELETE FROM question_tags
-                        WHERE id = ? AND source = 'taxonomy_review' AND model_name = ?
+                        SELECT 1 FROM question_tags
+                        WHERE id = ? AND question_id = ? AND source = 'taxonomy_review' AND model_name = ?
                         """,
-                        (tag.get("tag_id"), receipt["operation_id"]),
-                    )
-                    deleted_any = deleted_any or cursor.rowcount > 0
-                if deleted_any:
-                    conn.execute(
-                        "UPDATE questions SET updated_at = datetime('now','localtime') WHERE id = ?",
-                        (question_id,),
-                    )
-                group["undo_status"] = "completed"
+                        (tag["tag_id"], question_id, operation_id),
+                    ).fetchone()
+                    if belongs is None:
+                        raise TaxonomyReviewUndoConflict("A taxonomy tag changed after this batch")
+            groups.append(group)
+        return groups
+
+    @staticmethod
+    def _drain_undo(conn: sqlite3.Connection, operation_id: str, groups: Sequence[dict[str, Any]]) -> None:
+        for group in groups:
+            question_id = int(group["question_id"])
+            conn.execute(
+                """
+                UPDATE taxonomy_review_applications
+                SET question_tag_id = CASE WHEN preexisting = 0 THEN NULL ELSE question_tag_id END,
+                    undo_status = CASE WHEN preexisting = 1 THEN 'preserved' ELSE 'removed' END,
+                    updated_at = datetime('now','localtime')
+                WHERE operation_id = ? AND question_id = ? AND write_status = 'applied' AND undo_status = 'available'
+                """,
+                (operation_id, question_id),
+            )
+            new_ids = [(tag["tag_id"], question_id, operation_id) for tag in group["tags"] if not tag["preexisting"]]
+            if new_ids:
+                conn.executemany(
+                    "DELETE FROM question_tags WHERE id = ? AND question_id = ? AND source = 'taxonomy_review' AND model_name = ?",
+                    new_ids,
+                )
+                conn.execute(
+                    "UPDATE questions SET updated_at = datetime('now','localtime') WHERE id = ?",
+                    (question_id,),
+                )
+            group["undo_status"] = "completed"
 
     def _replace_receipt_result(
         self,
@@ -943,6 +1135,10 @@ class TaxonomyReviewService:
             "schema_version": 1,
             "receipts": copy.deepcopy(dict(payload["receipts"])),
         }
+
+
+def _tag_groups(receipt: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [group for group in receipt.get("outbox", []) if group.get("tags")]
 
 
 def _request_token(value: object) -> str:

@@ -16,7 +16,6 @@ import {
   removeScan,
   saveScanDecisions,
   startGrading,
-  startNewScanBatch,
   startPreflight,
   supplementGrading,
   uploadScan,
@@ -27,13 +26,12 @@ import {
   type ScanMatchConflict,
   type ScanPreflight,
   type ScanStudentMatchOption,
+  type ScanUploadMode,
 } from '../api/scan-grading'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
-import { fetchReviewQuestions, type ReviewQuestionSummary } from '../api/review'
+import type { ReviewQuestionSummary } from '../api/review'
 import { ApiError, isAmbiguousWriteError } from '../api/errors'
-import { whenApiRequestsIdle } from '../api/client'
 import { useJobStore } from './jobs'
-import { useResultsCenterStore } from './results-center'
 import { useSessionStore } from './session'
 import { gradingRunState } from '../components/scan-grading/scan-stage'
 
@@ -47,6 +45,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const busyAction = ref('')
   const errorMessage = ref('')
+  const preflightRefreshFailed = ref(false)
   const decisionConflicts = ref<ScanMatchConflict[]>([])
   const activeJobId = ref<number | null>(null)
   const preflightJobId = ref<number | null>(null)
@@ -57,13 +56,24 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   let generation = 0
   let planGeneration = 0
   let jobsInitialized = false
-  let workspaceRefresh: Promise<void> | null = null
+  let workspaceRefresh: Promise<boolean> | null = null
   let workspaceRefreshQueued = false
+  let pendingPreflightRefresh: { batchId: string; jobId: number } | null = null
   // 复核题摘要按考试保留在同次会话里：预取与重进页面先展示上次结果，后台再刷新。
   const interventionSummaryCache = new Map<number, ReviewQuestionSummary[]>()
 
   const uploadBatch = computed(() => workspace.value?.upload_batch ?? null)
   const replacementBatch = computed(() => workspace.value?.replacement_batch ?? null)
+  const replacementRecovery = computed(() => workspace.value?.replacement_recovery ?? null)
+  const uploadBlocker = computed(() => workspace.value?.upload_actions.message ?? '')
+  const draftUploadAction = computed(() => replacementBatch.value ? 'upload_replacement' : 'upload_draft')
+  function canUploadAction(action: string): boolean {
+    return !busyAction.value && (workspace.value?.upload_actions.allowed.includes(action) ?? false)
+  }
+  function canRemoveAppended(uploadId: string): boolean {
+    return canUploadAction('append')
+      && (workspace.value?.upload_actions.removable_appended_ids.includes(uploadId) ?? false)
+  }
   const batchEnhancement = computed(() => replacementBatch.value
     ? replacementBatch.value.enhance_images ?? null
     : preflight.value?.enhance_images ?? uploadBatch.value?.enhance_images ?? null)
@@ -91,11 +101,21 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   const gradingJob = computed(() => (
     activeJobId.value === null ? null : jobStore.jobs[activeJobId.value] ?? null
   ))
+  const canEditDecisions = computed(() => Boolean(preflight.value
+    && !preflightJobId.value
+    && !activeJobId.value
+    && !preflightRefreshFailed.value
+    && !replacementBatch.value && !replacementRecovery.value))
+  const matchReady = computed(() => canEditDecisions.value && !preflight.value?.input_changed
+    && !preflight.value?.grading_blockers.length)
+  const canSupplement = computed(() => matchReady.value && !busyAction.value && !activeJobId.value
+    && (gradingRun.value?.allowed_actions.includes('supplement_new_matches') ?? false))
   const planRevisionMarker = computed(() => [
     sessionId.value ?? '',
     uploadBatch.value?.batch_id ?? '',
     uploadBatch.value?.revision ?? -1,
     preflight.value?.revision ?? -1,
+    preflightJobId.value ?? '',
   ].join(':'))
 
   function safeMessage(error: unknown): string {
@@ -114,12 +134,8 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     if (error instanceof ApiError && error.code === 'scan_replacement_training_snapshot_exists') {
       return '这场考试已经生成了独立训练任务。为避免训练材料失去来源，当前不能清空旧答卷；请先处理对应训练任务。'
     }
-    if (error instanceof ApiError && (
-      error.code === 'scan_replacement_active_work'
-      || error.code === 'scan_analysis_still_active'
-      || error.code === 'grading_run_still_active'
-    )) {
-      return '这场考试仍有预检、批改或报告任务正在运行，请先完成或取消任务。'
+    if (error instanceof ApiError && error.code === 'scan_upload_revision_conflict') {
+      return '答卷批次已更新，请刷新工作区后重试。'
     }
     return error instanceof Error && error.message ? error.message : '操作没有完成，请稍后重试。'
   }
@@ -185,7 +201,17 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
   }
 
   function applyWorkspaceSnapshot(next: GradingWorkspace): void {
-    if (next.upload_batch.batch_id !== workspace.value?.upload_batch.batch_id) enhanceImages.value = false
+    const nextBatchId = next.upload_batch.batch_id
+    if (pendingPreflightRefresh && pendingPreflightRefresh.batchId !== nextBatchId) pendingPreflightRefresh = null
+    if (nextBatchId !== workspace.value?.upload_batch.batch_id) {
+      enhanceImages.value = false
+      preflight.value = null
+      preflightRefreshFailed.value = false
+      decisionConflicts.value = []
+      resetPlanSelection()
+      if (workspace.value) useSessionStore().updateGradingState(next.session_id, 'created')
+    }
+    if (next.replacement_recovery) preflight.value = null
     workspace.value = next
     const gradingJob = projectedGradingJob(next)
     if (next.grading_run === null) {
@@ -228,7 +254,8 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       }
     }
     const scanJob = projectedScanJob(next)
-    if (scanJob && !TERMINAL_JOB_STATUSES.has(scanJob.status)) {
+    if (scanJob && !TERMINAL_JOB_STATUSES.has(scanJob.status)
+      && !TERMINAL_JOB_STATUSES.has(jobStore.jobs[scanJob.id]?.status ?? scanJob.status)) {
       jobStore.track(scanJob)
       preflightJobId.value = scanJob.id
     } else {
@@ -236,19 +263,26 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     }
   }
 
-  async function refreshWorkspaceSnapshot(): Promise<void> {
+  async function refreshWorkspaceSnapshot(fresh = false): Promise<boolean> {
+    const id = sessionId.value; const current = generation
+    if (!id) return false
     if (workspaceRefresh) {
+      if (fresh) {
+        await workspaceRefresh
+        return isCurrent(id, current) && await refreshWorkspaceSnapshot(true)
+      }
       workspaceRefreshQueued = true
       return workspaceRefresh
     }
-    const id = sessionId.value; const current = generation
-    if (!id) return
     const refresh = (async () => {
       try {
         const next = await fetchGradingWorkspace(id)
-        if (isCurrent(id, current)) applyWorkspaceSnapshot(next)
+        if (!isCurrent(id, current)) return false
+        applyWorkspaceSnapshot(next)
+        return true
       } catch (error) {
         if (isCurrent(id, current)) errorMessage.value = safeMessage(error)
+        return false
       } finally {
         workspaceRefresh = null
         if (workspaceRefreshQueued) {
@@ -261,7 +295,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     return refresh
   }
 
-  async function load(id: number, options?: { sequential?: boolean }): Promise<void> {
+  async function load(id: number): Promise<void> {
     const current = ++generation
     // 同一场考试且已有完整数据时按「静默重查」处理：界面保留旧数据直到新结果到位。
     const revalidate = sessionId.value === id
@@ -269,8 +303,10 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       && loadState.value === 'ready'
     sessionId.value = id
     workspaceRefreshQueued = false
+    pendingPreflightRefresh = null
     busyAction.value = ''
     errorMessage.value = ''
+    preflightRefreshFailed.value = false
     if (!revalidate) {
       workspace.value = null
       preflight.value = null
@@ -294,21 +330,12 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
           return { value: null, error }
         }
       }
-      // 空闲预取用 sequential：逐个发出请求，不与页面请求争抢服务进程。
-      const [, next, studentList, preflightResult] = options?.sequential
-        ? await (async () => {
-            await jobsReady
-            const nextWorkspace = await fetchGradingWorkspace(id)
-            const optionList = await fetchScanStudentOptions(id).catch(() => [])
-            const preflightOutcome = await fetchPreflightResult()
-            return [undefined, nextWorkspace, optionList, preflightOutcome] as const
-          })()
-        : await Promise.all([
-            jobsReady,
-            fetchGradingWorkspace(id),
-            fetchScanStudentOptions(id).catch(() => []),
-            fetchPreflightResult(),
-          ])
+      const [, next, studentList, preflightResult] = await Promise.all([
+        jobsReady,
+        fetchGradingWorkspace(id),
+        fetchScanStudentOptions(id).catch(() => []),
+        fetchPreflightResult(),
+      ])
       if (!isCurrent(id, current)) return
       // 静默重查在新结果到手后才清瞬时状态，避免中途把已展示内容清空。
       if (revalidate) {
@@ -319,7 +346,8 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       }
       applyWorkspaceSnapshot(next)
       students.value = studentList
-      preflight.value = next.upload_batch.state === 'frozen'
+      preflight.value = !next.replacement_recovery && next.upload_batch.state === 'frozen'
+        && preflightResult.value?.scan_batch_id === next.upload_batch.batch_id
         ? preflightResult.value
         : null
       // A frozen batch can still be waiting for its first successful
@@ -332,14 +360,9 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
         errorMessage.value = safeMessage(preflightResult.error)
       }
       loadState.value = 'ready'
-      const jobs = Object.values(jobStore.jobs).sort((left, right) => right.id - left.id)
-      const gradingJob = jobs.find((job) => job.job_type === 'grading_run'
-        && Number(job.payload.session_id) === id && !['succeeded', 'failed', 'cancelled'].includes(job.status))
-      const scanJob = jobs.find((job) => job.job_type === 'scan_analysis'
-        && Number(job.payload.session_id) === id && !TERMINAL_JOB_STATUSES.has(job.status))
-      activeJobId.value = activeJobId.value ?? gradingJob?.id ?? null
-      if (next.scan_analysis_job === undefined) {
-        preflightJobId.value = preflightJobId.value ?? scanJob?.id ?? null
+      if (preflightResult.value && !preflight.value && next.upload_batch.state === 'frozen'
+        && !next.replacement_recovery) {
+        await reloadPreflight(id, current)
       }
     } catch (error) {
       if (!isCurrent(id, current)) return
@@ -362,34 +385,6 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     interventionSummaryCache.set(id, questions)
   }
 
-  // 空闲时预取工作区与复核题摘要：首次进入批改页按已加载数据处理，不再闪恢复横幅。
-  async function prefetch(id: number): Promise<void> {
-    if (busyAction.value || (sessionId.value === id && (loadState.value === 'loading'
-      || (loadState.value === 'ready' && workspace.value !== null)))) {
-      return
-    }
-    // 页面自己的请求结束后再开始；持续有请求时最多等 10 秒，不退化预取收益。
-    await Promise.race([
-      whenApiRequestsIdle(),
-      new Promise((resolve) => setTimeout(resolve, 10_000)),
-    ])
-    if (busyAction.value || (sessionId.value === id && (loadState.value === 'loading'
-      || (loadState.value === 'ready' && workspace.value !== null)))) {
-      return
-    }
-    await load(id, { sequential: true })
-    if (!interventionSummaryCache.has(id)) {
-      await fetchReviewQuestions(id, { scope: 'all' })
-        .then((questions) => { rememberInterventionSummary(id, questions) })
-        .catch(() => {})
-    }
-    if (sessionId.value === id
-      && gradingPresentation.value.finished) {
-      const results = useResultsCenterStore()
-      if (results.sessionId !== id || !results.results) void results.load(id)
-    }
-  }
-
   async function runAction(
     name: string,
     id: number,
@@ -404,123 +399,157 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     } catch (error) {
       if (isCurrent(id, expectedGeneration)) errorMessage.value = safeMessage(error)
     } finally {
-      if (isCurrent(id, expectedGeneration)) busyAction.value = ''
+      if (isCurrent(id, expectedGeneration)) {
+        busyAction.value = ''
+        refreshAfterPreflightCompletion()
+      }
     }
   }
 
-  async function addFiles(files: File[]): Promise<void> {
+  async function uploadFiles(files: File[], mode: ScanUploadMode): Promise<void> {
     const id = sessionId.value; const current = generation
-    if (!id || busyAction.value) return
-    const replacement = replacementBatch.value !== null
-    if (uploadBatch.value?.state === 'frozen' && !replacement) return
-    busyAction.value = 'upload'
-    errorMessage.value = ''
-    let failed = 0
-    for (const file of files) {
+    const batch = mode === 'replacement' ? replacementBatch.value : uploadBatch.value
+    if (!id || !batch || !canUploadAction(mode === 'append' ? 'append' : draftUploadAction.value)) return
+    await runAction('upload', id, current, async () => {
+      const failures: unknown[] = []
+      for (const file of files) {
+        if (!isCurrent(id, current)) return
+        try { await uploadScan(id, file, mode, batch.batch_id) } catch (error) { failures.push(error) }
+      }
       if (!isCurrent(id, current)) return
-      try { await uploadScan(id, file, replacement ? 'replacement' : 'default') } catch { failed += 1 }
-    }
-    if (!isCurrent(id, current)) return
-    await load(id)
-    if (sessionId.value === id && failed > 0) {
-      errorMessage.value = `${failed} 个文件未加入队列；其他成功文件已经保留。`
-    }
-  }
-
-  async function appendFiles(files: File[]): Promise<void> {
-    const id = sessionId.value; const current = generation
-    if (!id || busyAction.value) return
-    if (uploadBatch.value?.state !== 'frozen' || replacementBatch.value) return
-    busyAction.value = 'upload'
-    errorMessage.value = ''
-    let failed = 0
-    for (const file of files) {
-      if (!isCurrent(id, current)) return
-      try { await uploadScan(id, file, 'append') } catch { failed += 1 }
-    }
-    if (!isCurrent(id, current)) return
-    await load(id)
-    if (sessionId.value === id && failed > 0) {
-      errorMessage.value = `${failed} 个文件未加入；其他成功文件已经保留，重新预检后生效。`
-    }
-  }
-
-  async function beginReplacement(): Promise<void> {
-    const id = sessionId.value; const current = generation
-    if (!id || replacementBatch.value) return
-    await runAction('begin-replacement', id, current, async () => {
-      const batch = await beginScanReplacement(id)
-      if (isCurrent(id, current) && workspace.value) {
-        enhanceImages.value = false
-        workspace.value.replacement_batch = batch
+      await refreshWorkspaceSnapshot(true)
+      if (mode === 'append' && isCurrent(id, current)) await reloadPreflight(id, current)
+      if (failures.length) {
+        throw new Error(failures.length === 1 ? safeMessage(failures[0])
+          : failures.length + ' 个文件未加入，已上传的文件仍保留。' + safeMessage(failures[0]))
       }
     })
   }
 
+  function addFiles(files: File[]): Promise<void> {
+    return uploadFiles(files, replacementBatch.value ? 'replacement' : 'default')
+  }
+
+  function appendFiles(files: File[]): Promise<void> {
+    return uploadFiles(files, 'append')
+  }
+
+  async function beginReplacement(): Promise<void> {
+    const id = sessionId.value; const current = generation
+    if (!id || !canUploadAction('begin_replacement')) return
+    await runAction('begin-replacement', id, current, async () => {
+      await beginScanReplacement(id)
+      if (!isCurrent(id, current)) return
+      enhanceImages.value = false
+      resetPlanSelection()
+      await refreshWorkspaceSnapshot(true)
+    })
+  }
+
   async function remove(uploadId: string, append = false): Promise<void> {
-    const id = sessionId.value
+    const id = sessionId.value; const current = generation
     const replacement = replacementBatch.value !== null
     const batch = replacementBatch.value ?? uploadBatch.value
-    const current = generation
-    if (!id || !batch) return
+    if (!id || !batch || !(append ? canRemoveAppended(uploadId) : canUploadAction(draftUploadAction.value))) return
     await runAction('remove', id, current, async () => {
-      const next = await removeScan(id, uploadId, batch.revision, append ? 'append' : replacement ? 'replacement' : 'default')
-      if (isCurrent(id, current) && workspace.value) {
-        if (replacement) workspace.value.replacement_batch = next
-        else workspace.value.upload_batch = next
+      try {
+        await removeScan(id, uploadId, batch, append ? 'append' : replacement ? 'replacement' : 'default')
+      } finally {
+        if (isCurrent(id, current)) await refreshWorkspaceSnapshot(true)
+        if (append && isCurrent(id, current)) await reloadPreflight(id, current)
       }
     })
   }
 
   async function clear(): Promise<void> {
-    const id = sessionId.value
-    const replacement = replacementBatch.value !== null
+    const id = sessionId.value; const current = generation
     const batch = replacementBatch.value ?? uploadBatch.value
-    const current = generation
-    if (!id || !batch) return
+    if (!id || !batch?.file_count || !canUploadAction(draftUploadAction.value)) return
     await runAction('clear', id, current, async () => {
-      const next = await clearScans(id, batch.revision, replacement)
-      if (isCurrent(id, current) && workspace.value) {
-        if (replacement) workspace.value.replacement_batch = next
-        else workspace.value.upload_batch = next
-      }
+      await clearScans(id, batch, Boolean(replacementBatch.value))
+      if (isCurrent(id, current)) await refreshWorkspaceSnapshot(true)
     })
   }
 
   async function analyze(): Promise<void> {
     const id = sessionId.value; const batch = uploadBatch.value; const current = generation
-    if (!id || !batch) return
+    if (!id || !batch || !canUploadAction('preflight')) return
     const enhancement = batchEnhancement.value ?? enhanceImages.value
     await runAction('preflight', id, current, async () => {
-      if (batch.state === 'draft') {
-        const frozen = await freezeScans(id, batch.revision)
+      try {
+        if (batch.state === 'draft') await freezeScans(id, batch)
         if (!isCurrent(id, current)) return
-        if (workspace.value) workspace.value.upload_batch = frozen
+        const job = await startPreflight(id, enhancement, batch.batch_id)
+        if (!isCurrent(id, current)) return
+        jobStore.track(job)
+        preflightJobId.value = job.id
+      } finally {
+        if (isCurrent(id, current)) await refreshAfterPreflightStart(id, current)
       }
-      const job = await startPreflight(id, enhancement)
-      if (!isCurrent(id, current)) return
-      if (workspace.value) workspace.value.upload_batch.enhance_images = enhancement
-      jobStore.track(job)
-      preflightJobId.value = job.id
     })
-    const trackedStatus = preflightJobId.value === null ? null : jobStore.jobs[preflightJobId.value]?.status
-    if (trackedStatus === 'succeeded' && isCurrent(id, current)) await refreshPreflight()
+  }
+
+  async function refreshAfterPreflightStart(id: number, current: number): Promise<void> {
+    const loaded = await refreshWorkspaceSnapshot(true)
+    if (!loaded || !isCurrent(id, current)) return
+    const completed = workspace.value?.scan_analysis_job
+    if (completed?.status !== 'succeeded' || completed.scan_batch_id !== uploadBatch.value?.batch_id) return
+    pendingPreflightRefresh = null
+    await reloadPreflight(id, current, true)
+  }
+
+  async function reloadPreflight(id: number, current: number, completionRefresh = false): Promise<void> {
+    if (replacementRecovery.value) return
+    try {
+      const result = await fetchPreflight(id)
+      if (isCurrent(id, current) && !replacementRecovery.value
+        && result.scan_batch_id === uploadBatch.value?.batch_id) {
+        preflight.value = result
+        preflightRefreshFailed.value = false
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'scan_preflight_not_found' && !completionRefresh) {
+        if (isCurrent(id, current)) preflight.value = null
+        return
+      }
+      if (completionRefresh && isCurrent(id, current)) preflightRefreshFailed.value = true
+      throw error
+    }
   }
 
   async function refreshPreflight(): Promise<void> {
     const id = sessionId.value; const current = generation
     if (!id) return
     await runAction('refresh-preflight', id, current, async () => {
-      const result = await fetchPreflight(id)
-      if (isCurrent(id, current)) preflight.value = result
+      const loaded = await refreshWorkspaceSnapshot(true)
+      if (!isCurrent(id, current)) return
+      if (loaded) await reloadPreflight(id, current,
+        preflightRefreshFailed.value || workspace.value?.scan_analysis_job?.status === 'succeeded')
+      else preflightRefreshFailed.value = true
     })
   }
 
+  function refreshAfterPreflightCompletion(): void {
+    const completion = pendingPreflightRefresh
+    if (!completion || busyAction.value) return
+    pendingPreflightRefresh = null
+    if (completion.batchId !== uploadBatch.value?.batch_id) return
+    // Retire the event before reading so a failed read cannot reschedule it.
+    if (preflightJobId.value === completion.jobId) preflightJobId.value = null
+    void refreshPreflight()
+  }
+
   watch(
-    () => preflightJobId.value === null ? null : jobStore.jobs[preflightJobId.value]?.status,
-    (status) => {
-      if (status === 'succeeded') void refreshPreflight()
-      else if ((status === 'failed' || status === 'cancelled') && sessionId.value !== null) {
+    [preflightJobId, () => preflightJob.value?.status],
+    ([jobId, status]) => {
+      const id = sessionId.value; const batchId = uploadBatch.value?.batch_id
+      if (status === 'succeeded' && jobId !== null && id !== null && batchId
+        && Number(preflightJob.value?.payload.session_id) === id
+        && preflightJob.value?.payload.scan_batch_id === batchId) {
+        pendingPreflightRefresh = { batchId, jobId }
+        refreshAfterPreflightCompletion()
+      }
+      if ((status === 'failed' || status === 'cancelled') && sessionId.value !== null) {
         preflightJobId.value = null
         errorMessage.value = '预检没有发布新结果；已上传文件和上一次成功结果仍然保留。'
         void refreshWorkspaceSnapshot()
@@ -542,7 +571,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   async function saveDecisions(decisions: ScanDecision[], allowPartialMatches = false): Promise<boolean> {
     const id = sessionId.value; const check = preflight.value; const current = generation
-    if (!id || !check) return false
+    if (!id || !check || !canEditDecisions.value) return false
     let succeeded = false
     const changedTargets = decisions.filter((decision) => !check.decisions.some((saved) =>
       saved.target_type === decision.target_type && saved.target_id === decision.target_id
@@ -553,9 +582,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     await runAction('decisions', id, current, async () => {
       let saved
       try {
-        saved = allowPartialMatches
-          ? await saveScanDecisions(id, check.revision, decisions, true)
-          : await saveScanDecisions(id, check.revision, decisions)
+        saved = await saveScanDecisions(id, check, decisions, allowPartialMatches)
       } catch (error) {
         if (isCurrent(id, current) && error instanceof ApiError && error.code === 'scan_match_conflict'
           && Array.isArray(error.details.conflicts)) {
@@ -563,8 +590,8 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
         }
         if (error instanceof ApiError && error.code === 'scan_decision_revision_conflict') {
           try {
-            const latest = await fetchPreflight(id)
-            if (isCurrent(id, current)) preflight.value = latest
+            await refreshWorkspaceSnapshot(true)
+            if (isCurrent(id, current)) await reloadPreflight(id, current)
           } catch { /* Keep the original conflict and the user's unsaved selections. */ }
         }
         throw error
@@ -576,6 +603,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       check.summary = saved.summary ?? { ...check.summary, ready_to_grade: saved.ready_to_grade }
       if (saved.absent_students) check.absent_students = saved.absent_students
       if (saved.match_conflicts) check.match_conflicts = saved.match_conflicts
+      check.grading_blockers = saved.grading_blockers
       decisionConflicts.value = [...retainedConflicts, ...saved.rejected_conflicts ?? []]
       succeeded = true
     })
@@ -597,7 +625,12 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
         || planGeneration !== currentPlanGeneration
         || planRevisionMarker.value !== expectedMarker
         || selectedMode.value !== mode) return
-      if (result.mode !== mode) throw new Error('计划返回的批改方式与当前选择不一致，请重新预览。')
+      if (result.mode !== mode || result.scan_batch_id !== batch.batch_id
+        || result.upload_revision !== batch.revision || result.decision_revision !== check.revision) {
+        await refreshWorkspaceSnapshot(true)
+        if (isCurrent(id, current)) await reloadPreflight(id, current)
+        throw new Error('答卷或匹配已更新，请重新预览批改计划。')
+      }
       gradingPlan.value = result
       planState.value = 'ready'
     } catch (error) {
@@ -614,13 +647,13 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     if (next !== previous) invalidatePlan()
   })
 
-  async function begin(mode: 'ai', confirmPending: boolean): Promise<void> {
-    const id = sessionId.value; const batch = uploadBatch.value; const check = preflight.value
+  async function begin(confirmPending: boolean): Promise<void> {
+    const id = sessionId.value; const plan = gradingPlan.value
     const current = generation
-    if (!id || !batch || !check) return
+    if (!id || !matchReady.value || plan?.mode !== 'ai' || plan.status !== 'ready') return
     invalidatePlan()
     await runAction('grading', id, current, async () => {
-      const job = await startGrading(id, mode, batch.revision, check.revision, confirmPending)
+      const job = await startGrading(id, plan, confirmPending)
       if (!isCurrent(id, current)) return
       jobStore.track(job)
       activeJobId.value = job.id
@@ -655,7 +688,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   async function supplement(): Promise<void> {
     const id = sessionId.value; const run = gradingRun.value; const current = generation
-    if (!id || !run) return
+    if (!id || !run || !canSupplement.value) return
     await runAction('supplement', id, current, async () => {
       const job = await supplementGrading(id, run.run_id)
       if (!isCurrent(id, current)) return
@@ -665,77 +698,52 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     })
   }
 
-  async function newBatch(): Promise<void> {
-    const id = sessionId.value; const current = generation
-    if (!id) return
-    await runAction('new-batch', id, current, async () => {
-      const batch = await startNewScanBatch(id)
-      if (!isCurrent(id, current) || !workspace.value) return
-      workspace.value.upload_batch = batch
-      enhanceImages.value = false
-      workspace.value.grading_run = null
-      preflight.value = null
-      activeJobId.value = null
-      preflightJobId.value = null
-    })
-  }
-
   async function cancelReplacement(): Promise<void> {
     const id = sessionId.value; const current = generation
-    if (!id || !replacementBatch.value) return
+    const candidate = replacementBatch.value
+    if (!id || !candidate || !canUploadAction('cancel_replacement')) return
     await runAction('cancel-replacement', id, current, async () => {
-      await cancelScanReplacement(id)
-      if (isCurrent(id, current) && workspace.value) workspace.value.replacement_batch = null
+      await cancelScanReplacement(id, candidate.batch_id)
+      if (isCurrent(id, current)) await refreshWorkspaceSnapshot(true)
     })
   }
 
   async function commitReplacement(): Promise<void> {
     const id = sessionId.value; const candidate = replacementBatch.value; const current = generation
     const selectedEnhancement = enhanceImages.value
-    if (!id || !candidate || !candidate.file_count) return
+    if (!id || !candidate || !canUploadAction('commit_replacement')) return
     await runAction('commit-replacement', id, current, async () => {
-      let batch
       try {
-        batch = await commitScanReplacement(id, candidate.revision)
+        await commitScanReplacement(id, candidate, selectedEnhancement)
       } catch (error) {
-        if (!isAmbiguousWriteError(error)) throw error
-        const reconciled = await fetchGradingWorkspace(id)
-        if (
-          reconciled.upload_batch.batch_id !== candidate.batch_id
-          || reconciled.replacement_batch
-        ) throw error
-        applyWorkspaceSnapshot(reconciled)
-        batch = reconciled.upload_batch
-      }
-      if (!isCurrent(id, current) || !workspace.value) return
-      workspace.value.upload_batch = batch
-      workspace.value.replacement_batch = null
-      workspace.value.grading_run = null
-      workspace.value.grading_job = null
-      preflight.value = null
-      activeJobId.value = null
-      preflightJobId.value = null
-      resetPlanSelection()
-      let job: JobResponse
-      try {
-        enhanceImages.value = selectedEnhancement
-        job = await startPreflight(id, selectedEnhancement)
-        workspace.value.upload_batch.enhance_images = selectedEnhancement
-      } catch {
-        throw new Error('最新答卷已经替换成功，但预检没有启动。旧数据已按确认永久清除；请点击“运行或重新运行预检”。')
+        const cleanupPending = error instanceof ApiError && error.code === 'scan_replacement_cleanup_pending'
+        if (!isAmbiguousWriteError(error) && !cleanupPending) throw error
+        if (!isCurrent(id, current)) return
+        await refreshWorkspaceSnapshot(true)
+        if (!isCurrent(id, current)) return
+        if (replacementRecovery.value) return
+        if (uploadBatch.value?.batch_id !== candidate.batch_id) throw error
       }
       if (!isCurrent(id, current)) return
-      jobStore.track(job)
-      preflightJobId.value = job.id
+      try {
+        const job = await startPreflight(id, selectedEnhancement, candidate.batch_id)
+        if (isCurrent(id, current)) jobStore.track(job)
+      } catch (error) {
+        throw new Error(`新答卷已生效。预检未启动。${safeMessage(error)}`)
+      } finally {
+        if (isCurrent(id, current)) await refreshAfterPreflightStart(id, current)
+      }
     })
   }
 
   return { sessionId, workspace, preflight, students, loadState, busyAction, errorMessage, decisionConflicts,
-    activeJobId, preflightJobId, selectedMode, gradingPlan, planState, planErrorMessage,
+    activeJobId, preflightJobId, selectedMode, gradingPlan, planState, planErrorMessage, preflightRefreshFailed,
     uploadBatch, replacementBatch, gradingRun, gradingState, gradingPresentation, preflightJob, gradingJob,
+    replacementRecovery, uploadBlocker, draftUploadAction, canUploadAction, canRemoveAppended,
+    canEditDecisions, matchReady, canSupplement,
     enhanceImages, canChooseEnhancement, imageSourceLabel,
-    load, prefetch, cachedInterventionSummary, rememberInterventionSummary,
+    load, cachedInterventionSummary, rememberInterventionSummary,
     addFiles, appendFiles, beginReplacement, remove, clear, analyze, refreshPreflight,
-    saveDecisions, previewPlan, begin, control, cancel, supplement, newBatch,
+    saveDecisions, previewPlan, begin, control, cancel, supplement,
     cancelReplacement, commitReplacement }
 })

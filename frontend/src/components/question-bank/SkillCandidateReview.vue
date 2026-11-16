@@ -39,6 +39,7 @@ let returnTarget: HTMLElement | null = null
 const pending = computed(() => data.value?.suggestions.filter((item) => item.status === 'pending') ?? [])
 const approved = computed(() => data.value?.approved_skills ?? [])
 const unpublished = computed(() => approved.value.filter((skill) => !skill.published))
+const published = computed(() => approved.value.filter((skill) => skill.published))
 const handled = computed(() => (data.value?.suggestions.filter((item) => item.status !== 'pending') ?? [])
   .slice().sort((left, right) => String(right.reviewed_at ?? '').localeCompare(String(left.reviewed_at ?? ''))))
 
@@ -57,8 +58,9 @@ function outcomeOf(suggestion: SkillCandidateSuggestion): string {
   const result = suggestion.result ?? {}
   if (Array.isArray(result.linked)) return `已采纳 · 归入已有关键步骤（${result.linked.length} 个判定点）`
   if (typeof result.approved_skill_id === 'string') {
-    const name = approved.value.find((skill) => skill.skill_id === result.approved_skill_id)?.name
-    return `已采纳 · 已批准待发布${name ? `「${name}」` : ''}`
+    const skill = approved.value.find((item) => item.skill_id === result.approved_skill_id)
+    if (!skill) return '已采纳 · 批准项暂不可查看'
+    return `已采纳 · ${skill.published ? '已发布' : '已批准待发布'}「${skill.name}」`
   }
   if (Array.isArray(result.dismissed)) return '已采纳 · 无需独立关键步骤'
   return '已采纳'
@@ -66,9 +68,8 @@ function outcomeOf(suggestion: SkillCandidateSuggestion): string {
 function canRetract(suggestion: SkillCandidateSuggestion): boolean {
   if (suggestion.status !== 'accepted' || !suggestion.result) return false
   if (Array.isArray(suggestion.result.linked)) return false
-  const skillId = typeof suggestion.result.approved_skill_id === 'string' ? suggestion.result.approved_skill_id : ''
-  if (skillId && approved.value.find((skill) => skill.skill_id === skillId)?.published) return false
-  return true
+  const skillId = suggestion.result.approved_skill_id
+  return typeof skillId !== 'string' || unpublished.value.some(skill => skill.skill_id === skillId)
 }
 
 async function load() {
@@ -79,7 +80,12 @@ async function load() {
   loading.value = true; error.value = ''
   try {
     const value = await questionBankApi.skillCandidates(props.volumeId, request.signal)
-    if (!request.signal.aborted) data.value = value
+    if (!request.signal.aborted) {
+      data.value = value
+      if (tab.value === 'pending' && !pending.value.length) {
+        tab.value = unpublished.value.length ? 'approved' : 'handled'
+      }
+    }
   } catch { if (!request.signal.aborted) error.value = '关键步骤候选暂时无法读取，请重试。' }
   finally { if (!request.signal.aborted) loading.value = false }
 }
@@ -174,7 +180,7 @@ onBeforeUnmount(() => controller?.abort())
         </header>
         <nav class="sc-review__tabs" aria-label="候选分组">
           <button type="button" :class="{ 'is-active': tab === 'pending' }" @click="tab = 'pending'">待审核 ({{ pending.length }})</button>
-          <button type="button" :class="{ 'is-active': tab === 'approved' }" @click="tab = 'approved'">已批准待发布 ({{ approved.length }})</button>
+          <button type="button" :class="{ 'is-active': tab === 'approved' }" @click="tab = 'approved'">已批准待发布 ({{ unpublished.length }})</button>
           <button type="button" :class="{ 'is-active': tab === 'handled' }" @click="tab = 'handled'">已处理</button>
         </nav>
         <p v-if="loading" role="status">正在读取关键步骤候选…</p>
@@ -191,12 +197,11 @@ onBeforeUnmount(() => controller?.abort())
               @open-question="emit('openQuestion', $event)" />
           </template>
           <template v-else-if="tab === 'approved'">
-            <p class="sc-review__note">这些新关键步骤会在学期标准修订时统一发布。</p>
-            <p v-if="!approved.length" class="sc-review__empty">还没有已批准的新关键步骤。</p>
-            <article v-for="skill in approved" :key="skill.skill_id" class="sc-card">
+            <p v-if="unpublished.length" class="sc-review__note">这些新关键步骤会在学期标准修订时统一发布。</p>
+            <p v-if="!unpublished.length" class="sc-review__empty">没有等待发布的关键步骤。</p>
+            <article v-for="skill in unpublished" :key="skill.skill_id" class="sc-card">
               <header class="sc-card__head"><strong>{{ skill.name }}</strong>
                 <span class="sc-badge">{{ sectionLabel(skill.section_key) }}</span>
-                <span v-if="skill.published" class="sc-badge is-done">已发布</span>
               </header>
               <p class="sc-card__reason">{{ skill.gap_refs.length }} 个判定点将归入此关键步骤。</p>
               <template v-if="approvedDraft(skill).editing">
@@ -209,7 +214,7 @@ onBeforeUnmount(() => controller?.abort())
                 <p v-if="approvedDraft(skill).notice" role="alert" class="qb-feedback is-error">{{ approvedDraft(skill).notice }}</p>
                 <footer class="sc-card__actions">
                   <AppButton variant="secondary" @click="approvedDraft(skill).editing = false">取消</AppButton>
-                  <AppButton variant="primary" :disabled="skill.published" @click="saveApproved(skill)">保存</AppButton>
+                  <AppButton variant="primary" @click="saveApproved(skill)">保存</AppButton>
                 </footer>
               </template>
               <template v-else>
@@ -218,14 +223,14 @@ onBeforeUnmount(() => controller?.abort())
                   <div><dt>排除</dt><dd>{{ skill.exclude || '—' }}</dd></div>
                   <div><dt>典型表现</dt><dd>{{ skill.examples.join('；') || '—' }}</dd></div>
                 </dl>
-                <footer v-if="!skill.published" class="sc-card__actions">
+                <footer class="sc-card__actions">
                   <AppButton variant="secondary" @click="approvedDraft(skill).editing = true">修改文字</AppButton>
                 </footer>
               </template>
             </article>
           </template>
           <template v-else>
-            <p v-if="!handled.length" class="sc-review__empty">还没有处理过的候选。</p>
+            <p v-if="!handled.length && !published.length" class="sc-review__empty">还没有处理过的候选。</p>
             <article v-for="suggestion in handled" :key="suggestion.suggestion_id" class="sc-card">
               <header class="sc-card__head"><strong>{{ chapterOf(suggestion)?.label || suggestion.chapter_key }}</strong>
                 <span class="sc-badge is-done">{{ outcomeOf(suggestion) }}</span>
@@ -237,6 +242,19 @@ onBeforeUnmount(() => controller?.abort())
                 <AppButton v-else variant="secondary" :disabled="busyIds.has(suggestion.suggestion_id)" @click="reopen(suggestion)">撤回</AppButton>
               </footer>
             </article>
+            <details v-if="published.length">
+              <summary>已发布的关键步骤（{{ published.length }} 项）</summary>
+              <article v-for="skill in published" :key="skill.skill_id" class="sc-card">
+                <header class="sc-card__head"><strong>{{ skill.name }}</strong>
+                  <span class="sc-badge">{{ sectionLabel(skill.section_key) }}</span>
+                </header>
+                <dl class="sc-card__meta">
+                  <div><dt>纳入</dt><dd>{{ skill.include || '—' }}</dd></div>
+                  <div><dt>排除</dt><dd>{{ skill.exclude || '—' }}</dd></div>
+                  <div><dt>典型表现</dt><dd>{{ skill.examples.join('；') || '—' }}</dd></div>
+                </dl>
+              </article>
+            </details>
           </template>
         </div>
       </DialogContent>

@@ -108,7 +108,7 @@ async function save(action: 'unlink' | 'claim'): Promise<void> {
 </script>
 
 <template>
-  <div class="paper-assignment-tools">
+  <div v-if="unclaimed.length || notice || (error && !open)" class="paper-assignment-tools">
     <AppButton v-if="unclaimed.length" variant="ghost" size="small" @click="openPending">待认领答卷 · {{ unclaimed.length }} 份</AppButton>
     <span v-if="notice" role="status">{{ notice }}</span>
     <span v-if="error && !open" role="alert">{{ error }}</span>

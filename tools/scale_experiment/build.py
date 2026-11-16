@@ -81,10 +81,14 @@ def rewrite_text_files(root: Path, pairs: list[tuple[str, str]]) -> int:
     return changed
 
 
-def rewrite_db_paths(db: Path, pairs: list[tuple[str, str]]) -> dict[str, int]:
+def rewrite_db_paths(db: Path, pairs: list[tuple[str, str]], *, preserve_versions: bool = False) -> dict[str, int]:
     conn = sqlite3.connect(db)
     counts: dict[str, int] = {}
     try:
+        if preserve_versions:
+            # Relocating files in a measurement copy does not publish new business data.
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+            conn.execute("PRAGMA cache_size=-65536")
         tables = [r[0] for r in conn.execute(
             "select name from sqlite_master where type='table' and name not like 'sqlite_%'")]
         for table in tables:
@@ -104,14 +108,18 @@ def rewrite_db_paths(db: Path, pairs: list[tuple[str, str]]) -> dict[str, int]:
     return counts
 
 
-def sqlite_backup(src: Path, dst: Path) -> None:
-    source = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
-    target = sqlite3.connect(dst)
+def sqlite_backup(src: Path, dst: Path, *, immutable: bool = False) -> None:
+    uri = src.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
+    source = sqlite3.connect(uri, uri=True)
     try:
-        source.backup(target)
-        target.execute("pragma wal_checkpoint(TRUNCATE)")
+        source.execute("PRAGMA query_only=ON")
+        target = sqlite3.connect(dst)
+        try:
+            source.backup(target)
+            target.execute("pragma wal_checkpoint(TRUNCATE)")
+        finally:
+            target.close()
     finally:
-        target.close()
         source.close()
 
 

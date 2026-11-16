@@ -30,7 +30,7 @@ export function usePaidQuestionBankJob<Input extends object>(options: {
   readInput: (saved: Record<string, unknown>) => Input | null
   submit: (input: Input, token: string) => Promise<JobResponse>
   matchesRequest: (job: JobResponse, input: Input, token: string) => boolean
-  onJob: (job: JobResponse, input: Input) => void
+  onJob: (job: JobResponse, input: Input, token: string) => void
   onRejection: (error: unknown) => void
   onSettledElsewhere: () => void
 }) {
@@ -142,7 +142,7 @@ export function usePaidQuestionBankJob<Input extends object>(options: {
     const displayed = isOpenFor(request)
     const current = clearSaved(request) && displayed
     jobs.track(job, { announce: !current })
-    if (current) options.onJob(job, request.input)
+    if (current) options.onJob(job, request.input, request.token)
   }
 
   function submit(input: Input) {

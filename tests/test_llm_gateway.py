@@ -288,7 +288,7 @@ def test_isolated_environment_removes_api_keys_and_uses_sandbox(
     monkeypatch.setenv("AI_GRADING_TAXONOMY_STATE_PATH", "D:/real-taxonomy.json")
     monkeypatch.setenv("AI_GRADING_OPS_STATE_DIR", "D:/real-ops")
 
-    environment = run_test_suite._isolated_environment(tmp_path)
+    environment = run_test_suite.isolated_environment(tmp_path)
 
     assert "OPENAI_API_KEY" not in environment
     assert "EXAMPLE_API_KEY" not in environment

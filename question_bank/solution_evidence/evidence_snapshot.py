@@ -10,18 +10,20 @@ this file plus the rubric's ``evidence_point_ids``.
 from __future__ import annotations
 
 import json
-from question_bank.stored_json import load_stored_json
+import os
 import sqlite3
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from question_bank.atomic_files import write_json_atomic
 from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import (
     load_profiles,
     reading,
 )
+from question_bank.stored_json import load_stored_json
 
 SNAPSHOT_SCHEMA_VERSION = "evidence-snapshot-v1"
 
@@ -57,7 +59,7 @@ def load_snapshot(
     return _selected_editor_snapshot(payload, grading_session_id, path.parent)
 
 
-def _selected_editor_snapshot(payload: dict[str, Any], session_id: str | int, directory: Path) -> dict[str, Any]:
+def _selected_editor_snapshot(payload: dict[str, Any], session_id: str | int, directory: Path) -> dict[str, Any] | None:
     publications = payload.get("editor_publications")
     if not publications:
         return payload
@@ -84,6 +86,8 @@ def _selected_editor_snapshot(payload: dict[str, Any], session_id: str | int, di
                     and all(operations.get(qid) == operation
                             for qid, operation in publication.get("operations", {}).items())):
                 return publication["snapshot"]
+    if payload.get("editor_base_absent"):
+        return None
     return {key: value for key, value in payload.items()
             if key not in {"editor_publications", "editor_grading_db_path"}}
 
@@ -108,6 +112,7 @@ def build_session_snapshot(
     db_path: Path,
     *,
     source_to_bank: Mapping[str, int],
+    source_versions: Mapping[str, str] | None = None,
     connection: sqlite3.Connection | None = None,
     data_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -119,30 +124,40 @@ def build_session_snapshot(
     "no snapshot" apart from "snapshot frozen but unusable".
     """
     bank_ids = sorted({int(bid) for bid in source_to_bank.values()})
+    requested = [
+        [ref, int(bank_id), (source_versions or {}).get(ref) or None]
+        for ref, bank_id in source_to_bank.items()
+    ]
     with reading(Path(db_path), connection) as conn:
         version_rows = (
             conn.execute(
-                f"""
-                WITH preferred AS (
-                    SELECT rowid AS chosen_rowid,
-                           ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY
-                               status='approved' DESC,created_at DESC,rowid DESC) AS position
-                    FROM question_solution_evidence_versions
-                    WHERE status IN ('proposed','approved')
-                      AND question_id IN (SELECT value FROM json_each(?))
+                """
+                WITH requested AS (
+                    SELECT json_extract(value, '$[0]') AS source_ref,
+                           json_extract(value, '$[1]') AS question_id,
+                           json_extract(value, '$[2]') AS version_id
+                    FROM json_each(?)
+                ), preferred AS (
+                    SELECT r.source_ref, v.rowid AS chosen_rowid,
+                           ROW_NUMBER() OVER (PARTITION BY r.source_ref ORDER BY
+                               v.status='approved' DESC,v.created_at DESC,v.rowid DESC) AS position
+                    FROM requested r JOIN question_solution_evidence_versions v
+                      ON v.question_id = r.question_id
+                    WHERE v.status IN ('proposed','approved')
+                      AND (r.version_id IS NULL OR v.evidence_version_id = r.version_id)
                 )
-                SELECT v.question_id, v.evidence_version_id, v.evidence_json,
+                SELECT p.source_ref, v.evidence_version_id, v.evidence_json,
                        v.graph_release_id
-                FROM question_solution_evidence_versions v
-                WHERE v.rowid IN (SELECT chosen_rowid FROM preferred WHERE position=1)
+                FROM preferred p JOIN question_solution_evidence_versions v ON v.rowid=p.chosen_rowid
+                WHERE p.position=1
                 """,
-                (json.dumps(bank_ids),),
+                (json.dumps(requested),),
             ).fetchall()
             if bank_ids
             else []
         )
     versions = {
-        int(row["question_id"]): row for row in version_rows
+        str(row["source_ref"]): row for row in version_rows
     }
     grouped_links = load_point_links(
         Path(db_path),
@@ -197,7 +212,7 @@ def build_session_snapshot(
     for source_ref, bank_id in sorted(
         source_to_bank.items(), key=lambda item: int(item[1])
     ):
-        version = versions.get(int(bank_id))
+        version = versions.get(str(source_ref))
         if version is None:
             questions[str(source_ref)] = {
                 "bank_question_id": int(bank_id),
@@ -279,6 +294,29 @@ def write_snapshot(
             encoding="utf-8",
         )
     return path
+
+
+def stage_snapshot_publication(
+    upload_config_dir: Path,
+    session_id: int,
+    grading_db_path: Path,
+    *,
+    previous: Mapping[str, Any] | None,
+    candidate: Mapping[str, Any],
+    versions: Mapping[str, str],
+    operations: Mapping[str, str],
+) -> None:
+    """Select the new evidence only after its rubric becomes the bound rubric."""
+    envelope = dict(previous) if previous is not None else {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION, "questions": {}, "editor_base_absent": True,
+    }
+    envelope["editor_grading_db_path"] = os.path.relpath(
+        grading_db_path.resolve(), upload_config_dir.resolve(),
+    )
+    envelope["editor_publications"] = [{
+        "versions": dict(versions), "operations": dict(operations), "snapshot": candidate,
+    }]
+    write_json_atomic(snapshot_path(upload_config_dir, session_id), envelope)
 
 
 def freeze_session_evidence_snapshot(

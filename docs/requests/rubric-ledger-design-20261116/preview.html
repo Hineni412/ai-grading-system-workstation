@@ -1,0 +1,982 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本场赋分界面对比</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f8f9fd;
+      --paper: #fff;
+      --subtle: #f0f2f8;
+      --ink: #292b48;
+      --muted: #565e78;
+      --line: #dfe2ed;
+      --line-strong: #c2c9dc;
+      --accent: #5151cd;
+      --accent-dark: #4343b8;
+      --accent-light: #efeffc;
+      --pending-ink: #7c5a24;
+      --pending-bg: #fff6d9;
+      --pending-line: #c49847;
+      --danger: #a63a26;
+      font: 14px/1.5 system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      color: var(--ink);
+      background: var(--page);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, textarea { font: inherit; color: inherit; }
+    button, summary { cursor: pointer; }
+    button:disabled { cursor: default; }
+    :where(button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    ::selection { background: #d8d7fb; color: var(--ink); }
+    [hidden] { display: none !important; }
+    h1, h2, h3, p { margin: 0; }
+    .icon-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .icon {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex: none;
+    }
+    .frame {
+      max-width: 1480px;
+      min-height: 580px;
+      height: 100dvh;
+      margin: 0 auto;
+      padding: 24px 28px 20px;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 14px;
+    }
+    .review-header { display: grid; gap: 12px; }
+    .title-line, .comparison-bar { display: flex; align-items: center; justify-content: space-between; column-gap: 24px; }
+    h1 { font-size: 26px; line-height: 1.25; font-weight: 650; letter-spacing: -.02em; }
+    .example-label, .design-note { color: var(--muted); font-size: 13px; }
+    .comparison-bar { justify-content: flex-start; flex-wrap: wrap; row-gap: 8px; }
+    .design-tabs {
+      display: flex;
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--subtle);
+    }
+    .design-tabs button {
+      border: 1px solid transparent;
+      border-radius: 5px;
+      min-height: 31px;
+      padding: 2px 12px;
+      background: transparent;
+      color: var(--muted);
+    }
+    .design-tabs button:not([aria-selected="true"]):hover { background: #e8ebf5; color: var(--ink); }
+    .design-tabs [aria-selected="true"] {
+      color: var(--accent-dark);
+      background: var(--paper);
+      border-color: var(--line);
+      font-weight: 650;
+    }
+    .workspace {
+      min-height: 0;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: var(--paper);
+    }
+    .layout, .ledger { display: grid; min-width: 0; min-height: 0; }
+    .layout { grid-template-columns: 194px minmax(0, 1fr); }
+    .ledger { grid-template-rows: auto minmax(0, 1fr); }
+    .outline {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 9px 8px;
+      overflow-y: auto;
+      border-right: 1px solid var(--line);
+      border-top-left-radius: 8px;
+      background: #fcfcfe;
+    }
+    .outline button {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 37px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      color: var(--muted);
+      background: transparent;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .outline button:hover { background: var(--subtle); }
+    .outline [aria-current="true"] {
+      color: var(--ink);
+      background: var(--accent-light);
+      border-color: #e1e1f8;
+      font-weight: 600;
+    }
+    .outline .part-score { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+    .outline .pending-dot { width: 7px; height: 7px; background: #a7782f; border-radius: 50%; }
+    .ledger-toolbar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      min-height: 60px;
+      border-bottom: 1px solid var(--line);
+      border-top-right-radius: 8px;
+      background: #f5f6fb;
+    }
+    .total {
+      white-space: nowrap;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--subtle);
+      font-size: 15px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bulk-scores, .bulk, .toolbar-structure { display: flex; align-items: center; gap: 6px; }
+    .bulk {
+      padding: 2px 2px 2px 8px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--subtle);
+      white-space: nowrap;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .toolbar-structure { margin-inline-start: auto; }
+    .toolbar-structure:empty { display: none; }
+    .app-button {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      min-height: 32px;
+      padding: 3px 10px;
+      background: var(--paper);
+      font-weight: 550;
+      white-space: nowrap;
+    }
+    .app-button:hover:not(:disabled) {
+      color: var(--accent-dark);
+      border-color: #9fa5d6;
+      background: var(--accent-light);
+    }
+    .app-button:disabled { color: #747e94; border-color: var(--line); background: #f4f5f9; }
+    .app-button.primary {
+      min-height: 36px;
+      padding-inline: 14px;
+      color: white;
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+    .app-button.primary:hover:not(:disabled) { background: var(--accent-dark); color: white; }
+    .app-button.primary:disabled { border-color: #dadcf0; background: #ededf8; color: #636986; }
+    .app-button.ghost { color: var(--muted); border-color: transparent; background: transparent; font-weight: 400; }
+    .icon-button {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+    }
+    .icon-button:hover { background: var(--subtle); }
+    .app-input {
+      display: block;
+      min-width: 0;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      background: var(--paper);
+    }
+    .app-input:focus { outline: 2px solid #b9b8ee; outline-offset: 1px; border-color: var(--accent); }
+    .app-input[type="number"] { appearance: textfield; }
+    .app-input::-webkit-inner-spin-button, .app-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+    .bulk-input { width: 48px; text-align: center; height: 30px; padding: 0 4px; }
+    .bulk .app-button { min-height: 30px; padding-inline: 8px; }
+    .contents { overflow: auto; scrollbar-color: #bfc6d7 transparent; scroll-padding: 12px; }
+    .question { padding: 10px 16px 16px; border-bottom: 1px solid var(--line); }
+    .question:last-child { border-bottom: 0; min-height: 100%; }
+    .question-heading, .structure-heading { display: flex; align-items: center; gap: 10px; min-height: 35px; flex-wrap: wrap; }
+    .question-heading h3, .structure-heading h3 { font-size: 17px; font-weight: 650; }
+    .question-heading .part-meta, .structure-heading .part-meta { color: var(--muted); font-size: 13px; }
+    .question-heading .app-button { margin-inline-start: 6px; }
+    [data-design="current"] .question-heading .app-button { margin-inline-start: auto; }
+    .reference { margin: 2px 0 7px; font-size: 13px; color: var(--muted); }
+    .reference > :not(summary) { margin: 5px 0 7px 15px; }
+    .policy { color: var(--muted); margin: 3px 0 10px; }
+    .policy strong { color: var(--ink); margin-inline-end: 7px; }
+    .column-labels, .point-row {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .column-labels { padding: 3px 0 6px; color: var(--muted); font-size: 13px; }
+    .column-labels > :last-child { text-align: end; }
+    .objective .column-labels, .objective .point-row {
+      grid-template-columns: 46px minmax(170px, 1.25fr) minmax(74px, .6fr) minmax(74px, .75fr) auto;
+    }
+    .point-row { min-height: 46px; padding: 6px 0; }
+    .point-row > :not(.score-wrap) { padding-top: 4px; }
+    .point-summary { border: 0; padding: 0; background: transparent; text-align: left; display: grid; gap: 2px; }
+    .point-summary:hover .point-goal { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
+    .point-goal { font-weight: 600; }
+    .point-condition { color: var(--muted); font-size: 13px; }
+    .point-counts { color: var(--muted); font-size: 12px; }
+    .score-wrap { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .score-wrap > span { color: var(--muted); font-size: 13px; }
+    .score-input {
+      width: 56px;
+      height: 32px;
+      padding: 0 4px;
+      text-align: center;
+      font-size: 17px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+    }
+    [data-design="current"] .score-input { width: 72px; text-align: end; font-size: 14px; font-weight: 400; }
+    .app-input.is-pending { background: var(--pending-bg); border-color: var(--pending-line); }
+    .app-input[aria-invalid="true"] { border-color: var(--danger); }
+    .point-editor { margin: 4px 0; padding: 9px 10px; border: 1px solid #dce0f2; border-radius: 6px; background: #f3f4fa; }
+    .editor-top { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+    .editor-top > strong { padding-top: 5px; }
+    textarea.app-input { width: 100%; min-height: 32px; padding: 5px 8px; resize: vertical; }
+    .editor-rules { display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 8px; margin-top: 7px; align-items: start; }
+    .rule-fold { margin-inline-start: 40px; }
+    .rule-fold summary {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 30px;
+      max-width: 100%;
+      border: 1px solid var(--line-strong);
+      border-radius: 5px;
+      padding: 2px 8px;
+      background: var(--paper);
+      list-style: none;
+    }
+    .rule-fold summary::-webkit-details-marker { display: none; }
+    .rule-fold summary:hover { border-color: #9fa5d6; background: var(--accent-light); }
+    .rule-fold[open] summary .icon { transform: rotate(180deg); }
+    .fold-collapse, .rule-fold[open] .fold-expand { display: none; }
+    .rule-fold[open] .fold-collapse { display: inline; }
+    .rule-count { color: var(--muted); font-size: 12px; }
+    .rule-fold:not(.current-fold) .rule-count:not(:empty) { padding-inline-start: 7px; border-inline-start: 1px solid var(--line); }
+    .rules-dirty { color: var(--pending-ink); font-size: 12px; }
+    .rule-fold.current-fold { margin-inline-start: 0; color: var(--muted); }
+    .current-fold summary {
+      display: list-item;
+      width: fit-content;
+      border: 0;
+      padding: 0;
+      min-height: 24px;
+      background: transparent;
+      list-style: revert;
+    }
+    .current-fold summary::-webkit-details-marker { display: inline; }
+    .current-fold summary:hover { background: transparent; }
+    .rule-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+    .rule-fields label { color: var(--muted); font-size: 13px; }
+    .rule-fields textarea { margin-top: 3px; min-height: 63px; color: var(--ink); }
+    .save-bar {
+      position: relative;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 12px;
+      min-height: 55px;
+      border-top: 1px solid var(--line);
+      border-radius: 0 0 8px 8px;
+      background: var(--paper);
+    }
+    .change-area { position: relative; display: flex; align-items: center; gap: 8px; }
+    .save-status:empty { display: none; }
+    .save-status { color: var(--muted); }
+    .save-status.is-error { color: var(--danger); }
+    .change-trigger {
+      display: inline-flex;
+      align-items: center;
+      min-height: 34px;
+      gap: 8px;
+      padding: 3px 9px;
+      border: 1px solid #ead5a8;
+      border-radius: 6px;
+      background: var(--pending-bg);
+      color: var(--pending-ink);
+      font-weight: 650;
+    }
+    .change-trigger:hover { border-color: var(--pending-line); background: #ffedba; }
+    .change-trigger[aria-expanded="true"] .change-arrow { transform: rotate(180deg); }
+    .change-list {
+      position: absolute;
+      z-index: 2;
+      bottom: calc(100% + 12px);
+      left: 0;
+      width: min(420px, 80vw);
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: var(--paper);
+      box-shadow: 0 8px 24px #2b36531c;
+    }
+    .change-list header { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px 7px 12px; }
+    .change-list h2 { font-size: 14px; font-weight: 650; }
+    .change-list ul { list-style: none; margin: 0; padding: 0 6px 6px; max-height: 245px; overflow: auto; }
+    .change-list .change-item {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px;
+      border: 0;
+      border-radius: 5px;
+      text-align: left;
+      background: transparent;
+    }
+    .change-list .change-item:hover { background: var(--pending-bg); }
+    .change-item strong { display: block; }
+    .change-item small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .structure-preview { padding: 16px 18px; }
+    .structure-heading .app-button { margin-inline-start: auto; }
+    .structure-preview details { border-bottom: 1px solid var(--line); padding: 8px 0; }
+    .structure-preview summary { font-weight: 600; }
+    .structure-preview ol { margin: 6px 0 2px 22px; padding-inline-start: 16px; }
+    .structure-preview li { margin: 4px 0; }
+    .structure-preview li span { color: var(--muted); margin-inline-start: 8px; }
+  </style>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-tree" viewBox="0 0 24 24"><path d="M21 5h-8M21 12h-8M21 19h-8M3 5h5m1 0v12a2 2 0 0 0 2 2m-2-7h2"/></symbol>
+    <symbol id="icon-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+  </svg>
+
+  <main class="frame">
+    <header class="review-header">
+      <div class="title-line">
+        <h1>本场赋分界面对比</h1>
+        <span class="example-label">交互预览 · 示例数据</span>
+      </div>
+      <div class="comparison-bar">
+        <div class="design-tabs" role="tablist" aria-label="显示方案">
+          <button id="tab-current" role="tab" aria-controls="workspace" aria-selected="false" tabindex="-1" data-design="current">现有界面</button>
+          <button id="tab-top" role="tab" aria-controls="workspace" aria-selected="true" data-design="top">A · 顶部固定入口</button>
+          <button id="tab-heading" role="tab" aria-controls="workspace" aria-selected="false" tabindex="-1" data-design="heading">B · 小问标题入口</button>
+        </div>
+        <p id="design-note" class="design-note" aria-live="polite"></p>
+      </div>
+    </header>
+
+    <section id="workspace" class="workspace" role="tabpanel" aria-labelledby="tab-top" data-design="top">
+      <div class="layout">
+        <nav id="outline" class="outline" aria-label="题目目录"></nav>
+        <div class="ledger">
+          <div class="ledger-toolbar" aria-label="本场总分与赋分操作">
+            <strong id="total" class="total">总分</strong>
+            <div class="bulk-scores" aria-label="统一修改客观题分值">
+              <form class="bulk" data-bulk="choice">
+                <label for="choice-bulk">选择题每题</label>
+                <input id="choice-bulk" class="app-input bulk-input" type="text" inputmode="decimal" autocomplete="off" aria-label="选择题每题分值">
+                <button class="app-button" type="submit" disabled>应用到 2 题</button>
+              </form>
+              <form class="bulk" data-bulk="fill">
+                <label for="fill-bulk">填空题每题总分</label>
+                <input id="fill-bulk" class="app-input bulk-input" type="text" inputmode="decimal" autocomplete="off" aria-label="填空题每题总分">
+                <button class="app-button" type="submit" disabled>应用到 1 题</button>
+              </form>
+            </div>
+            <div id="toolbar-structure" class="toolbar-structure"></div>
+          </div>
+          <div id="contents" class="contents" aria-label="试题与评分点"></div>
+        </div>
+      </div>
+
+      <footer class="save-bar">
+        <div class="change-area">
+          <span id="save-status" class="save-status" role="status"></span>
+          <button id="change-trigger" class="change-trigger" type="button" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#icon-list"/></svg>
+            <span id="change-label"></span>
+            <svg class="icon change-arrow" aria-hidden="true"><use id="change-direction" href="#icon-chevron"/></svg>
+          </button>
+          <section id="change-list" class="change-list" aria-labelledby="change-list-title" hidden>
+            <header>
+              <h2 id="change-list-title">待保存修改</h2>
+              <button id="close-changes" class="icon-button" type="button" aria-label="关闭待保存修改">
+                <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+              </button>
+            </header>
+            <ul id="change-items"></ul>
+          </section>
+        </div>
+        <button id="save-button" class="app-button primary" type="button">保存评分依据</button>
+      </footer>
+    </section>
+  </main>
+
+  <script>
+    const labels = { score: '分值', goal: '评分点', required: '怎样算达成', equivalent: '也算达成', reject: '不算达成' };
+    const ruleFields = ['required', 'equivalent', 'reject'];
+    const point = (id, step, score, goal, required = '', equivalent = '', reject = '') => ({
+      id, step, values: { score: String(score), goal, required, equivalent, reject },
+    });
+    const groups = [
+      {
+        key: 'choice', title: '选择题',
+        rows: [
+          point('q1', 'Q1', 3, '选择正确的选项', 'B'),
+          point('q2', 'Q2', 3, '选择正确的选项', 'D'),
+        ],
+      },
+      {
+        key: 'fill', title: '填空题',
+        rows: [point('q9', 'Q9', 3, '写出化简结果', '3√2')],
+      },
+      {
+        key: 'q14-1', title: 'Q14（1）', question: 'Q14',
+        rows: [
+          point('q14-1-s1', 'S1', 1, '把各项化成最简二次根式', '写出 4√3 − 2√3 + √3。', '化简后以其他顺序写出各项。', '仅抄写原式。'),
+          point('q14-1-s2', 'S2', 1, '合并同类二次根式，得到 3√3', '写出结果 3√3。'),
+        ],
+      },
+      {
+        key: 'q14-2', title: 'Q14（2）', question: 'Q14',
+        rows: [
+          point('q14-2-s1', 'S1', 1, '用平方差公式计算第一项，(√7 − 2)(√7 + 2) = 3', '写出 7 − 4 或结果 3。'),
+          point('q14-2-s2', 'S2', 1, '用完全平方公式展开，(√5 − √2)² = 7 − 2√10', '平方项和交叉项均正确。', '展开后两平方项顺序互换。', '漏掉交叉项。'),
+          point('q14-2-s3', 'S3', 1, '去括号并合并，得到 2√10 − 4', '写出化简后的结果 2√10 − 4。', '将常数项写在前面：−4 + 2√10。\n写出与结果完全等价的最简式。', '把交叉项的符号写反。'),
+        ],
+      },
+      {
+        key: 'q14-3', title: 'Q14（3）', question: 'Q14',
+        rows: [
+          point('q14-3-s1', 'S1', 1, '写出被开方数应大于或等于 0', '列出 x − 2 ≥ 0。'),
+          point('q14-3-s2', 'S2', 2, '求出取值范围 x ≥ 2', '写出包含端点 2 的取值范围。'),
+        ],
+      },
+      {
+        key: 'q15-1', title: 'Q15（1）', question: 'Q15',
+        rows: [
+          point('q15-1-s1', 'S1', 1, '将同类项合并为 3x', '把 2x + x 合并成 3x。', '写作 x + 2x = 3x。'),
+          point('q15-1-s2', 'S2', 2, '解得 x = 4', '移项后求出 x 的值。'),
+        ],
+      },
+    ];
+    const rows = new Map(groups.flatMap(group => group.rows.map(row => [row.id, { row, group }])));
+    const baseline = new Map([...rows].map(([id, { row }]) => [id, { ...row.values }]));
+    rows.get('q14-2-s1').row.values.score = '2';
+    rows.get('q15-1-s1').row.values.equivalent += '\n写作 (2 + 1)x = 3x。';
+
+    const explanations = {
+      current: '「调整结构」只在第一小问的右侧。当前从第二小问开始看。',
+      top: '每道大题只用一个固定入口。滚到别的小问，仍可从顶部调整整题。',
+      heading: '当前小问标题旁就能调整整题。同一道大题的按钮会重复出现。',
+    };
+    const workspace = document.getElementById('workspace');
+    const outline = document.getElementById('outline');
+    const contents = document.getElementById('contents');
+    const structureSlot = document.getElementById('toolbar-structure');
+    const changeTrigger = document.getElementById('change-trigger');
+    const changeList = document.getElementById('change-list');
+    const changeItems = document.getElementById('change-items');
+    const saveButton = document.getElementById('save-button');
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    const openReferences = new Set();
+    const invalidScores = new Map();
+    let design = 'top';
+    let activePart = 'q14-2';
+    let editing = 'q14-2-s3';
+    let rulesOpen = false;
+    let structurePart = '';
+    let changes = [];
+    let savedMessage = '';
+
+    function escapeHtml(value) {
+      const escaped = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      return String(value).replace(/[&<>"']/g, character => escaped[character]);
+    }
+
+    function icon(name, extra = '') {
+      return `<svg class="icon ${extra}" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
+    }
+
+    function numberText(number) {
+      return String(Number(number.toFixed(8)));
+    }
+
+    function sum(group) {
+      return group.rows.reduce((total, row) => total + Number(row.values.score), 0);
+    }
+
+    function identity(group, row) {
+      return group.question ? `${group.title} ${row.step}` : row.step;
+    }
+
+    function lines(text) {
+      return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    }
+
+    function ruleCount(row) {
+      return ['equivalent', 'reject']
+        .map(field => [labels[field], lines(row.values[field]).length])
+        .filter(([, count]) => count > 0)
+        .map(([name, count]) => `${name} ${count} 条`)
+        .join(' · ');
+    }
+
+    function structureButton(group) {
+      const subdued = design === 'current';
+      return `<button type="button" class="app-button${subdued ? ' ghost' : ''}"
+        data-structure="${group.key}">${subdued ? '' : icon('tree')}调整 ${group.question} 结构</button>`;
+    }
+
+    function scoreInput(group, row) {
+      const invalid = invalidScores.get(row.id);
+      const type = design === 'current' ? 'type="number" step="any"' : 'type="text" inputmode="decimal"';
+      return `<div class="score-wrap">${group.question ? '<span>最高</span>' : ''}
+        <input class="app-input score-input" ${type} autocomplete="off" data-row="${row.id}" data-field="score"
+          value="${escapeHtml(invalid ?? row.values.score)}" aria-label="${identity(group, row)} 分值">
+      </div>`;
+    }
+
+    function textarea(group, row, field, height) {
+      return `<textarea class="app-input" data-row="${row.id}" data-field="${field}" rows="${height}"
+        aria-label="${identity(group, row)} ${labels[field]}">${escapeHtml(row.values[field])}</textarea>`;
+    }
+
+    function editPoint(group, row) {
+      const current = design === 'current';
+      const summary = current
+        ? '达成规则<span class="rule-count"></span>'
+        : `${icon('chevron')}<span class="fold-expand">展开达成规则</span><span class="fold-collapse">收起达成规则</span>`;
+      return `<div class="point-editor" id="${row.id}">
+        <div class="editor-top">
+          <strong>${row.step}</strong>
+          ${textarea(group, row, 'goal', 1)}
+          ${scoreInput(group, row)}
+        </div>
+        <div class="editor-rules">
+          <details class="rule-fold${current ? ' current-fold' : ''}" ${rulesOpen ? 'open' : ''}>
+            <summary>${summary}${current ? '' : '<span class="rule-count"></span> <span class="rules-dirty" hidden>有待保存修改</span>'}</summary>
+            <div class="rule-fields">
+              ${ruleFields.map(field => `<label>${labels[field]}${textarea(group, row, field, 2)}</label>`).join('')}
+            </div>
+          </details>
+          <button class="icon-button" type="button" data-close-editor="${row.id}" aria-label="收起 ${row.step} 编辑">${icon('close')}</button>
+        </div>
+      </div>`;
+    }
+
+    function rowView(group, row) {
+      if (group.question && editing === row.id) return editPoint(group, row);
+      const counts = ruleCount(row);
+      const summary = group.question
+        ? `<button type="button" class="point-summary" data-open-editor="${row.id}"
+            aria-label="编辑 ${identity(group, row)} 评分点">
+            <span class="point-goal">${escapeHtml(row.values.goal)}</span>
+            <span class="point-condition">怎样算达成：${escapeHtml(row.values.required)}</span>
+            ${counts ? `<span class="point-counts">${counts}</span>` : ''}
+          </button>`
+        : `<span>${escapeHtml(row.values.goal)}</span><span>${escapeHtml(row.values.required)}</span><span>${escapeHtml(row.values.required)}</span>`;
+      return `<div class="point-row" id="${row.id}"><strong>${row.step}</strong>${summary}${scoreInput(group, row)}</div>`;
+    }
+
+    function questionView(group) {
+      const subject = Boolean(group.question);
+      const firstPart = groups.find(candidate => candidate.question === group.question) === group;
+      const showStructure = subject && (design === 'heading' || (design === 'current' && firstPart));
+      const meta = subject ? '<span class="part-meta">按完成程度给分</span>' : '';
+      const reference = subject
+        ? `<details class="reference" data-reference="${group.key}" ${openReferences.has(group.key) ? 'open' : ''}>
+            <summary>参考解答与补充规则</summary>
+            <p>完整或等价完成得本步骤满分。部分完成按已完成的内容给分。</p>
+          </details>`
+        : '<p class="policy"><strong>答对得满分，答错得 0 分</strong>接受等价答案，不要求过程。</p>';
+      const columns = subject
+        ? '<span>步骤</span><span>评分点</span><span>分值</span>'
+        : '<span>题号</span><span>评分点</span><span>标准答案</span><span>接受答案</span><span>分值</span>';
+      return `<section class="question${subject ? '' : ' objective'}" id="${group.key}" data-section="${group.key}" aria-label="${group.title}">
+        <div class="question-heading">
+          <h3>${group.title}</h3>
+          <span class="part-meta" data-total="${group.key}"></span>${meta}
+          ${showStructure ? structureButton(group) : ''}
+        </div>
+        ${reference}
+        <div class="column-labels" aria-hidden="true">${columns}</div>
+        ${group.rows.map(row => rowView(group, row)).join('')}
+      </section>`;
+    }
+
+    function structureView(group) {
+      const parts = groups.filter(candidate => candidate.question === group.question);
+      return `<section class="structure-preview">
+        <div class="structure-heading">
+          <h3 tabindex="-1">${group.question} 解答题结构</h3>
+          <span class="part-meta">整道大题 · ${parts.length} 个小问</span>
+          <button type="button" class="app-button" data-return>返回赋分</button>
+        </div>
+        ${parts.map(part => `<details ${part.key === group.key ? 'open' : ''}>
+          <summary>${part.title} · ${part.rows.length} 个评分点</summary>
+          <ol>${part.rows.map(row => `<li>${escapeHtml(row.values.goal)}<span>${row.values.score} 分</span></li>`).join('')}</ol>
+        </details>`).join('')}
+      </section>`;
+    }
+
+    function renderOutline() {
+      outline.innerHTML = groups.map(group => `<button type="button" data-go-part="${group.key}" aria-controls="contents">
+        <span>${group.title}</span><span class="pending-dot" title="有待保存修改" aria-label="有待保存修改" hidden></span>
+        <span class="part-score"></span></button>`).join('');
+    }
+
+    function renderContents() {
+      const scrollTop = contents.scrollTop;
+      const group = groups.find(candidate => candidate.key === structurePart);
+      contents.innerHTML = group ? structureView(group) : groups.map(questionView).join('');
+      contents.scrollTop = group ? 0 : scrollTop;
+      syncActivePart(activePart);
+      refreshDisplay();
+    }
+
+    function syncActivePart(key) {
+      activePart = key;
+      for (const button of outline.querySelectorAll('[data-go-part]')) {
+        if (button.dataset.goPart === key) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+      }
+      updateStructureButtons();
+    }
+
+    function scrollToPart(key) {
+      const section = document.getElementById(key);
+      if (!section) return;
+      contents.scrollTop += section.getBoundingClientRect().top - contents.getBoundingClientRect().top;
+      syncVisiblePart();
+    }
+
+    function syncVisiblePart() {
+      if (structurePart) return;
+      const top = contents.getBoundingClientRect().top;
+      const section = [...contents.querySelectorAll('[data-section]')].find(node => node.getBoundingClientRect().bottom > top + 2);
+      if (section && activePart !== section.dataset.section) syncActivePart(section.dataset.section);
+    }
+
+    function updateStructureButtons() {
+      const current = groups.find(group => group.key === activePart);
+      const question = design === 'top' && !structurePart ? current?.question ?? '' : '';
+      if (structureSlot.dataset.question !== question) {
+        structureSlot.innerHTML = question ? structureButton(current) : '';
+        structureSlot.dataset.question = question;
+      }
+      const button = structureSlot.querySelector('[data-structure]');
+      if (button) button.dataset.structure = current.key;
+
+      const blocked = new Set(changes.filter(({ field }) => ruleFields.includes(field)).map(({ group }) => group.question));
+      for (const control of workspace.querySelectorAll('[data-structure]')) {
+        const group = groups.find(candidate => candidate.key === control.dataset.structure);
+        control.disabled = blocked.has(group.question);
+        control.title = control.disabled ? '本题有待保存的达成规则，请先保存评分依据。' : `调整整道 ${group.question}`;
+      }
+    }
+
+    function comparable(field, value) {
+      if (field === 'score') return Number(value);
+      return ruleFields.includes(field) ? lines(value).join('\n') : value.trim();
+    }
+
+    function refreshDisplay() {
+      changes = [];
+      for (const [id, { row, group }] of rows) {
+        for (const [field, value] of Object.entries(row.values)) {
+          const previous = baseline.get(id)[field];
+          if (comparable(field, value) !== comparable(field, previous)) {
+            changes.push({ group, row, field, previous, value });
+          }
+        }
+      }
+      const highlight = design !== 'current';
+      const changedFields = new Set(changes.map(({ row, field }) => `${row.id}:${field}`));
+      const changedGroups = new Set(changes.map(({ group }) => group.key));
+      for (const input of contents.querySelectorAll('[data-field]')) {
+        const { row, field } = input.dataset;
+        input.classList.toggle('is-pending', highlight && changedFields.has(`${row}:${field}`));
+        input.setAttribute('aria-invalid', String(field === 'score' && invalidScores.has(row)));
+      }
+      for (const group of groups) {
+        const score = `${numberText(sum(group))} 分`;
+        const meta = contents.querySelector(`[data-total="${group.key}"]`);
+        const nav = outline.querySelector(`[data-go-part="${group.key}"]`);
+        nav.querySelector('.part-score').textContent = score;
+        nav.querySelector('.pending-dot').hidden = !highlight || !changedGroups.has(group.key);
+        if (meta) {
+          const count = group.question ? `${group.rows.length} 个评分点` : `${group.rows.length} 题`;
+          meta.textContent = `${count} · 共 ${score}`;
+        }
+      }
+      document.getElementById('total').textContent = `总分 ${numberText(groups.reduce((total, group) => total + sum(group), 0))} 分`;
+      if (editing && !structurePart) {
+        const editor = document.getElementById(editing);
+        const counts = ruleCount(rows.get(editing).row);
+        editor.querySelector('.rule-count').textContent = design === 'current' && counts ? ` · ${counts}` : counts;
+        const marker = editor.querySelector('.rules-dirty');
+        if (marker) marker.hidden = !ruleFields.some(field => changedFields.has(`${editing}:${field}`));
+      }
+
+      const status = document.getElementById('save-status');
+      const hasInvalid = invalidScores.size > 0;
+      status.classList.toggle('is-error', hasInvalid);
+      status.textContent = hasInvalid ? '请填写有效数字分值。'
+        : !highlight && changes.length ? '有未保存修改' : savedMessage;
+      saveButton.disabled = hasInvalid || changes.length === 0;
+      changeTrigger.hidden = !highlight || changes.length === 0;
+      if (changeTrigger.hidden || changes.length === 1) closeChanges();
+      document.getElementById('change-label').textContent = changes.length === 1
+        ? '1 处待保存 · 定位修改' : `${changes.length} 处待保存 · 查看修改`;
+      document.getElementById('change-direction').setAttribute('href', changes.length === 1 ? '#icon-arrow' : '#icon-chevron');
+      if (changes.length > 1) {
+        changeTrigger.setAttribute('aria-controls', 'change-list');
+        changeTrigger.setAttribute('aria-expanded', String(!changeList.hidden));
+      } else {
+        changeTrigger.removeAttribute('aria-controls');
+        changeTrigger.removeAttribute('aria-expanded');
+      }
+      updateStructureButtons();
+    }
+
+    function refreshBulk(form) {
+      form.querySelector('button').disabled = !validScore(form.querySelector('input').value);
+    }
+
+    function validScore(raw) {
+      return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())
+        && Number.isFinite(Number(raw));
+    }
+
+    function showChanges() {
+      changeItems.innerHTML = changes.map(({ group, row, field, previous, value }, index) => {
+        let summary = `${previous.trim() || '空白'} → ${value.trim() || '空白'}`;
+        if (field === 'score') summary = `${numberText(Number(previous))} → ${numberText(Number(value))} 分`;
+        if (ruleFields.includes(field)) {
+          const before = lines(previous).length;
+          const after = lines(value).length;
+          summary = before === after ? '规则内容已修改' : `${before} 条 → ${after} 条`;
+        }
+        return `<li><button type="button" class="change-item" data-change-index="${index}">
+          <span><strong>${identity(group, row)} · ${labels[field]}</strong><small>${escapeHtml(summary)}</small></span>
+          ${icon('arrow')}</button></li>`;
+      }).join('');
+      changeList.hidden = false;
+      changeTrigger.setAttribute('aria-expanded', 'true');
+      changeItems.querySelector('button')?.focus();
+    }
+
+    function closeChanges(restoreFocus = false) {
+      if (changeList.hidden) return;
+      changeList.hidden = true;
+      changeTrigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) changeTrigger.focus();
+    }
+
+    function jumpToChange({ group, row, field }) {
+      closeChanges();
+      structurePart = '';
+      if (field !== 'score') {
+        editing = row.id;
+        rulesOpen = ruleFields.includes(field);
+      }
+      renderContents();
+      scrollToPart(group.key);
+      const fieldInput = document.getElementById(row.id).querySelector(`[data-field="${field}"]`);
+      fieldInput.scrollIntoView({ block: 'nearest' });
+      fieldInput.focus({ preventScroll: true });
+      syncActivePart(group.key);
+    }
+
+    function selectDesign(next) {
+      const previousPart = activePart;
+      design = next;
+      workspace.dataset.design = next;
+      workspace.setAttribute('aria-labelledby', `tab-${next}`);
+      document.getElementById('design-note').textContent = explanations[next];
+      for (const tab of tabs) {
+        const current = tab.dataset.design === next;
+        tab.setAttribute('aria-selected', String(current));
+        tab.tabIndex = current ? 0 : -1;
+      }
+      closeChanges();
+      renderContents();
+      if (!structurePart) scrollToPart(previousPart);
+    }
+
+    function closePoint() {
+      const previous = editing;
+      editing = '';
+      rulesOpen = false;
+      renderContents();
+      contents.querySelector(`[data-open-editor="${previous}"]`)?.focus({ preventScroll: true });
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => selectDesign(tab.dataset.design));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const index = tabs.indexOf(tab);
+        const destination = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+        const next = tabs[destination[event.key]];
+        selectDesign(next.dataset.design);
+        next.focus();
+      });
+    }
+
+    contents.addEventListener('scroll', syncVisiblePart, { passive: true });
+    contents.addEventListener('toggle', event => {
+      const target = event.target;
+      if (target.matches('.rule-fold')) rulesOpen = target.open;
+      if (target.dataset.reference) {
+        if (target.open) openReferences.add(target.dataset.reference);
+        else openReferences.delete(target.dataset.reference);
+      }
+    }, true);
+
+    let selectOnClick = null;
+    const directNumber = 'input[inputmode="decimal"]';
+    workspace.addEventListener('pointerdown', event => {
+      const input = event.target.closest(directNumber);
+      selectOnClick = event.button === 0 && input !== document.activeElement ? input : null;
+    });
+    workspace.addEventListener('focusin', event => {
+      if (design !== 'current' && event.target.matches(directNumber)) event.target.select();
+    });
+    workspace.addEventListener('click', event => {
+      const target = event.target;
+      if (design !== 'current' && target === selectOnClick) target.select();
+      selectOnClick = null;
+      if (design === 'current' && target.closest('.current-fold summary')) {
+        event.preventDefault();
+        closePoint();
+        return;
+      }
+      const button = target.closest('button');
+      if (!button) return;
+      if (button.dataset.goPart) {
+        if (structurePart) {
+          structurePart = '';
+          renderContents();
+        }
+        scrollToPart(button.dataset.goPart);
+      }
+      if (button.dataset.openEditor) {
+        editing = button.dataset.openEditor;
+        rulesOpen = false;
+        renderContents();
+        document.getElementById(editing).querySelector('[data-field="goal"]').focus({ preventScroll: true });
+      }
+      if (button.hasAttribute('data-close-editor')) closePoint();
+      if (button.dataset.structure && !button.disabled) {
+        structurePart = button.dataset.structure;
+        activePart = structurePart;
+        renderContents();
+        contents.querySelector('.structure-heading h3').focus();
+      }
+      if (button.hasAttribute('data-return')) {
+        const key = structurePart;
+        structurePart = '';
+        renderContents();
+        scrollToPart(key);
+        (structureSlot.querySelector('button') || contents.querySelector(`[data-structure="${key}"]`)
+          || outline.querySelector(`[data-go-part="${key}"]`)).focus({ preventScroll: true });
+      }
+    });
+
+    workspace.addEventListener('input', event => {
+      const input = event.target;
+      const bulk = input.closest('form[data-bulk]');
+      if (bulk) {
+        refreshBulk(bulk);
+        return;
+      }
+      const { row: rowId, field } = input.dataset;
+      if (!field) return;
+      const { row } = rows.get(rowId);
+      if (field === 'score' && !validScore(input.value)) {
+        invalidScores.set(rowId, input.value);
+      } else {
+        if (field === 'score') invalidScores.delete(rowId);
+        row.values[field] = input.value;
+      }
+      savedMessage = '';
+      refreshDisplay();
+    });
+
+    for (const form of workspace.querySelectorAll('form[data-bulk]')) {
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const input = form.querySelector('input');
+        if (!validScore(input.value)) return;
+        const group = groups.find(candidate => candidate.key === form.dataset.bulk);
+        for (const row of group.rows) {
+          row.values.score = numberText(Number(input.value));
+          invalidScores.delete(row.id);
+        }
+        savedMessage = '';
+        renderContents();
+      });
+    }
+
+    workspace.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.matches('.score-input')) {
+        event.preventDefault();
+        event.target.blur();
+      }
+      if (event.key !== 'Escape') return;
+      if (!changeList.hidden) closeChanges(true);
+      else if (event.target.closest('.point-editor')) closePoint();
+    });
+
+    changeTrigger.addEventListener('click', () => {
+      if (changes.length === 1) jumpToChange(changes[0]);
+      else if (changeList.hidden) showChanges();
+      else closeChanges();
+    });
+    changeItems.addEventListener('click', event => {
+      const button = event.target.closest('[data-change-index]');
+      if (button) jumpToChange(changes[Number(button.dataset.changeIndex)]);
+    });
+    document.getElementById('close-changes').addEventListener('click', () => closeChanges(true));
+    document.addEventListener('pointerdown', event => {
+      if (!event.target.closest('.change-area')) closeChanges();
+    });
+
+    saveButton.addEventListener('click', () => {
+      for (const [id, { row }] of rows) baseline.set(id, { ...row.values });
+      savedMessage = '示例修改已保存';
+      refreshDisplay();
+    });
+
+    renderOutline();
+    selectDesign('top');
+  </script>
+</body>
+</html>

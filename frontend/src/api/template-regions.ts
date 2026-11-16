@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import { isRecord } from './validation'
 
 export type PageRole = 'front' | 'back'
+type DraftStatus = 'missing' | 'compatible' | 'swap_pending' | 'incompatible' | 'corrupt'
 export interface TemplatePage { url: string; width: number; height: number }
 export interface TemplateSummary {
   session_id: number; template_id: number; template_fingerprint: string
@@ -23,14 +24,15 @@ export interface RegionIssue {
 }
 export interface RegionWorkspace {
   session_id: number; template: TemplateSummary; formal_regions: Region[]
-  draft: { status: 'missing' | 'compatible' | 'incompatible' | 'corrupt'; revision: number; regions: Region[]; reason?: string | null }
+  draft: { status: DraftStatus; revision: number; regions: Region[]; reason?: string | null; needs_template_check: boolean }
   automatic_candidates: string[]
   manual_question_options: Array<{ value: string; label: string }>
   issues: RegionIssue[]; template_ready: boolean
 }
 export interface RegionDraftResponse {
-  status: string; session_id: number; template_id: number; template_fingerprint: string
+  status: DraftStatus; session_id: number; template_id: number; template_fingerprint: string
   draft: { revision: number; regions: Region[] } | null; reason?: string | null
+  issues: RegionIssue[]
 }
 export interface RegionCommitResponse {
   committed: boolean; snapshot_pending: boolean; error: string | null
@@ -95,12 +97,17 @@ function issue(value: unknown): value is RegionIssue {
     && (value.region_uuid === null || typeof value.region_uuid === 'string')
     && (value.question_id === null || typeof value.question_id === 'string')
 }
+function draftStatus(value: unknown): value is DraftStatus {
+  return value === 'missing' || value === 'compatible' || value === 'swap_pending'
+    || value === 'incompatible' || value === 'corrupt'
+}
 function decodeWorkspace(value: unknown): RegionWorkspace {
   if (!isRecord(value) || !exact(value, ['session_id', 'template', 'formal_regions', 'draft',
     'automatic_candidates', 'manual_question_options', 'issues', 'template_ready'])
     || !positive(value.session_id) || !Array.isArray(value.formal_regions) || !value.formal_regions.every(region)
-    || !isRecord(value.draft) || !exact(value.draft, ['status', 'revision', 'regions', ...('reason' in value.draft ? ['reason'] : [])])
-    || !['missing', 'compatible', 'incompatible', 'corrupt'].includes(String(value.draft.status))
+    || !isRecord(value.draft) || !exact(value.draft, ['status', 'revision', 'regions', 'needs_template_check',
+      ...('reason' in value.draft ? ['reason'] : [])])
+    || !draftStatus(value.draft.status) || typeof value.draft.needs_template_check !== 'boolean'
     || (value.draft.reason != null && typeof value.draft.reason !== 'string')
     || !Number.isSafeInteger(value.draft.revision) || Number(value.draft.revision) < 0
     || !Array.isArray(value.draft.regions) || !value.draft.regions.every(region)
@@ -113,9 +120,11 @@ function decodeWorkspace(value: unknown): RegionWorkspace {
   return { ...value, template: decodeTemplate(value.template) } as unknown as RegionWorkspace
 }
 function decodeDraft(value: unknown): RegionDraftResponse {
-  if (!isRecord(value) || !exact(value, ['status', 'session_id', 'template_id', 'template_fingerprint', 'draft', ...('reason' in value ? ['reason'] : [])])
+  if (!isRecord(value) || !exact(value, ['status', 'session_id', 'template_id', 'template_fingerprint', 'draft', 'issues',
+    ...('reason' in value ? ['reason'] : [])])
     || (value.reason != null && typeof value.reason !== 'string')
-    || typeof value.status !== 'string' || !positive(value.session_id) || !positive(value.template_id)
+    || !draftStatus(value.status) || !positive(value.session_id) || !positive(value.template_id)
+    || !Array.isArray(value.issues) || !value.issues.every(issue)
     || !revision(value.template_fingerprint) || (value.draft !== null && (!isRecord(value.draft)
       || !exact(value.draft, ['revision', 'regions']) || !Number.isSafeInteger(value.draft.revision)
       || !Array.isArray(value.draft.regions) || !value.draft.regions.every(region)))) {
@@ -204,7 +213,7 @@ export async function discardRegionDraft(id: number): Promise<void> {
     decode(value) { if (!isRecord(value) || !exact(value, ['status']) || value.status !== 'discarded') throw new Error('Invalid discard response') } })
 }
 export function commitRegions(id: number, request: { regions: Region[]; image_sizes: Record<PageRole, [number, number]>;
-  template_matches: boolean; expected_template_fingerprint: string }): Promise<RegionCommitResponse> {
+  template_matches: boolean; expected_template_fingerprint: string; expected_draft_revision: number }): Promise<RegionCommitResponse> {
   return apiClient.request(`/api/sessions/${sessionId(id)}/regions/commit`, { method: 'POST', body: request, decode: decodeCommit })
 }
 export function retryRegionSnapshot(id: number, fingerprint: string): Promise<RegionCommitResponse> {

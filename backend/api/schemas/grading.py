@@ -15,6 +15,7 @@ class GradingRunRequest(BaseModel):
     requests_per_minute: int | None = Field(default=None, ge=1, le=10_000)
     resume_run_id: int | None = Field(default=None, ge=1)
     upload_revision: int | None = Field(default=None, ge=0)
+    expected_batch_id: str | None = Field(default=None, min_length=1)
     decision_revision: int | None = Field(default=None, ge=0)
     confirm_pending_issues: bool = False
 

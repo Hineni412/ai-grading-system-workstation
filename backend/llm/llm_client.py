@@ -291,6 +291,10 @@ class LLMClient:
         response_format: Mapping[str, Any] | None = None,
         *,
         request_kind: LLMRequestKind = LLMRequestKind.CONFIG_GENERATION,
+        request_id: str | None = None,
+        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        on_response: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
         """Make exactly one model request and parse JSON locally without AI repair."""
         strict_kwargs = dict(extra_kwargs or {})
@@ -309,10 +313,15 @@ class LLMClient:
             response_format=response_format,
             allow_parameter_fallback=False,
             request_kind=effective_request_kind,
+            request_id=request_id,
             single_request=True,
             allow_gateway_retry=allow_retry,
             gateway=active_gateway,
+            _record_attempt=_record_attempt,
+            should_stop=should_stop,
         )
+        if on_response is not None:
+            on_response(completion)
         return _parse_single_request_json(completion)
 
     def json_from_images_once(

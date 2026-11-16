@@ -13,6 +13,11 @@ from question_bank.services.pool_type_service import (
     pool_question_snapshot, publish_pool_types, validate_pool_result,
 )
 
+from .classifications import (
+    ORGANIZER_RESULT_READY, organizer_requests_unavailable,
+    receive_organizer_response, validate_organizer_response,
+)
+
 
 def _state_path(data_root: Path, job_id: int) -> Path:
     path = Path(data_root) / 'question_bank' / 'pool_type_runs' / f'job-{int(job_id)}.json'
@@ -36,14 +41,9 @@ def run_pool_type_job(*, context, question_bank_db_path: Path, data_root: Path,
     fingerprint = str(payload.get('input_fingerprint') or '')
     path = _state_path(data_root, int(context.job_id))
     state = _load_state(path, fingerprint)
-    if state.get('status') in {'ready_for_review', 'published'}:
+    if state.get('status') in ORGANIZER_RESULT_READY:
         return dict(state['result'])
-    if any(row.get('status') in {'running', 'outcome_unknown', 'failed'} for row in state['requests']):
-        for row in state['requests']:
-            if row.get('status') == 'running':
-                row['status'] = 'outcome_unknown'
-        state['status'] = 'outcome_unknown'
-        write_json_atomic(path, state)
+    if organizer_requests_unavailable(path, state):
         return {'outcome': 'outcome_unknown', 'volume_id': volume_id, 'model_calls': len(state['requests']),
                 'retryable': False, 'reason': '已有请求结果未知或失败，本次不会自动追加费用。'}
     context.raise_if_cancelled()
@@ -59,36 +59,21 @@ def run_pool_type_job(*, context, question_bank_db_path: Path, data_root: Path,
     record = next((item for item in state['requests'] if item.get('question_ids') == question_ids), None)
     if record and record.get('status') in {'validated', 'received'}:
         response = validate_pool_result(record['response'], request_payload)
-        record['status'] = 'validated'
-        write_json_atomic(path, state)
-        model_calls = len(state['requests'])
     else:
         gateway = ai_service_factory()
         organize = getattr(gateway, 'organize_pool_types', None)
         if not callable(organize):
             raise PoolTypeInvalid('题库模型不支持新题型整理，未发起请求')
-        record = {'question_ids': question_ids, 'status': 'running'}
+        record = {'question_ids': question_ids}
         state['requests'].append(record)
-        state['status'] = 'running'
-        write_json_atomic(path, state)
-        context.report(0.3, '整理新题型', f'正在整理 {len(rows)} 道储备题。')
-        try:
-            raw = organize(request_payload)
-        except Exception:
-            record['status'] = 'outcome_unknown'
-            write_json_atomic(path, state)
-            raise PoolTypeInvalid('新题型整理请求结果未知，不自动重发。')
-        record.update(status='received', response=raw)
-        write_json_atomic(path, state)
-        try:
-            response = validate_pool_result(raw, request_payload)
-        except Exception:
-            record['status'] = 'failed'
-            write_json_atomic(path, state)
-            raise
-        record['status'] = 'validated'
-        write_json_atomic(path, state)
-        model_calls = len(state['requests'])
+        raw = receive_organizer_response(
+            path, state, record, lambda: organize(request_payload),
+            report_sending=lambda: context.report(.3, '整理新题型', f'正在整理 {len(rows)} 道储备题。'),
+            unknown_error=PoolTypeInvalid('新题型整理请求结果未知，不自动重发。'),
+        )
+        response = validate_organizer_response(path, state, record, raw, request_payload, validate_pool_result)
+    record['status'] = 'validated'
+    write_json_atomic(path, state)
     snapshots = {int(qid): snapshot for qid, snapshot in state.get('question_snapshots', {}).items()}
     if not snapshots:
         snapshots = pool_question_snapshot(question_bank_db_path, data_root, question_ids)
@@ -103,7 +88,7 @@ def run_pool_type_job(*, context, question_bank_db_path: Path, data_root: Path,
         'question_count': sum(1 for a in response['assignments'] if a['primary_type_id'] == row['type_id']),
     } for row in response['types']]
     result = {'outcome': 'ready_for_review', 'volume_id': volume_id,
-              'job_id': int(context.job_id), 'model_calls': model_calls,
+              'job_id': int(context.job_id), 'model_calls': len(state['requests']),
               'base_release_id': base.release_id,
               'proposal': {'types': proposal_types, 'assignments': response['assignments']},
               'question_snapshots': {str(qid): snapshots[qid] for qid in snapshots},

@@ -22,16 +22,21 @@ import {
 import { useScanPreflight } from '../components/scan-grading/useScanPreflight'
 import { useResultsCenterStore } from '../stores/results-center'
 import { useScanGradingStore } from '../stores/scan-grading'
+import { useSessionStore } from '../stores/session'
 import '../styles/scan-grading.css'
 
 const route = useRoute()
 const store = useScanGradingStore()
 const resultsStore = useResultsCenterStore()
+const sessionStore = useSessionStore()
 const sessionId = computed(() => Number(route.params.sessionId))
 const gradingSubmissionPending = ref(false)
 const isImportSession = ref(false)
 const interventionQuestions = ref<ReviewQuestionSummary[]>([])
 const interventionState = ref<InterventionState>('idle')
+let routeRequest = 0
+let summaryRequest = 0
+let restoringSession: number | null = null
 // 工作区恢复超过 400ms 才显示横幅，常规重进不再闪提示。
 const showRestoreBanner = ref(false)
 let restoreBannerTimer: ReturnType<typeof setTimeout> | undefined
@@ -49,6 +54,8 @@ watch(() => store.loadState, (state) => {
 })
 onBeforeUnmount(() => {
   if (restoreBannerTimer !== undefined) clearTimeout(restoreBannerTimer)
+  routeRequest += 1
+  summaryRequest += 1
 })
 // 答卷核对与原卷查看器的状态；组件卸载（切换阶段）时保留，换场次时由它自己重置。
 const preflight = useScanPreflight(sessionId)
@@ -62,12 +69,11 @@ const stageTransition = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forw
 const interventionSummary = computed(() => summarizeIntervention(interventionQuestions.value))
 // defaultStage 只按真实进度计算；activeStage 跟随它，也允许用户手动切换面板。
 const defaultStage = computed<ScanStageId>(() => {
-  if (store.replacementBatch) return 'prepare'
+  if (store.replacementBatch || store.replacementRecovery || preflight.preflightActive.value || preflight.inputChanged.value) return 'prepare'
   if (store.gradingPresentation.finished
     && (store.gradingRun || !['failed', 'cancelled'].includes(store.gradingState))) return 'review'
   if (store.gradingState || gradingStarting.value) return 'grade'
-  if (preflight.preflightActive.value) return 'prepare'
-  if (store.preflight) return (preflight.matchConflicts.value.length || preflight.pendingCount.value) ? 'prepare' : 'grade'
+  if (store.matchReady && !preflight.pendingCount.value) return 'grade'
   return 'prepare'
 })
 watch(defaultStage, (next, previous) => {
@@ -84,9 +90,9 @@ const interventionPending = computed(() => (
 const stageSteps = computed<StepProgressStep[]>(() => {
   const uploadState = store.uploadBatch?.state
   const preparing = (uploadState === 'draft' && (store.uploadBatch?.file_count ?? 0) > 0)
-    || Boolean(store.replacementBatch) || preflight.preflightActive.value
-  const prepareStatus = store.preflight && !preflight.matchConflicts.value.length && !preflight.pendingCount.value ? 'done'
-    : preparing || (store.preflight && (preflight.matchConflicts.value.length || preflight.pendingCount.value))
+    || Boolean(store.replacementBatch || store.replacementRecovery) || preflight.preflightActive.value
+  const prepareStatus = store.matchReady && !preflight.pendingCount.value ? 'done'
+    : preparing || Boolean(store.preflight)
       ? 'in_progress' : 'todo'
   const gradeStatus = store.gradingPresentation.finished ? 'done'
     : store.gradingState || gradingStarting.value ? 'in_progress' : 'todo'
@@ -104,13 +110,15 @@ const stageSteps = computed<StepProgressStep[]>(() => {
     {
       id: 'grade', label: '批改',
       status: gradeStatus,
-      available: Boolean(store.preflight),
+      available: !store.replacementBatch && !store.replacementRecovery
+        && Boolean(store.matchReady || store.gradingState || gradingStarting.value),
       hint: gradingStarting.value ? '正在启动批改' : store.gradingPresentation.label,
     },
     {
       id: 'review', label: '复核',
       status: reviewStatus,
-      available: Boolean(store.preflight),
+      available: !store.replacementBatch && !store.replacementRecovery
+        && Boolean(store.matchReady || (store.preflight && store.gradingPresentation.finished)),
       hint: reviewStatus === 'in_progress' ? `待处理 ${interventionPending.value} 项`
         : reviewStatus === 'done' ? '已处理完' : '待建立',
     },
@@ -126,32 +134,46 @@ function selectStage(id: string): void {
 }
 
 async function loadInterventionSummary(id: number): Promise<void> {
+  if (restoringSession === id || isImportSession.value) return
+  const request = ++summaryRequest
   if (interventionState.value !== 'ready') interventionState.value = 'loading'
   try {
     const questions = await fetchReviewQuestions(id, { scope: 'all' })
-    if (sessionId.value !== id) return
+    if (request !== summaryRequest || sessionId.value !== id) return
     interventionQuestions.value = questions
     interventionState.value = 'ready'
     store.rememberInterventionSummary(id, questions)
   } catch {
-    if (sessionId.value !== id) return
+    if (request !== summaryRequest || sessionId.value !== id) return
     if (interventionState.value !== 'ready') interventionState.value = 'error'
   }
 }
 
 async function loadRoute(): Promise<void> {
   const id = sessionId.value
+  const request = ++routeRequest
+  summaryRequest += 1
+  restoringSession = null
   if (!Number.isSafeInteger(id) || id <= 0) return
+  restoringSession = id
   isImportSession.value = false
+  let kind: string | undefined = sessionStore.sessions.find(session => session.id === id)?.kind
   try {
-    isImportSession.value = (await fetchScoreImportState(id)).kind === 'zhixue_import'
+    kind ??= (await fetchScoreImportState(id)).kind
   } catch { /* kind probe failed: keep the normal scan flow */ }
-  if (sessionId.value !== id || isImportSession.value) return
+  if (request !== routeRequest) return
+  isImportSession.value = kind === 'zhixue_import'
+  if (isImportSession.value) {
+    restoringSession = null
+    return
+  }
   const cached = store.cachedInterventionSummary(id)
   interventionQuestions.value = cached ?? []
   interventionState.value = cached ? 'ready' : 'idle'
-  void loadInterventionSummary(id)
   await store.load(id)
+  if (request !== routeRequest) return
+  restoringSession = null
+  void loadInterventionSummary(id)
 }
 
 onMounted(() => {
@@ -227,7 +249,11 @@ watch(
       </template>
     </StatePanel>
     <template v-else>
-    <FeedbackBanner v-if="store.errorMessage" role="alert" tone="info" :description="store.errorMessage" /><FeedbackBanner v-if="showRestoreBanner" role="status" tone="info" description="正在恢复本次批改工作区…" />
+    <FeedbackBanner v-if="store.errorMessage || store.preflightRefreshFailed" role="alert" tone="info"
+      :description="store.errorMessage || '预检结果读取失败，请刷新预检结果。'"
+      :action-label="store.preflightRefreshFailed && !store.busyAction ? '刷新预检结果' : undefined"
+      @action="store.refreshPreflight" />
+    <FeedbackBanner v-if="showRestoreBanner" role="status" tone="info" description="正在恢复本次批改工作区…" />
 
     <Transition v-if="store.workspace" :name="stageTransition" mode="out-in">
       <ScanPreflightStage

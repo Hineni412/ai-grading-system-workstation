@@ -204,6 +204,24 @@ def table_exists(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
+def invalidate_difficulty_source(
+    conn: sqlite3.Connection, question_id: int, *, compatible_fingerprints: Collection[str],
+) -> None:
+    marks = ",".join("?" for _ in compatible_fingerprints)
+    incompatible = conn.execute(
+        f"UPDATE {_TABLE} SET is_active=0 WHERE question_id=? AND is_active=1 "
+        f"AND source_content_hash NOT IN ({marks})",
+        (question_id, *compatible_fingerprints),
+    ).rowcount
+    if incompatible or not conn.execute(
+        f"SELECT 1 FROM {_TABLE} WHERE question_id=? AND is_active=1 LIMIT 1", (question_id,),
+    ).fetchone():
+        conn.execute(
+            "UPDATE questions SET difficulty=NULL WHERE id=? AND difficulty IS NOT NULL",
+            (question_id,),
+        )
+
+
 def save_assessment(
     conn: sqlite3.Connection,
     *,

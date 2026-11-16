@@ -7,7 +7,7 @@ import {
   type ReviewItemLike,
 } from '../../api/review'
 import type { EvidenceSource } from '../../composables/use-evidence-viewer'
-import { invalidateSessionResults } from '../results-center/session-results-cache'
+import type { ReviewTarget } from '../../stores/review-drafts'
 import type { ScanStudentMatchOption } from '../../api/scan-grading'
 import AppIcon from '../shell/AppIcon.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -38,6 +38,7 @@ const props = defineProps<{
   answerPanelOpen?: boolean
   switching?: boolean
   stayAfterConfirm?: boolean
+  refreshingSavedScore?: boolean
 }>()
 
 const imageExpanded = ref(false)
@@ -74,18 +75,16 @@ const emit = defineEmits<{
   'student-nav': [direction: -1 | 1]
   'student-pick': [studentId: number | undefined]
   'toggle-answer-panel': []
-  confirmed: [payload: {
-    reviewItemId: string
-  }]
+  confirmed: [target: ReviewTarget, isCurrent: () => boolean]
 }>()
 
 // 保存分数后题框数据作废：下一次查看重新读取成绩中心数据。
 const marksVersion = ref(0)
 
-function onConfirmed(payload: { reviewItemId: string }): void {
-  if (props.sessionId !== null) invalidateSessionResults(props.sessionId)
+function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
+  if (!isCurrent() || props.sessionId !== target.sessionId) return
   marksVersion.value += 1
-  emit('confirmed', payload)
+  emit('confirmed', target, isCurrent)
 }
 </script>
 
@@ -202,6 +201,7 @@ function onConfirmed(payload: { reviewItemId: string }): void {
       <div class="review-deep-workspace__scoring">
         <ReviewScoringInspector
           :stay-after-confirm="stayAfterConfirm === true"
+          :refreshing-saved-score="refreshingSavedScore === true"
           @confirmed="onConfirmed"
         />
       </div>

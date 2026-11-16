@@ -33,6 +33,7 @@ from .contracts import (
     PublishCommand,
     PublishReceipt,
     QuestionDraft,
+    QuestionReviewDecision,
     RecognitionSource,
     ReviewState,
     SourceRegion,
@@ -114,16 +115,6 @@ class QuestionDocumentPipeline:
             raise DocumentPipelineValidationError("document contains no page")
 
         questions = self._build_questions(pages, command.manual_questions)
-        state = (
-            DocumentState.REVIEW_REQUIRED
-            if any(question.review_state != ReviewState.TEACHER_VERIFIED for question in questions)
-            or any(
-                page.text_layer_state != TextLayerState.EMBEDDED
-                or page.transform.requires_review
-                for page in pages
-            )
-            else DocumentState.READY
-        )
         snapshot = make_document_snapshot(
             document_id=f"document-{command.source.sha256[:24]}",
             operation_id=command.operation_id,
@@ -134,7 +125,7 @@ class QuestionDocumentPipeline:
             source_asset=relative_source,
             parser_profile=command.parser_profile,
             parser_version=command.parser_version,
-            state=state,
+            state=self._review_state(questions),
             pages=pages,
             questions=questions,
         )
@@ -161,93 +152,8 @@ class QuestionDocumentPipeline:
             if decision is None:
                 reviewed.append(question)
                 continue
-            regions = decision.question_regions or question.source_regions
-            self._validate_regions(snapshot.pages, regions)
-            text = (
-                decision.question_text.strip()
-                if decision.question_text is not None
-                else self._text_for_regions(snapshot.pages, regions) or question.question_text
-            )
-            answer_regions = (
-                decision.answer_regions
-                if decision.answer_regions is not None
-                else question.answer.source_regions
-            )
-            self._validate_regions(snapshot.pages, answer_regions)
-            answer_text = (
-                decision.answer_text.strip()
-                if decision.answer_text is not None
-                else self._text_for_regions(snapshot.pages, answer_regions)
-                or question.answer.text
-            )
-            answer_status = decision.answer_status or question.answer.status
-            if answer_status == ReviewState.MISSING:
-                answer_text = ""
-                answer_regions = ()
-            answer = AnswerLink(
-                status=answer_status,
-                text=answer_text,
-                source_regions=tuple(answer_regions),
-                basis=("teacher_review",),
-                confidence=1.0 if answer_status == ReviewState.TEACHER_VERIFIED else 0.0,
-            )
-            math_items = self._math_expressions(
-                question.question_id,
-                text,
-                tuple(regions),
-                snapshot.pages,
-                confidence=1.0,
-                teacher_verified=decision.confirm_content,
-            )
-            content_changed = (
-                text != question.question_text
-                or tuple(regions) != question.source_regions
-            )
-            issues: list[str] = (
-                []
-                if decision.confirm_content
-                else [
-                    item
-                    for item in question.blocking_issues
-                    if item
-                    not in {"question_text_missing", "math_render_review_required"}
-                ]
-            )
-            if not text:
-                issues.append("question_text_missing")
-            if any(not item.omml and not item.fallback_asset for item in math_items):
-                issues.append("math_render_review_required")
-            if content_changed and not decision.confirm_content:
-                issues.append("teacher_content_confirmation_required")
-            issues = list(dict.fromkeys(issues))
-            review_state = question.review_state
-            if decision.confirm_content and not issues:
-                review_state = ReviewState.TEACHER_VERIFIED
-            elif decision.confirm_content:
-                review_state = ReviewState.CANDIDATE
-            elif content_changed:
-                review_state = ReviewState.CANDIDATE
-            reviewed.append(
-                make_question_draft(
-                    question_id=question.question_id,
-                    question_number=question.question_number,
-                    question_text=text,
-                    source_regions=tuple(regions),
-                    answer=answer,
-                    math_expressions=math_items,
-                    review_state=review_state,
-                    blocking_issues=tuple(issues),
-                    manual_regions=question.manual_regions
-                    or decision.question_regions is not None,
-                )
-            )
+            reviewed.append(self._review_question(snapshot.pages, question, decision))
 
-        state = (
-            DocumentState.READY
-            if reviewed
-            and all(item.review_state == ReviewState.TEACHER_VERIFIED for item in reviewed)
-            else DocumentState.REVIEW_REQUIRED
-        )
         updated = make_document_snapshot(
             document_id=snapshot.document_id,
             operation_id=snapshot.operation_id,
@@ -258,12 +164,102 @@ class QuestionDocumentPipeline:
             source_asset=snapshot.source_asset,
             parser_profile=snapshot.parser_profile,
             parser_version=snapshot.parser_version,
-            state=state,
+            state=self._review_state(reviewed),
             pages=snapshot.pages,
             questions=tuple(reviewed),
         )
         self._write_envelope(manifest_path, str(envelope["command_fingerprint"]), updated)
         return updated
+
+    def _review_question(
+        self,
+        pages: tuple[PageSnapshot, ...],
+        question: QuestionDraft,
+        decision: QuestionReviewDecision,
+    ) -> QuestionDraft:
+        regions = decision.question_regions or question.source_regions
+        self._validate_regions(pages, regions)
+        text = question.question_text
+        if decision.question_text is not None:
+            text = decision.question_text.strip()
+        elif decision.question_regions is not None:
+            text = self._text_for_regions(pages, regions) or text
+
+        content_changed = text != question.question_text or regions != question.source_regions
+        math_items = question.math_expressions
+        if content_changed or decision.confirm_content:
+            math_items = self._math_expressions(
+                question.question_id, text, regions, pages,
+                confidence=1.0, teacher_verified=decision.confirm_content,
+            )
+        issues = [
+            item for item in question.blocking_issues
+            if item not in {"question_text_missing", "math_render_review_required"}
+        ]
+        if decision.confirm_content:
+            # The teacher has checked this stem and its boundaries. This does
+            # not review other questions or approve their answers.
+            issues = [item for item in issues if item not in {
+                "teacher_content_confirmation_required", "ocr_review_required",
+                "question_boundary_not_detected",
+            }]
+        elif content_changed:
+            issues.append("teacher_content_confirmation_required")
+            if any(page.text_layer_state != TextLayerState.EMBEDDED or page.transform.requires_review
+                   for page in pages if any(region.page_number == page.page_number for region in regions)):
+                issues.append("ocr_review_required")
+        if not text:
+            issues.append("question_text_missing")
+        if any(not item.omml and not item.fallback_asset for item in math_items):
+            issues.append("math_render_review_required")
+
+        review_state = question.review_state
+        if decision.confirm_content or content_changed:
+            review_state = (ReviewState.TEACHER_VERIFIED if decision.confirm_content and not issues
+                            else ReviewState.CANDIDATE)
+        return make_question_draft(
+            question_id=question.question_id, question_number=question.question_number,
+            question_text=text, source_regions=regions, math_expressions=math_items,
+            answer=self._review_answer(pages, question.answer, decision), review_state=review_state,
+            blocking_issues=tuple(dict.fromkeys(issues)),
+            manual_regions=question.manual_regions or decision.question_regions is not None,
+        )
+
+    def _review_answer(
+        self,
+        pages: tuple[PageSnapshot, ...],
+        answer: AnswerLink,
+        decision: QuestionReviewDecision,
+    ) -> AnswerLink:
+        regions = answer.source_regions if decision.answer_regions is None else decision.answer_regions
+        self._validate_regions(pages, regions)
+        text = answer.text
+        if decision.answer_text is not None:
+            text = decision.answer_text.strip()
+        elif regions != answer.source_regions:
+            text = self._text_for_regions(pages, regions)
+
+        status = decision.answer_status
+        if text == answer.text and regions == answer.source_regions and status is None:
+            return answer
+        if status is None:
+            status = ReviewState.CANDIDATE if text or regions else ReviewState.MISSING
+        if status == ReviewState.MISSING:
+            text, regions = "", ()
+        return AnswerLink(
+            status=status, text=text, source_regions=regions, basis=("teacher_review",),
+            confidence=1.0 if status == ReviewState.TEACHER_VERIFIED else 0.0,
+        )
+
+    @staticmethod
+    def _review_state(questions: Iterable[QuestionDraft]) -> DocumentState:
+        questions = tuple(questions)
+        # A missing answer is allowed. A linked candidate answer still needs a decision.
+        ready = questions and all(
+            item.review_state == ReviewState.TEACHER_VERIFIED and item.answer.status != ReviewState.CANDIDATE
+            for item in questions
+        )
+        return DocumentState.READY if ready else DocumentState.REVIEW_REQUIRED
 
     def publish_questions(self, command: PublishCommand) -> PublishReceipt:
         if self.publisher is None or not hasattr(self.publisher, "publish"):
@@ -275,6 +271,10 @@ class QuestionDocumentPipeline:
             if question.review_state != ReviewState.TEACHER_VERIFIED:
                 raise DocumentPipelineValidationError(
                     f"question {question.question_id} has not been verified by a teacher"
+                )
+            if question.answer.status == ReviewState.CANDIDATE:
+                raise DocumentPipelineValidationError(
+                    f"question {question.question_id} has a candidate answer still awaiting teacher review"
                 )
             if any(not item.omml and not item.fallback_asset for item in question.math_expressions):
                 raise DocumentPipelineValidationError(

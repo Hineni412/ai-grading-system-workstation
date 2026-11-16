@@ -145,13 +145,16 @@ def _rubric_step_lookup(
     return None
 
 
-def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: bool = True) -> dict[str, Any]:
+def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: bool = True,
+                    previous: list[Any] | None = None, steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     from backend.error_causes import clean_cause_text
-    from backend.session_analysis import natural_question_order, parent_question_id
-    siblings = {item.question_id: item for item in student.records
-                if parent_question_id(item.question_id) == parent_question_id(record.question_id)}
-    order = natural_question_order(siblings)
-    previous = [siblings[qid] for qid in order[:order.index(record.question_id)]]
+    if previous is None:
+        from backend.session_analysis import natural_question_order, parent_question_id
+        parent = parent_question_id(record.question_id)
+        siblings = {item.question_id: item for item in student.records
+                    if parent_question_id(item.question_id) == parent}
+        order = natural_question_order(siblings)
+        previous = [siblings[qid] for qid in order[:order.index(record.question_id)]]
     evidence = {
         "text": _cause_text(record), "student_answer": record.student_answer,
         "evidence_steps": record.evidence_steps, "missing_steps": record.missing_steps,
@@ -165,8 +168,9 @@ def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: boo
         evidence["teacher_comment"] = teacher_comment
     rubric = getattr(data, "rubric", None)
     if by_step and getattr(record, "failed_steps", None) and isinstance(rubric, dict):
-        from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
-        steps = rubric_scoring_unit_steps(rubric, record.question_id)
+        if steps is None:
+            from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
+            steps = rubric_scoring_unit_steps(rubric, record.question_id)
         units = []
         for failed in record.failed_steps:
             step = _rubric_step_lookup(steps, failed.get("step_id"), failed.get("part_id"))
@@ -236,19 +240,42 @@ def build_cause_inputs(
 
     by_step 为兼容判定保留 False 口径（v3 输入形状）：不带 failed_steps。
     """
+    from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
+    from backend.session_analysis import natural_question_order, parent_question_id
+
     patterns = known_patterns or {}
     shared = patterns.get("shared") or []
     by_question = patterns.get("questions") or {}
     evidence: dict[str, dict[str, dict[str, Any]]] = {}
+    rubric = getattr(data, "rubric", None)
+    parent_by_question: dict[str, str] = {}
+    steps_by_question: dict[str, list[dict[str, Any]]] = {}
     for student in data.students:
+        siblings_by_parent: dict[str, dict[str, Any]] = {}
         for record in student.records:
-            if question_ids is not None and record.question_id not in question_ids:
+            qid = record.question_id
+            if qid not in parent_by_question:
+                parent_by_question[qid] = parent_question_id(qid)
+            siblings_by_parent.setdefault(parent_by_question[qid], {})[qid] = record
+        ordered_siblings: dict[str, list[str]] = {}
+        for record in student.records:
+            qid = record.question_id
+            if (question_ids is not None and qid not in question_ids) or not record.lost:
                 continue
-            if record.lost and not (getattr(record, "teacher_step_reviewed", False) and not record.failed_steps):
-                item = _cause_evidence(student, record, data, by_step=by_step)
-                evidence.setdefault(record.question_id, {})[_evidence_key(item)] = item
+            if getattr(record, "teacher_step_reviewed", False) and not record.failed_steps:
+                continue
+            parent = parent_by_question[qid]
+            siblings = siblings_by_parent[parent]
+            if parent not in ordered_siblings:
+                ordered_siblings[parent] = natural_question_order(siblings)
+            order = ordered_siblings[parent]
+            previous = [siblings[earlier] for earlier in order[:order.index(qid)]]
+            if by_step and getattr(record, "failed_steps", None) and isinstance(rubric, dict) and qid not in steps_by_question:
+                steps_by_question[qid] = rubric_scoring_unit_steps(rubric, qid)
+            item = _cause_evidence(student, record, data, by_step=by_step,
+                                   previous=previous, steps=steps_by_question.get(qid))
+            evidence.setdefault(qid, {})[_evidence_key(item)] = item
 
-    from backend.session_analysis import parent_question_id
     return [{
         "question_id": info.question_id, "max_score": info.max_score,
         "stem_summary": info.stem_summary, "canonical_answer": info.canonical_answer,
@@ -284,25 +311,11 @@ def display_cause_inputs(data: Any, state: Any, *, question_ids: set[str] | None
     ]
 
 
-def _linked_question_sources(
-    question_bank_db_path: Path | None, session_id: int,
-) -> dict[str, set[tuple[int, str]]]:
-    """{本场父级题号: {(其他场次id, 对方父级题号)}}。
-
-    按题库 grading_question_links 的同题关联，再经 question_duplicate_links
-    的判重副本扩展；题库缺失或没有关联时返回空，不报错。查询实现与
-    error_patterns.session_bank_context 共用。
-    """
-    from backend.error_patterns import session_bank_context
-
-    return {
-        parent: set(context["linked"])
-        for parent, context in session_bank_context(question_bank_db_path, session_id).items()
-    }
-
-
 def known_cause_patterns(
-    store: Any, question_bank_db_path: Path | None, session_id: int,
+    store: Any, question_bank_db_path: Path | None, session_id: int, *,
+    state: dict[str, Any] | None = None,
+    bank_context: dict[str, Any] | None = None,
+    confirmed_by_bank: dict[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """整理时可复用的错法名：本场其他题已整理的（shared）+ 跨场次同题的（questions）。"""
     from backend.error_causes import CAUSE_KIND_CATEGORIES
@@ -315,8 +328,10 @@ def known_cause_patterns(
                 if isinstance(group, dict) and group.get("kind") in CAUSE_KIND_CATEGORIES:
                     yield group
 
+    if state is None:
+        state = store.load(session_id) or {}
     shared: dict[str, dict[str, Any]] = {}
-    for group in usable_groups(store.load(session_id)):
+    for group in usable_groups(state):
         reason = str(group.get("reason") or "").strip()
         if reason:
             shared.setdefault(reason, {
@@ -338,7 +353,6 @@ def known_cause_patterns(
         session_bank_context,
     )
 
-    state = store.load(session_id) or {}
     # 本场候选库（选项诊断 + 填空错误答案）也作为可复用名称进入提示词。
     for parent, bucket in answer_pattern_map(state).items():
         for answer, item in bucket.items():
@@ -350,19 +364,20 @@ def known_cause_patterns(
             if isinstance(item, dict):
                 collect(parent_question_id(str(qid)), item.get("pattern"),
                         item.get("category"), "本题候选")
-    bank_context = session_bank_context(question_bank_db_path, session_id)
-    confirmed = bank_confirmed_triggers(
-        question_bank_path=question_bank_db_path,
-        question_ids=sorted({bid for ctx in bank_context.values() for bid in ctx["bank_ids"]}),
-    )
+    if bank_context is None:
+        bank_context = session_bank_context(question_bank_db_path, session_id)
+    if confirmed_by_bank is None:
+        confirmed_by_bank = bank_confirmed_triggers(
+            question_bank_path=question_bank_db_path,
+            question_ids=sorted({bid for ctx in bank_context.values() for bid in ctx["bank_ids"]}),
+        )
     from question_bank.services.error_pattern_service import preferred_active_patterns
 
     for parent, ctx in bank_context.items():
         for bank_id in ctx["bank_ids"]:
-            for row in preferred_active_patterns(confirmed.get(bank_id) or []):
+            for row in preferred_active_patterns(confirmed_by_bank.get(bank_id) or []):
                 collect(parent, row.get("pattern"), row.get("category"), "题库已有")
-    for parent, links in _linked_question_sources(question_bank_db_path, session_id).items():
-        for other_sid, other_parent in links:
+        for other_sid, other_parent in set(ctx["linked"]):
             other = store.load(other_sid)
             stored = (((other or {}).get("cause_analysis") or {}).get("questions")) or {}
             for qid, entry in stored.items():
@@ -691,7 +706,7 @@ def apply_cause_results(
     stored = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
     bank_map: dict[str, int] = {}
     if session_id is not None and question_bank_path is not None:
-        bank_context = session_bank_context(question_bank_path, int(session_id))
+        bank_context = session_bank_context(question_bank_path, int(session_id), include_related=False)
         bank_map = {parent: int(ctx["bank_id"]) for parent, ctx in bank_context.items()}
     sources = {source["question_id"]: source for source in all_inputs}
     if option_only:
@@ -706,17 +721,26 @@ def apply_cause_results(
             if option_qtypes.get(question_id) in CHOICE_TYPES
             and parent_question_id(question_id) in bank_map
         }
-    counts = {"current": 0, "stale": 0, "missing": 0, "failed": 0}
+    counts = {"current": 0, "stale": 0, "missing": 0}
+    failed_ids, failed_update_ids = [], []
     times, origins = [], set()
     question_pages = {item["question_id"]: item for item in (page or {}).get("questions", [])}
     prepared_records = _index_saved_error_records(state, data, all_inputs, question_ids=set(question_pages))
+    lost_students: dict[str, set[int]] = {}
+    for student in data.students:
+        for record in student.records:
+            if record.lost and record.question_id in question_pages:
+                lost_students.setdefault(record.question_id, set()).add(student.student_id)
     for question_id, source in sources.items():
         saved = stored.get(question_id) or {}
         has_result = isinstance(saved.get("result"), dict)
         question_state = resolve_result_state(saved if has_result else None, "causes")["status"]
         counts[question_state] += 1
+        if _cause_attempt_failed(saved):
+            failed_ids.append(question_id)
+            if has_result:
+                failed_update_ids.append(question_id)
         if not has_result:
-            counts["failed"] += int(bool(saved.get("failed")))
             continue
         by_step = _saved_uses_step_evidence(saved)
         display_source = (
@@ -731,31 +755,33 @@ def apply_cause_results(
             continue
         members_by_id = _saved_evidence_members(data, display_source, by_step=by_step)
         evidence = {item["id"]: item for item in display_source["evidence"]}
-        unit_parent = {
-            unit["id"]: item["id"]
-            for item in evidence.values()
-            for unit in item.get("failed_steps") or []
-            if isinstance(unit, dict) and isinstance(unit.get("id"), str)
-        }
+        units = _step_units(display_source)
 
         def details(member_ids: list[str]) -> list[dict[str, Any]]:
             result = []
             for key in member_ids:
-                item = evidence.get(key) or evidence.get(unit_parent.get(key, ""))
+                evidence_id, unit = units.get(key, (key, {}))
+                item = evidence.get(evidence_id)
                 if item is None:
                     continue
-                evidence_id = key if key in evidence else unit_parent.get(key, "")
-                if members := members_by_id.get(evidence_id, set()) & active_ids:
-                    result.append(
-                        {**{field: value for field, value in item.items() if field != "id"},
-                         "student_ids": sorted(members)} if include_evidence_details
-                        else {"text": "", "student_ids": sorted(members)}
-                    )
+                members = members_by_id.get(evidence_id, set()) & active_ids
+                if not members:
+                    continue
+                visible = (
+                    {field: value for field, value in item.items() if field != "id"}
+                    if include_evidence_details else {"text": ""}
+                )
+                visible["student_ids"] = sorted(members)
+                if include_evidence_details and unit.get("step_id") and question_state == "current":
+                    visible["matched_step"] = {
+                        "part_id": str(unit.get("part_id") or ""),
+                        "step_id": str(unit["step_id"]),
+                    }
+                result.append(visible)
             return result
 
         saved_rows = prepared_records.get(question_id, {})
-        active_ids = {student.student_id for student in data.students
-                      if any(record.question_id == question_id and record.lost for record in student.records)}
+        active_ids = lost_students.get(question_id, set())
         causes = []
         for group in saved["result"]["groups"]:
             items = details(group["evidence_ids"])
@@ -818,15 +844,17 @@ def apply_cause_results(
     total = len(sources)
     displayable = counts["current"] + counts["stale"]
     return {"status": ("ready" if displayable == total else
-                       "partial" if displayable or counts["failed"] else "not_generated"),
+                       "partial" if displayable or failed_ids else "not_generated"),
             "pending_questions": counts["missing"],
             "total_questions": total,
             "question_states": {
                 "current": counts["current"],
                 "stale": counts["stale"],
-                "failed": counts["failed"],
+                "failed": len(failed_ids),
             },
-            "failed_questions": counts["failed"],
+             "failed_questions": len(failed_ids),
+             "failed_question_ids": failed_ids,
+             "failed_update_question_ids": failed_update_ids,
             "stale": counts["stale"] > 0,
             "generated_at": max(times, default="") or None,
             "origin": "assistant" if origins == {"assistant"} else "model" if origins else None}
@@ -950,21 +978,6 @@ def apply_answer_distribution(
         }
 
 
-def _ensure_error_records(store: Any, session_id: int, state: Any,
-                          source: dict[str, Any], saved: dict[str, Any], data: Any) -> None:
-    """明确整理操作中补存缺少的成员记录，不重算已有成功归类。"""
-    records_state = dict(state.get("error_records") or {})
-    envelope = records_state.get(source["question_id"]) or {}
-    if isinstance(envelope.get("records"), list):
-        return
-    match_source = saved.get("input") if isinstance(saved.get("input"), dict) else source
-    records_state[source["question_id"]] = {
-        "generated_at": saved.get("generated_at") or _now_iso(),
-        "records": student_error_records(data, match_source, saved["result"], by_step=_saved_uses_step_evidence(saved)),
-    }
-    store.save(session_id, error_records=records_state)
-
-
 def _resolve_option_source(
     source: dict[str, Any], bank_row: dict[str, Any] | None,
 ) -> tuple[str, list[str], str]:
@@ -992,9 +1005,56 @@ def _bank_pattern_rows(ctx: dict[str, Any], confirmed_by_bank: dict[int, list[di
     ]
 
 
+def _cause_attempt_failed(saved: dict[str, Any]) -> bool:
+    return bool(saved.get("last_generation_failed", saved.get("failed")))
+
+
+def cause_question_needs_attempt(
+    saved: dict[str, Any], *, retry_failed: bool, regenerate_existing: bool,
+) -> bool:
+    """预估和执行共用。已有正文须由教师明确选择更新。"""
+    if isinstance(saved.get("result"), dict):
+        return regenerate_existing
+    return retry_failed or not _cause_attempt_failed(saved)
+
+
+def cause_questions_to_restore_members(
+    state: dict[str, Any], question_ids: Iterable[str], *, regenerate_existing: bool,
+) -> dict[str, dict[str, Any]]:
+    """已有结果且本次复用时，只补从未保存的逐生记录。"""
+    if regenerate_existing:
+        return {}
+    questions = (state.get("cause_analysis") or {}).get("questions") or {}
+    records = state.get("error_records") or {}
+    return {
+        qid: saved for qid in question_ids
+        if isinstance((saved := questions.get(qid)), dict)
+        and isinstance(saved.get("result"), dict)
+        and not isinstance((records.get(qid) or {}).get("records"), list)
+    }
+
+
+def cause_rows_from_saved(data: Any, source: dict[str, Any], saved: dict[str, Any]) -> list[dict[str, Any]]:
+    match_source = saved.get("input") if isinstance(saved.get("input"), dict) else source
+    return student_error_records(data, match_source, saved["result"], by_step=_saved_uses_step_evidence(saved))
+
+
+def _record_failed_cause_attempt(store: Any, session_id: int, question_id: str) -> None:
+    state = store.load(session_id) or {}
+    cause = state.get("cause_analysis") or {}
+    questions = dict(cause.get("questions") or {})
+    questions[question_id] = {
+        **(questions.get(question_id) or {}), "failed": True, "last_generation_failed": True,
+    }
+    try:
+        store.save(session_id, cause_analysis={**cause, "questions": questions})
+    except OSError:
+        LOGGER.warning("could not record failed cause attempt", exc_info=True)
+
+
 def plan_cause_question(
     store: Any, session_id: int, source: dict[str, Any], *,
-    qtype: str, option_scope: bool, ctx: dict[str, Any],
+    qtype: str, ctx: dict[str, Any],
     confirmed_by_bank: dict[int, list[dict[str, Any]]],
     question_bank_path: Path | None, retry_failed: bool,
     regenerate_existing: bool = False,
@@ -1027,7 +1087,7 @@ def plan_cause_question(
     ):
         # 教师可能已更正旧识别，不能只按原选项或原答案套用错法。
         return {"path": "v3", "needs_call": True}
-    if qtype in CHOICE_TYPES and option_scope and ctx.get("bank_id"):
+    if qtype in CHOICE_TYPES and ctx.get("bank_id"):
         text, letters, correct = _resolve_option_source(
             source, bank_question_row(question_bank_path, int(ctx["bank_id"])),
         )
@@ -1241,15 +1301,17 @@ def run_cause_analysis(
         session_bank_context,
         sync_session_patterns_to_bank,
     )
-    from backend.session_analysis import parent_question_id, question_bank_db_path
+    from backend.session_analysis import infer_data_root, parent_question_id, question_bank_db_path
 
     session_id = int(context.payload["session_id"])
-    if (state := store.load(session_id)) and state.get("read_error"):
+    state = store.load(session_id) or {}
+    if state.get("read_error"):
         raise ValueError(state["read_error"])
-    option_scope = True
+    stored_questions = ((state.get("cause_analysis") or {}).get("questions") or {})
     # 成绩导入考试只整理选择题选项，填空/解答题不发模型。
     from backend.score_import.context import is_import_session_data_root
 
+    data_root = data_root or infer_data_root(Path(db.db_path))
     option_only = is_import_session_data_root(data_root, session_id)
     question_bank_path = question_bank_db_path(Path(db.db_path))
     bank_context = session_bank_context(question_bank_path, session_id)
@@ -1260,6 +1322,10 @@ def run_cause_analysis(
     data = assemble_cause_data(db, session_id, data_root=data_root)
     known = known_cause_patterns(store, question_bank_path, session_id)
     sources = build_cause_inputs(data, known_patterns=known)
+    restore_members = cause_questions_to_restore_members(
+        state, (source["question_id"] for source in sources),
+        regenerate_existing=regenerate_existing,
+    )
     # 本次运行前题库与本场已有的错法名：整理后的名称合并只允许并到这些名称。
     library_names: dict[str, Any] = {}
     for item in [*(known.get("shared") or []),
@@ -1277,32 +1343,41 @@ def run_cause_analysis(
             client = llm_client_factory() if llm_client_factory else None
         return client
 
-    failed = 0
+    saved_ids: set[str] = set()
+    failed_ids: set[str] = set()
+    auxiliary_failed_ids: set[str] = set()
     lo, hi = progress_band
-    run_started = _now_iso()
     specs: list[dict[str, Any]] = []
     # 第一阶段（主线程，无模型调用）：复用/跳过判定与零调用路径原样执行；
     # 需要模型的题只收集调用规格，整理完成后统一发并行请求。
     for index, source in enumerate(sources):
         context.raise_if_cancelled()
-        state = store.load(session_id) or {}
-        old = ((state.get("cause_analysis") or {}).get("questions")) or {}
-        saved = old.get(source["question_id"]) or {}
-        has_result = isinstance(saved.get("result"), dict)
-        if has_result and not regenerate_existing:
-            _ensure_error_records(store, session_id, state, source, saved, data)
-            continue
-        if not retry_failed and saved.get("failed") and not has_result:
+        question_id = source["question_id"]
+        saved = stored_questions.get(question_id) or {}
+        if not cause_question_needs_attempt(saved, retry_failed=retry_failed,
+                                            regenerate_existing=regenerate_existing):
+            if question_id in restore_members:
+                try:
+                    records = dict((store.load(session_id) or {}).get("error_records") or {})
+                    records[question_id] = {
+                        "generated_at": saved.get("generated_at") or _now_iso(),
+                        "records": cause_rows_from_saved(data, source, restore_members[question_id]),
+                    }
+                    store.save(session_id, error_records=records)
+                except Exception:
+                    context.raise_if_cancelled()
+                    auxiliary_failed_ids.add(question_id)
+                    LOGGER.warning("could not save existing cause membership", exc_info=True)
             continue
         context.report(
             lo + (hi - lo) * (index + 0.2) / max(1, len(sources)),
             progress_stage, "grouping_error_causes",
         )
-        qtype = qtypes.get(source["question_id"], "")
-        ctx = bank_context.get(parent_question_id(source["question_id"])) or {}
+        qtype = qtypes.get(question_id, "")
+        ctx = bank_context.get(parent_question_id(question_id)) or {}
         try:
             plan = plan_cause_question(
-                store, session_id, source, qtype=qtype, option_scope=option_scope,
+                store, session_id, source, qtype=qtype,
                 ctx=ctx, confirmed_by_bank=confirmed_by_bank,
                 question_bank_path=question_bank_path, retry_failed=retry_failed,
                 regenerate_existing=regenerate_existing,
@@ -1314,16 +1389,17 @@ def run_cause_analysis(
                 if plan.get("needs_call"):
                     specs.append({
                         "kind": "option", "source": source, "plan": plan["option"],
-                        "saved": saved,
                     })
                 else:
                     _run_option_plan(store=store, session_id=session_id,
                                      source=source, data=data,
                                      plan=plan["option"], get_client=get_client)
+                    saved_ids.add(question_id)
                 continue
             if plan["path"] == "fill_covered":
                 save_cause_result(store, session_id, source, plan["payload"],
                                   origin="pattern_library", data=data)
+                saved_ids.add(question_id)
                 continue
             specs.append({
                 "kind": "v3",
@@ -1331,16 +1407,11 @@ def run_cause_analysis(
                 "prompt": cause_analysis_prompt(source, qtype),
                 "qtype": qtype,
                 "ctx": ctx,
-                "saved": saved,
             })
         except Exception:
             context.raise_if_cancelled()
-            failed += 1
-            # 失败不重发；其他已完成题目继续可用，旧输入的结果仍由读取端判定是否过期。
-            old[source["question_id"]] = {
-                **saved, "failed": True, "last_generation_failed": True,
-            }
-            store.save(session_id, cause_analysis={"questions": old})
+            failed_ids.add(question_id)
+            _record_failed_cause_attempt(store, session_id, question_id)
     name_merges = 0
     if specs:
         if get_client() is None:
@@ -1374,7 +1445,9 @@ def run_cause_analysis(
                 for future in finished:
                     spec = inflight.pop(future)
                     source = spec["source"]
+                    question_id = source["question_id"]
                     call_error = future.exception()
+                    result = None
                     try:
                         if call_error is not None:
                             raise call_error
@@ -1388,56 +1461,49 @@ def run_cause_analysis(
                         else:
                             result = save_cause_result(
                                 store, session_id, source, payload, data=data)
-                            saved_v3[source["question_id"]] = {
-                                "source": source, "result": result,
-                            }
-                            if spec["qtype"] in FILL_TYPES:
+                    except Exception:
+                        context.raise_if_cancelled()
+                        failed_ids.add(question_id)
+                        _record_failed_cause_attempt(store, session_id, question_id)
+                        if spec["kind"] == "option" and call_error is not None:
+                            from backend.error_patterns import save_option_analysis
+
+                            try:
+                                save_option_analysis(store, session_id, question_id, _option_failure_record(spec["plan"]))
+                            except OSError:
+                                LOGGER.warning("could not save cause option failure", exc_info=True)
+                    else:
+                        saved_ids.add(question_id)
+                    if result is not None:
+                        saved_v3[question_id] = {"source": source, "result": result}
+                        if spec["qtype"] in FILL_TYPES:
+                            try:
                                 additions = additions_from_v3_result(
                                     source, result, source.get("canonical_answer"))
                                 if additions:
                                     record_answer_patterns(
                                         store, session_id,
-                                        parent_question_id(source["question_id"]),
+                                        parent_question_id(question_id),
                                         additions,
                                         bank_question_id=spec["ctx"].get("bank_id"),
                                     )
-                            for group in result["groups"]:
-                                if group["kind"] in CAUSE_KIND_CATEGORIES:
-                                    reason = str(group.get("reason") or "").strip()
-                                    if reason and reason not in library_names:
-                                        entry = fresh.setdefault(reason, {
-                                            "reason": reason,
-                                            "category": group.get("category"),
-                                            "manifestation": "",
-                                            "question_ids": [],
-                                        })
-                                        if not entry["manifestation"]:
-                                            variant = next(
-                                                (v for v in group.get("manifestations") or []
-                                                 if str(v.get("description") or "").strip()),
-                                                {},
-                                            )
-                                            entry["manifestation"] = str(
-                                                variant.get("description") or "")
-                                        entry["question_ids"].append(source["question_id"])
-                    except Exception:
-                        context.raise_if_cancelled()
-                        failed += 1
-                        # 失败不重发；其他已完成题目继续可用，旧输入的结果仍由读取端判定是否过期。
-                        questions = (((store.load(session_id) or {})
-                                      .get("cause_analysis") or {})
-                                     .get("questions")) or {}
-                        questions[source["question_id"]] = {
-                            **spec["saved"], "failed": True,
-                            "last_generation_failed": True,
-                        }
-                        store.save(session_id,
-                                   cause_analysis={"questions": questions})
-                        if spec["kind"] == "option" and call_error is not None:
-                            from backend.error_patterns import save_option_analysis
-                            save_option_analysis(
-                                store, session_id, source["question_id"],
-                                _option_failure_record(spec["plan"]))
+                            except Exception:
+                                auxiliary_failed_ids.add(question_id)
+                                LOGGER.warning("could not save cause answer patterns", exc_info=True)
+                        for group in result["groups"]:
+                            reason = group["reason"]
+                            if group["kind"] not in CAUSE_KIND_CATEGORIES or reason in library_names:
+                                continue
+                            entry = fresh.setdefault(reason, {
+                                "reason": reason,
+                                "category": group.get("category"),
+                                "manifestation": "",
+                                "question_ids": [],
+                            })
+                            if not entry["manifestation"]:
+                                entry["manifestation"] = next(
+                                    (v["description"] for v in group["manifestations"] if v["description"]), "")
+                            entry["question_ids"].append(question_id)
                     done += 1
                     context.report(
                         lo + (hi - lo) * done / max(1, len(sources)),
@@ -1468,8 +1534,9 @@ def run_cause_analysis(
                     "session %s cause name merge failed", session_id, exc_info=True)
                 rename = {}
             if rename:
-                name_merges = _apply_cause_name_merges(
+                name_merges, merge_failures = _apply_cause_name_merges(
                     store, session_id, saved_v3, rename, data)
+                auxiliary_failed_ids.update(merge_failures)
     # 整理产出自动回挂题库；回挂失败只记日志，不影响本场整理结果。
     try:
         written = sync_session_patterns_to_bank(
@@ -1480,30 +1547,30 @@ def run_cause_analysis(
     # 错法主题归类；手动跑全量，自动跑只在本次有新整理结果后顺带归类；
     # 失败只记日志，不影响错因与报告结果。
     themes: dict[str, Any] = {"status": "skipped"}
-    try:
+    if retry_failed or saved_ids:
         from backend.cause_themes import classify_cause_themes
 
-        state_now = store.load(session_id) or {}
-        saved_new = any(
-            str(((entry or {}).get("generated_at") or "")) >= run_started
-            for entry in (((state_now.get("cause_analysis") or {})
-                          .get("questions") or {}).values()))
-        manual_mode = bool(retry_failed)
-        resolved = get_client()
-        if resolved is not None and (manual_mode or saved_new):
-            themes = classify_cause_themes(
-                store=store, repositories=db, session_id=session_id,
-                client=resolved)
-        elif resolved is None:
-            themes = {"status": "not_configured"}
-    except Exception:
-        LOGGER.warning("session %s cause theme stage failed", session_id,
-                       exc_info=True)
-        themes = {"status": "failed"}
-    return {"session_id": session_id, "kind": "causes", "failed_questions": failed,
+        try:
+            context.raise_if_cancelled()
+            resolved = get_client()
+            if resolved is None:
+                themes = {"status": "not_configured"}
+            else:
+                themes = classify_cause_themes(
+                    store=store, repositories=db, session_id=session_id, client=resolved)
+        except Exception:
+            context.raise_if_cancelled()
+            LOGGER.warning("session %s cause theme stage failed", session_id, exc_info=True)
+            themes = {"status": "failed"}
+    status = "ready"
+    if failed_ids or auxiliary_failed_ids:
+        status = "partial" if saved_ids or not failed_ids else "failed"
+    return {"session_id": session_id, "kind": "causes", "failed_questions": len(failed_ids),
+            "saved_question_ids": sorted(saved_ids),
+            "failed_question_ids": sorted(failed_ids),
+            "auxiliary_failed_question_ids": sorted(auxiliary_failed_ids),
             "bank_patterns_written": written, "name_merges": name_merges,
-            "themes": themes,
-            "status": "failed" if failed else "ready"}
+            "themes": themes, "status": status}
 
 
 def _resolve_cause_name_merges(
@@ -1553,10 +1620,11 @@ def _apply_cause_name_merges(
     saved_v3: dict[str, dict[str, Any]],
     rename: dict[str, str],
     data: Any,
-) -> int:
+) -> tuple[int, set[str]]:
     """把合并后的规范名写回本题结果：由已存结果重建模型口径的 payload 重新走
-    save_cause_result，normalize 会合并同名分组并去重人数；返回应用的合并数。"""
+    save_cause_result，normalize 会合并同名分组并去重人数。返回合并数和辅助写入失败题号。"""
     applied: dict[str, set[str]] = {}
+    failed_ids: set[str] = set()
     for question_id, item in saved_v3.items():
         result = item["result"]
         groups = result.get("groups") or []
@@ -1582,10 +1650,15 @@ def _apply_cause_name_merges(
         }
         entry = ((((store.load(session_id) or {}).get("cause_analysis") or {})
                   .get("questions") or {}).get(question_id)) or {}
-        save_cause_result(
-            store, session_id, item["source"], payload,
-            origin=entry.get("origin") or "model", data=data,
-        )
+        try:
+            save_cause_result(
+                store, session_id, item["source"], payload,
+                origin=entry.get("origin") or "model", data=data,
+            )
+        except OSError:
+            failed_ids.add(question_id)
+            LOGGER.warning("could not save merged cause name for %s", question_id, exc_info=True)
+            continue
         for group in groups:
             reason = str(group.get("reason") or "")
             if reason in rename:
@@ -1602,8 +1675,12 @@ def _apply_cause_name_merges(
             "cause_name_merges": recorded,
             "merged_at": _now_iso(),
         }
-        store.save(session_id, cause_analysis=cause)
-    return len(recorded)
+        try:
+            store.save(session_id, cause_analysis=cause)
+        except OSError:
+            failed_ids.update(qid for question_ids in applied.values() for qid in question_ids)
+            LOGGER.warning("could not save cause name merge summary", exc_info=True)
+    return len(recorded), failed_ids
 
 
 def _saved_uses_step_evidence(saved: dict[str, Any]) -> bool:
@@ -1729,7 +1806,7 @@ def collect_student_error_index(store: Any, session_ids: Iterable[int], *, db: A
 def session_error_records(
     db: Any, session_id: int, reports_dir: Path,
     *, data_root: Path | None = None, student_ids: set[int] | None = None,
-    include_skills: bool = True,
+    include_skills: bool = True, pattern_names: set[str] | None = None,
 ) -> dict[int, dict[str, list[dict[str, Any]]]]:
     """本场全部学生的物化错因记录 {student_id: {question_id: [记录]}}。
 
@@ -1741,16 +1818,37 @@ def session_error_records(
         if not state:
             return {}
         from backend.session_analysis import assemble_session_analysis
+        envelopes = state.get("error_records") or {}
+        questions = (state.get("cause_analysis") or {}).get("questions") or {}
+        question_ids = None
+        if pattern_names is not None:
+            question_ids = set()
+            for qid in envelopes.keys() | questions.keys():
+                rows = (envelopes.get(qid) or {}).get("records")
+                if isinstance(rows, list):
+                    if any(
+                        isinstance(row, dict)
+                        and isinstance(row.get("student_id"), int)
+                        and (student_ids is None or row.get("student_id") in student_ids)
+                        and str(row.get("pattern") or "") in pattern_names
+                        for row in rows
+                    ):
+                        question_ids.add(qid)
+                elif isinstance((questions.get(qid) or {}).get("result"), dict):
+                    # Old records still go through the existing evidence matching.
+                    question_ids.add(qid)
+            if not question_ids:
+                return {}
         needs_evidence = any(
-            not isinstance(((state.get("error_records") or {}).get(qid) or {}).get("records"), list)
-            for qid in ((state.get("cause_analysis") or {}).get("questions") or {})
+            not isinstance((envelopes.get(qid) or {}).get("records"), list)
+            for qid in questions if question_ids is None or qid in question_ids
         )
         data = assemble_session_analysis(db, int(session_id), data_root=data_root, page_only=True,
                                         include_answer_evidence=needs_evidence)
         if student_ids is not None:
             from dataclasses import replace
             data = replace(data, students=[student for student in data.students if student.student_id in student_ids])
-        prepared = _index_saved_error_records(state, data)
+        prepared = _index_saved_error_records(state, data, question_ids=question_ids)
         out: dict[int, dict[str, list[dict[str, Any]]]] = {}
         for student in data.students:
             mapped = student_error_map(state, student, None, data, _prepared=prepared)
@@ -2096,20 +2194,19 @@ def class_question_preview(
     bound_source = str(session.get("source_paper_sha256") or "").strip()
     if bound_source:
         try:
-            source = source_service.load_active_record(session_id=session_id)
-            if source.sha256 == bound_source:
-                original = next((item for item in source.public_snapshot()["questions"]
-                                 if item["question_id"] == parent), None)
-                if original is not None:
-                    content = original["rich_content"]
-                    return {
-                        "question_id": question_id,
-                        "parent_question_id": parent,
-                        "text": original["question_preview"],
-                        "rich_content": {**content, "answer_blocks": [], "answer_block_count": 0,
-                                         "available": bool(content["question_blocks"])},
-                        "notice": "",
-                    }
+            original = source_service.load_active_question_public(
+                session_id=session_id, question_id=parent, expected_sha256=bound_source,
+            )
+            if original is not None:
+                content = original["rich_content"]
+                return {
+                    "question_id": question_id,
+                    "parent_question_id": parent,
+                    "text": original["question_preview"],
+                    "rich_content": {**content, "answer_blocks": [], "answer_block_count": 0,
+                                     "available": bool(content["question_blocks"])},
+                    "notice": "",
+                }
         except (OSError, ValueError, RuntimeError):
             pass
 

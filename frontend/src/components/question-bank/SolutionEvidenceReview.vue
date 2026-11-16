@@ -90,7 +90,7 @@ onBeforeUnmount(() => controller?.abort())
         <h3 id="solution-evidence-title">知识点关联</h3>
       </div>
       <StatusBadge
-        v-if="response?.available"
+        v-if="response?.status"
         class="solution-evidence__status"
         :tone="statusTone(response.status)"
         :label="statusCopy(response.status)"
@@ -99,6 +99,9 @@ onBeforeUnmount(() => controller?.abort())
 
     <StatePanel v-if="state === 'loading' && !embedded" kind="loading" title="正在读取知识点关联…" />
     <StatePanel v-else-if="state === 'error'" kind="error" :title="error || '暂时无法读取'" retry-label="重新加载" @retry="load" />
+    <p v-else-if="!evidence && embedded && response?.status" class="solution-evidence__help">
+      {{ statusCopy(response.status) }}
+    </p>
     <StatePanel v-else-if="!evidence && !embedded" kind="empty" title="这道题还没有知识点关联。" />
     <component
       v-else-if="evidence"

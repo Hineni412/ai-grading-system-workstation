@@ -9,13 +9,16 @@ from typing import Any, Literal
 
 from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
 
-DraftLoadStatus = Literal["missing", "compatible", "incompatible", "corrupt"]
+DraftLoadStatus = Literal["missing", "compatible", "swap_pending", "incompatible", "corrupt"]
 _SCHEMA_VERSION = 1
+
+
 @dataclass(frozen=True)
 class DraftLoadResult:
     status: DraftLoadStatus
     draft: dict[str, Any] | None = None
     reason: str | None = None
+    needs_template_check: bool = False
 
 
 class DraftRevisionConflictError(RuntimeError):
@@ -23,6 +26,10 @@ class DraftRevisionConflictError(RuntimeError):
 
 
 class DraftTemplateMismatchError(RuntimeError):
+    pass
+
+
+class DraftPageSwapPendingError(RuntimeError):
     pass
 
 
@@ -48,6 +55,7 @@ class AnswerRegionDraftService:
         revision: int,
         regions: list[dict[str, Any]],
         expected_revision: int | None = None,
+        sync_page_swap: bool = False,
     ) -> Path:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(self.draft_path, self.temp_path):
@@ -63,15 +71,20 @@ class AnswerRegionDraftService:
                 raise ValueError("invalid answer region draft")
             serialized = json.dumps(draft, ensure_ascii=False, indent=2)
             with self._lock:
+                current = self.load(
+                    expected_session_id=session_id,
+                    expected_template_fingerprint=template_fingerprint,
+                )
+                if current.status == "swap_pending" and not sync_page_swap:
+                    raise DraftPageSwapPendingError("answer region draft page swap is pending")
                 if expected_revision is not None:
-                    current = self.load(expected_session_id=session_id)
                     if current.status == "incompatible":
                         raise DraftTemplateMismatchError("answer region draft belongs to another session")
                     if current.status == "corrupt":
                         raise ValueError("saved answer region draft cannot be read")
                     current_revision = (
                         int(current.draft.get("revision", 0))
-                        if current.status == "compatible" and current.draft is not None
+                        if current.draft is not None
                         else 0
                     )
                     if current_revision != int(expected_revision):
@@ -109,7 +122,34 @@ class AnswerRegionDraftService:
                 return DraftLoadResult(status="corrupt", reason="草稿内容无法解析，原文件已保留。")
             if expected_session_id is not None and draft["session_id"] != expected_session_id:
                 return DraftLoadResult(status="incompatible", reason="草稿属于另一场考试，原文件已保留。")
-            return DraftLoadResult(status="compatible", draft=draft)
+            if expected_template_fingerprint and self._matches_reverse_page_order(
+                draft["template_fingerprint"], expected_template_fingerprint
+            ):
+                return DraftLoadResult(
+                    status="swap_pending",
+                    draft=draft,
+                    reason="样卷正反面已交换，请继续同步草稿。",
+                )
+            return DraftLoadResult(
+                status="compatible",
+                draft=draft,
+                needs_template_check=bool(
+                    expected_template_fingerprint
+                    and draft["template_fingerprint"] != expected_template_fingerprint
+                ),
+            )
+
+    def _matches_reverse_page_order(self, saved: str, current: str) -> bool:
+        if saved == current:
+            return False
+        try:
+            paths = json.loads(current)
+        except ValueError:
+            return False
+        if not isinstance(paths, list) or len(paths) != 2:
+            return False
+        front, back = paths
+        return saved == self.template_revision(back, front)
 
     def discard(self) -> None:
         from backend.files.storage_ledger import track_storage_files

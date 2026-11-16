@@ -855,6 +855,8 @@ def dual_track_ai_scores__detail_by_question(db: DBManager, result_id: int) -> d
 def test_hybrid_run_grades_locked_questions_and_teacher_score_wins(
     tmp_path: Path,
 ) -> None:
+    from backend.answer_regions.answer_region_commit_service import AnswerRegionCommitService
+    from backend.answer_regions.answer_region_draft_service import AnswerRegionDraftService
     from backend.scan_grading.grading_service import GradingService
     from backend.scan_grading.ai_batch_grading_service import AIBatchRunResult, PaperEntry
     from backend.llm.llm_client import LLMClient
@@ -902,8 +904,9 @@ def test_hybrid_run_grades_locked_questions_and_teacher_score_wins(
     templates_root.mkdir(parents=True, exist_ok=True)
     front_template = templates_root / "front.png"
     back_template = templates_root / "back.png"
-    Image.new("RGB", (2831, 1960), "white").save(front_template)
-    Image.new("RGB", (2800, 1900), "white").save(back_template)
+    image_sizes = {"front": (2831, 1960), "back": (2800, 1900)}
+    Image.new("RGB", image_sizes["front"], "white").save(front_template)
+    Image.new("RGB", image_sizes["back"], "white").save(back_template)
     template_id = db.templates.upsert_session_template(
         session_id, str(front_template), str(back_template)
     )
@@ -924,7 +927,15 @@ def test_hybrid_run_grades_locked_questions_and_teacher_score_wins(
         }
         for index, question_id in enumerate(("Q1", "Q2"), start=1)
     ]
-    db.templates.replace_answer_regions_atomic(session_id, template_id, regions, confirmed=True)
+    draft_service = AnswerRegionDraftService(templates_root)
+    confirmation = AnswerRegionCommitService(db, templates_root, draft_service).commit(
+        session_id=session_id,
+        template_id=template_id,
+        regions=regions,
+        image_sizes=image_sizes,
+        template_matches=True,
+    )
+    assert confirmation.committed and not confirmation.snapshot_pending, confirmation
 
     with sqlite3.connect(db.db_path) as conn:
         student_id = int(

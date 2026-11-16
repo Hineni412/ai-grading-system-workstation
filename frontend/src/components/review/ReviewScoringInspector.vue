@@ -2,23 +2,21 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
 import {
-  confirmReviewItem,
-  type ReviewConfirmInput,
   type ReviewRubricPoint,
   type ReviewRubricSection,
 } from '../../api/review'
-import { ApiError } from '../../api/errors'
 import {
-  reviewDraftRevision,
+  reviewDraftKey,
+  reviewTarget,
   scoreIssue,
   useReviewDraftStore,
-  type ReviewDraft,
   canReviewSteps as supportsStepReview,
-  submittedSteps, stepNeedsReview, stepNumber,
+  type ReviewTarget, stepNeedsReview, stepNumber,
 } from '../../stores/review-drafts'
 import { useReviewQueueStore } from '../../stores/review-queue'
 import { displayErrorCategory, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
+import { invalidateSessionResults } from '../results-center/session-results-cache'
 import {
   cachedReviewRubric,
   hasReviewRubric,
@@ -42,28 +40,38 @@ import { reviewStatus } from './review-status'
 
 const reviewStore = useReviewQueueStore()
 const draftStore = useReviewDraftStore()
-withDefaults(
+const props = withDefaults(
   defineProps<{
     stayAfterConfirm?: boolean
+    refreshingSavedScore?: boolean
   }>(),
-  { stayAfterConfirm: false },
+  { stayAfterConfirm: false, refreshingSavedScore: false },
 )
 const rubric = ref<ReviewRubricSection | null>(null)
 const rubricState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const currentDraft = ref<ReviewDraft | null>(null)
 const submitting = ref(false)
 const feedback = ref('')
-const feedbackTone = ref<'success' | 'warning' | 'error'>('success')
 const stepModeNotice = computed(() => currentDraft.value?.stepNotice ?? '')
 let rubricGeneration = 0
+let selectionVersion = 0
 
 const emit = defineEmits<{
-  confirmed: [payload: {
-    reviewItemId: string
-  }]
+  confirmed: [target: ReviewTarget, isCurrent: () => boolean]
 }>()
 
 const item = computed(() => reviewStore.currentItem)
+const currentDraft = computed(() => {
+  const current = item.value
+  return current === null ? null : draftStore.drafts[reviewDraftKey(current)] ?? null
+})
+watch([
+  () => reviewStore.contextGeneration, () => reviewStore.mode,
+  () => item.value?.session_id, () => item.value?.question_id, () => item.value?.student_id,
+  () => item.value?.review_item_id, () => item.value?.result_id, () => item.value?.detail_id,
+], () => {
+  selectionVersion += 1
+  feedback.value = ''
+}, { flush: 'sync' })
 
 const stepMarks = computed<StepMark[]>(() => {
   const it = item.value
@@ -114,13 +122,14 @@ const submitDisabled = computed(() =>
   quickInvalid.size > 0 ||
   issue.value !== null ||
   (currentDraft.value?.stepScores?.some((step) => scoreIssue(step.scoreText, step.maxScore) !== null) ?? false) ||
-  submitting.value,
+  submitting.value || props.refreshingSavedScore,
 )
 const disabledReason = computed(() => {
   if (!item.value) return '请先选择一条复核记录'
   if (quickInvalid.size > 0) return '请先修正标红的步骤分'
   if (issue.value) return issue.value
   if (submitting.value) return '正在确认当前评分'
+  if (props.refreshingSavedScore) return '请先重新读取已保存的评分'
   return ''
 })
 const evidenceSteps = computed(() => stringList(item.value?.metadata.evidence_steps))
@@ -363,41 +372,25 @@ function selectScore(event: Event): void {
 async function submitCurrent(): Promise<void> {
   const submittedItem = item.value
   const draft = currentDraft.value
-  if (!submittedItem || !draft || submitDisabled.value || submitting.value) return
+  if (!submittedItem || !draft || submitDisabled.value || submitting.value
+    || draft.sessionId !== submittedItem.session_id || draft.questionId !== submittedItem.question_id
+    || draft.reviewItemId !== submittedItem.review_item_id) return
 
-  const submittedQuestionId = submittedItem.question_id
-  const submittedSessionId = submittedItem.session_id
-  const score = Number(draft.scoreText.trim())
-  const note = draft.note.trim()
-  const confirmInput: ReviewConfirmInput = {
-    review_item_id: submittedItem.review_item_id,
-    expected_revision: reviewDraftRevision(draft),
-    student_id: submittedItem.student_id,
-    result_id: submittedItem.result_id,
-    detail_id: submittedItem.detail_id,
-    score_awarded: score,
-    ...(note ? { deduction_reason: note } : {}),
-    ...(draft.stepScores ? { step_scores: submittedSteps(draft) } : {}),
-  }
-
+  const target = reviewTarget(submittedItem)
+  const version = selectionVersion
+  const isCurrent = () => version === selectionVersion
   submitting.value = true
   feedback.value = ''
   try {
-    await confirmReviewItem(
-      submittedSessionId,
-      submittedQuestionId,
-      confirmInput,
-    )
-    draftStore.markConfirmed(draft.key)
-    emit('confirmed', {
-      reviewItemId: submittedItem.review_item_id,
-    })
-
-  } catch (error) {
-    feedbackTone.value = 'error'
-    feedback.value = error instanceof ApiError && error.kind === 'conflict'
-      ? '这份答卷已在别处更新。教师草稿仍保留，请返回批量页刷新后再确认。'
-      : '确认失败，教师草稿已保留。请检查网络后重试。'
+    const outcome = await draftStore.confirmSingle(submittedItem, draft)
+    if (outcome === 'saved') {
+      invalidateSessionResults(target.sessionId)
+      emit('confirmed', target, isCurrent)
+    } else if (isCurrent()) {
+      feedback.value = outcome === 'conflict'
+        ? '这份答卷已在别处更新。教师草稿已保留，请返回批量页刷新后核对。'
+        : '确认失败，教师草稿已保留。请检查网络后重试。'
+    }
   } finally {
     submitting.value = false
   }
@@ -426,22 +419,20 @@ async function loadRubric(sessionId: number, questionId: string): Promise<void> 
 }
 
 watch(
-  item,
-  (next) => {
-    if (!next) {
-      currentDraft.value = null
-      return
+  [item, currentDraft, submitting, () => props.refreshingSavedScore],
+  ([current, draft, saving, refreshing], [previous]) => {
+    if (current && (current !== previous || (draft === null && !saving && !refreshing))) {
+      draftStore.ensureDraft(current)
     }
-    currentDraft.value = draftStore.ensureDraft(next)
   },
   { immediate: true },
 )
 
 // 可分步复核时默认进入按步骤给分；草稿里已有步骤分则不覆盖教师已有输入。
 watch(
-  [canReviewSteps, () => currentDraft.value?.key],
-  ([ready]) => {
-    if (ready && currentDraft.value && !currentDraft.value.stepScores) beginStepReview()
+  [canReviewSteps, currentDraft],
+  ([ready, draft]) => {
+    if (ready && draft && !draft.stepScores) beginStepReview()
   },
 )
 
@@ -461,6 +452,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  selectionVersion += 1
   rubricGeneration += 1
 })
 </script>
@@ -474,13 +466,13 @@ onBeforeUnmount(() => {
   >
     <ReviewFeedbackToast
       :message="feedback"
-      :tone="feedbackTone"
+      tone="error"
       @dismiss="feedback = ''"
     />
     <StatePanel
       v-if="!item || !currentDraft"
       kind="empty"
-      title="请选择一份答卷"
+      :title="item ? '重新读取评分后可继续编辑' : '请选择一份答卷'"
     />
 
     <template v-else>

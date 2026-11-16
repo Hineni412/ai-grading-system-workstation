@@ -107,7 +107,8 @@ def run_scan_analysis(
     exams_dir = Path(exams_dir)
     if not exams_dir.exists():
         raise FileNotFoundError(f"scan directory does not exist: {exams_dir}")
-    if not _list_scan_input_files(exams_dir):
+    manifest = _require_current_scan_batch(session_work_dir, scan_batch_id, scan_upload_revision)
+    if manifest is None and not _list_scan_input_files(exams_dir):
         raise FileNotFoundError("no PDF/JPG/PNG scan files found")
 
     students = db.students.list_students()
@@ -120,6 +121,9 @@ def run_scan_analysis(
         llm_client = llm_client_factory()
     except Exception:
         llm_client = None
+    source_options = {}
+    if manifest is not None and _accepts_keyword(scanner_factory, "source_names"):
+        source_options["source_names"] = {str(item["storage_name"]) for item in manifest["files"]}
     scanner = scanner_factory(
         exams_dir=exams_dir,
         llm_client=llm_client,
@@ -128,6 +132,7 @@ def run_scan_analysis(
         ocr_workers=ocr_workers,
         name_region=student_name_region_from_regions(regions),
         front_page_parity=front_page_parity,
+        **source_options,
     )
     analyze = scanner.analyze
     if _accepts_keyword(analyze, "report"):
@@ -297,9 +302,9 @@ def _require_current_scan_batch(
     session_work_dir: Path,
     scan_batch_id: str | None,
     scan_upload_revision: int | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     if not scan_batch_id:
-        return
+        return None
     manifest_path = Path(session_work_dir) / "scan_upload_batch.json"
     if not manifest_path.exists():
         raise ValueError("scan batch manifest is unavailable")
@@ -312,6 +317,7 @@ def _require_current_scan_batch(
     ):
         raise ValueError("scan batch changed before analysis could be published")
     if scan_upload_revision is not None and int(
-        manifest.get("revision") or -1
+        manifest.get("revision", -1)
     ) != int(scan_upload_revision):
         raise ValueError("scan batch changed before analysis could be published")
+    return manifest

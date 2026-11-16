@@ -14,6 +14,7 @@ from time import perf_counter
 from typing import Any
 
 from backend.llm import LLMRequestKind, usage_fields
+from backend.llm.diagnostics import response_text
 from backend.llm.errors import LLMRequestDeferred
 from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.policy import policy_from_profile
@@ -407,6 +408,7 @@ class BankQuestionTypeSuggestionWriter:
             reason=suggestion.reason,
             model_name=model_name,
             operation_id=operation_id,
+            analysis_question=question,
         )
 
 
@@ -442,6 +444,7 @@ class OpenAICombinedAnalysisGateway:
         type_only_question_ids: Sequence[int] = (),
         deferred_links: bool = False,
         repair_budget: int = 0,
+        criterion_revisions: Mapping[int, int] | None = None,
     ) -> None:
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
@@ -457,6 +460,7 @@ class OpenAICombinedAnalysisGateway:
         # Repair of a received result has its own explicitly bounded budget.
         self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
         self.response_archive = response_archive
+        self.criterion_revisions = dict(criterion_revisions) if criterion_revisions is not None else None
         self.type_only_question_ids = tuple(type_only_question_ids)
         self.deferred_links = deferred_links
         if type(repair_budget) is not int or repair_budget not in (0, 1):
@@ -516,9 +520,13 @@ class OpenAICombinedAnalysisGateway:
             "input": _combined_prompt(batch, request_projection, deferred_links=self.deferred_links),
         }
         archive = self.response_archive
+        backfill_receipt = archive is not None and self.criterion_revisions is not None
+        receipt_options = {"criterion_revisions": {
+            str(qid): self.criterion_revisions[qid] for qid in batch.question_ids
+        }} if backfill_receipt else {}
         saved = (archive.prepare(operation_id=operation_id, request_id=request_id,
                  model_name=self.model_name, batch=batch, projection=projection, request=request,
-                 type_only_question_ids=self.type_only_question_ids)
+                 type_only_question_ids=self.type_only_question_ids, **receipt_options)
                  if archive is not None else None)
         if saved is not None:
             response_model = str(saved.get('model_name') or self.model_name)
@@ -557,13 +565,15 @@ class OpenAICombinedAnalysisGateway:
                 if archive is not None:
                     archive.mark_unknown(operation_id, request_id)
                 raise
-            output_text = str(getattr(response, "output_text", "") or "")
+            output_text = (response_text(response) if backfill_receipt
+                           else str(getattr(response, "output_text", "") or ""))
             response_model = str(getattr(response, 'model', '') or self.model_name)
             normalized_usage = usage_fields(response)
             latency_ms = int(round(max(perf_counter() - started, 0.0) * 1000))
             if archive is not None:
-                archive.receive(operation_id, request_id, raw_text=output_text,
-                                model_name=response_model, usage=normalized_usage, latency_ms=latency_ms)
+                saved = archive.receive(operation_id, request_id, raw_text=output_text,
+                    model_name=response_model, usage=normalized_usage, latency_ms=latency_ms,
+                    **({"provider_response": response} if backfill_receipt else {}))
         received = GatewayBatchResponse(
             payload={},
             model_name=response_model,
@@ -580,6 +590,10 @@ class OpenAICombinedAnalysisGateway:
             ),
             latency_ms=latency_ms,
         )
+        if backfill_receipt and saved is not None and archive.incomplete(saved):
+            error = ProjectionValidationError("服务商标记本次返回不完整，不能采用原返回。")
+            error.response = received
+            raise error
         try:
             payload = parse_combined_response(output_text)
         except ProjectionValidationError as exc:

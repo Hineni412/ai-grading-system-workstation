@@ -200,7 +200,8 @@ def _type_exam_questions(
 
 
 def build_mastery_overview(
-    diagnosis: Mapping[str, Any], *, volume_id: str, associations=None, resolver=None
+    diagnosis: Mapping[str, Any], *, volume_id: str, associations=None, resolver=None,
+    include_student_detail: bool = True,
 ) -> dict[str, Any]:
     """Build the overview payload for one curriculum volume.
 
@@ -315,6 +316,12 @@ def build_mastery_overview(
         weak_points_by_student[str(student.get("student_id") or "")] = index
 
     question_totals = _exam_question_totals(students, weak_points_by_student) if has_types else {}
+    evidence_by_key = defaultdict(list)
+    for student in students:
+        student_id = str(student.get("student_id") or "")
+        for key, point in weak_points_by_student[student_id].items():
+            if _has_evidence(point):
+                evidence_by_key[key].append((student_id, point))
     node_keys = [spec[0] for spec in node_specs]
     topic_keys = [key for key, kind, _c, _s in node_specs if kind == "topic"]
     skill_keys = [key for key, kind, _c, _s in node_specs if kind == "skill"]
@@ -324,7 +331,7 @@ def build_mastery_overview(
         kind = item.get("node_kind")
         if key in in_volume_keys or kind not in item_kinds:
             continue
-        if not any(_has_evidence(index.get(key)) for index in weak_points_by_student.values()):
+        if key not in evidence_by_key:
             continue
         chapter_key = section_key = ""
         parent = str(item.get("parent_knowledge_key") or "")
@@ -340,20 +347,21 @@ def build_mastery_overview(
         node_specs.append((key, kind, chapter_key, section_key))
 
     nodes: list[dict[str, Any]] = []
+    evidenced_student_ids: set[str] = set()
     for key, kind, chapter_key, section_key in node_specs:
         distribution = {name: 0 for name in _TIER_FIELDS}
         evidenced: list[dict[str, Any]] = []
-        for student in students:
-            student_id = str(student.get("student_id") or "")
-            entry = weak_points_by_student.get(student_id, {}).get(key)
-            if not _has_evidence(entry):
-                continue
-            mastery = float(entry["mastery"])
-            distribution[_tier(entry)] += 1
-            evidenced.append({"student_id": student_id, "mastery": mastery, "tier": _tier(entry),
-                "observation_count": int(entry.get("observation_count") or entry.get("evidence_count") or 0),
-                "full_correct_count": int(entry.get("full_correct_count") or 0),
-                **{field: entry.get(field) for field in ("interval_low", "interval_high", "recent_trend")}})
+        in_volume = key in in_volume_keys
+        for student_id, entry in evidence_by_key.get(key, ()):
+            tier = _tier(entry)
+            distribution[tier] += 1
+            if in_volume:
+                evidenced_student_ids.add(student_id)
+            if include_student_detail:
+                evidenced.append({"student_id": student_id, "mastery": float(entry["mastery"]), "tier": tier,
+                    "observation_count": int(entry.get("observation_count") or entry.get("evidence_count") or 0),
+                    "full_correct_count": int(entry.get("full_correct_count") or 0),
+                    **{field: entry.get(field) for field in ("interval_low", "interval_high", "recent_trend")}})
         evidenced.sort(key=lambda item: (item["mastery"], item["student_id"]))
         node = {
             "knowledge_key": key,
@@ -364,12 +372,12 @@ def build_mastery_overview(
             "target_kind": (chapter_kinds[chapter_key] if chapter_key in chapter_kinds
                             else target_kind_for_key(key, resolver, clean_id)),
             "definition": str(catalog[key].get("definition") or ""),
-            "in_volume": key in in_volume_keys,
+            "in_volume": in_volume,
             "group_mastery": (group_mastery_by_key.get(key) or {}).get("mastery"),
             "group_interval_low": (group_mastery_by_key.get(key) or {}).get("interval_low"),
             "group_interval_high": (group_mastery_by_key.get(key) or {}).get("interval_high"),
             "tier": (group_mastery_by_key.get(key) or {}).get("tier", "insufficient"),
-            "evidence_student_count": len(evidenced),
+            "evidence_student_count": sum(distribution.values()),
             "distribution": distribution,
             "students": evidenced,
         }
@@ -390,7 +398,7 @@ def build_mastery_overview(
         return counts
 
     student_rows: list[dict[str, Any]] = []
-    for student in students:
+    for student in students if include_student_detail else ():
         student_id = str(student.get("student_id") or "")
         index = weak_points_by_student.get(student_id, {})
         score_rate = student.get("score_rate")
@@ -415,14 +423,6 @@ def build_mastery_overview(
             row["types"] = _count_tiers(type_keys, index)
         student_rows.append(row)
 
-    evidenced_student_ids = {
-        student_id
-        for node in nodes
-        if node["in_volume"]
-        for student_id in (
-            entry["student_id"] for entry in node["students"]
-        )
-    }
     score_rates = [
         float(student["score_rate"])
         for student in students
@@ -468,7 +468,7 @@ def build_mastery_overview(
     returned_keys = {node["knowledge_key"] for node in nodes}
     # Type nodes have no knowledge-skill associations; association lines are
     # a skill-mode concept.
-    links = [] if type_mode else (
+    links = [] if type_mode or not include_student_detail else (
         associations
         if associations is not None
         else diagnosis.get("knowledge_associations") or []
@@ -655,6 +655,7 @@ def overview_payload(
     volume_id: str,
     prepared_profile=None,
     resolver=None,
+    include_student_detail: bool = True,
 ) -> dict[str, Any]:
     """Overview payload for one (scope, exam_scope, volume) request."""
 
@@ -677,11 +678,12 @@ def overview_payload(
                 pass  # Preserve the existing evidence-only fallback when mastery is unavailable.
         if diagnosis is None:
             diagnosis = getattr(service, 'build_summary_profiles', service.build_profiles)(scope=scope, exam_scope=exam_scope)
-        payload = build_mastery_overview(diagnosis, volume_id=volume_id, associations=[], resolver=resolver)
+        payload = build_mastery_overview(diagnosis, volume_id=volume_id, associations=[], resolver=resolver,
+                                         include_student_detail=include_student_detail)
         returned_keys = {node['knowledge_key'] for node in payload['nodes']}
         skill_keys = [node['knowledge_key'] for node in payload['nodes'] if node['kind'] == 'skill']
         associations = []
-        if resolver is not None and skill_keys and payload['target_kind'] != 'type':
+        if include_student_detail and resolver is not None and skill_keys and payload['target_kind'] != 'type':
             try:
                 associations = knowledge_skill_associations(load_question_facets(
                     service.question_bank_db_path, resolver,
@@ -693,7 +695,7 @@ def overview_payload(
         payload['associations'] = [dict(link) for link in associations
                                    if link['topic_key'] in returned_keys and link['skill_key'] in returned_keys]
         return payload
-    if prepared_profile is not None:
+    if prepared_profile is not None or not include_student_detail:
         return compute()
     profile_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
     key = ("mastery-overview-v5", profile_key, str(volume_id),

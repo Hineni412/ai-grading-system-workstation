@@ -6,6 +6,7 @@ from pathlib import Path
 from question_bank.database.schema import connect
 from question_bank.importers.batch_importer import (
     BatchImportResult,
+    PaperImportFileResult,
     PaperMetadata,
     ScannedPaper,
     import_scanned_papers,
@@ -13,6 +14,7 @@ from question_bank.importers.batch_importer import (
 )
 from question_bank.services.question_write_service import (
     QuestionBankWriteService,
+    QuestionImportResource,
     QuestionImportUploadNotFound,
 )
 
@@ -131,39 +133,38 @@ def _run_question_import_job_locked(
         raise RuntimeError("question import failed") from None
     context.raise_if_cancelled()
 
-    trash_collisions = [
-        item for item in result.files if item.status == "duplicate_in_trash"
-    ]
+    context.report(0.9, "question_import", "正在登记导入结果。")
+    files = [_finish_file(item, resource, write_service) for item in result.files]
+    trash_collisions = [item for item in result.files if item.status == "duplicate_in_trash"]
     imported_paper_ids = sorted({
         int(item.paper_id) for item in result.files
-        if item.paper_id is not None and int(item.paper_id) > 0
-        and item.status not in {"failed", "duplicate_in_trash"}
+        if item.completed and item.paper_id is not None and int(item.paper_id) > 0
     })
     question_ids = _active_question_ids(Path(question_bank_db_path), imported_paper_ids)
-    context.report(0.9, "question_import", "正在登记导入结果。")
-    failed_count = int(result.failed_files) + len(trash_collisions)
-    if trash_collisions:
-        outcome = "failed"
-    elif failed_count == 0:
-        outcome = "complete"
-    else:
-        outcome = "partial" if question_ids else "failed"
-    if outcome == "complete" and len(result.files) == 1:
-        imported_file = result.files[0]
-        if imported_file.paper_id is not None and imported_file.status in {
-            "imported", "needs_review", "duplicate",
-        }:
-            write_service.release_import_upload(
-                resource, archived_source=imported_file.source_file,
-            )
-    context.report(1.0, "question_import", {
+    failed_count = sum(item.status in {"failed", "no_questions", "duplicate_in_trash"} for item in result.files)
+    incomplete_count = sum(not item.completed for item in result.files)
+    outcome = (
+        "complete" if files and not incomplete_count
+        else "partial" if imported_paper_ids else "failed"
+    )
+    detail = {
         "complete": "题目记录已导入。",
         "partial": "题目记录部分导入，仍有未完成项目。",
         "failed": "题目记录导入未完成。",
-    }[outcome])
+    }[outcome]
+    if len(files) == 1:
+        single_status = files[0]["status"]
+        detail = {
+            "duplicate": "已匹配题库中的试卷，跳过重复导入。",
+            "needs_review": "题目记录已导入，仍有资料待核对。",
+            "needs_ocr": "试卷尚未入库，需先进行文字识别。",
+            "no_questions": "未从文件中提取到题目。",
+        }.get(single_status, detail)
+    context.report(1.0, "question_import", detail)
     public_result: dict[str, object] = {
         "request_id": resource.request_id,
         "outcome": outcome,
+        "files": files,
         "imported_papers": int(result.imported_papers),
         "imported_paper_ids": imported_paper_ids,
         "question_count": len(question_ids),
@@ -175,7 +176,7 @@ def _run_question_import_job_locked(
             if trash_collisions
             else ("import" if failed_count else "")
         ),
-        "retryable": bool(failed_count) and not trash_collisions,
+        "retryable": any(item.status in {"needs_ocr", "failed"} for item in result.files),
         "exact_duplicate_count": int(result.exact_duplicate_count),
         "analysis_reused_count": int(result.analysis_reused_count),
         "exact_duplicates": [
@@ -212,6 +213,25 @@ def _run_question_import_job_locked(
             restore_paper_id=trash_collisions[0].paper_id,
         )
     return public_result
+
+
+def _finish_file(
+    item: PaperImportFileResult,
+    resource: QuestionImportResource,
+    write_service: QuestionBankWriteService,
+) -> dict[str, object]:
+    if item.completed:
+        write_service.release_import_upload(resource, archived_source=item.source_file)
+    return {
+        "filename": resource.filename,
+        "status": item.status,
+        "paper_id": item.paper_id,
+        "question_count": item.question_count,
+        "answer_match_count": item.answer_match_count,
+        "questions_needing_review": item.questions_needing_review,
+        "review_reasons": list(item.review_reasons),
+        "message": item.message,
+    }
 
 
 def _duplicate_paper_summaries(db_path: Path, files: list[object]) -> list[dict[str, object]]:

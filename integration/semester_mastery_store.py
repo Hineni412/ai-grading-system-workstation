@@ -200,7 +200,7 @@ class SemesterMasteryStore:
         return connection
 
     def read(self, volume_id, revision, as_of, parameters, *, student_ids=None,
-             include_unobserved=True, target_keys=()):
+             include_unobserved=True, target_keys=(), allow_stale=True):
         """None means not published. An empty dict is a published empty semester.
 
         A stale publication still answers: the caller flags the response for
@@ -215,6 +215,8 @@ class SemesterMasteryStore:
             if publication is None:
                 return None
             stale = publication[:3] != (revision, week_of(as_of), parameters.version)
+            if stale and not allow_stale:
+                return None
             contexts = _value_contexts(publication[3])
             where = "volume_id=?"
             args = [volume_id]
@@ -291,7 +293,7 @@ class SemesterMasteryStore:
             return values, tuple(row[1:5])
 
     def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind,
-                     include_unobserved=True, include_mastery=True):
+                     include_unobserved=True, include_mastery=True, allow_stale=True):
         """Read selected students and their mastery from one published transaction."""
         column = "profile_blob" if view_kind == "diagnosis" else "overview_blob"
         with closing(self._connect()) as connection:
@@ -304,6 +306,8 @@ class SemesterMasteryStore:
             if row is None or row[0] is None:
                 return None
             stale = tuple(row[1:4]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+            if stale and not allow_stale:
+                return None
             contexts = _value_contexts(row[4]) if include_mastery else ()
             metadata = pickle.loads(stored_blob(row[0]))
             selected = select_students(metadata)
@@ -403,7 +407,7 @@ class SemesterMasteryStore:
                     (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
             return metadata, stale
 
-    def read_response(self, volume_id, request_key, revision, as_of):
+    def read_response(self, volume_id, request_key, revision, as_of, *, allow_stale=True):
         """((content, validity), stale) like read/read_profile, or None."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
@@ -415,6 +419,8 @@ class SemesterMasteryStore:
                 return None
             stale = tuple(row) != (revision, week_of(as_of),
                                    CURRENT_MASTERY_PARAMETERS.version)
+            if stale and not allow_stale:
+                return None
             saved = connection.execute(
                 "SELECT content,validity FROM semester_mastery_responses "
                 "WHERE volume_id=? AND request_key=?",

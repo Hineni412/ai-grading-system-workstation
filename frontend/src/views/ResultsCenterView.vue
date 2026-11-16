@@ -39,6 +39,8 @@ import PageHeader from '../components/design-system/PageHeader.vue'
 import { Input } from '../components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { useResultsCenterStore, type ResultsViewState } from '../stores/results-center'
+import type { ReviewTarget } from '../stores/review-drafts'
+import { invalidateWalkthroughData } from '../components/results-center/paper-walkthrough'
 import { useSessionStore } from '../stores/session'
 import FileCenterView from './FileCenterView.vue'
 import PaperReviewPanel from '../components/paper-review/PaperReviewPanel.vue'
@@ -63,6 +65,10 @@ const matrixScroller = ref<HTMLElement | null>(null)
 const matrixCollapsed = ref(false)
 let pendingRestoration: ResultsViewState | null = null
 const selectedStudent = ref<ResultsCenterStudent | null>(null)
+const studentPaperPanel = ref<InstanceType<typeof StudentPaperPanel> | null>(null)
+const paperRefresh = ref<'idle' | 'loading' | 'failed'>('idle')
+const paperSaved = ref(false)
+let paperRefreshVersion = 0
 const paperAssignmentTools = ref<InstanceType<typeof PaperAssignmentTools> | null>(null)
 const assignmentRefresh = ref(0)
 const drawerItemKey = ref<string | null>(null)
@@ -76,6 +82,14 @@ const matrixSort = ref<{
   questionId: null,
 })
 let drawerTrigger: HTMLElement | null = null
+
+function resetPaperRefresh() {
+  paperRefreshVersion += 1
+  paperRefresh.value = 'idle'
+  paperSaved.value = false
+}
+
+watch(() => sessionStore.selectedSessionId, resetPaperRefresh, { flush: 'sync' })
 
 const tabs = [
   { id: 'overview', label: '成绩总览', icon: LayoutDashboard },
@@ -299,7 +313,6 @@ const personalStates = ref<PersonalReportState[]>([])
 const personalStateError = ref('')
 const readerStudentId = ref<number | null>(null)
 const readerReportSessionId = ref<number | undefined>()
-const readerDataOnly = ref(false)
 const readerStudents = ref<ResultsCenterStudent[]>([])
 const highlightedStudentId = ref<number | null>(null)
 let personalController: AbortController | null = null
@@ -312,11 +325,15 @@ const reportsNeedGeneration = computed(() => studentsInClass.value.filter(s => !
 const isImportSession = computed(
   () => sessionStore.currentSession?.kind === 'zhixue_import',
 )
+const showingReportStates = computed(() => (
+  (activeTab.value === 'details' && Boolean(results.value?.students.length)) || selectedStudent.value !== null
+))
 
 async function refreshPersonalStates() {
   personalController?.abort()
   const sid = sessionStore.selectedSessionId
   if (sid === null || isImportSession.value) { personalStates.value = []; return }
+  if (!showingReportStates.value) return
   const next = new AbortController()
   personalController = next
   personalStateError.value = ''
@@ -325,10 +342,17 @@ async function refreshPersonalStates() {
     if (!next.signal.aborted && sessionStore.selectedSessionId === sid) personalStates.value = value
   } catch { if (!next.signal.aborted) personalStateError.value = '报告状态暂时无法读取。' }
 }
-watch(() => sessionStore.selectedSessionId, () => {
-  personalStates.value = []; readerStudentId.value = null; void refreshPersonalStates()
-})
-watch(() => resultsStore.updatedAt, () => { void refreshPersonalStates() })
+watch(
+  [() => sessionStore.selectedSessionId, showingReportStates, () => resultsStore.updatedAt, isImportSession],
+  ([sessionId], previous) => {
+    if (sessionId !== previous?.[0]) {
+      personalStates.value = []
+      readerStudentId.value = null
+    }
+    void refreshPersonalStates()
+  },
+  { immediate: true },
+)
 const observedReportJobs = new Set<number>()
 watch(() => Object.values(jobStore.jobs).map(j => `${j.id}:${j.status}`).join('|'), () => {
   for (const job of Object.values(jobStore.jobs)) {
@@ -337,10 +361,9 @@ watch(() => Object.values(jobStore.jobs).map(j => `${j.id}:${j.status}`).join('|
     else if (observedReportJobs.delete(job.id)) void refreshPersonalStates()
   }
 }, {immediate: true})
-function openPersonalReport(student: ResultsCenterStudent, dataOnly = false, reportSessionId?: number) {
+function openPersonalReport(student: ResultsCenterStudent, reportSessionId?: number) {
   readerStudents.value = [...matrixStudents.value]
   if (!readerStudents.value.some(s => s.student_id === student.student_id)) readerStudents.value.push(student)
-  readerDataOnly.value = dataOnly
   readerReportSessionId.value = reportSessionId
   readerStudentId.value = student.student_id
   selectedStudent.value = null
@@ -368,10 +391,9 @@ watch(results, () => {
   const student = results.value?.students.find(s => s.student_id === pending.studentId)
   if (!student) return
   // 能进入复核说明此前已在读正文；未生成时恢复数据版，已有叙述由阅读器切回分析版。
-  openPersonalReport(student, true, pending.reportSessionId)
+  openPersonalReport(student, pending.reportSessionId)
   resultsStore.reportReturn = null
 }, {flush: 'post', immediate: true})
-onMounted(() => { void refreshPersonalStates() })
 onBeforeUnmount(() => { personalController?.abort() })
 
 const orderedDrawerItems = computed(() => {
@@ -491,7 +513,7 @@ watch(
   },
 )
 
-// 「AI 整理」管线任务（错因 → 班级 → 个人）；页面按最新一条同名 job 显示。
+// 同场最新「AI 整理」任务供两个诊断页和个人报告刷新使用。
 const pipelineJob = computed(() => {
   const sessionId = sessionStore.selectedSessionId
   if (sessionId === null) return null
@@ -791,18 +813,50 @@ function reviewFromPaperPanel(item: ResultsCenterItem): void {
   navigateToReview(item, student)
 }
 
-async function onPaperPanelSaved(): Promise<void> {
+function onPaperPanelSaved(target: ReviewTarget, isCurrent: () => boolean): void {
+  if (!isCurrent() || sessionStore.selectedSessionId !== target.sessionId
+    || selectedStudent.value?.student_id !== target.studentId) return
+  paperSaved.value = true
+  void refreshStudentPaper()
+}
+
+function onPaperPanelReload(target: ReviewTarget, isCurrent: () => boolean): void {
+  if (!isCurrent() || sessionStore.selectedSessionId !== target.sessionId
+    || selectedStudent.value?.student_id !== target.studentId) return
+  paperSaved.value = false
+  void retryStudentPaperRead()
+}
+
+function retryStudentPaperRead(): void {
+  void refreshStudentPaper(true)
+}
+
+async function refreshStudentPaper(retry = false): Promise<void> {
   const sessionId = sessionStore.selectedSessionId
-  if (sessionId === null) return
   const studentId = selectedStudent.value?.student_id
-  await resultsStore.load(sessionId)
-  if (studentId !== undefined) {
-    const fresh = results.value?.students.find(
-      (student) => student.student_id === studentId,
-    )
-    if (fresh) selectedStudent.value = fresh
+  if (sessionId === null || studentId === undefined || paperRefresh.value === 'loading') return
+  const version = ++paperRefreshVersion
+  const inSameDrawer = () => version === paperRefreshVersion
+    && sessionStore.selectedSessionId === sessionId && selectedStudent.value?.student_id === studentId
+  paperRefresh.value = 'loading'
+  if (retry && results.value) invalidateWalkthroughData(results.value)
+  try {
+    const outcome = await resultsStore.load(sessionId)
+    if (!inSameDrawer()) return
+    const fresh = outcome === 'loaded' && results.value?.students.find(student => student.student_id === studentId)
+    if (fresh) {
+      selectedStudent.value = fresh
+      await nextTick()
+      if (!inSameDrawer()) return
+      if (await studentPaperPanel.value?.readReviewSelection()) {
+        if (inSameDrawer()) paperRefresh.value = 'idle'
+        return
+      }
+    }
+  } catch {
+    // A read failure must not change the saved score result.
   }
-  void refreshPersonalStates()
+  if (inSameDrawer()) paperRefresh.value = 'failed'
 }
 
 async function onAssignmentChanged(): Promise<void> {
@@ -820,6 +874,7 @@ function openStudentDrawer(
   event?: MouseEvent,
   itemKey: string | null = null,
 ): void {
+  resetPaperRefresh()
   drawerTrigger = event?.currentTarget instanceof HTMLElement
     ? event.currentTarget
     : null
@@ -871,6 +926,7 @@ function setOverviewScope(className: string | null): void {
 function closeStudentDrawer(restoreFocus = true): void {
   if (selectedStudent.value === null) return
   const trigger = drawerTrigger
+  resetPaperRefresh()
   selectedStudent.value = null
   drawerItemKey.value = null
   drawerTrigger = null
@@ -946,21 +1002,27 @@ function closeStudentDrawer(restoreFocus = true): void {
         </PopoverRoot>
       </template>
     </PageHeader>
-    <PaperAssignmentTools v-if="sessionStore.selectedSessionId !== null && !isImportSession"
+    <PaperAssignmentTools v-if="activeTab !== 'analysis' && sessionStore.selectedSessionId !== null && !isImportSession"
       ref="paperAssignmentTools" :session-id="sessionStore.selectedSessionId" @changed="onAssignmentChanged" />
 
     <ClassAnalysisPanel
       v-if="activeTab === 'analysis'"
       :session-id="sessionStore.selectedSessionId"
+      :pipeline-job="pipelineJob"
       :focus-question="analysisFocusQuestion"
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
       @open-student="openStudentById"
-    />
+    >
+      <template v-if="sessionStore.selectedSessionId !== null && !isImportSession" #scope-actions>
+        <PaperAssignmentTools ref="paperAssignmentTools" :session-id="sessionStore.selectedSessionId" @changed="onAssignmentChanged" />
+      </template>
+    </ClassAnalysisPanel>
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"
       :session-id="sessionStore.selectedSessionId"
+      :pipeline-job="pipelineJob"
     />
 
     <template v-else-if="activeTab === 'lesson'">
@@ -1282,14 +1344,20 @@ function closeStudentDrawer(restoreFocus = true): void {
             <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
             <template v-else-if="reportState(selectedStudent)?.status === 'old_prompt'"><p>已保存，可直接查看。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
             <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
-            <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent, true)">查看报告（数据版） ›</AppButton></template>
+            <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看报告（数据版） ›</AppButton></template>
             <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
             </div>
           </SheetHeader>
+          <FeedbackBanner v-if="paperRefresh === 'failed'" tone="warning"
+            :title="paperSaved ? '此份评分已保存。页面暂时无法刷新。' : '答卷评分暂时无法读取。'"
+            action-label="重新读取" @action="retryStudentPaperRead" />
+          <FeedbackBanner v-else-if="paperSaved" tone="success"
+            :description="paperRefresh === 'loading' ? '此份评分已保存，正在刷新。' : '此份评分已保存。'" />
           <AppButton v-if="!isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
             variant="ghost" size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
           <StudentPaperPanel
             v-if="results"
+            ref="studentPaperPanel"
             :session-id="results.session_id"
             :results="results"
             :student="selectedStudent"
@@ -1297,17 +1365,20 @@ function closeStudentDrawer(restoreFocus = true): void {
             :initial-item-key="drawerItemKey"
             :editable="!isImportSession"
             :imported="isImportSession"
+            :refreshing-saved-score="paperRefresh !== 'idle'"
             @review="reviewFromPaperPanel"
             @saved="onPaperPanelSaved"
+            @reload="onPaperPanelReload"
+            @selection-change="resetPaperRefresh"
           />
         </template>
       </SheetContent>
     </Sheet>
     <PersonalReportReader v-if="readerStudentId !== null && sessionStore.selectedSessionId !== null"
-      :students="readerStudents" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
+      :students="readerStudents" :report-states="personalStates" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
       :report-session-id="readerReportSessionId" :volume-id="sessionStore.currentSession?.curriculum_volume_id"
       :import-session="isImportSession"
-      :initially-data-only="readerDataOnly" @close="closePersonalReport" @review="reviewFromPersonalReport" @refreshed="refreshPersonalStates" />
+      @close="closePersonalReport" @review="reviewFromPersonalReport" @refreshed="refreshPersonalStates" />
   </section>
 </template>
 

@@ -391,6 +391,11 @@ class QuestionAnalysisInput:
             return "construction"
         return "calculation"
 
+    def with_question_type(self, question_type: str) -> QuestionAnalysisInput:
+        return dataclass_replace(self, tagging_context=dataclass_replace(
+            self.tagging_context, question_type=question_type,
+        ))
+
     @property
     def objective_response_shape(self) -> ObjectiveResponseShape:
         """Return only objective response facts that are safe to enforce locally."""
@@ -752,7 +757,7 @@ class TagProjectionWriter(Protocol):
 
 
 class SolutionEvidenceWriter(Protocol):
-    def write(
+    def prepare(
         self,
         question: QuestionAnalysisInput,
         payload: Mapping[str, Any],
@@ -761,6 +766,12 @@ class SolutionEvidenceWriter(Protocol):
         operation_id: str,
         objective_response_shape: str | None = None,
     ) -> QuestionSolutionEvidence:
+        ...
+
+    def save_prepared(
+        self, question: QuestionAnalysisInput, evidence: QuestionSolutionEvidence, *,
+        model_name: str, operation_id: str,
+    ) -> None:
         ...
 
     def load_current(
@@ -873,6 +884,7 @@ class CombinedQuestionAnalysisModule:
         self, *, operation_id: str, questions: Sequence[QuestionAnalysisInput],
         response_archive: Any, needed: Mapping[int, Collection[str]] | None = None,
         type_only_question_ids: Collection[int] = (),
+        replan_taxonomy: Callable[[QuestionAnalysisInput], QuestionTaxonomySnapshot] | None = None,
     ) -> Mapping[str, Any]:
         """Re-accept returned content only; this path never accesses the gateway."""
         from .adapters import parse_combined_response
@@ -927,22 +939,30 @@ class CombinedQuestionAnalysisModule:
             self.repository.reconcile_request_return(record, accepted=True)
             for qid, parts in scopes.items():
                 question = inputs[qid]
-                if sources[str(qid)] not in compatible_source_content_hashes(question, kind="tag"):
+                if qid not in items:
+                    remaining.setdefault(qid, str(errors.get(qid) or "原返回缺少本题完整结果。"))
+                    continue
+                request_question = _saved_request_question(
+                    question, sources[str(qid)], items[qid], original[qid].get("training_criteria"),
+                )
+                if request_question is None:
                     remaining.setdefault(qid, "原返回的题目内容已变化，不能采用。")
                     continue
                 snapshot = record.get("taxonomy_contracts", {}).get(str(qid))
                 if snapshot != question.taxonomy_snapshot.to_dict():
-                    remaining.setdefault(qid, "原候选快照与当前候选不同，请核对后再采用；本次不请求模型。")
-                    continue
-                if qid not in items:
-                    remaining.setdefault(qid, str(errors.get(qid) or "原返回缺少本题完整结果。"))
-                    continue
+                    if (request_question is question or replan_taxonomy is None
+                            or snapshot != replan_taxonomy(request_question).to_dict()):
+                        remaining.setdefault(qid, "原候选快照与当前候选不同，请核对后再采用；本次不请求模型。")
+                        continue
+                    question = dataclass_replace(question, taxonomy_contract=snapshot)
                 if qid in type_only_question_ids or qid in record.get('type_only_question_ids', ()):
                     self._type_only_items.add((operation_id, qid))
                 details = []
+                failures = self._save_result_projections(
+                    operation_id, question, items[qid], str(record.get("model_name") or "unknown"), parts,
+                )
                 for part in sorted(parts):
-                    save = self._save_tag if part == "tag" else self._save_criteria
-                    detail = save(operation_id, question, items[qid], str(record.get("model_name") or "unknown"))
+                    detail = failures.get(part)
                     if detail:
                         details.append(detail.detail)
                     else:
@@ -1660,37 +1680,10 @@ class CombinedQuestionAnalysisModule:
                             frozenset(scopes),
                         )
                         continue
-                    failures: dict[str, _ProjectionFailure] = {}
-                    if "tag" in scopes:
-                        status = self.repository.projection_status(
-                            operation_id,
-                            question.question_id,
-                            "tag",
-                        )
-                        if status not in {"succeeded", "not_requested"}:
-                            failure = self._save_tag(
-                                operation_id,
-                                question,
-                                raw,
-                                response.model_name,
-                            )
-                            if failure:
-                                failures['tag'] = failure
-                    if "training_criteria" in scopes:
-                        status = self.repository.projection_status(
-                            operation_id,
-                            question.question_id,
-                            "training_criteria",
-                        )
-                        if status not in {"succeeded", "not_requested"}:
-                            failure = self._save_criteria(
-                                operation_id,
-                                question,
-                                raw,
-                                response.model_name,
-                            )
-                            if failure:
-                                failures['training_criteria'] = failure
+                    pending = {part for part in scopes if self.repository.projection_status(
+                        operation_id, question.question_id, part,
+                    ) not in {"succeeded", "not_requested"}}
+                    failures = self._save_result_projections(operation_id, question, raw, response.model_name, pending)
                     failed_here = set()
                     if not any(failure.category == "source_task_contract" for failure in failures.values()):
                         failed_here = {part for part, failure in failures.items()
@@ -1870,6 +1863,26 @@ class CombinedQuestionAnalysisModule:
             items.append(item)
         return {**dict(summary), "items": items}
 
+    def _save_result_projections(
+        self, operation_id: str, question: QuestionAnalysisInput, raw: Mapping[str, Any],
+        model_name: str, pending: Collection[str],
+    ) -> dict[str, _ProjectionFailure]:
+        failures: dict[str, _ProjectionFailure] = {}
+
+        def save_tags(current: QuestionAnalysisInput) -> None:
+            failure = self._save_tag(operation_id, current, raw, model_name)
+            if failure:
+                failures["tag"] = failure
+
+        if "training_criteria" in pending:
+            failure = self._save_criteria(operation_id, question, raw, model_name,
+                                          save_tags=save_tags if "tag" in pending else None)
+            if failure:
+                failures["training_criteria"] = failure
+        elif "tag" in pending:
+            save_tags(question)
+        return failures
+
     def _save_tag(
         self,
         operation_id: str,
@@ -2004,6 +2017,8 @@ class CombinedQuestionAnalysisModule:
         question: QuestionAnalysisInput,
         raw: Mapping[str, Any],
         model_name: str,
+        *,
+        save_tags: Callable[[QuestionAnalysisInput], None] | None = None,
     ) -> _ProjectionFailure | None:
         """Persist criteria and retain whether a paid content repair can help."""
         evidence_payload = raw.get("solution_evidence")
@@ -2012,6 +2027,8 @@ class CombinedQuestionAnalysisModule:
             legacy_payload,
             Mapping,
         ):
+            if save_tags is not None:
+                save_tags(question)
             self.repository.save_projection(
                 operation_id=operation_id,
                 question_id=question.question_id,
@@ -2027,6 +2044,11 @@ class CombinedQuestionAnalysisModule:
         )
         effective_group = question.question_type_group
         effective_shape = question.objective_response_shape
+        type_audit = None
+        change_type = (suggestion is not None and not question.question_type_confirmed
+                       and suggestion.question_type != question.tagging_context.question_type
+                       and self.question_type_writer is not None)
+        proposed_question = question.with_question_type(suggestion.question_type) if change_type and suggestion else question
         if (
             suggestion is not None
             and not question.question_type_confirmed
@@ -2038,6 +2060,8 @@ class CombinedQuestionAnalysisModule:
             effective_shape = question.objective_response_shape_for(
                 effective_group
             )
+        failure_category = 'evidence_validation' if isinstance(evidence_payload, Mapping) else 'criteria_validation'
+        failure = None
         try:
             if isinstance(evidence_payload, Mapping):
                 raw = normalize_question_type_result(question, raw)
@@ -2046,38 +2070,54 @@ class CombinedQuestionAnalysisModule:
                     raise AnalysisRecoveryError(
                         "solution evidence writer is unavailable", category='local_storage'
                     )
-                existing = (getattr(self.evidence_writer, 'load_current', lambda *_: None)(question)
+            prepared = None
+            if isinstance(evidence_payload, Mapping):
+                assert self.evidence_writer is not None
+                existing = (self.evidence_writer.load_current(proposed_question)
                             if self.repair_missing_only else None)
-                evidence = existing or self.evidence_writer.write(
-                    question,
+                prepared = None if existing else self.evidence_writer.prepare(
+                    proposed_question,
                     evidence_payload,
                     model_name=model_name,
                     operation_id=operation_id,
                     objective_response_shape=effective_shape,
                 )
                 draft = training_criteria_from_solution_evidence(
-                    evidence,
-                    question=question,
+                    existing or prepared,
+                    question=proposed_question,
                     objective_response_shape=effective_shape,
                     question_type_group=effective_group,
                 )
-                if question.taxonomy_contract.get("question_type_mode") is True:
-                    self._record_dropped_type_note(
-                        operation_id, question,
-                        self.tag_writer.write_question_type_labels(
-                            question, raw["question_type_labels"],
-                            model_name=model_name, operation_id=operation_id,
-                        ),
-                    )
             else:
                 assert isinstance(legacy_payload, Mapping)
                 draft = TrainingCriteriaDraft.from_model_dict(
                     legacy_payload,
-                    question=question,
+                    question=proposed_question,
                 )
+            if change_type:
+                assert suggestion is not None
+                type_audit = self._apply_question_type_suggestion(operation_id, question, suggestion, model_name=model_name)
+                if not type_audit or type_audit.get("action") not in {"applied", "unchanged"}:
+                    raise AnalysisRecoveryError("作答形式未能保存，请重试本地接收。", category="local_storage")
+                question = proposed_question
         except Exception as exc:
-            failure = _projection_failure(exc, 'evidence_validation' if isinstance(evidence_payload, Mapping)
-                                          else 'criteria_validation')
+            failure = _projection_failure(exc, failure_category)
+        # Difficulty uses the validated type. Whole-question tags are saved
+        # before the evidence writer publishes its point-level classification.
+        if save_tags is not None:
+            save_tags(question)
+        if failure is None:
+            try:
+                if prepared is not None:
+                    assert self.evidence_writer is not None
+                    self.evidence_writer.save_prepared(question, prepared, model_name=model_name, operation_id=operation_id)
+                if isinstance(evidence_payload, Mapping) and question.taxonomy_contract.get("question_type_mode") is True:
+                    self._record_dropped_type_note(operation_id, question, self.tag_writer.write_question_type_labels(
+                        question, raw["question_type_labels"], model_name=model_name, operation_id=operation_id,
+                    ))
+            except Exception as exc:
+                failure = _projection_failure(exc, failure_category)
+        if failure is not None:
             self._record_projection_note(
                 operation_id,
                 question.question_id,
@@ -2127,12 +2167,10 @@ class CombinedQuestionAnalysisModule:
         payload = draft.to_dict()
         if question.taxonomy_contract.get("question_type_mode") is True:
             payload["question_type_labels"] = raw["question_type_labels"]
-        type_audit = self._apply_question_type_suggestion(
-            operation_id,
-            question,
-            suggestion,
-            model_name=model_name,
-        )
+        if type_audit is None:
+            type_audit = self._apply_question_type_suggestion(
+                operation_id, question, suggestion, model_name=model_name,
+            )
         if type_audit is not None:
             payload["question_type_suggestion"] = type_audit
         self.repository.save_projection(
@@ -3261,6 +3299,24 @@ def source_content_hash_matches(
     kind: Literal["tag", "training_criteria", "solution_evidence"],
 ) -> bool:
     return stored_hash in compatible_source_content_hashes(question, kind=kind)
+
+
+def _saved_request_question(
+    question: QuestionAnalysisInput, stored_hash: str, result: Mapping[str, Any], persisted: object,
+) -> QuestionAnalysisInput | None:
+    if source_content_hash_matches(question, stored_hash, kind="tag"):
+        return question
+    suggestion = result.get("question_type_suggestion")
+    audit = persisted.get("question_type_suggestion") if isinstance(persisted, Mapping) else None
+    if (not isinstance(suggestion, Mapping) or not isinstance(audit, Mapping)
+            or audit.get("action") != "applied" or question.question_type_confirmed
+            or audit.get("suggested_type") != suggestion.get("question_type")
+            or suggestion.get("question_type") != question.tagging_context.question_type):
+        return None
+    # The caller already verified the operation's saved current source. Only
+    # a type change explained by this response may differ from the request.
+    original = question.with_question_type(str(audit.get("local_type") or ""))
+    return original if source_content_hash_matches(original, stored_hash, kind="tag") else None
 
 
 def solution_evidence_source_content_hash(question: QuestionAnalysisInput) -> str:

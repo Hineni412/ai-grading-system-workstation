@@ -327,7 +327,8 @@ class DiagnosisProfileService:
         if common:
             values = self._read_semester_publication(lambda store, revision: store.read(
                 volume, revision, as_of, parameters, student_ids=allowed_student_ids,
-                include_unobserved=include_unobserved, target_keys=target_keys), volume_id=volume)
+                include_unobserved=include_unobserved, target_keys=target_keys,
+                allow_stale=self.materialized_mastery), volume_id=volume)
             if values is not None:
                 # A target-only read cannot stand in for a full publication.
                 if not target_keys:
@@ -396,7 +397,7 @@ class DiagnosisProfileService:
 
     def read_semester_profile(self, *, scope, exam_scope, view_kind="diagnosis",
                               include_source_details=True, resolver=None, include_unobserved=True,
-                              prepared=None):
+                              prepared=None, include_group=True):
         """Select saved students, then aggregate their already fitted results."""
         if exam_scope.get("mode") != "semester" or not exam_scope.get("curriculum_volume_id"):
             return None
@@ -421,7 +422,8 @@ class DiagnosisProfileService:
             saved = self._read_semester_publication(lambda store, revision: store.read_profile(
                 str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
                 view_kind=view_kind, include_unobserved=include_unobserved,
-                include_mastery=include_unobserved or view_kind != "diagnosis"),
+                include_mastery=include_group and (include_unobserved or view_kind != "diagnosis"),
+                allow_stale=self.materialized_mastery),
                 volume_id=str(exam_scope["curriculum_volume_id"]))
         else:
             # The publish job already holds these exact students and fit. Use
@@ -439,12 +441,14 @@ class DiagnosisProfileService:
             allowed = set(selected)
             mastery = {key: value for key, value in sorted(values.items())
                        if key[0] in allowed and value.observation_count > 0}
-            saved = result, mastery if include_unobserved or view_kind != "diagnosis" else None
+            saved = result, mastery if include_group and (include_unobserved or view_kind != "diagnosis") else None
         if saved is None:
             return None
         result, mastery = saved
         if not any(student["weak_points"] for student in result["students"]):
             result["warnings"] = _unique([*result["warnings"], no_evidence])
+        if not include_group:
+            return result if include_source_details else self._summary_tag_profile_snapshot(result)
         if view_kind == "overview":
             aggregated = aggregate_current_mastery(mastery)
             result["group_weak_points"] = [{"knowledge_key": key, "mastery": value.value,
@@ -556,9 +560,10 @@ class DiagnosisProfileService:
         scope: Mapping[str, Any],
         exam_scope: Mapping[str, Any],
         include_source_details: bool = True,
+        include_group: bool = True,
     ) -> DiagnosisSnapshot:
         published = self.read_semester_profile(scope=scope, exam_scope=exam_scope,
-                                              include_source_details=include_source_details)
+                                              include_source_details=include_source_details, include_group=include_group)
         if published is not None:
             return published
         cache_key = self.tag_profile_cache_key(scope=scope, exam_scope=exam_scope)
@@ -2210,10 +2215,11 @@ def _teacher_step_records(projected: Any, row: Mapping[str, Any]) -> list[dict[s
     return normalized
 
 
-def _step_point_observations(projected: Any, step_assessments: object) -> list[dict[str, Any]] | None:
-    """Frozen point identities, dependencies and weights; no missing-as-failure."""
+def _observed_step_points(
+    projected: Any, step_assessments: object,
+) -> dict[str, tuple[float, float, str | None]] | None:
+    """Resolve frozen points and their dependencies without counting missing evidence as failure."""
     points = getattr(projected, "evidence_points", None) or {}
-    links = getattr(projected, "point_links", None) or {}
     if not points or not isinstance(step_assessments, list) or not step_assessments:
         return None
     states: dict[str, tuple[float, float]] = {}
@@ -2246,21 +2252,33 @@ def _step_point_observations(projected: Any, step_assessments: object) -> list[d
             states[pid] = (value, score / len(ids))
             if achievement == "none" and record.get("learning_impact") in {"local", "method", "unknown"}:
                 impacts[pid] = record["learning_impact"]
-    observed: list[tuple[str, float, float, list[Mapping[str, Any]]]] = []
+    observed = {}
     for pid, (achieved, score) in states.items():
         if achieved < 1.0 and any(states.get(dep, (None,))[0] != 1.0
                                   for dep in points[pid].get("depends_on", ())):
             continue
+        observed[pid] = (achieved, score, impacts.get(pid))
+    return observed
+
+
+def _step_point_observations(projected: Any, step_assessments: object) -> list[dict[str, Any]] | None:
+    """Allocate scored points to linked mastery targets."""
+    points = _observed_step_points(projected, step_assessments)
+    if points is None:
+        return None
+    links = getattr(projected, "point_links", None) or {}
+    observed = []
+    for pid, (achieved, score, impact) in points.items():
         direct = [link for link in links.get(pid, ())
                   if link.get("role") == "direct" and link.get("resolution_status") == "resolved"
                   and link.get("stable_key") and _number(link.get("weight")) > 0]
         if direct:
-            observed.append((pid, achieved, score, direct))
+            observed.append((pid, achieved, score, impact, direct))
     return [{"point_id": pid, "stable_key": str(link["stable_key"]),
              "achieved": achieved, "weight": float(link["weight"]) / len(observed),
              "score_weight": score * float(link["weight"]),
-             **({"learning_impact": impacts[pid]} if pid in impacts else {})}
-            for pid, achieved, score, direct in observed for link in direct]
+             **({"learning_impact": impact} if impact is not None else {})}
+            for pid, achieved, score, impact, direct in observed for link in direct]
 
 
 def _local_loss_assessment(projected: Any, records: object, awarded: object) -> dict[str, Any]:

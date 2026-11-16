@@ -134,7 +134,7 @@ watch(() => curriculumScope.selectedVolumeId, () => { void loadExam() })
 // 下一次 DOM 渲染后读取学情，首页其他内容不等待这项汇总。
 watch(() => curriculumScope.selectedVolumeId, async volumeId => {
   await nextTick()
-  if (!disposed && curriculumScope.selectedVolumeId === volumeId) void mastery.peek(volumeId)
+  if (!disposed && curriculumScope.selectedVolumeId === volumeId) void mastery.peek(volumeId, false, 'summary')
 }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => { disposed = true; generation += 1; readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
@@ -178,7 +178,7 @@ async function selectExam(id: number, results: boolean) {
           :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
         <aside class="workbench-sidebar fx-stagger">
           <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState" :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions" :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" @open="openPath" @create="startNewSession()" @select="selectStep" @retry="loadExam" />
-          <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState" :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection" @open="openPath" @retry="mastery.load(curriculumScope.selectedVolumeId, true, false)" />
+          <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState" :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection" :refreshing="mastery.refreshing || Boolean(mastery.refreshMessage)" @open="openPath" @retry="mastery.load(curriculumScope.selectedVolumeId, true, false, 'summary')" />
         </aside>
         <WorkbenchRecentExams :items="workbenchStore.overview?.recent_sessions ?? []" :session-id="sessionStore.selectedSessionId" :loading="workbenchStore.overviewState === 'loading'" :error="workbenchStore.overviewState === 'error'" @select="selectExam" @create="startNewSession()" />
       </div>

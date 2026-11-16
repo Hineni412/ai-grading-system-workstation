@@ -84,6 +84,9 @@ class LessonStore:
                 "figures_a": list(value.get("figures_a") or []),
                 "assets": dict(value.get("assets") or {})}
 
+    def draft_content(self, draft, card_id):
+        return self.source_content(draft.get("content_source_id", draft["source_id"]), card_id)
+
     def publish_source(self, source_id, deck, contents):
         root = self.source_root(source_id)
         write_json_atomic(root / "deck.json", deck)
@@ -117,6 +120,28 @@ class LessonStore:
             write_json_atomic(self.path, updated)
             return updated
 
+    def sync_scores(self, revision, results_version, build):
+        from .plan import sync_score_plan
+
+        with LOCK:
+            current = self.check_revision(revision)
+            version = results_version()
+            if current["source_version"] == version:
+                return current, False, []
+            previous = self.source_deck(current["source_id"])
+            meta, deck, _ = build(saved_deck=copy.deepcopy(previous), saved_plan=current["plan"], version=version)
+            plan, review = sync_score_plan(current["plan"], previous, deck)
+            updated = {**current, **meta}
+            if deck == previous and plan == current["plan"] and meta["title"] == current["title"]:
+                write_json_atomic(self.path, updated)
+                return updated, True, []
+
+            source_id = new_source_id()
+            self.publish_source(source_id, deck, {})
+            updated.update(source_id=source_id, plan=plan,
+                           content_source_id=current.get("content_source_id", current["source_id"]))
+            return self._replace_with_backup(current, updated, "before-refresh"), True, review
+
     def propose_refresh(self, revision, build):
         from .plan import carry_over
         with LOCK:
@@ -146,22 +171,36 @@ class LessonStore:
             proposal = read_json(self.root / "refresh.json")
             if not proposal or proposal["source_id"] != source_id or proposal["base_revision"] != revision:
                 raise LessonError("来源更新预览已变化，请重新预览。", status=409)
-            write_json_atomic(self.root / "before-refresh.json", old)
             proposal.pop("base_revision", None)
-            proposal.update(revision=revision + 1, saved_at=now())
-            write_json_atomic(self.path, proposal)
-            return proposal
+            return self._replace_with_backup(old, proposal, "before-refresh")
+
+    def _backup_path(self, draft, name):
+        slot = draft.get("backup_slots", {}).get(name)
+        filename = f"{name}-{slot}.json" if slot in (1, 2) else f"{name}.json"
+        return self.root / filename
+
+    def can_restore_refresh(self, draft):
+        return draft is not None and self._backup_path(draft, "before-refresh").is_file()
+
+    def _replace_with_backup(self, current, replacement, name):
+        slots = dict(current.get("backup_slots", {}))
+        slots[name] = 2 if slots.get(name) == 1 else 1
+        updated = {**replacement, "revision": current["revision"] + 1,
+                   "saved_at": now(), "backup_slots": slots}
+        snapshot = {key: value for key, value in current.items() if key != "backup_slots"}
+        # Only the draft replacement activates the prepared copy. The active
+        # backup stays available even if this write or the process stops.
+        write_json_atomic(self._backup_path(updated, name), snapshot)
+        write_json_atomic(self.path, updated)
+        return updated
 
     def restore_before_refresh(self, revision):
         with LOCK:
             current = self.check_revision(revision)
-            previous = read_json(self.root / "before-refresh.json")
+            previous = read_json(self._backup_path(current, "before-refresh"))
             if previous is None:
                 raise LessonError("没有更新前稿件可恢复。", status=404)
-            write_json_atomic(self.root / "before-restore.json", current)
-            previous.update(revision=revision + 1, saved_at=now())
-            write_json_atomic(self.path, previous)
-            return previous
+            return self._replace_with_backup(current, previous, "before-restore")
 
 
 def new_source_id():

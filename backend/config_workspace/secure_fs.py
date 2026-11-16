@@ -287,35 +287,54 @@ class SecureRootFilesystem:
         snapshot = self._snapshot(clean, include_leaf=True)
         self._before_handle_use("read", clean)
         with self._windows_parent_guards(clean, snapshot) as guards:
-            expected = snapshot.get(self._key(clean))
-            handle = _win_create_file(
-                clean,
-                _GENERIC_READ | _FILE_READ_ATTRIBUTES,
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
-                _OPEN_EXISTING,
-                _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+            return self._read_guarded_file(clean, guards, snapshot[self._key(clean)], max_bytes)
+
+    def read_sibling_files(self, paths: Iterable[Path]) -> Iterator[bytes]:
+        """Keep one set of parent handles open while reading files from one directory."""
+        _require_windows()
+        clean_paths = [self._clean_path(path) for path in paths]
+        if not clean_paths:
+            return
+        first = clean_paths[0]
+        if any(path.parent != first.parent for path in clean_paths):
+            raise SecureFilesystemError("files do not share a controlled directory")
+        snapshot = self._snapshot(first, include_leaf=False)
+        with self._windows_parent_guards(first, snapshot) as guards:
+            for path in clean_paths:
+                try:
+                    identity = int(os.lstat(path).st_ino)
+                except OSError:
+                    raise SecureFilesystemError("controlled path component is missing") from None
+                self._before_handle_use("read", path)
+                # Open without traversing a reparse leaf and validate its identity and type.
+                yield self._read_guarded_file(path, guards, identity, None)
+
+    def _read_guarded_file(self, path: Path, guards: _WindowsGuards,
+                           identity: int, max_bytes: int | None) -> bytes:
+        handle = _win_create_file(
+            path,
+            _GENERIC_READ | _FILE_READ_ATTRIBUTES,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            _OPEN_EXISTING,
+            _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        try:
+            self._validate_windows_handle(
+                handle, path, guards.root_final, expected_identity=identity, directory=False,
             )
-            try:
-                self._validate_windows_handle(
-                    handle,
-                    clean,
-                    guards.root_final,
-                    expected_identity=expected,
-                    directory=False,
-                )
-                if max_bytes is not None:
-                    clean_limit = int(max_bytes)
-                    if clean_limit <= 0:
-                        raise ValueError("max_bytes must be positive")
-                    information = _win_information(handle)
-                    file_size = (
-                        int(information.nFileSizeHigh) << 32
-                    ) | int(information.nFileSizeLow)
-                    if file_size > clean_limit:
-                        raise SecureFilesystemError("secure file exceeds size limit")
-                return _win_read_all(handle)
-            finally:
-                _CloseHandle(handle)
+            if max_bytes is not None:
+                clean_limit = int(max_bytes)
+                if clean_limit <= 0:
+                    raise ValueError("max_bytes must be positive")
+                information = _win_information(handle)
+                file_size = (
+                    int(information.nFileSizeHigh) << 32
+                ) | int(information.nFileSizeLow)
+                if file_size > clean_limit:
+                    raise SecureFilesystemError("secure file exceeds size limit")
+            return _win_read_all(handle)
+        finally:
+            _CloseHandle(handle)
 
     def read_text(
         self,

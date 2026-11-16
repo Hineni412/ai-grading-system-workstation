@@ -18,15 +18,17 @@ from backend.llm import (
     execution_snapshot_from_profile,
     policy_overrides_from_profile,
 )
-from backend.llm.errors import LLMErrorCategory, classify_transport_error
+from backend.llm.errors import LLMErrorCategory, LLMRequestDeferred, classify_transport_error
 from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.llm_client import (
     LLMClient,
     LLMOutputTruncatedError,
     LLMResponseFormatError,
     LLMSettings,
+    _extract_text_from_completion,
     normalize_openai_base_url,
 )
+from backend.llm.usage import usage_fields
 from question_bank.models.tag_schema import (
     MAX_ABILITY_TAGS,
     PART_CONTEXT_KINDS,
@@ -40,6 +42,7 @@ from question_bank.models.tag_schema import (
 )
 from question_bank.services.taxonomy_review_suggestions import (
     TaxonomySuggestionModelResponseError,
+    parse_taxonomy_suggestion_return,
 )
 from question_bank.taxonomy.governance import get_taxonomy_governance
 from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
@@ -356,6 +359,12 @@ class AITaggingService:
     def suggest_taxonomy_reviews(
         self,
         batch: Sequence[Mapping[str, Any]],
+        *,
+        archive=None,
+        operation_id: str = "",
+        request_id: str = "",
+        should_stop: Callable[[], bool] | None = None,
+        before_send: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Ask for review suggestions without applying any taxonomy decision."""
 
@@ -364,6 +373,11 @@ class AITaggingService:
                 "未配置可用于词表归并建议的大模型，未生成模拟判断。"
             )
         prompt_input = _taxonomy_suggestion_prompt_input(batch)
+        if archive is not None:
+            return self._recorded_taxonomy_suggestions(
+                batch, prompt_input, archive=archive, operation_id=operation_id,
+                request_id=request_id, should_stop=should_stop, before_send=before_send,
+            )
         if self.llm_client is not None and not (
             self.api_key
             or self.client
@@ -422,6 +436,91 @@ class AITaggingService:
             for item in payload["results"]
             if isinstance(item, Mapping)
         ]
+
+    def _recorded_taxonomy_suggestions(
+        self, batch, prompt_input, *, archive, operation_id, request_id, should_stop, before_send,
+    ):
+        from question_bank.training_criteria.analysis import AnalysisRecoveryError
+
+        response_format = _taxonomy_suggestion_response_format()
+        chat = self.llm_client is not None and not (self.api_key or self.client or self._protocol_adapter_instance)
+        request = {"text": {"format": response_format}, "input": prompt_input}
+        saved = archive.prepare_request(
+            operation_id=operation_id, request_id=request_id, model_name=self.model,
+            projection="taxonomy_suggestion", request={"suggestions": list(batch), **request},
+            question_sources={}, taxonomy_contracts={},
+        )
+        if saved is not None:
+            if archive.incomplete(saved):
+                raise TaxonomySuggestionModelResponseError("原返回不完整")
+            return parse_taxonomy_suggestion_return(saved["raw_response"])
+
+        def mark_attempt(attempt):
+            if before_send is not None:
+                before_send()
+            return archive.record_attempt(operation_id, request_id, attempt)
+
+        def receive(response, text):
+            record = archive.receive(
+                operation_id, request_id, raw_text=text, model_name=str(getattr(response, "model", "") or self.model),
+                usage=usage_fields(response), latency_ms=0, provider_response=response,
+            )
+            if archive.incomplete(record):
+                raise TaxonomySuggestionModelResponseError("AI 归并建议返回不完整")
+            return text
+
+        def receive_chat(response):
+            try:
+                text = _extract_text_from_completion(response)
+            except (AttributeError, TypeError, ValueError):
+                text = ""
+            receive(response, text)
+            if not text:
+                raise TaxonomySuggestionModelResponseError("AI 归并建议返回正文为空")
+
+        try:
+            if chat:
+                if isinstance(self.llm_client, LLMClient):
+                    parsed = self.llm_client.json_from_text_once(
+                        "\n\n".join(item["content"] for item in prompt_input),
+                        model=_model_for_llm_client(self.llm_client, self.model),
+                        response_format=_chat_response_format(response_format), request_kind=LLMRequestKind.TAGGING,
+                        request_id=request_id, _record_attempt=mark_attempt, should_stop=should_stop,
+                        on_response=receive_chat,
+                    )
+                else:
+                    _mark_taxonomy_attempt_before_send(mark_attempt, should_stop)
+                    parsed = _json_from_text_once_compat(
+                        self.llm_client, "\n\n".join(item["content"] for item in prompt_input),
+                        model=_model_for_llm_client(self.llm_client, self.model),
+                        response_format=_chat_response_format(response_format),
+                    )
+                    receive(None, json.dumps(parsed, ensure_ascii=False))
+                return parse_taxonomy_suggestion_return(json.dumps(parsed, ensure_ascii=False))
+
+            transport = self._protocol_adapter()
+            options = {}
+            if isinstance(transport, LLMProtocolAdapter):
+                options = {"_record_attempt": mark_attempt, "should_stop": should_stop}
+            else:
+                _mark_taxonomy_attempt_before_send(mark_attempt, should_stop)
+            response = transport.responses(
+                request_kind=LLMRequestKind.TAGGING, model=self.model, allow_retry=False,
+                operation_id=operation_id, request_id=request_id, kwargs=request, **options,
+            )
+            text = str(getattr(response, "output_text", "") or "")
+            return parse_taxonomy_suggestion_return(receive(response, text))
+        except (LLMOutputTruncatedError, LLMResponseFormatError) as exc:
+            raise TaxonomySuggestionModelResponseError("AI 归并建议返回格式无效") from exc
+        except (LLMRequestDeferred, TaxonomySuggestionModelResponseError):
+            raise
+        except AnalysisRecoveryError as exc:
+            if exc.category != "response_archive":
+                archive.mark_unknown(operation_id, request_id)
+            raise
+        except Exception:
+            archive.mark_unknown(operation_id, request_id)
+            raise
 
     def suggest_skill_candidates(
         self, payload: Mapping[str, Any]
@@ -1799,6 +1898,15 @@ def _json_from_images_compat(
             if not matched:
                 raise
     return method(prompt, image_blobs, **call_kwargs)
+
+
+def _mark_taxonomy_attempt_before_send(mark_attempt, should_stop):
+    if should_stop is not None and should_stop():
+        raise LLMRequestDeferred()
+    restore = mark_attempt(1)
+    if should_stop is not None and should_stop():
+        restore()
+        raise LLMRequestDeferred()
 
 
 def _json_from_text_once_compat(

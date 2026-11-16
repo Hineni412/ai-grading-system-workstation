@@ -305,6 +305,7 @@ class PersonalizedPaperBatchCreateRequest(_TrainingModel):
 
 class PersonalizedPaperBatchRetryRequest(_TrainingModel):
     student_ids: list[str] = Field(default_factory=list, max_length=500)
+    continue_batch: bool = False
 
     @field_validator("student_ids")
     @classmethod

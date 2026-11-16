@@ -119,7 +119,7 @@ def _validate_paths(paths: Sequence[Path]) -> None:
         raise FileNotFoundError(f"测试清单包含不存在的文件：{missing[0].as_posix()}")
 
 
-def _isolated_environment(sandbox_root: Path) -> dict[str, str]:
+def isolated_environment(sandbox_root: Path) -> dict[str, str]:
     environment = os.environ.copy()
     for key in tuple(environment):
         upper = key.upper()
@@ -428,7 +428,7 @@ def _run_review_browser(*, environment: dict[str, str], files: Sequence[str] = (
     sandbox_parent = PROJECT_ROOT / ".test-runs"
     sandbox_parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="web_", dir=sandbox_parent, ignore_cleanup_errors=True) as sandbox:
-        browser_environment.update(_isolated_environment(Path(sandbox)))
+        browser_environment.update(isolated_environment(Path(sandbox)))
         # Own both direct server processes. Windows browser teardown must not
         # depend on discovering/killing a shell's descendant process tree.
         servers = []
@@ -665,7 +665,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dir=sandbox_parent,
         ignore_cleanup_errors=True,
     ) as sandbox_name:
-        environment = _isolated_environment(Path(sandbox_name))
+        environment = isolated_environment(Path(sandbox_name))
         if args.inventory:
             collected = _run_command(
                 "收集全部后端用例",

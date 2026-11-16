@@ -9,7 +9,7 @@
   1) 内容未变的题目：把最近一次成功打标行的指纹重写为当前纯内容指纹，
      恢复"正常入库"状态——补齐核对时会被跳过（幂等，二次运行无写入）；
   2) 内容已变的题目（例如题型从填空被修正为解答）：保持标签过期，并调用
-     判定点模块自身的 _sync_source 把判定点版本标记 stale（事件
+     判定点模块的来源同步入口把当前判定点标记为待更新（事件
      "question content changed"），试卷卡片的"判定点/完整度"计数会如实
      下降，教师在前端即可看到哪张卷、几道题需要补齐重做。
 
@@ -299,12 +299,11 @@ def main() -> int:
             "WHERE rowid = ?",
             [(value, rowid) for rowid, value in restore_rows],
         )
+        if rework_inputs:
+            module = TrainingCriterionModule(db_path)
+            for question_id, question in sorted(rework_inputs.items()):
+                module.sync_source(question_id, question, connection=conn)
     print(f"已重写 {len(restore_rows)} 条成功打标行的指纹。")
-
-    if rework_inputs:
-        module = TrainingCriterionModule(db_path)
-        for question_id in sorted(rework_inputs):
-            module._sync_source(rework_inputs[question_id])
     print(f"已把 {len(rework_inputs)} 道内容已变题目的判定点标记为 stale。")
     print("修复完成。请启动应用加载新代码后，在前端核对试卷卡片计数。")
     return 0

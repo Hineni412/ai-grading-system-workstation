@@ -1,11 +1,30 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
+import { ApiError } from '../api/errors'
 import {
+  confirmReviewItem,
   resolveReviewItem,
+  type ResolvedReviewItem,
   type ReviewItemLike,
   type ReviewRubricSection,
 } from '../api/review'
+
+export interface ReviewTarget {
+  sessionId: number
+  questionId: string
+  studentId: number
+  reviewItemId: string
+  resultId: number | null
+  detailId: number | null
+}
+
+export function reviewTarget(item: ResolvedReviewItem): ReviewTarget {
+  return {
+    sessionId: item.session_id, questionId: item.question_id, studentId: item.student_id,
+    reviewItemId: item.review_item_id, resultId: item.result_id, detailId: item.detail_id,
+  }
+}
 
 export interface ReviewStepDraft {
   partId: string
@@ -166,10 +185,15 @@ function stepsJson(steps?: ReviewStepDraft[]): string {
 
 export const useReviewDraftStore = defineStore('review-drafts', () => {
   const drafts = ref<Record<string, ReviewDraft>>({})
+  const draftEdits = new WeakMap<ReviewDraft, number>()
   const dirtyCount = computed(() =>
     Object.values(drafts.value).filter((draft) => draft.dirty).length,
   )
   const hasDirtyDrafts = computed(() => dirtyCount.value > 0)
+
+  function recordEdit(draft: ReviewDraft): void {
+    draftEdits.set(draft, (draftEdits.get(draft) ?? 0) + 1)
+  }
 
   function ensureDraft(item: ReviewItemLike): ReviewDraft {
     const key = reviewDraftKey(item)
@@ -199,6 +223,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
       current.baseStepsJson = stepsJson(savedSteps)
       current.dirty = false
       current.updatedAt = Date.now()
+      recordEdit(current)
       return current
     }
 
@@ -228,6 +253,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
     draft.scoreText = value
     draft.stepScores = undefined
     refreshDirty(draft)
+    recordEdit(draft)
   }
 
   // 自动进入步骤模式写入的是 AI/现状投影，不是教师输入：
@@ -242,6 +268,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
     draft.baseStepsJson = stepsJson(steps)
     draft.dirty = false
     draft.updatedAt = Date.now()
+    recordEdit(draft)
   }
 
   function ensureSteps(item: ReviewItemLike, rubric: ReviewRubricSection | null): void {
@@ -289,6 +316,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
         ? String(steps.reduce((total, step) => total + Number(step.scoreText), 0)) : ''
     }
     refreshDirty(draft)
+    recordEdit(draft)
   }
 
   function updateNote(key: string, value: string): void {
@@ -296,6 +324,37 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
     if (!draft) return
     draft.note = value
     refreshDirty(draft)
+    recordEdit(draft)
+  }
+
+  async function confirmSingle(item: ResolvedReviewItem, draft: ReviewDraft): Promise<'saved' | 'conflict' | 'error'> {
+    const target = reviewTarget(item)
+    const key = draft.key
+    const edit = draftEdits.get(draft)
+    const revision = reviewDraftRevision(draft)
+    const sameVersion = () => draftEdits.get(draft) === edit && reviewDraftRevision(draft) === revision
+    const note = draft.note.trim()
+    const steps = submittedSteps(draft)
+    try {
+      await confirmReviewItem(target.sessionId, target.questionId, {
+        review_item_id: target.reviewItemId,
+        expected_revision: revision,
+        student_id: target.studentId,
+        result_id: target.resultId,
+        detail_id: target.detailId,
+        score_awarded: Number(draft.scoreText.trim()),
+        ...(note ? { deduction_reason: note } : {}),
+        ...(steps ? { step_scores: steps } : {}),
+      })
+    } catch (error) {
+      if (drafts.value[key] === draft && !sameVersion()) draft.dirty = true
+      return error instanceof ApiError && error.kind === 'conflict' ? 'conflict' : 'error'
+    }
+    if (drafts.value[key] === draft) {
+      if (sameVersion()) markConfirmed(key)
+      else draft.dirty = true
+    }
+    return 'saved'
   }
 
   function markConfirmed(key: string): void {
@@ -327,6 +386,7 @@ export const useReviewDraftStore = defineStore('review-drafts', () => {
     updateStep,
     updateSteps,
     updateNote,
+    confirmSingle,
     markConfirmed,
     markConfirmedMany,
     reset,

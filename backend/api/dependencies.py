@@ -261,6 +261,7 @@ def get_taxonomy_suggestion_service() -> TaxonomySuggestionService:
             "suggestions",
         ),
         governance=get_taxonomy_governance(),
+        data_root=paths.data_root,
         question_loader=QuestionBankReadService(
             paths.qb_db_path,
             data_root=paths.data_root,
@@ -448,6 +449,7 @@ def create_job_manager(path_manager: PathManager | None = None) -> JobManager:
         max_workers=4,
         interrupted_input_root=Path(upload_config_dir),
         question_bank_db_path=Path(question_bank_db_path),
+        config_mapping_output_dir=paths.templates_dir,
     )
     try:
         register_default_job_handlers(
@@ -502,25 +504,21 @@ def get_scan_grading_workspace(
             rows = db.results.list_incomplete_results(session_id)
         return sum(len(item.get("missing_question_ids") or []) for item in rows)
 
-    def reset_replaced_scan_data(session_id: int) -> list[str]:
-        from backend.files.session_cleanup import (
-            clear_question_bank_session_references,
-            question_bank_session_reference_impact,
-        )
+    from backend.files.session_cleanup import (
+        SessionDerivedTrainingDataExists,
+        clear_question_bank_session_references,
+        question_bank_session_reference_impact,
+    )
 
+    def require_replacement_allowed(session_id: int) -> None:
         impact = question_bank_session_reference_impact(
             question_bank_db_path,
             session_id,
         )
         if impact["blocking_training_tasks"]:
-            from backend.files.session_cleanup import SessionDerivedTrainingDataExists
-
             raise SessionDerivedTrainingDataExists(
                 list(impact["blocking_training_tasks"])
             )
-        db.sessions.reset_session_for_scan_replacement(session_id)
-        clear_question_bank_session_references(question_bank_db_path, session_id)
-        return []
 
     return ScanGradingWorkspace(
         exams_root=exams_dir,
@@ -529,7 +527,11 @@ def get_scan_grading_workspace(
         job_manager=manager,
         data_root=data_root,
         replacement_storage_paths=db.sessions.collect_session_reupload_storage_paths,
-        replacement_reset=reset_replaced_scan_data,
+        replacement_check=require_replacement_allowed,
+        replacement_reset=db.sessions.reset_session_for_scan_replacement,
+        replacement_clear_links=lambda session_id: clear_question_bank_session_references(
+            question_bank_db_path, session_id
+        ),
         config_fingerprint_resolver=lambda session_id, grading_mode: (
             session_grading_config_fingerprint(
                 db=db,

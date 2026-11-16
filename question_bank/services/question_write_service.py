@@ -38,10 +38,12 @@ from question_bank.solution_evidence.knowledge_links import (
     resolve_anchor_keys,
     parent_target_batch,
 )
+from question_bank.solution_evidence.part_assessments import LEGACY_ESSAY_TYPES
 from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
 if TYPE_CHECKING:
     from question_bank.taxonomy.governance import TaxonomyGovernance
+    from question_bank.training_criteria.analysis import QuestionAnalysisInput
 
 
 LOGGER = logging.getLogger(__name__)
@@ -733,6 +735,7 @@ class QuestionBankWriteService:
         model_name: str | None,
         operation_id: str,
         suggested_subtype: str | None = None,
+        analysis_question: QuestionAnalysisInput | None = None,
     ) -> dict[str, Any]:
         """应用联合分析的题型建议；教师确认的题型只登记冲突不改数据。
 
@@ -778,32 +781,36 @@ class QuestionBankWriteService:
                 if local_type == suggested:
                     audit["action"] = "unchanged"
                 else:
-                    conn.execute(
-                        """
-                        UPDATE questions
-                        SET question_type = ?,
-                            updated_at = datetime('now','localtime')
-                        WHERE id = ? AND is_deleted = 0
-                        """,
-                        (suggested, question_id),
-                    )
+                    if (analysis_question is not None
+                            and local_type != str(analysis_question.tagging_context.question_type or "").strip()):
+                        raise ValueError("作答形式已变化，请重新核对题目。")
+                    conn.execute("SAVEPOINT apply_question_type")
+                    try:
+                        conn.execute(
+                            "UPDATE questions SET question_type=?, updated_at=datetime('now','localtime') WHERE id=?",
+                            (suggested, question_id),
+                        )
+                        compatible_type = local_type in LEGACY_ESSAY_TYPES and suggested == "解答题"
+                        if not compatible_type or analysis_question is not None:
+                            saved = refresh_question_content_source(conn, self.db_path, self.data_root, question_id,
+                                                                    compatible_type=compatible_type)
+                            if analysis_question is not None and (saved is None or saved.source_content_hash !=
+                                    analysis_question.with_question_type(suggested).source_content_hash):
+                                raise ValueError("题目内容已变化，请重新核对题目。")
+                        if analysis_question is not None:
+                            from question_bank.training_criteria.repository import CombinedAnalysisRepository
+
+                            CombinedAnalysisRepository(self.db_path).record_type_correction(
+                                conn, operation_id, analysis_question, {**audit, "action": "applied"},
+                            )
+                    except Exception:
+                        conn.execute("ROLLBACK TO apply_question_type")
+                        raise
+                    finally:
+                        conn.execute("RELEASE apply_question_type")
                     audit["action"] = "applied"
                     if batch is not None:
                         batch.question_inputs.pop(question_id, None)
-                    # 题型变化影响判定点来源摘要；同事务标记旧版本失效，
-                    # 单题输入读取失败不阻挡本次保存。
-                    try:
-                        from question_bank.training_criteria.versioning import (
-                            sync_criterion_source,
-                        )
-                        sync_criterion_source(
-                            self.db_path, self.data_root, conn, question_id,
-                        )
-                    except Exception:
-                        LOGGER.debug(
-                            "criterion source sync skipped for question %s",
-                            question_id, exc_info=True,
-                        )
                 if subtype is not None:
                     manual_subtype = conn.execute(
                         """
@@ -1257,9 +1264,6 @@ class QuestionBankWriteService:
         normalized = {int(qid): str(text).strip() for qid, text in answers.items()}
         if not normalized or any(not text for text in normalized.values()):
             raise ValueError("Reference answers must be nonblank")
-        from question_bank.services.duplicate_analysis_copy_service import upsert_content_index
-        from question_bank.training_criteria.versioning import sync_criterion_source
-
         with connect(self.db_path, data_root=self.data_root) as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed: list[int] = []
@@ -1282,13 +1286,7 @@ class QuestionBankWriteService:
                     (normalized[question_id], question_id),
                 )
                 _touch_question(conn, question_id)
-                upsert_content_index(conn, question_id=question_id, key="")
-                conn.execute(
-                    "UPDATE question_error_patterns SET confirm_token='source-stale' "
-                    "WHERE question_id=? AND source='ai_predicted'",
-                    (question_id,),
-                )
-                sync_criterion_source(self.db_path, self.data_root, conn, question_id)
+                refresh_question_content_source(conn, self.db_path, self.data_root, question_id)
             return {
                 question_id: question_revision(conn, question_id)
                 for question_id in normalized
@@ -2096,6 +2094,48 @@ def _touch_question(conn: sqlite3.Connection, question_id: int) -> None:
         """,
         (question_id,),
     )
+
+
+def refresh_question_content_source(
+    conn: sqlite3.Connection, db_path: Path, data_root: Path, question_id: int, *,
+    compatible_type: bool = False,
+) -> QuestionAnalysisInput | None:
+    """Refresh saved eligibility in the transaction that changes question content."""
+    from question_bank.services.duplicate_analysis_copy_service import upsert_content_index
+    from question_bank.services.standard_difficulty import compatible_difficulty_content_hashes, invalidate_difficulty_source
+    from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
+    from question_bank.solution_evidence.part_assessments import current_inputs, input_source_hashes
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from question_bank.training_criteria.analysis import source_content_hash_reuse
+    from question_bank.training_criteria.versioning import TrainingCriterionModule
+
+    with source_content_hash_reuse():
+        question = current_inputs(db_path, [question_id], conn, data_root=data_root, load_failures={}).get(question_id)
+        if compatible_type:
+            return question
+        evidence_hashes = ()
+        difficulty_hashes = ()
+        if question is not None:
+            source = input_source_hashes(question)
+            evidence_hashes = (source.current, *source.compatible, *(value for _, value in source.legacy))
+            row = dict(conn.execute("SELECT * FROM questions WHERE id=?", (question_id,)).fetchone())
+            difficulty_hashes = compatible_difficulty_content_hashes(row, analysis_input=question)
+        TrainingCriterionModule(db_path, data_root=data_root).sync_source(
+            question_id, question, connection=conn,
+        )
+        evidence_changed = SolutionEvidenceRepository(db_path, data_root=data_root).invalidate_source(
+            question_id, compatible_hashes=evidence_hashes, connection=conn,
+        )
+        invalidate_difficulty_source(conn, question_id, compatible_fingerprints=difficulty_hashes)
+        if evidence_changed:
+            refresh_question_scope_summary(conn, question_id, db_path=db_path, data_root=data_root)
+    upsert_content_index(conn, question_id=question_id, key="")
+    conn.execute(
+        "UPDATE question_error_patterns SET confirm_token='source-stale' "
+        "WHERE question_id=? AND source='ai_predicted'",
+        (question_id,),
+    )
+    return question
 
 
 def _safe_client_filename(filename: str) -> str:

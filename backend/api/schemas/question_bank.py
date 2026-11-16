@@ -725,6 +725,7 @@ class TrainingCriterionBackfillCreateRequest(_QuestionBankModel):
 
 class TrainingCriterionBackfillRetryRequest(_QuestionBankModel):
     request_token: str = Field(pattern=r"^[0-9a-fA-F]{32}$")
+    recover_only: bool = False
     question_ids: list[int] | None = Field(
         default=None,
         min_length=1,
@@ -908,6 +909,7 @@ class TaxonomySuggestionCreateRequest(_QuestionBankModel):
 
 class TaxonomySuggestionRetryRequest(_QuestionBankModel):
     request_token: str = Field(pattern=r"^[0-9a-fA-F]{32}$")
+    proposal_ids: list[str] | None = Field(default=None, min_length=1, max_length=200)
 
 
 class TaxonomySuggestionDecision(_QuestionBankModel):
@@ -1028,6 +1030,9 @@ class TaxonomySuggestionBatchPreviewResponse(_QuestionBankModel):
 
 
 class TaxonomyReviewOperationResponse(_QuestionBankModel):
+    # Internal receipt fields are not part of the operation response.
+    model_config = ConfigDict(extra="ignore")
+
     operation_id: str
     request_token: str
     status: str
@@ -1097,6 +1102,7 @@ class ClassificationPrepareRequest(_QuestionBankModel):
 class ClassificationOrganizeRequest(ClassificationPrepareRequest):
     input_fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')
     client_request_token: str = Field(pattern=r'^[0-9a-f]{32}$')
+    recover_only: bool = False
 
 
 class ClassificationPublishRequest(_QuestionBankModel):

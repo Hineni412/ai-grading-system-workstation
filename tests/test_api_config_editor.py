@@ -260,7 +260,7 @@ def _assert_safe_editor(body: dict, tmp_path: Path) -> None:
     assert body["revision"]
 
 
-def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) -> None:
+def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, monkeypatch) -> None:
     client, db, _manager, tmp_path = editor_env
     source_payload = _payload()
     source_payload['rubric']['questions'][0]['parts'][0]['part_label'] = '（1）①'
@@ -332,6 +332,241 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
 
     import fitz
 
+    from backend.answer_regions import answer_region_commit_service
+    from backend.answer_regions.answer_region_draft_service import (
+        AnswerRegionDraftService,
+        legacy_template_content_hash,
+    )
+    from backend.api.dependencies import get_templates_dir
+
+    templates_dir = tmp_path / "templates"
+    monkeypatch.setitem(client.app.dependency_overrides, get_templates_dir, lambda: templates_dir)
+    monkeypatch.setattr(path_manager.get_path_manager(), "_data_root", tmp_path)
+    session_url = f"/api/sessions/{session_id}"
+    draft_file = templates_dir / f"session_{session_id}" / "region_draft.json"
+    upload_headers = {"Content-Type": "application/pdf", "X-Upload-Filename": "TEST-template.pdf"}
+
+    def two_page_template(label: str) -> bytes:
+        with fitz.open() as document:
+            document.new_page(width=384, height=512).insert_text((24, 32), f"{label} page 1")
+            document.new_page(width=512, height=384).insert_text((32, 24), f"{label} page 2")
+            return document.tobytes()
+
+    uploaded_template = client.post(f"{session_url}/template?first_page_role=front",
+                                    content=two_page_template("Original"), headers=upload_headers)
+    assert uploaded_template.status_code == 201, uploaded_template.text
+    original = uploaded_template.json()
+    box = {"region_uuid": "TEST-q6", "page": "front", "region_order": 1,
+           "x": 24, "y": 30, "w": 116, "h": 54, "mapped_question_id": "Q6",
+           "mapping_status": "manual", "is_confirmed": False, "multi_region_confirmed": True}
+    draft = client.put(f"{session_url}/regions/draft", json={
+        "revision": 1, "expected_revision": 0, "regions": [box],
+        "expected_template_fingerprint": original["template_fingerprint"],
+    })
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["issues"] == []
+    assert client.get(f"{session_url}/regions/readiness").json()["template_ready"] is False
+
+    save_draft = AnswerRegionDraftService.save
+    injected = False
+
+    def fail_first_swap_save(self, **kwargs):
+        nonlocal injected
+        if kwargs["revision"] == 2 and not injected:
+            injected = True
+            raise OSError("TEST interrupted draft sync")
+        return save_draft(self, **kwargs)
+
+    monkeypatch.setattr(AnswerRegionDraftService, "save", fail_first_swap_save)
+    swap_url = f"{session_url}/template/page-assignment"
+    swap_request = {"first_page_role": "back",
+                    "expected_template_fingerprint": original["template_fingerprint"]}
+    first_swap = client.put(swap_url, json=swap_request)
+    assert first_swap.status_code == 200, first_swap.text
+    assert first_swap.json()["changed"] is True and first_swap.json()["draft_sync_pending"] is True
+    assert first_swap.json()["template"]["first_page_role"] == "back"
+    swapped_fingerprint = first_swap.json()["template"]["template_fingerprint"]
+    interrupted = json.loads(draft_file.read_text(encoding="utf-8"))
+    assert (interrupted["revision"], interrupted["template_fingerprint"], interrupted["regions"]) == (
+        1, original["template_fingerprint"], [box]
+    )
+    pending = client.get(f"{session_url}/regions/workspace").json()["draft"]
+    assert pending["status"] == "swap_pending" and pending["regions"] == []
+    recovered = client.put(swap_url, json=swap_request)
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["changed"] is False and recovered.json()["draft_sync_pending"] is False
+    assert recovered.json()["template"]["template_fingerprint"] == swapped_fingerprint
+    assert client.put(swap_url, json=swap_request).json() == recovered.json()
+    stored = json.loads(draft_file.read_text(encoding="utf-8"))
+    switched_box = {**box, "page": "back"}
+    assert (stored["revision"], stored["template_fingerprint"], stored["regions"]) == (
+        2, swapped_fingerprint, [switched_box]
+    )
+
+    replacement = client.post(f"{session_url}/template?first_page_role=front",
+                              content=two_page_template("Replacement"), headers=upload_headers)
+    assert replacement.status_code == 201, replacement.text
+    template = replacement.json()
+    fingerprint = template["template_fingerprint"]
+    assert fingerprint != swapped_fingerprint
+    reuse_workspace = client.get(f"{session_url}/regions/workspace").json()
+    assert reuse_workspace["draft"]["status"] == "compatible"
+    assert reuse_workspace["draft"]["needs_template_check"] is True
+    assert reuse_workspace["draft"]["regions"] == [switched_box]
+    assert json.loads(draft_file.read_text(encoding="utf-8")) == stored
+
+    current_assignment = {"first_page_role": "back", "expected_template_fingerprint": fingerprint}
+    different_images = client.put(swap_url, json=current_assignment)
+    assert different_images.status_code == 409
+    assert different_images.json()["error"]["code"] == "template_page_assignment_draft_conflict"
+    assert json.loads(draft_file.read_text(encoding="utf-8")) == stored
+
+    # A legacy manifest and draft used the image-content hash. The user can
+    # continue the saved boxes and bind them to the current page order.
+    front, back = map(Path, json.loads(fingerprint))
+    legacy_fingerprint = legacy_template_content_hash(front, back)
+    manifest_file = front.with_name("template_upload_manifest.json")
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest_file.write_text(json.dumps({**manifest, "template_fingerprint": legacy_fingerprint}),
+                             encoding="utf-8")
+    draft_service = AnswerRegionDraftService(draft_file.parent)
+    save_draft(draft_service, session_id=session_id, template_fingerprint=legacy_fingerprint,
+               revision=2, regions=[switched_box])
+    legacy = client.put(swap_url, json=current_assignment)
+    assert legacy.status_code == 409 and legacy.json()["error"]["code"] == "template_page_assignment_draft_conflict"
+    assert client.get(f"{session_url}/regions/workspace").json()["draft"]["regions"] == [switched_box]
+    assert client.put(f"{session_url}/regions/draft", json={
+        "revision": 3, "expected_revision": 2, "regions": [switched_box],
+        "expected_template_fingerprint": fingerprint,
+    }).status_code == 200
+    swapped = client.put(swap_url, json=current_assignment)
+    assert swapped.status_code == 200 and swapped.json()["draft_sync_pending"] is False
+    template = swapped.json()["template"]
+    fingerprint = template["template_fingerprint"]
+    switched_box = {**switched_box, "page": "front"}
+    legacy_rebound = client.get(f"{session_url}/regions/workspace").json()["draft"]
+    assert (legacy_rebound["revision"], legacy_rebound["regions"]) == (4, [switched_box])
+
+    changed = _payload()
+    for key in ("rubric", "answer_key"):
+        question = changed[key]["questions"][-1]
+        question["question_id"] = "Q7"
+        part = question["parts"][0]
+        part["part_id"] = "Q7-P1"
+        for step in part.get("steps", []):
+            step["step_id"] = "Q7-P1-S1"
+    assert client.put(f"{session_url}/config", json=changed).status_code == 200
+    workspace = client.get(f"{session_url}/regions/workspace").json()
+    assert workspace["template_ready"] is False
+    assert [(issue["code"], issue["region_uuid"], issue["question_id"]) for issue in workspace["issues"]] == [
+        ("unknown_question_id", box["region_uuid"], "Q6")
+    ]
+    assert "Q7" in workspace["automatic_candidates"] and "Q6" not in workspace["automatic_candidates"]
+    commit_url = f"{session_url}/regions/commit"
+    commit_request = {
+        "image_sizes": {page: [value["width"], value["height"]] for page, value in template["pages"].items()},
+        "expected_template_fingerprint": fingerprint,
+        "expected_draft_revision": 4,
+        "regions": [switched_box],
+    }
+    invalid = client.post(commit_url, json=commit_request).json()
+    assert invalid["committed"] is False and invalid["issues"] == workspace["issues"]
+    repaired_box = {**switched_box, "mapped_question_id": "Q7"}
+    repaired = client.put(f"{session_url}/regions/draft", json={
+        "revision": 5, "expected_revision": 4, "regions": [repaired_box],
+        "expected_template_fingerprint": fingerprint,
+    })
+    assert repaired.status_code == 200 and repaired.json()["issues"] == []
+    later_box = {**repaired_box, "x": 81}
+    draft_url = f"{session_url}/regions/draft"
+    later_request = {
+        "revision": 6, "expected_revision": 5, "regions": [later_box],
+        "expected_template_fingerprint": fingerprint,
+    }
+    assert client.put(draft_url, json=later_request).status_code == 200
+    stale_confirmation = {**commit_request, "expected_draft_revision": 5, "regions": [repaired_box]}
+    stale_response = client.post(commit_url, json=stale_confirmation)
+    assert stale_response.status_code == 409
+    assert stale_response.json()["error"]["code"] == "region_draft_revision_conflict"
+    legacy_confirmation = {key: value for key, value in stale_confirmation.items() if key != "expected_draft_revision"}
+    assert client.post(commit_url, json=legacy_confirmation).status_code == 409
+    current_workspace = client.get(f"{session_url}/regions/workspace").json()
+    assert (current_workspace["draft"]["revision"], current_workspace["draft"]["regions"]) == (6, [later_box])
+    assert current_workspace["formal_regions"] == []
+    assert current_workspace["template"]["regions_snapshot_pending"] is False
+    assert client.put(draft_url, json={**later_request, "revision": 7, "expected_revision": 6,
+                                      "regions": [repaired_box]}).status_code == 200
+    current_confirmation = {**stale_confirmation, "expected_draft_revision": 7}
+
+    publish_snapshot = answer_region_commit_service._atomic_write_json
+    interrupted_snapshot = False
+
+    def fail_first_snapshot(path, data):
+        nonlocal interrupted_snapshot
+        if path.name.startswith("regions_confirmed_") and not interrupted_snapshot:
+            interrupted_snapshot = True
+            raise OSError("TEST interrupted snapshot publication")
+        return publish_snapshot(path, data)
+
+    monkeypatch.setattr(answer_region_commit_service, "_atomic_write_json", fail_first_snapshot)
+    result = client.post(commit_url, json=current_confirmation).json()
+    assert result["committed"] is True and result["snapshot_pending"] is True
+    pending_workspace = client.get(f"{session_url}/regions/workspace").json()
+    assert pending_workspace["template_ready"] is False
+    assert pending_workspace["template"]["regions_snapshot_pending"] is True
+    assert pending_workspace["formal_regions"][0]["mapped_question_id"] == "Q7"
+    ready_url = f"{session_url}/regions/readiness"
+    assert client.get(ready_url).json()["template_ready"] is False
+    pending_file = json.loads(draft_file.read_text(encoding="utf-8"))
+    pending_draft_write = client.put(draft_url, json={**later_request, "revision": 8, "expected_revision": 7})
+    assert pending_draft_write.status_code == 409
+    assert pending_draft_write.json()["error"]["code"] == "region_snapshot_pending"
+    assert json.loads(draft_file.read_text(encoding="utf-8")) == pending_file
+    pending_commit = client.post(commit_url, json={**commit_request, "regions": [later_box]})
+    assert pending_commit.status_code == 409
+    assert pending_commit.json()["error"]["code"] == "region_snapshot_pending"
+    assert client.delete(f"{session_url}/regions/draft").status_code == 409
+    before_swap = db.templates.get_session_template(session_id)
+    pending_swap = client.put(swap_url, json={"first_page_role": "front",
+                                             "expected_template_fingerprint": fingerprint})
+    assert pending_swap.status_code == 409
+    assert pending_swap.json()["error"]["code"] == "region_snapshot_pending"
+    assert db.templates.get_session_template(session_id) == before_swap
+    assert json.loads(draft_file.read_text(encoding="utf-8")) == pending_file
+    retry_url = f"{session_url}/regions/snapshot/retry"
+    retry_request = {"expected_template_fingerprint": fingerprint}
+    retry = client.post(retry_url, json=retry_request).json()
+    assert retry["committed"] is True and retry["snapshot_pending"] is False
+    assert client.get(ready_url).json()["template_ready"] is True
+    workflow = json.loads(draft_file.with_name("workflow_state.json").read_text(encoding="utf-8"))
+    assert workflow["template_ready"] is True
+    assert not draft_file.exists()
+
+    # Reproduce a newer draft already saved by an older application while
+    # confirmation was pending. Recovery publishes the original formal boxes.
+    interrupted_snapshot = False
+    assert client.post(commit_url, json={**current_confirmation, "expected_draft_revision": 0}).json()["snapshot_pending"]
+    save_draft(draft_service, session_id=session_id, template_fingerprint=fingerprint,
+               revision=8, regions=[later_box])
+    retry = client.post(retry_url, json=retry_request).json()
+    assert retry["committed"] is True and retry["snapshot_pending"] is False
+    recovered = client.get(f"{session_url}/regions/workspace").json()
+    assert recovered["template_ready"] is True and recovered["formal_regions"][0]["x"] == 24
+    assert (recovered["draft"]["revision"], recovered["draft"]["regions"]) == (8, [later_box])
+
+    # Publishing new scoring criteria cancels an earlier pending confirmation.
+    interrupted_snapshot = False
+    assert client.post(commit_url, json={**current_confirmation, "expected_draft_revision": 8,
+                                        "regions": [later_box]}).json()["snapshot_pending"]
+    before_config_change = json.loads(draft_file.read_text(encoding="utf-8"))
+    assert client.put(f"{session_url}/config", json=_payload()).status_code == 200
+    expired_snapshot = client.post(retry_url, json=retry_request).json()
+    assert expired_snapshot["committed"] is False and expired_snapshot["snapshot_pending"] is False
+    refreshed = client.get(f"{session_url}/regions/workspace").json()
+    assert not refreshed["template_ready"] and refreshed["draft"]["revision"] == 8
+    assert [(issue["code"], issue["question_id"]) for issue in refreshed["issues"]] == [("unknown_question_id", "Q7")]
+    assert json.loads(draft_file.read_text(encoding="utf-8")) == before_config_change
+
     def _pdf_bytes(rows: list[tuple[tuple[float, float], str]]) -> bytes:
         document = fitz.open()
         page = document.new_page()
@@ -355,14 +590,20 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
         ((72, 180), "4. 解：由题意得。"),
     ])
 
-    # 旧版清单没有答案文件名，单文件上传保持原有加载行为。
+    # 单文件内的答案也有独立题号，上传与重进时使用同一匹配结果。
     paper_only = client.post(
         f"/api/sessions/{session_id}/config/sources",
-        content=paper_bytes,
+        content=_pdf_bytes([
+            ((72, 72), "1. What is 1+1? A.1 B.2"),
+            ((72, 100), "2. What is 2+2? A.3 B.4"),
+            ((72, 190), "参考答案"), ((72, 220), "1. B"),
+        ]),
         headers={"x-upload-filename": "paper.pdf"},
     )
     assert paper_only.status_code == 201
     assert paper_only.json()["answer_filename"] is None
+    assert [(row["question_id"], row["answer_present"])
+            for row in paper_only.json()["questions"]] == [("Q1", True), ("Q2", False)]
     single_dir = (
         tmp_path / "uploaded" / "config_sources" / f"session-{session_id}"
         / paper_only.json()["source_id"]
@@ -370,9 +611,10 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     old_manifest = json.loads((single_dir / "manifest.json").read_text(encoding="utf-8"))
     assert "answer_safe_filename" not in old_manifest
     service = ConfigSourceService(tmp_path / "uploaded")
-    assert service.load_active_public(session_id=session_id)["source_revision"] == (
-        paper_only.json()["source_revision"]
-    )
+    reopened_source = service.load_active_public(session_id=session_id)
+    assert reopened_source["source_revision"] == paper_only.json()["source_revision"]
+    assert [(row["question_id"], row["answer_present"])
+            for row in reopened_source["questions"]] == [("Q1", True), ("Q2", False)]
 
     uploaded = client.post(
         f"/api/sessions/{session_id}/config/sources",
@@ -391,7 +633,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env) 
     assert {item["question_id"] for item in body["questions"]} == {
         "Q1", "Q2", "Q3", "Q4",
     }
-    assert all(item["has_answer_asset"] for item in body["questions"])
+    assert all(item["has_answer_asset"] and item["answer_present"] for item in body["questions"])
 
     source_dir = (
         tmp_path / "uploaded" / "config_sources" / f"session-{session_id}"
@@ -670,7 +912,10 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
             {"part_id": "Q1(P1)", "steps": [merged, added, explicit_step(rows[2])]},
             {"part_id": "Q1(P2)", "steps": [explicit_step(rows[3])]},
         ]}
-    request = {"revision": original["revision"], "edits": [], "commands": [command]}
+    request = {"revision": original["revision"], "edits": [
+        {"row_id": rows[2]["row_id"], "answer_only_max_score": None},
+        {"row_id": rows[3]["row_id"], "score": rows[3]["score"]},
+    ], "commands": [command]}
     conflict = copy.deepcopy(request)
     conflict["commands"][0]["parts"][0]["steps"][0]["evidence"]["links"].append(
         {"stable_key": skills[1], "role": "direct", "weight": 0.7})
@@ -695,16 +940,38 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
 
     before = db.sessions.get_grading_session(session_id)
     original_link_write = evidence_save.replace_point_links
+    real_write = evidence_save.write_json_atomic
+    status_url = url + "?evidence_operation_id=TEST-adjacent-merge"
+    absent_url = url + "?evidence_operation_id=TEST-unknown-operation"
+    assert client.get(absent_url).json()["evidence_save"] == {"bank_saved": False, "config_saved": False}
 
     def fail_bank_write(*_args, **_kwargs):
         raise RuntimeError("TEST-bank-write-failed")
 
     monkeypatch.setattr(evidence_save, "replace_point_links", fail_bank_write)
     assert client.put(url, json=request).status_code == 500
+    uncommitted = client.get(status_url).json()["evidence_save"]
+    assert not uncommitted["bank_saved"] and not uncommitted["config_saved"]
     assert SolutionEvidenceRepository(bank).latest(1)["evidence_version_id"] == old_version
     assert db.sessions.get_grading_session(session_id)["rubric_path"] == before["rubric_path"]
     monkeypatch.setattr(evidence_save, "replace_point_links", original_link_write)
-    failed = client.put(url, json=request)
+
+    def lose_bank_receipt(path, payload):
+        if Path(path).name.startswith("evidence-edit-") and payload.get("bank_saved"):
+            raise OSError("TEST-bank-committed-before-receipt")
+        return real_write(path, payload)
+
+    monkeypatch.setattr(evidence_save, "write_json_atomic", lose_bank_receipt)
+    assert client.put(url, json=request).status_code == 500
+    interrupted = client.get(status_url).json()
+    assert interrupted["revision"] == original["revision"]
+    status = interrupted["evidence_save"]
+    assert status == {"bank_saved": True, "config_saved": False, "request": request}
+    recovered_request = status["request"]
+
+    monkeypatch.setattr(evidence_save, "write_json_atomic", real_write)
+    monkeypatch.setattr(evidence_save, "replace_point_links", fail_bank_write)
+    failed = client.put(url, json=recovered_request)
     assert failed.status_code == 500
     assert db.sessions.get_grading_session(session_id)["rubric_path"] == before["rubric_path"]
     assert load_snapshot(tmp_path / "uploaded", session_id)["questions"]["Q1"]["source_evidence_version_id"] == old_version
@@ -719,7 +986,12 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
         assert conn.execute("SELECT approved_version_id FROM training_criterion_heads WHERE question_id=1").fetchone()[0] == new_version
 
     monkeypatch.setattr(manager.store, "update_session_config_if_idle", original_bind)
-    real_write = evidence_save.write_json_atomic
+    stage_snapshot = evidence_save.stage_snapshot_publication
+
+    def unexpected_snapshot_write(*_args, **_kwargs):
+        pytest.fail("already staged snapshot must be reused")
+
+    monkeypatch.setattr(evidence_save, "stage_snapshot_publication", unexpected_snapshot_write)
 
     def lose_final_receipt(path, payload):
         if Path(path).name.startswith("evidence-edit-") and payload.get("completed"):
@@ -730,6 +1002,8 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     lost_response = client.put(url, json=request)
     assert lost_response.status_code == 500
     authoritative = client.get(url).json()
+    complete_status = {"bank_saved": True, "config_saved": True, "request": request}
+    assert client.get(status_url).json()["evidence_save"] == complete_status
     saved_rows = [row for row in authoritative["rows"] if row["question_id"] == "Q1"]
     assert all(row["evidence"]["operation_id"] == "TEST-adjacent-merge" for row in saved_rows)
     assert [row["step_id"] for row in saved_rows] == ["S12", "S-new", "S3", "S1"]
@@ -756,11 +1030,24 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     reused = copy.deepcopy(request)
     reused["commands"][0]["parts"][0]["steps"][0]["core_goal"] = "TEST-other-content"
     assert client.put(url, json=reused).status_code == 422
+    monkeypatch.setattr(evidence_save, "stage_snapshot_publication", stage_snapshot)
     assert history_path.read_bytes() == history_bytes
     score_only = client.put(url, json={"revision": authoritative["revision"], "edits": [
         {"row_id": saved_rows[0]["row_id"], "score": 5}], "commands": []})
     assert score_only.status_code == 200, score_only.json()
     assert score_only.json()["rows"][0]["evidence"]["version_id"] == new_version
+    replay = client.put(url, json=request)
+    assert replay.json()["revision"] == score_only.json()["revision"]
+    assert client.get(status_url).json()["evidence_save"] == complete_status
+    with monkeypatch.context() as mapping_read:
+        def unavailable_template(*_args, **_kwargs):
+            raise OSError("TEST-template-read-unavailable")
+
+        mapping_read.setattr(db.templates, "is_template_ready", unavailable_template)
+        replay = client.put(url, json=request)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["save_result"]["config_saved"] is True
+        assert replay.json()["save_result"]["mapping_status"] == "reconfirm_required"
     assert SolutionEvidenceRepository(bank).latest(1)["evidence"] == bank_after_failure
     assert db.sessions.get_grading_session(session_id)["question_bank_sync_state"] == "ready"
     from backend.jobs.question_bank_repair import repair_preview
@@ -806,6 +1093,18 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     assert blocked.status_code == 422
     assert db.results.get_result_details(result_id) == results_before
     assert SolutionEvidenceRepository(bank).latest(1) == newer_bank
+
+    from question_bank.services.question_write_service import QuestionBankWriteService
+    from question_bank.solution_evidence.part_assessments import load_profiles
+
+    exam_snapshot = load_snapshot(tmp_path / "uploaded", session_id)
+    writer = QuestionBankWriteService(bank, data_root=tmp_path)
+    writer.replace_reference_answers({1: "TEST-修订参考答案"}, expected_revisions={1: writer.get_revision(1)})
+    assert not load_profiles(bank, [1])
+    assert load_snapshot(tmp_path / "uploaded", session_id) == exam_snapshot
+    assert history_path.read_bytes() == history_bytes
+    assert db.reviews.list_teacher_score_locks(session_id) == locks_before
+    assert db.results.get_result_details(result_id) == results_before
 
 
 def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(editor_env) -> None:
@@ -1343,9 +1642,9 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
 
 
 def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
-        tmp_path: Path):
+        tmp_path: Path, monkeypatch):
     """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
-    state = {'a': 0, 'omit': True}
+    state = {'a': 0, 'omit': True, 'regenerate': False}
 
     def a_reply(kind, kwargs, prompt):
         if kind == 'A':
@@ -1359,6 +1658,10 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     'primary_type_id': '',
                     'secondary_type_ids': [], 'proposed_type_name': '',
                     'reason': 'TEST-已核对全部候选题型无合适项'}
+                if state['regenerate']:
+                    point = item['solution_evidence']['parts'][0]['evidence_points'][0]
+                    point["equivalent_rules"] = ["TEST-接受小写 b"]
+                    item["solution_evidence"]["auxiliary_rules"] = ["TEST-原分析返回保留"]
             return json.dumps({'results': items}, ensure_ascii=False)
         body = _exam_flow__b_reply(kind, kwargs, prompt)
         # While omit is set, one question's B reply is always dropped so the
@@ -1438,7 +1741,29 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
 
     # Paid resume with the exact plan runs B only for the gap and completes.
     # It chains off the free resume (one retry per source job).
+    from backend.jobs import config_generation as generation
+    from question_bank.services import intake_classification
+
+    real_publish = generation._publish_config_generation
+
+    def stop_before_publish(**_kwargs):
+        raise OSError("TEST-publication-interrupted")
+
+    monkeypatch.setattr(generation, "_publish_config_generation", stop_before_publish)
     state['omit'] = False
+    actual_receive = intake_classification.apply_completion
+    received_batches = set()
+
+    def stop_before_receiving_link(*args, **kwargs):
+        item = args[2]
+        request_id = item.get("request_id")
+        if request_id and request_id not in received_batches:
+            received_batches.add(request_id)
+            if len(received_batches) == 2:
+                raise OSError("TEST-link-return-stored-before-business-write")
+        return actual_receive(*args, **kwargs)
+
+    monkeypatch.setattr(intake_classification, "apply_completion", stop_before_receiving_link)
     paid = client.post(
         f"/api/sessions/{session_id}/config/generate/retry",
         json={"source_job_id": free_job.id, "local_only": True,
@@ -1446,52 +1771,500 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert paid.status_code == 202, paid.text
     paid_job = manager.get(paid.json()["id"])
     manager.wait(paid_job.id, timeout=120)
-    paid_result = manager.get(paid_job.id).result
-    assert paid_result.get('exam_intake_complete') is True
+    completed = manager.get(paid_job.id)
+    assert completed.result.get('exam_intake_complete') is False
     b_calls = [call for call in calls[calls_before:] if call['kind'] == 'B']
     assert 1 <= len(b_calls) <= int(plan['request_limit'])
+
+    monkeypatch.setattr(intake_classification, "apply_completion", actual_receive)
+    calls_before_receiving = len(calls)
+    run_generation = generation._run_config_generation_job_impl
+
+    def stop_before_receipt_recovery(**_kwargs):
+        raise OSError("TEST-stopped-before-reading-parent-receipt")
+
+    monkeypatch.setattr(generation, "_run_config_generation_job_impl", stop_before_receipt_recovery)
+    first_receive = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": paid_job.id, "local_only": True},
+    )
+    assert first_receive.status_code == 202, first_receive.text
+    first_receive_id = first_receive.json()["id"]
+    manager.wait(first_receive_id, timeout=120)
+    assert manager.get(first_receive_id).status == "failed"
+    assert len(calls) == calls_before_receiving
+    monkeypatch.setattr(generation, "_run_config_generation_job_impl", run_generation)
+
+    receive = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": first_receive_id, "local_only": True},
+    )
+    assert receive.status_code == 202, receive.text
+    received_job_id = receive.json()["id"]
+    manager.wait(received_job_id, timeout=120)
+    completed = manager.get(received_job_id)
+    assert completed.result.get("exam_intake_complete") is True, (completed.error, completed.result)
+    assert len(calls) == calls_before_receiving
+    assert completed.status == "failed" and completed.result["outcome"] == "complete"
+    assert not completed.result.get("config_saved")
+
+    monkeypatch.setattr(generation, "_publish_config_generation", real_publish)
+    finalizer = generation._refresh_mapping_and_finalize_job
+
+    def stop_after_binding(*, store, job_id, **_kwargs):
+        running = store.get_job(job_id)
+        assert running.status == "running" and running.stage == "config_mapping"
+        assert running.result["config_saved"] is True
+        raise OSError("TEST-stop-after-config-binding")
+
+    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", stop_after_binding)
+    calls_before_publish = len(calls)
+    publication = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": received_job_id, "local_only": True},
+    )
+    assert publication.status_code == 202, publication.text
+    published_id = publication.json()["id"]
+    manager.wait(published_id, timeout=120)
+    assert len(calls) == calls_before_publish
+    bound = manager.get(published_id)
+    assert bound.status == "failed" and bound.stage == "config_mapping"
+    assert bound.result["config_saved"] is True
+    assert bound.error == "TEST-stop-after-config-binding"
+
+    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", finalizer)
+    restarted_manager = JobManager(manager.store, interrupted_input_root=tmp_path / "uploaded")
+    settled = restarted_manager.get(published_id)
+    assert settled.status == "succeeded", settled.error
+    assert settled.result["mapping_status"] == "not_present"
+    assert settled.result["config_saved"] is True
+    assert len(calls) == calls_before_publish
+    restarted_manager.shutdown()
+
     from backend.config_workspace.publish import load_editor_config
     loaded = load_editor_config(db, session_id)
     assert loaded.configured
     assert float((loaded.payload.get('rubric') or {}).get('total_score')
                  or 0) == 100.0
 
+    from question_bank.solution_evidence.evidence_snapshot import load_snapshot, validate_rubric_evidence_coverage
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
 
-def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env):
-    _client, db, _manager, tmp_path = editor_env
+    upload_config_dir = tmp_path / "uploaded"
+    original = load_snapshot(upload_config_dir, session_id)
+    assert original is not None
+    old_questions = {q["question_id"]: q for q in loaded.payload["rubric"]["questions"]}
+    state['regenerate'] = True
+    request.update(
+        regenerate_question_ids=["Q1"],
+        base_revision=loaded.revision,
+        decisions=[{"question_id": "Q1", "excluded": False, "bank_match": "reanalyze"}],
+    )
+    request.pop("link_authorization")
+    intake = generation._run_exam_paper_intake
+
+    def stop_before_target_intake(**_kwargs):
+        raise OSError("TEST-target-analysis-saved-before-intake")
+
+    def stop_after_target_intake(**kwargs):
+        result = intake(**kwargs)
+        assert result["complete"], result
+        raise OSError("TEST-target-analysis-saved-before-publication-checkpoint")
+
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", stop_before_target_intake)
+    restarted = client.post(f"/api/sessions/{session_id}/config/generate-from-source", json=request)
+    assert restarted.status_code == 202, restarted.text
+    restarted_id = restarted.json()["id"]
+    manager.wait(restarted_id, timeout=120)
+    interrupted = manager.get(restarted_id)
+    assert interrupted.status == "failed" and interrupted.result["outcome"] == "complete"
+    assert interrupted.error == "TEST-target-analysis-saved-before-intake"
+    assert load_editor_config(db, session_id).revision == loaded.revision
+    staged = generation.load_config_generation_input(upload_config_dir, interrupted.payload["input_id"])
+    analysis = generation._load_staged_generation_analysis(upload_config_dir, staged, session_id)
+    assert analysis is not None
+    saved_evidence = analysis.bundle.get("Q1").solution_evidence.to_dict()
+    assert saved_evidence["auxiliary_rules"] == ["TEST-原分析返回保留"], (state["a"], calls[-1]["kind"])
+
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", intake)
+    calls_before_target_resume = len(calls)
+    resumed = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": restarted_id, "local_only": True},
+    )
+    assert resumed.status_code == 202, resumed.text
+    resumed_id = resumed.json()["id"]
+    manager.wait(resumed_id, timeout=120)
+    assert len(calls) == calls_before_target_resume
+    partial = manager.get(resumed_id)
+    assert partial.status == "succeeded" and partial.result["outcome"] == "partial", partial.result
+    assert partial.result["generated_questions"] == partial.result["total_questions"] == 1
+    assert partial.result["exam_intake_failed_source_refs"] == ["Q1"]
+    assert not partial.result.get("config_saved")
+    assert load_editor_config(db, session_id).revision == loaded.revision
+    assert load_snapshot(upload_config_dir, session_id) == original
+    from backend.exam_intake import exam_intake_blocks_progress
+    assert not exam_intake_blocks_progress(db.sessions.get_grading_session(session_id))
+    old_q1 = original["questions"]["Q1"]
+    bank = SolutionEvidenceRepository(tmp_path / "data" / "databases" / "question_bank.db")
+    adopted = bank.latest(old_q1["bank_question_id"])
+    assert adopted["evidence"]["auxiliary_rules"] == saved_evidence["auxiliary_rules"]
+    assert adopted["evidence_version_id"] != old_q1["source_evidence_version_id"]
+
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", stop_after_target_intake)
+    calls_before_target_links = len(calls)
+    plan = partial.result["intake_link_plan"]
+    assert plan["question_count"] == 1
+    paid_target = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": resumed_id, "local_only": True,
+              "link_authorization": {**plan, "confirmed": True}},
+    )
+    assert paid_target.status_code == 202, paid_target.text
+    paid_target_id = paid_target.json()["id"]
+    manager.wait(paid_target_id, timeout=120)
+    target_link_calls = calls[calls_before_target_links:]
+    assert target_link_calls and all(call["kind"] in {"B", "六册"} for call in target_link_calls)
+    for call in target_link_calls:
+        prompt = str(call["prompt"])
+        questions = json.loads(prompt[prompt.index("{"):])["questions"]
+        assert [int(question["question_id"]) for question in questions] == [old_q1["bank_question_id"]]
+    interrupted = manager.get(paid_target_id)
+    assert interrupted.status == "failed" and not interrupted.result.get("config_saved")
+    assert interrupted.error == "TEST-target-analysis-saved-before-publication-checkpoint", interrupted.error
+    assert load_snapshot(upload_config_dir, session_id) == original
+
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", intake)
+    monkeypatch.setattr(generation, "_publish_config_generation", stop_before_publish)
+    calls_before_target_publish = len(calls)
+    target_candidate = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": paid_target_id, "local_only": True},
+    )
+    assert target_candidate.status_code == 202, target_candidate.text
+    target_candidate_id = target_candidate.json()["id"]
+    manager.wait(target_candidate_id, timeout=120)
+    assert len(calls) == calls_before_target_publish
+    prepared_target = manager.get(target_candidate_id)
+    assert prepared_target.status == "failed" and prepared_target.result["publication_pending"] is True
+    assert prepared_target.error == "TEST-publication-interrupted"
+    assert load_editor_config(db, session_id).revision == loaded.revision
+    assert load_snapshot(upload_config_dir, session_id) == original
+
+    monkeypatch.setattr(generation, "_publish_config_generation", real_publish)
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", lambda **_kwargs:
+                        pytest.fail("complete targeted candidate must only publish"))
+    published_target = client.post(
+        f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": target_candidate_id, "local_only": True},
+    )
+    assert published_target.status_code == 202, published_target.text
+    published_target_id = published_target.json()["id"]
+    manager.wait(published_target_id, timeout=120)
+    assert len(calls) == calls_before_target_publish
+    regenerated = manager.get(published_target_id)
+    assert regenerated.status == "succeeded", (regenerated.error, regenerated.result)
+    assert regenerated.result.get("config_saved") is True, regenerated.result
+
+    published = load_editor_config(db, session_id)
+    snapshot = load_snapshot(upload_config_dir, session_id)
+    q1 = next(q for q in published.payload["rubric"]["questions"] if q["question_id"] == "Q1")
+    q1_snapshot = snapshot["questions"]["Q1"]
+    point = q1_snapshot["evidence"]["parts"][0]["evidence_points"][0]
+    assert q1_snapshot["evidence"]["auxiliary_rules"] == saved_evidence["auxiliary_rules"]
+    assert point["equivalent_rules"] == saved_evidence["parts"][0]["evidence_points"][0]["equivalent_rules"]
+    assert q1["parts"][0]["steps"][0]["evidence_point_ids"] == [point["evidence_point_id"]]
+    assert q1["source_evidence_version_id"] == q1_snapshot["source_evidence_version_id"]
+    assert q1["source_evidence_version_id"] != original["questions"]["Q1"]["source_evidence_version_id"]
+    assert q1["max_score"] == old_questions["Q1"]["max_score"]
+    assert all(q == old_questions[q["question_id"]]
+               for q in published.payload["rubric"]["questions"] if q["question_id"] != "Q1")
+    assert all(entry == original["questions"][ref] for ref, entry in snapshot["questions"].items() if ref != "Q1")
+    assert validate_rubric_evidence_coverage(published.payload["rubric"], snapshot) == []
+
+
+def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    from backend.config_workspace.publish import load_editor_config
+    from backend.jobs import question_bank_sync as sync
+    from backend.jobs.manager import JobContext
+    from question_bank.services.question_read_service import QuestionBankReadService
+    from question_bank.services.source_question_link_service import SourceQuestionLinkService
+    from question_bank.solution_evidence import evidence_snapshot
+
+    client, db, manager, tmp_path = editor_env
     session_id = _write_config(tmp_path, db)
-    source_sha256 = "a" * 64
-    store = JobStore(db.db_path)
-    newer_revision = "d" * 64
-    db.sessions.update_question_bank_sync_state(
-        session_id,
-        state="running",
-        details={
-            "config_revision": newer_revision,
-            "job_id": 99,
-            "source_paper_sha256": source_sha256,
-            "stage": "tagging",
-        },
-    )
+    paper = tmp_path / "TEST-sync.docx"
+    paper.write_bytes(b"TEST-synthetic-source")
+    source_sha256 = hashlib.sha256(paper.read_bytes()).hexdigest()
+    db.sessions.bind_grading_session_source(session_id, source_paper_path=str(paper),
+                                           source_paper_sha256=source_sha256)
+    loaded = load_editor_config(db, session_id)
+    store = manager.store
+    job = store.create_job("question_bank_sync", {
+        "session_id": session_id, "mode": "sync", "config_revision": loaded.revision,
+        "source_paper_sha256": source_sha256, "curriculum_volume_id": "bnu24-math-g7-upper",
+        "analysis_artifact_id": "TEST-synthetic-analysis",
+    })
+    store.mark_running(job.id)
+    newer = {
+        "config_revision": "d" * 64, "job_id": 999,
+        "source_paper_sha256": source_sha256, "stage": "tagging",
+    }
+    artifact = SimpleNamespace(source_id="TEST-source", source_revision="TEST-revision")
+    confirm_exam_links = SourceQuestionLinkService.confirm_imported_questions_for_session
+    monkeypatch.setattr(sync, "_load_deferred_artifact", lambda *_args, **_kw: artifact)
+    monkeypatch.setattr(sync.ConfigSourceService, "load_for_generation", lambda *_args, **_kw:
+                        SimpleNamespace(bank_answer_material=lambda: {}))
+    monkeypatch.setattr(sync, "_bank_questions", lambda *_args, **_kw: [])
+    monkeypatch.setattr(SourceQuestionLinkService, "confirm_imported_questions_for_session",
+                        lambda *_args, **_kw: {"confirmed": 1, "unresolved_question_ids": ["Q2"]})
 
-    assert (
-        store.transition_question_bank_sync_state_if_owned(
-            session_id=session_id,
-            job_id=98,
-            source_paper_sha256=source_sha256,
-            config_revision="e" * 64,
-            state="not_started",
-            details={"stage": "stale"},
+    def save_then_lose_ownership(**_kwargs):
+        db.sessions.update_question_bank_sync_state(session_id, state="running", details=newer)
+        return {
+            "outcome": "partial", "requested_count": 6, "tagged_count": 1,
+            "evidence_count": 1, "criteria_count": 1, "successful_question_ids": [1],
+        }
+
+    def must_not_freeze(*_args, **_kwargs):
+        pytest.fail("A stale job cannot publish the exam snapshot")
+
+    monkeypatch.setattr(sync, "_adopt_deferred_analysis", save_then_lose_ownership)
+    monkeypatch.setattr(evidence_snapshot, "freeze_session_evidence_snapshot", must_not_freeze)
+    def run_sync(record, *, imported=None):
+        return sync.run_session_question_bank_sync_job(
+            context=JobContext(record.id, record.job_type, record.payload, store), grading_db=db,
+            question_bank_db_path=tmp_path / "TEST-bank.db", data_root=tmp_path,
+            write_service=SimpleNamespace(stage_upload=lambda **_kw: SimpleNamespace(upload_id="TEST-upload"),
+                                          create_import_request=lambda **_kw: SimpleNamespace(request_id="TEST-import")),
+            question_import_runner=lambda **_kw: imported or {
+                "outcome": "partial", "successful_question_ids": [1], "failed_count": 5,
+            },
+            ai_service_factory=lambda: pytest.fail("sync must use the saved analysis"),
+            taxonomy_governance=object(), analysis_artifact_root=tmp_path / "uploaded",
         )
-        is False
-    )
 
+    result = run_sync(job)
+    assert result["outcome"] == "stale"
+    assert result["imported_count"] == result["tagged_count"] == result["evidence_count"] == 1
+    assert result["unresolved_question_ids"] == ["Q2"]
+    assert "snapshot" in result["missing_steps"] and result["evidence_snapshot_frozen"] is False
     unchanged = db.sessions.get_grading_session(session_id)
     assert unchanged is not None
     assert unchanged["question_bank_sync_state"] == "running"
-    assert json.loads(unchanged["question_bank_sync_details_json"]) == {
-        "config_revision": newer_revision,
-        "job_id": 99,
-        "source_paper_sha256": source_sha256,
-        "stage": "tagging",
+    assert json.loads(unchanged["question_bank_sync_details_json"]) == newer
+
+    db.sessions.update_question_bank_sync_state(session_id, state="not_started", details={})
+    second = store.create_job("question_bank_sync", job.payload)
+    store.mark_running(second.id)
+
+    def fail_after_losing_ownership(**_kwargs):
+        db.sessions.update_question_bank_sync_state(session_id, state="running", details=newer)
+        raise RuntimeError("TEST-sync-save-failed-after-owner-changed")
+
+    monkeypatch.setattr(sync, "_adopt_deferred_analysis", fail_after_losing_ownership)
+    failed = run_sync(second)
+    assert failed["outcome"] == "stale" and failed["retryable"] is False
+    assert failed["imported_count"] == 1
+    assert json.loads(db.sessions.get_grading_session(session_id)["question_bank_sync_details_json"]) == newer
+
+    db.sessions.update_question_bank_sync_state(session_id, state="not_started", details={})
+    old_config = store.create_job("question_bank_sync", {
+        key: value for key, value in job.payload.items() if key != "analysis_artifact_id"
+    })
+    store.mark_running(old_config.id)
+    editor_url = f"/api/sessions/{session_id}/config/editor"
+
+    def import_while_config_changes(**_kwargs):
+        editor = client.get(editor_url).json()
+        row = editor["rows"][0]
+        saved = client.put(editor_url, json={"revision": editor["revision"], "edits": [
+            {"row_id": row["row_id"], "score": row["score"] + 1},
+        ]})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["revision"] != loaded.revision
+        current = db.sessions.get_grading_session(session_id)
+        assert current["question_bank_sync_state"] == "running"
+        assert json.loads(current["question_bank_sync_details_json"])["job_id"] == old_config.id
+        return {"outcome": "complete", "successful_question_ids": [1]}
+
+    monkeypatch.setattr(sync, "_load_deferred_artifact", lambda *_args, **_kwargs: None)
+    invalidated = sync.run_session_question_bank_sync_job(
+        context=JobContext(old_config.id, old_config.job_type, old_config.payload, store), grading_db=db,
+        question_bank_db_path=tmp_path / "TEST-bank.db", data_root=tmp_path,
+        write_service=SimpleNamespace(stage_upload=lambda **_kw: SimpleNamespace(upload_id="TEST-upload"),
+                                      create_import_request=lambda **_kw: SimpleNamespace(request_id="TEST-import")),
+        question_import_runner=import_while_config_changes,
+        ai_service_factory=lambda: pytest.fail("sync must use the saved analysis"),
+        taxonomy_governance=object(), analysis_artifact_root=tmp_path / "uploaded",
+    )
+    assert invalidated["outcome"] == "stale" and invalidated["retryable"] is False
+    assert invalidated["reason"] == "grading_configuration_changed"
+    current = db.sessions.get_grading_session(session_id)
+    assert current["question_bank_sync_state"] == "not_started"
+    assert json.loads(current["question_bank_sync_details_json"])["outcome"] == "stale"
+    job.payload["config_revision"] = load_editor_config(db, session_id).revision
+    monkeypatch.setattr(sync, "_load_deferred_artifact", lambda *_args, **_kwargs: artifact)
+
+    ready = {"intake_required": True, "linked_count": 6}
+    db.sessions.update_question_bank_sync_state(session_id, state="ready", details=ready)
+    no_artifact = {key: value for key, value in job.payload.items() if key != "analysis_artifact_id"}
+    unnecessary = store.create_job("question_bank_sync", no_artifact)
+    store.mark_running(unnecessary.id)
+    skipped = sync.run_session_question_bank_sync_job(
+        context=JobContext(unnecessary.id, unnecessary.job_type, unnecessary.payload, store),
+        grading_db=db, question_bank_db_path=tmp_path / "TEST-bank.db", data_root=tmp_path,
+        write_service=SimpleNamespace(),
+        question_import_runner=lambda **_kw: pytest.fail("complete intake stays usable"),
+        ai_service_factory=lambda: pytest.fail("complete intake needs no analysis"),
+        taxonomy_governance=object(),
+    )
+    assert skipped["reason"] == "intake_already_complete" and skipped["retryable"] is False
+    current = db.sessions.get_grading_session(session_id)
+    assert current["question_bank_sync_state"] == "ready"
+    assert json.loads(current["question_bank_sync_details_json"]) == ready
+    from backend.exam_intake import exam_intake_blocks_progress
+    assert not exam_intake_blocks_progress(current)
+
+    db.sessions.update_question_bank_sync_state(session_id, state="not_started", details={})
+    cancelled = store.create_job("question_bank_sync", job.payload)
+    store.mark_running(cancelled.id)
+    from backend.jobs.manager import JobCancellationRequested
+
+    def cancel_after_adoption(on_committed, **_kwargs):
+        on_committed(sync._committed_adoption_summary([{
+            "question_id": 1, "tag_status": "succeeded", "evidence_status": "succeeded", "criteria_status": "succeeded",
+        }], 2, []))
+        store.request_cancel(cancelled.id)
+        raise JobCancellationRequested("TEST-cancelled-after-one-adoption")
+
+    monkeypatch.setattr(sync, "_adopt_deferred_analysis", cancel_after_adoption)
+    with pytest.raises(JobCancellationRequested) as cancelled_error:
+        run_sync(cancelled, imported={"outcome": "complete", "successful_question_ids": [1, 2]})
+    partial = cancelled_error.value.result
+    assert partial["outcome"] == "partial"
+    assert [partial[key] for key in ("imported_count", "tagged_count", "evidence_count", "criteria_count")] == [2, 1, 1, 1]
+    assert json.loads(db.sessions.get_grading_session(session_id)["question_bank_sync_details_json"])["tagged_count"] == 1
+
+    parent = store.create_job("question_bank_sync", job.payload)
+    previous_result = {
+        "outcome": "partial", "import_complete": True, "imported_count": 3, "question_count": 3,
+        "tagged_count": 1, "evidence_count": 2, "criteria_count": 1,
+        "successful_question_ids": [101], "failed_question_ids": [102, 103],
+        "linked_count": 2, "unresolved_question_ids": ["Q3"],
     }
+    store.finish(parent.id, "succeeded", result=previous_result)
+    retry = store.create_job("question_bank_sync", {**job.payload, "mode": "tag_retry",
+        "retry_of_job_id": parent.id, "question_ids": [102, 103]})
+    already_saved = {"question_id": 101, "tag_status": "succeeded", "evidence_status": "succeeded", "criteria_status": "succeeded"}
+    repeated = sync._committed_adoption_summary([already_saved], 2, [])
+    only_old = sync._merge_tag_retry_result(
+        previous={**previous_result, "tagged_question_ids": [101], "evidence_question_ids": [101, 103],
+                  "criteria_question_ids": [101]},
+        current=repeated, retried_question_ids=[102, 103], links_checked=False,
+    )
+    assert [only_old[key] for key in ("tagged_count", "evidence_count", "criteria_count")] == [1, 2, 1]
+    assert only_old["failed_question_ids"] == [102, 103]
+    assert only_old["unresolved_question_ids"] == ["Q3"] and only_old["linked_count"] == 2
+    without_saved_ids = sync._merge_tag_retry_result(
+        previous=previous_result, current=repeated, retried_question_ids=[102, 103], links_checked=False,
+    )
+    sync._sync_missing_steps(without_saved_ids, 3)
+    assert "evidence_count" in without_saved_ids["unverified_counts"]
+    assert "evidence" not in without_saved_ids["missing_steps"]
+
+    all_three = _payload()
+    for section in ("rubric", "answer_key"):
+        all_three[section]["questions"] = all_three[section]["questions"][:3]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sync, "_load_current_inputs", lambda *_args, **_kwargs:
+                       (replace(load_editor_config(db, session_id), payload=all_three), paper))
+        scoped.setattr(SourceQuestionLinkService, "confirm_imported_questions_for_session",
+                       lambda *_args, **_kwargs: {"confirmed": 3, "unresolved": 0, "unresolved_question_ids": []})
+        prepared_sessions = []
+
+        def saved_status(_service, sid, *, include_question_ids=False):
+            assert include_question_ids is True
+            prepared_sessions.append(sid)
+            return {"tagged_question_ids": [101], "evidence_question_ids": [101, 103], "criteria_question_ids": [101]}
+
+        scoped.setattr(QuestionBankReadService, "session_analysis_status", saved_status)
+        additional = sync._committed_adoption_summary([already_saved, {**already_saved, "question_id": 102}], 2, [])
+
+        def cancel_tag_retry(on_committed, target_question_ids, **_kwargs):
+            assert target_question_ids == {102, 103}
+            on_committed(additional)
+            on_committed({**additional, "successful_question_ids": [102]})
+            store.request_cancel(retry.id)
+            raise JobCancellationRequested("TEST-tag-retry-cancelled-after-Q2")
+
+        scoped.setattr(sync, "_adopt_deferred_analysis", cancel_tag_retry)
+        db.sessions.update_question_bank_sync_state(session_id, state="not_started", details={})
+        store.mark_running(retry.id)
+        with pytest.raises(JobCancellationRequested) as retry_cancelled:
+            run_sync(retry)
+        completed_retry = retry_cancelled.value.result
+        assert prepared_sessions == [session_id]
+
+        from question_bank.database.schema import connect, initialize_database
+
+        bank_path = tmp_path / "TEST-bank.db"
+        initialize_database(bank_path)
+        with connect(bank_path) as conn:
+            conn.executemany("INSERT INTO questions(id,question_number,question_text) VALUES(?,?,?)", [
+                (101, "1", "TEST-Q1"), (102, "2", "TEST-Q2"), (103, "3", "TEST-Q3"),
+            ])
+        links = SourceQuestionLinkService(bank_path)
+        for ref, qid in (("Q1", 101), ("Q2", 102)):
+            links.confirm_link(grading_session_id=session_id, source_question_id=ref,
+                               bank_question_id=qid, link_method="manual", reviewed_by="TEST-teacher")
+        teacher_q2 = links.list_links(session_id)[1]
+        rollback_retry = store.create_job("question_bank_sync", retry.payload)
+        store.mark_running(rollback_retry.id)
+
+        def confirm_with_rollback_records(service, **kwargs):
+            confirmed = confirm_exam_links(service, **{
+                **kwargs, "imported_bank_questions": [{"id": 103, "question_number": "3"}],
+            })
+            assert confirmed["confirmed"] == 3 and confirmed["unresolved_question_ids"] == []
+            assert confirmed["_rollback_changes"] == [{"source_question_id": "Q3", "before": None}]
+            # Exercise restoration of a prior teacher-confirmed row as well.
+            links.confirm_link(grading_session_id=session_id, source_question_id="Q2", bank_question_id=103,
+                               link_method="paper_question_number", evidence={"sync_job_id": rollback_retry.id})
+            confirmed["_rollback_changes"].append({"source_question_id": "Q2", "before": teacher_q2})
+            return confirmed
+
+        scoped.setattr(SourceQuestionLinkService, "confirm_imported_questions_for_session", confirm_with_rollback_records)
+        db.sessions.update_question_bank_sync_state(session_id, state="not_started", details={})
+        with pytest.raises(JobCancellationRequested) as rollback_cancelled:
+            run_sync(rollback_retry)
+        after_rollback = rollback_cancelled.value.result
+        assert after_rollback["linked_count"] == 2 and after_rollback["unresolved_question_ids"] == ["Q3"]
+        assert "links" in after_rollback["missing_steps"] and "snapshot" in after_rollback["missing_steps"]
+        remaining = links.list_links(session_id)
+        assert [(item["source_question_id"], item["bank_question_id"]) for item in remaining] == [("Q1", 101), ("Q2", 102)]
+        assert remaining[1]["reviewed_by"] == "TEST-teacher"
+    assert [completed_retry[key] for key in ("tagged_count", "evidence_count", "criteria_count")] == [2, 3, 2]
+    assert completed_retry["evidence_question_ids"] == [101, 102, 103]
+    assert completed_retry["successful_question_ids"] == [101, 102]
+    assert completed_retry["failed_question_ids"] == [103]
+    assert completed_retry["unresolved_question_ids"] == [] and completed_retry["linked_count"] == 3
+    assert "evidence" not in completed_retry["missing_steps"] and "links" not in completed_retry["missing_steps"]
+
+    gap = {
+        "question_count": 2, "import_complete": True, "imported_count": 2,
+        "tagged_count": 2, "evidence_count": 2, "criteria_count": 2,
+        "linked_count": 2, "evidence_snapshot_frozen": True,
+        "failures": [{"missing_required_fields": ["knowledge_points", "skills"]}],
+    }
+    sync._sync_missing_steps(gap, 2)
+    assert gap["missing_steps"] == ["knowledge_points", "skills"]
+    gap["failures"] = [{"missing_required_fields": ["attributes"]}]
+    sync._sync_missing_steps(gap, 2)
+    assert gap["missing_steps"] == ["tags"]
+    gap.update(failures=[], linked_count=1, unresolved_question_ids=[])
+    sync._sync_missing_steps(gap, 2)
+    assert gap["missing_steps"] == ["links"]

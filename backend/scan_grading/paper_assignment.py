@@ -35,14 +35,22 @@ def corrected_scan_decisions(analysis: dict, decisions: list[dict], assignments:
     # Imported scores have no paper images; an empty path is not a paper identity.
     by_front = {key(row["front_image"]): row for row in assignments
                 if str(row.get("front_image") or "").strip()}
-    result = list(decisions)
+    result = dict(enumerate(decisions))
+    fields = ("group_front_image", "issue_front_image")
+    by_target: dict[str, dict[str, list[int]]] = {field: {} for field in fields}
+    for index, decision in result.items():
+        for field in fields:
+            by_target[field].setdefault(key(decision.get(field)), []).append(index)
+    next_index = len(result)
     for kind, items in (("group", analysis.get("groups", [])), ("issue", analysis.get("issues", []))):
         for item in items:
-            paper = by_front.get(key(item.get("front_image")))
+            front_key = key(item.get("front_image"))
+            paper = by_front.get(front_key)
             if paper is None:
                 continue
             field = "group_front_image" if kind == "group" else "issue_front_image"
-            result = [d for d in result if key(d.get(field)) != key(item["front_image"])]
+            for index in by_target[field].pop(front_key, []):
+                result.pop(index, None)
             decision = {field: str(item["front_image"]),
                         "action": "match" if paper["student_id"] is not None else "pending"}
             if kind == "group":
@@ -52,8 +60,11 @@ def corrected_scan_decisions(analysis: dict, decisions: list[dict], assignments:
                 decision["issue_source_label"] = str(item.get("source_label") or "")
             if paper["student_id"] is not None:
                 decision["student_id"] = paper["student_id"]
-            result.append(decision)
-    return result
+            result[next_index] = decision
+            for target_field in fields:
+                by_target[target_field].setdefault(key(decision.get(target_field)), []).append(next_index)
+            next_index += 1
+    return list(result.values())
 
 
 def overlay_graded_assignments(workspace, session_id: int, analysis: dict, payload: dict) -> None:
@@ -64,24 +75,32 @@ def overlay_graded_assignments(workspace, session_id: int, analysis: dict, paylo
     assignments = graded_paper_assignments(db, session_id)
     decisions = corrected_scan_decisions(analysis, [], assignments)
     public = {(d["target_type"], d["target_id"]): d for d in payload["decisions"]}
+    student_names = {}
+    for paper in assignments:
+        student_names.setdefault(paper["student_id"], paper["student_name"])
     for kind, items in (("group", analysis.get("groups", [])), ("issue", analysis.get("issues", []))):
+        field = "group_front_image" if kind == "group" else "issue_front_image"
+        by_front = {}
+        for decision in decisions:
+            by_front.setdefault(decision.get(field), decision)
+        by_id = {}
+        for row in payload["groups" if kind == "group" else "issues"]:
+            by_id.setdefault(row["id"], row)
         for item in items:
             front = str(item.get("front_image") or "")
-            field = "group_front_image" if kind == "group" else "issue_front_image"
-            decision = next((d for d in decisions if d.get(field) == front), None)
+            decision = by_front.get(front)
             if decision is None:
                 continue
             target_id = workspace._group_id(item) if kind == "group" else str(item.get("issue_id") or "")
             public[(kind, target_id)] = {"target_type": kind, "target_id": target_id,
                                          "action": decision["action"],
                                          **({"student_id": decision["student_id"]} if "student_id" in decision else {})}
-            row = next(row for row in payload["groups" if kind == "group" else "issues"] if row["id"] == target_id)
+            row = by_id[target_id]
             row["assignment_locked"] = True
             row["unclaimed"] = decision["action"] == "pending"
             if kind == "group":
                 row["student_id"] = decision.get("student_id")
-                row["student_name"] = next((p["student_name"] for p in assignments
-                                             if p["student_id"] == decision.get("student_id")), None) or "待认领答卷"
+                row["student_name"] = student_names.get(decision.get("student_id")) or "待认领答卷"
     payload["decisions"] = list(public.values())
 
 

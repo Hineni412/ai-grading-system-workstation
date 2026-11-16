@@ -130,14 +130,14 @@ def is_blank_answer(text: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 def session_bank_context(
-    question_bank_path: Path | None, session_id: int,
+    question_bank_path: Path | None, session_id: int, *, include_related: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """{本场父级题号: {"bank_id", "bank_ids", "linked"}}。
 
     - bank_id：本题在题库的确认关联；bank_ids：含判重副本与同题其他场次
       关联的完整家族集合。
-    - linked：{(其他场次id, 对方父级题号)}，与 class_analysis 的
-      _linked_question_sources 同一套关联口径。
+    - linked：{(其他场次id, 对方父级题号)}。
+    - include_related=False 仅投影本场确认关联，不读取同题副本资料。
     """
     path = Path(question_bank_path) if question_bank_path else None
     if path is None or not path.is_file():
@@ -165,6 +165,17 @@ def session_bank_context(
         ).fetchall()
         if not own:
             return {}
+        own_parent: dict[int, set[str]] = {}
+        for source_qid, bank_id in own:
+            own_parent.setdefault(int(bank_id), set()).add(_parent_qid(str(source_qid)))
+        out: dict[str, dict[str, Any]] = {}
+        for own_bank, parents in own_parent.items():
+            for parent in parents:
+                bucket = out.setdefault(parent, {"bank_id": own_bank, "bank_ids": set(), "linked": set()})
+                bucket["bank_ids"].add(own_bank)
+        if not include_related:
+            return out
+
         graph: dict[int, set[int]] = {}
         if "question_duplicate_links" in tables and "questions" in tables:
             for qid, dup_of in connection.execute(
@@ -172,7 +183,7 @@ def session_bank_context(
             ):
                 graph.setdefault(int(qid), set()).add(int(dup_of))
                 graph.setdefault(int(dup_of), set()).add(int(qid))
-        candidate_ids = {int(bank_id) for _, bank_id in own}
+        candidate_ids = set(own_parent)
         frontier = list(candidate_ids)
         while frontier:
             for linked_id in graph.get(frontier.pop(), ()):
@@ -189,13 +200,8 @@ def session_bank_context(
             identities = exact_identity_map(connection, data_root=path.parent.parent,
                 question_ids=sorted(candidate_ids), persist=False)
             connection.row_factory = None
-        own_parent: dict[int, set[str]] = {}
         families: dict[int, set[int]] = {}
-        for source_qid, bank_id in own:
-            bank_id = int(bank_id)
-            own_parent.setdefault(bank_id, set()).add(_parent_qid(str(source_qid)))
-            if bank_id in families:
-                continue
+        for bank_id in own_parent:
             family = {bank_id}
             key = identities.get(bank_id)
             if key:
@@ -208,14 +214,10 @@ def session_bank_context(
             f" FROM grading_question_links WHERE status='confirmed' AND bank_question_id IN ({marks})",
             all_ids,
         ).fetchall()
-        out: dict[str, dict[str, Any]] = {}
         for own_bank, parents in own_parent.items():
             family = families[own_bank]
             for parent in parents:
-                bucket = out.setdefault(parent, {
-                    "bank_id": own_bank, "bank_ids": set(family), "linked": set(),
-                })
-                bucket["bank_ids"].update(family)
+                out[parent]["bank_ids"].update(family)
         for other_sid, source_qid, bank_id in others:
             if int(other_sid) == int(session_id):
                 continue

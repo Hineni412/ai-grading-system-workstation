@@ -51,6 +51,7 @@ const jobStore = useJobStore()
 const resultsStore = useResultsCenterStore()
 const actionMessage = ref('')
 const actionError = ref('')
+const confirmingReportDeletion = ref(false)
 const originalsAvailable = ref(true)
 const excelSettingsOpen = ref(false)
 const excelForceRegenerate = ref(false)
@@ -93,7 +94,11 @@ watch(() => Object.values(jobStore.jobs).map(j => `${j.id}:${j.status}`).join('|
     else if (personalObservedJobs.delete(job.id)) { void refreshPersonal(); void fileCenter.load(sessionStore.selectedSessionId!) }
   }
 }, {immediate: true})
-onBeforeUnmount(() => { personalController?.abort() })
+let unmounting = false
+onBeforeUnmount(() => {
+  unmounting = true
+  personalController?.abort()
+})
 function exportedPersonal() {
   personalExportOpen.value = false
   actionMessage.value = '已加入右下角任务中心，完成后在那里下载。'
@@ -274,7 +279,7 @@ watch(pendingReportStatusSignal, () => {
       const live = jobStore.jobs[snapshot.id]
       return live !== undefined && TERMINAL_JOB_STATUSES.has(live.status)
     })
-  if (newlyCompleted.length === 0) return
+  if (newlyCompleted.length === 0 || fileCenter.sessionId !== sessionId) return
   for (const job of newlyCompleted) refreshedTerminalReportIds.add(job.id)
   void fileCenter.load(sessionId)
 })
@@ -404,22 +409,30 @@ async function download(job: JobResponse): Promise<void> {
 }
 
 async function deleteReport(job: ReportHistoryJob): Promise<void> {
+  const sessionId = sessionStore.selectedSessionId
+  if (sessionId === null || fileCenter.sessionId !== sessionId) return
+  const inSameScope = fileCenter.captureScope()
+  const isCurrent = () => !unmounting && inSameScope() && sessionStore.selectedSessionId === sessionId
+  confirmingReportDeletion.value = true
   const confirmed = await confirm({
     title: `删除「${reportFilename(job)}」？`,
     message: '删除后，本机不再保留这份报告；之后如需这份报告，要重新生成并再次产生模型调用费用。',
     confirmLabel: '删除',
     danger: true,
-  })
-  if (!confirmed) return
+  }).finally(() => { confirmingReportDeletion.value = false })
+  if (!confirmed || !isCurrent()) return
   actionError.value = ''
   actionMessage.value = ''
   try {
-    const result = await fileCenter.deleteReport(job.id)
+    const result = await fileCenter.deleteReport(job.id, undefined, isCurrent)
+    if (!isCurrent()) return
     actionMessage.value = result.deleted
       ? `已删除：${reportFilename(job)}，释放约 ${formatBytes(result.freed_bytes)}。`
       : '这份报告此前已删除。'
   } catch {
-    actionError.value = '这份报告暂时无法删除，请刷新登记簿后再试。'
+    if (isCurrent()) {
+      actionError.value = '这份报告暂时无法删除，请刷新登记簿后再试。'
+    }
   }
 }
 
@@ -450,7 +463,7 @@ function openReviewNotes(): void {
   })
 }
 
-const dialogOpen = computed(() => excelSettingsOpen.value || personalExportOpen.value)
+const dialogOpen = computed(() => excelSettingsOpen.value || personalExportOpen.value || confirmingReportDeletion.value)
 
 defineExpose({ dialogOpen })
 
@@ -488,6 +501,7 @@ defineExpose({ dialogOpen })
       />
 
       <section
+        v-if="fileCenter.state !== 'error'"
         class="file-section"
         :aria-labelledby="chromeless ? undefined : 'report-files-title'"
         :aria-label="chromeless ? '考试文件' : undefined"
@@ -497,7 +511,7 @@ defineExpose({ dialogOpen })
         </div>
 
         <StatePanel
-          v-if="fileCenter.state === 'loading' && !fileCenter.reportContext"
+          v-if="!fileCenter.reportContext"
           kind="loading"
           title="正在读取文件记录…"
         />

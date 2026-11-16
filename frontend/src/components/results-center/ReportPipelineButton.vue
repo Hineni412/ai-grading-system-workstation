@@ -3,7 +3,7 @@ import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Sparkles } from '@lucide/vue'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
-import { reportPipelineApi, type ReportPipelineStatus } from '../../api/report-pipeline'
+import { reportPipelineApi, reportPipelineOutcome, type ReportPipelineStatus } from '../../api/report-pipeline'
 import { useJobStore } from '../../stores/jobs'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -52,9 +52,16 @@ const themeText = computed(() => {
     ? `错法主题归类 ${themes.pending_patterns} 条（约 ${themes.call_count} 次调用）。`
     : `整理后的错法归成主题（约 ${themes.call_count} 次调用）。`
 })
-// 导入的考试只按作答选项整理错因、不生成个人报告，全程不调用模型；
-// 没有模型配置也能整理，不显示「需要配置模型」的阻断提示。
-const noModelNeeded = computed(() => props.importSession && totalCalls.value === 0)
+// 资料齐全的导入考试可免费匹配选择题错因。
+const noModelNeeded = computed(() => props.importSession && totalCalls.value === 0
+  && Boolean(status.value?.causes.pending_questions))
+const sendsPersonalImages = computed(() => (status.value?.personal_reports.call_count ?? 0) > 0)
+const lastOutcome = computed(() => {
+  const job = props.activeJob
+  if (!job || !TERMINAL_JOB_STATUSES.has(job.status)) return ''
+  return reportPipelineOutcome(job.result)
+    || (job.status === 'failed' ? '本次整理中断' : job.status === 'cancelled' ? '本次整理已取消' : '')
+})
 
 const badgeCount = computed(() => {
   const value = status.value
@@ -208,7 +215,7 @@ onBeforeUnmount(() => controller?.abort())
           更新本场已保存结果
         </TCheckbox>
         <p class="excel-settings-dialog__explanation">
-          {{ regenerateExisting ? '本次重新整理本场错因和个人报告。成功后替换原内容；失败保留上次成功内容。' : '本次只补尚未保存的内容，已有内容继续使用。' }}
+          {{ regenerateExisting ? '本次重新整理已保存的错因和当前可生成的个人报告。更新成功后替换原内容。' : '本次补齐尚未保存的内容，并重试此前未保存成功的题目。已有内容继续使用。' }}
         </p>
         <div class="report-ai-focus">
           <nav aria-label="本次整理内容">
@@ -217,7 +224,13 @@ onBeforeUnmount(() => controller?.abort())
             <button type="button" :class="{ 'is-active': selectedScope === 'themes' }" :aria-pressed="selectedScope === 'themes'" @click="selectedScope = 'themes'"><span>错法主题</span><small>{{ status.themes.pending_patterns }} 条</small></button>
           </nav>
           <section>
-            <template v-if="selectedScope === 'causes'"><h3>整理学生为什么做错</h3><p>{{ importSession ? '按已保存的作答选项整理选择题错因，无需调用模型。' : '根据本场题目与学生作答，补齐尚未保存的错因分析。' }}</p></template>
+            <template v-if="selectedScope === 'causes'">
+              <h3>整理学生为什么做错</h3>
+              <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '结合本场题目和作答证据整理错因。' }}</p>
+              <p v-if="status.causes.pending_question_ids.length" data-testid="pipeline-cause-questions">
+                本次题目 {{ status.causes.pending_question_ids.join('、') }}
+              </p>
+            </template>
             <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>整理每位学生的本场表现；可复用的报告继续使用。</p></template>
             <template v-else><h3>把相近错法归为主题</h3><p>将本场错法整理为便于教学查看的主题。{{ themeText }}</p></template>
             <p v-if="importSession" data-testid="pipeline-breakdown">错因整理 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
@@ -247,10 +260,15 @@ onBeforeUnmount(() => controller?.abort())
           正在整理中，完成后各页面自动更新。
         </p>
         <p v-if="!noModelNeeded" class="excel-settings-dialog__explanation">
-          将向上述服务发送题目资料和学生答卷图片，请使用支持图片的内容生成模型。
-          图片用量另计，实际费用取决于服务商定价。AI 分析内容仅供参考，最终成绩保持教师确认结果。
+          {{ sendsPersonalImages
+            ? '个人报告会向上述服务发送题目资料与可用的答卷图片。图片用量另计，请使用支持图片的内容生成模型。'
+            : '错因整理和主题归类使用文本资料。' }}
+          实际费用取决于服务商定价。
         </p>
         <p v-if="error" class="file-center__warning" role="alert">{{ error }}</p>
+        <p v-if="lastOutcome" class="excel-settings-dialog__explanation" data-testid="pipeline-last-outcome">
+          上次任务：{{ lastOutcome }}。
+        </p>
 
         <p class="excel-settings-dialog__explanation" data-testid="pipeline-auto-generate">
           复核完成后自动整理：{{ status.auto_generate ? '已开启' : '已关闭' }}（在考试批改页修改）
@@ -258,7 +276,7 @@ onBeforeUnmount(() => controller?.abort())
       </template>
 
       <div class="excel-settings-dialog__actions">
-        <span>确认后才会发起模型调用并产生费用。</span>
+        <span>{{ noModelNeeded ? '本次匹配可在本机完成。' : '确认后才会发起模型调用。' }}</span>
         <div>
           <AppButton variant="secondary" @click="close">取消</AppButton>
           <AppButton

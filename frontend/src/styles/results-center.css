@@ -1769,6 +1769,7 @@
   color: var(--muted-foreground);
   font-size: var(--font-size-caption);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .class-analysis__list-row .class-analysis__ratebar {
@@ -1907,6 +1908,45 @@
   min-width: 0;
   align-content: start;
   gap: var(--space-4);
+}
+
+.class-analysis__original .review-answer-panel__scroll {
+  padding-block-start: var(--space-1);
+}
+
+.class-analysis__original .review-answer-panel__section h4,
+.class-analysis__original .review-answer-panel__muted {
+  margin-block-end: var(--space-1);
+}
+
+.class-analysis__cause-paper {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+  font-size: var(--font-size-dense);
+}
+
+.class-analysis__cause-paper-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.class-analysis__cause-paper-head,
+.class-analysis__detail-header {
+  scroll-margin-block-start: calc(72px + var(--space-3));
+}
+
+.class-analysis__cause-paper-head h3 {
+  margin: 0;
+  font-size: var(--font-size-h3);
+}
+
+.class-analysis__cause-paper-meta {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
 }
 
 .class-analysis__outcome-section h3 {
@@ -2214,8 +2254,7 @@ button.class-analysis__score-chip:focus-visible {
 }
 
 .class-analysis__cause-observation {
-  margin: 0.8rem 0 0.3rem;
-  font-weight: var(--font-weight-semibold);
+  margin: var(--space-2) 0 var(--space-1);
   overflow-wrap: anywhere;
 }
 
@@ -2266,25 +2305,100 @@ button.class-analysis__score-chip:focus-visible {
   vertical-align: 1px;
 }
 
-.class-analysis__cause-tag--new {
-  color: var(--color-warning);
-  border-color: var(--color-warning);
-  background: var(--color-warning-subtle);
+.class-analysis__cause-list {
+  gap: 0;
 }
 
-.class-analysis__cause-tag--edited {
+.class-analysis__causes > .class-analysis__cause-row {
+  display: block;
+  position: relative;
+}
+
+.class-analysis__cause-row + .class-analysis__cause-row {
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.class-analysis__cause-summary {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-1);
+  min-height: 34px;
+  width: 100%;
+  padding: 6px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--line-height-body);
+  text-align: start;
+}
+
+.class-analysis__cause-row:has(> .class-analysis__cause-confirm) .class-analysis__cause-summary {
+  padding-inline-end: var(--space-7);
+}
+
+button.class-analysis__cause-summary {
+  cursor: pointer;
+}
+
+button.class-analysis__cause-summary:hover {
+  background: var(--color-bg-subtle);
+}
+
+.class-analysis__cause-summary.is-selected,
+.class-analysis__cause-roster .class-analysis__score-chip[aria-pressed='true'] {
+  background: var(--color-bg-selected);
+}
+
+.class-analysis__cause-chevron {
+  margin-top: 3px;
+  color: var(--color-text-muted);
+}
+
+.class-analysis__cause-summary.is-selected .class-analysis__cause-chevron {
+  transform: rotate(90deg);
+}
+
+.class-analysis__cause-roster {
+  max-height: 200px;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-1);
+}
+
+.class-analysis__cause-roster .class-analysis__score-chip[aria-pressed='true'] {
+  color: var(--color-accent);
+}
+
+.class-analysis__cause-copy {
+  grid-column: 2;
+}
+
+.class-analysis__cause-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+}
+
+.class-analysis__cause-meta:empty {
+  display: none;
+}
+
+.class-analysis__cause-meta--new {
+  color: var(--color-warning);
+}
+
+.class-analysis__cause-meta--edited {
   color: var(--color-success);
-  border-color: var(--color-success);
-  background: var(--color-success-subtle);
 }
 
 .class-analysis__cause-confirm {
-  flex: none;
-  align-self: flex-start;
-  margin-left: 0.5rem;
-  font-size: var(--font-size-caption);
-  line-height: 1.5;
-  white-space: nowrap;
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: var(--space-1);
 }
 
 .class-analysis__field {
@@ -2321,8 +2435,31 @@ button.class-analysis__score-chip:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.class-analysis__cause-manifestation .class-analysis__cause-evidence {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.class-analysis__cause-manifestation .class-analysis__cause-evidence:last-child {
+  margin-bottom: var(--space-2);
+}
+
+.class-analysis__cause-evidence p:last-child {
+  margin-bottom: 0;
+}
+
+.class-analysis__cause-observation strong,
+.class-analysis__cause-manifestation .class-analysis__cause-evidence strong {
+  margin-inline-end: var(--space-2);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-muted);
+}
+
 /* 错因区行内排版文本允许换行，覆盖 .question-html--inline 的 nowrap */
-.class-analysis__outcome span.question-html--inline {
+.class-analysis__outcome span.question-html--inline,
+.class-analysis__cause-paper span.question-html--inline {
   white-space: normal;
 }
 

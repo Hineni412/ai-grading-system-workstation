@@ -27,7 +27,9 @@ def _configure_preflight_binding(db, tmp_path, session_id: int) -> dict:
     rubric_path = config_dir / f"rubric-{session_id}.json"
     answer_path = config_dir / f"answer-{session_id}.json"
     rubric_path.write_text(
-        json.dumps({"total_score": 0, "questions": []}),
+        json.dumps({"total_score": 5, "questions": [
+            {"question_id": "Q1", "question_type": "comprehensive", "max_score": 5},
+        ]}),
         encoding="utf-8",
     )
     answer_path.write_text(
@@ -128,6 +130,7 @@ def _prepare_ready_scan_batch(client, db, tmp_path, session_id: int) -> dict:
         json.dumps(
             {
                 "scan_batch_id": frozen.json()["batch_id"],
+                "scan_upload_revision": frozen.json()["revision"],
                 "groups": [
                     {
                         "source_label": "001",
@@ -273,9 +276,29 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
     tmp_path,
 ) -> None:
     client, db, manager = _system(tmp_path)
+    from backend.jobs.grading_run import _read_current_manual_decisions
+    from backend.repositories.students import StudentRecord
+    from backend.scan_grading.scanner import ScanAnalysis
+
+    db.students.upsert_students([StudentRecord("S001", "学生甲", "测试班"),
+                                 StudentRecord("S002", "学生乙", "测试班"),
+                                 StudentRecord("S003", "同名学生", "一班"),
+                                 StudentRecord("S004", "同名学生", "二班")])
     session_id = db.sessions.create_grading_session("匿名期末", "rubric.json", "answer.json")
     binding = _configure_preflight_binding(db, tmp_path, session_id)
-    manager.register("grading_run", lambda context: {"state": "completed"})
+    observed_decisions = []
+    observed_students = []
+    observed_unresolved = []
+
+    def observe_decisions(_context):
+        decisions = _read_current_manual_decisions(analysis_path.parent, analysis_path) or []
+        observed_decisions.extend(decisions)
+        snapshot = ScanAnalysis.from_dict(json.loads(analysis_path.read_text(encoding="utf-8")))
+        groups = grading_service.apply_scan_manual_decisions(snapshot, decisions, db.students.list_students())
+        observed_students.extend(group.student_id for group in groups)
+        observed_unresolved.extend(issue.source_label for issue in snapshot.issues)
+        return {"state": "completed"}
+    manager.register("grading_run", observe_decisions)
     content = b"\xff\xd8\xfffront"
     try:
         client.post(
@@ -330,6 +353,25 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
         )
         assert rejected_path.status_code == 422
 
+        plan_url = f"/api/sessions/{session_id}/grading/plan"
+        start_url = f"/api/sessions/{session_id}/grading/run"
+        batch_id = frozen.json()["batch_id"]
+        blocked_plan = client.post(plan_url, json={"grading_mode": "ai"}).json()
+        assert blocked_plan["status"] == "blocked"
+        assert blocked_plan["blockers"][0]["code"] == "no_matched_papers"
+        no_matches = client.post(start_url, json={
+            "expected_batch_id": batch_id, "upload_revision": 2, "decision_revision": 0,
+            "confirm_pending_issues": True,
+        })
+        assert no_matches.status_code == 409
+        assert no_matches.json()["error"]["details"]["blockers"] == blocked_plan["blockers"]
+
+        analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        first = {"source_label": "001", "front_image": str(scan_file), "back_image": str(scan_file),
+                 "student_id": 1, "student_name": "学生甲", "match_method": "exact"}
+        analysis["groups"] = [first]
+        analysis_path.write_text(json.dumps(analysis), encoding="utf-8")
+
         unconfirmed = client.post(
             f"/api/sessions/{session_id}/grading/run",
             json={
@@ -344,12 +386,58 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
             unconfirmed.json()["error"]["code"] == "pending_scan_issues_not_confirmed"
         )
 
+        analysis["groups"].append({**first, "source_label": "duplicate"})
+        analysis_path.write_text(json.dumps(analysis), encoding="utf-8")
+        preflight_url = f"/api/sessions/{session_id}/scan/preflight"
+        conflicted = client.get(preflight_url).json()
+        assert conflicted["scan_batch_id"] == batch_id
+        assert conflicted["summary"]["conflicting_papers"] == 2
+        assert conflicted["summary"]["conflicting_students"] == 1
+        assert conflicted["summary"]["unresolved_papers"] == 1
+        assert conflicted["summary"]["pending_missing_pages"] == 1
+        assert len(conflicted["match_conflicts"]) == 1
+        assert len(conflicted["absent_students"]) == 4
+        assert client.post(start_url, json={
+            "upload_revision": 2, "decision_revision": conflicted["revision"],
+            "confirm_pending_issues": True,
+        }).json()["error"]["code"] == "scan_student_multiple_papers"
+
+        duplicate_group = next(item for item in conflicted["groups"] if item["source_label"] == "duplicate")
+        saved = client.put(f"{preflight_url}/decisions", json={
+            "expected_revision": conflicted["revision"], "expected_batch_id": batch_id,
+            "decisions": [{"target_type": "group", "target_id": duplicate_group["id"], "action": "invalid"}],
+        })
+        assert saved.status_code == 200
+        assert saved.json()["summary"]["ready_to_grade"] == 1
+        assert saved.json()["summary"]["invalid_papers"] == 1
+        assert {item["id"] for item in saved.json()["absent_students"]} == {2, 3, 4}
+
+        # Reuse the same paper decisions through the API without a preflight GET.
+        appended = client.post(f"/api/sessions/{session_id}/scan-uploads?append=true",
+                               content=b"\xff\xd8\xfflate scan", headers={
+                                   "content-type": "image/jpeg", "x-upload-filename": "late.jpg"})
+        assert appended.status_code == 201
+        analysis["groups"].extend([
+            {**first, "student_id": None, "student_name": "学生乙", "source_label": "legacy-unique"},
+            {**first, "student_id": None, "student_name": "同名学生", "source_label": "legacy-ambiguous"},
+        ])
+        analysis["scan_upload_revision"] = 3
+        analysis_path.write_text(json.dumps(analysis), encoding="utf-8")
+        plan = client.post(plan_url, json={"grading_mode": "ai"}).json()
+        assert plan["status"] == "ready"
+        assert plan["decision_revision"] == saved.json()["revision"] + 1
+        assert plan["counts"]["eligible_papers"] == 2
+        assert plan["counts"]["skipped_papers"] == 2
+        assert plan["requests"]["total"] == 2
+        assert _read_current_manual_decisions(analysis_path.parent, analysis_path) is None
+
         started = client.post(
             f"/api/sessions/{session_id}/grading/run",
             json={
                 "grading_mode": "ai",
-                "upload_revision": 2,
-                "decision_revision": 0,
+                "upload_revision": plan["upload_revision"],
+                "decision_revision": plan["decision_revision"],
+                "expected_batch_id": plan["scan_batch_id"],
                 "confirm_pending_issues": True,
             },
         )
@@ -357,6 +445,10 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
         assert started.json()["payload"]["grading_mode"] == "ai"
         assert started.json()["payload"]["enhance_images"] is False
         assert "exams_dir" in started.json()["payload"]
+        manager.wait(started.json()["id"], timeout=3)
+        assert [(row["group_source_label"], row["action"]) for row in observed_decisions] == [("duplicate", "invalid")]
+        assert observed_students == [1, 2]
+        assert observed_unresolved == ["001", "legacy-ambiguous"]
 
         from backend.scan_grading.grading_run_store import GradingRunStore
 
@@ -367,8 +459,8 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
             f"/api/sessions/{session_id}/grading/run",
             json={
                 "grading_mode": "ai",
-                "upload_revision": 2,
-                "decision_revision": 0,
+                "upload_revision": plan["upload_revision"],
+                "decision_revision": plan["decision_revision"],
                 "confirm_pending_issues": True,
             },
         )
@@ -447,7 +539,13 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
         assert draft_append.status_code == 409
         assert draft_append.json()["error"]["code"] == "scan_append_requires_frozen_batch"
 
-        _prepare_ready_scan_batch(client, db, tmp_path, session_id)
+        frozen = _prepare_ready_scan_batch(client, db, tmp_path, session_id)
+        batch_id = frozen["batch_id"]
+        scan_api = f"/api/sessions/{session_id}/scan-uploads"
+        workspace_api = f"/api/sessions/{session_id}/grading-workspace"
+        assert client.post(f"{scan_api}/freeze", json={
+            "expected_batch_id": batch_id, "expected_revision": 1,
+        }).json()["revision"] == 2
         store = GradingRunStore(db.db_path)
         run = store.begin(session_id, "a" * 64, "ai")
         store.finish(run.run_token, "completed")
@@ -459,6 +557,29 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
         )
         assert mode_conflict.status_code == 422
         assert mode_conflict.json()["error"]["code"] == "scan_upload_mode_conflict"
+
+        candidate = client.post(f"{scan_api}/replacement").json()
+        assert client.post(f"{scan_api}?append=true", content=late_content, headers=headers).status_code == 409
+        assert client.get(workspace_api).json()["upload_actions"]["allowed"] == ["upload_replacement", "cancel_replacement"]
+        assert client.post(f"{scan_api}/replacement/cancel", params={"expected_batch_id": candidate["batch_id"]}).status_code == 200
+
+        pending = client.post(f"{scan_api}?append=true", content=late_content, headers=headers)
+        assert pending.status_code == 201
+        pending_id = pending.json()["file"]["id"]
+        duplicate = client.post(f"{scan_api}?append=true", content=late_content, headers=headers)
+        assert duplicate.status_code == 200
+        assert duplicate.json()["file"]["id"] == pending_id
+        workspace = client.get(workspace_api).json()
+        assert workspace["upload_batch"]["revision"] == 3
+        assert workspace["upload_actions"]["removable_appended_ids"] == [pending_id]
+        assert client.delete(f"{scan_api}/{pending_id}", params={
+            "append": True, "expected_revision": 2, "expected_batch_id": batch_id,
+        }).status_code == 409
+        removed = client.delete(f"{scan_api}/{pending_id}", params={
+            "append": True, "expected_revision": 3, "expected_batch_id": batch_id,
+        })
+        assert removed.status_code == 200
+        assert removed.json()["batch_id"] == batch_id
 
         appended = client.post(
             f"/api/sessions/{session_id}/scan-uploads?append=true",
@@ -513,6 +634,12 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
 
         current = client.get(f"/api/sessions/{session_id}/scan/preflight")
         assert current.json()["input_changed"] is False
+        assert client.get(workspace_api).json()["upload_actions"]["removable_appended_ids"] == []
+        covered = client.delete(f"{scan_api}/{appended.json()['file']['id']}", params={
+            "append": True, "expected_revision": manifest["revision"], "expected_batch_id": batch_id,
+        })
+        assert covered.json()["error"]["code"] == "scan_append_file_not_removable"
+        assert late_scan.exists()
         manager.register("grading_run", lambda _context: {"state": "completed"})
         submitted = client.post(
             f"/api/sessions/{session_id}/grading/runs/{run.id}/supplement-new-matches"
@@ -521,6 +648,13 @@ def test_appended_scan_blocks_supplement_until_preflight_rerun(tmp_path) -> None
         assert submitted.json()["payload"]["supplement_only"] is True
         assert submitted.json()["payload"]["supplement_run_id"] == run.id
         assert submitted.json()["payload"]["enhance_images"] is True
+        manager.wait(submitted.json()["id"], timeout=3)
+        new = client.post(f"{scan_api}/new-batch").json()
+        assert new["batch_id"] != batch_id and new["state"] == "draft"
+        assert store.get_run(run.id) is not None
+        workspace = client.get(workspace_api).json()
+        assert workspace["grading_run"] is None and workspace["grading_job"] is None
+        assert client.get(f"/api/sessions/{session_id}").json()["grading_state"] == "created"
     finally:
         manager.shutdown()
 

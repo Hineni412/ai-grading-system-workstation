@@ -5,7 +5,7 @@ import AppButton from '../design-system/AppButton.vue'
 import { compareFocusNodes, shortNodeName } from '../knowledge-overview/model'
 import { volumeItems, nodeLocation } from '../knowledge-overview/metrics'
 
-const props = defineProps<{ overview: TrainingOverview | null; state: string; volumeId: string | null; termLabel: string; scope: string }>()
+const props = defineProps<{ overview: TrainingOverview | null; state: string; volumeId: string | null; termLabel: string; scope: string; refreshing?: boolean }>()
 defineEmits<{ open: [path: string]; retry: [] }>()
 const typeMode = computed(() => props.overview?.target_kind === 'type')
 const targets = computed(() => volumeItems(props.overview?.nodes ?? [])
@@ -27,6 +27,7 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
     <template v-else-if="overview">
       <p class="workbench-meta">{{ termLabel }} · {{ scopeLabel }}</p>
       <div v-if="state === 'stale-error'" class="workbench-source-error" role="status"><span>学情可能不是最新</span><AppButton variant="ghost" @click="$emit('retry')">重试</AppButton></div>
+      <p v-else-if="refreshing" class="workbench-meta" role="status">学情正在后台更新</p>
       <dl class="workbench-insight-stats">
         <div><dt>有作答证据</dt><dd>{{ evidenceCount }}<small>/{{ targets.length }} {{ targetLabel }}</small></dd></div>
         <div><dt>需关注{{ targetLabel }}</dt><dd>{{ attention.length }}<small>项</small></dd></div>

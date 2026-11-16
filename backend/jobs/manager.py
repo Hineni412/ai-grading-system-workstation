@@ -85,6 +85,7 @@ class JobManager:
         cleanup_interrupted: bool = True,
         interrupted_input_root: Path | None = None,
         question_bank_db_path: Path | None = None,
+        config_mapping_output_dir: Path | None = None,
     ) -> None:
         self.store = store
         self._handlers: dict[str, JobHandler] = {}
@@ -127,8 +128,13 @@ class JobManager:
                 protected_input_ids = preserve_interrupted_config_generation_checkpoints(
                     interrupted_input_root,
                     self.store,
+                    mapping_output_dir=config_mapping_output_dir,
                 )
             self.store.fail_interrupted_jobs()
+            if question_bank_db_path is not None:
+                from .criterion_backfill import settle_interrupted_criterion_backfills
+
+                settle_interrupted_criterion_backfills(self.store, Path(question_bank_db_path))
             if interrupted_input_root is not None:
                 from .config_generation import (
                     cleanup_consumed_config_retry_artifacts,
@@ -407,12 +413,30 @@ class JobManager:
         with self._lock:
             if self._shutdown:
                 raise RuntimeError('JobManager has shut down')
-            job, created = self.store.create_idempotent_tagging_sync_job(payload, job_type='classification_organize')
+            job, created = self.store.register_classification_request(payload, create=True)
+            assert job is not None
             if not created:
                 return job, False
             future = self._schedule_locked(job, handler, error_message='classification request could not be scheduled')
         self._watch_completion(job.id, future)
         return job, True
+
+    def submit_criterion_backfill(self, payload: dict[str, Any]) -> JobRecord:
+        handler = self._handlers.get("criterion_backfill")
+        if handler is None:
+            raise UnsupportedJobTypeError("unsupported job type: criterion_backfill")
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError("JobManager has shut down")
+            existing = self.store.find_latest_job_by_payload(
+                job_type="criterion_backfill", payload_equals={"run_id": payload["run_id"]},
+            )
+            if existing is not None:
+                return existing
+            job = self.store.create_job("criterion_backfill", payload)
+            future = self._schedule_locked(job, handler)
+        self._watch_completion(job.id, future)
+        return job
 
     def submit_config_retry(self, payload: dict[str, Any]) -> JobRecord:
         handler = self._handlers.get("config_generation")

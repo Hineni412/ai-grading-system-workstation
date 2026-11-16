@@ -278,23 +278,25 @@ def major_question_ids_for_issues(audit: dict) -> list[str]:
     return result
 
 
+def saved_grading_completeness(raw_json: Any) -> dict[str, Any] | None:
+    completeness = _normalized_completeness_dict(raw_json)
+    if completeness is not None:
+        return completeness
+    parsed = safe_json_loads(raw_json)
+    if isinstance(parsed, dict):
+        return _normalized_completeness_dict(parsed.get("grading_completeness"))
+    return None
+
+
 def resolve_grading_completeness(
     raw_json: Any,
     rubric: dict[str, Any] | None = None,
     details: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    completeness = _normalized_completeness_dict(raw_json)
+    completeness = saved_grading_completeness(raw_json)
     if completeness is not None:
         return completeness
-
     parsed = safe_json_loads(raw_json)
-    if isinstance(parsed, dict):
-        completeness = _normalized_completeness_dict(
-            parsed.get("grading_completeness")
-        )
-        if completeness is not None:
-            return completeness
-
     if isinstance(rubric, dict):
         normalized = _normalized_completeness_dict(
             audit_grading_details(

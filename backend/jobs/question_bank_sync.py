@@ -8,14 +8,20 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.config_workspace.deferred_analysis import (
     DeferredAnalysisArtifact,
     DeferredAnalysisArtifactStore,
 )
-from backend.config_workspace.publish import LoadedEditorConfig, load_editor_config
+from backend.config_workspace.locks import session_config_lock
+from backend.config_workspace.publish import (
+    LoadedEditorConfig,
+    config_revision as current_config_revision,
+    load_editor_config,
+)
 from backend.config_workspace.sources import ConfigSourceRecord, ConfigSourceService
+from backend.exam_intake import INTAKE_REQUIRED_KEY, intake_is_complete, session_intake_details
 from path_manager import resolve_stored_file_path
 from question_bank.current_knowledge import CurrentFineTermResolver, CurrentKnowledgeResolver
 from question_bank.database.schema import connect
@@ -49,9 +55,17 @@ from .manager import JobCancellationRequested, JobContext
 from .question_import import run_question_import_job
 from .tagging_sync import _failure, run_tagging_sync_job
 
+if TYPE_CHECKING:
+    from .store import JobRecord
+
 QuestionImportRunner = Callable[..., dict[str, object]]
 TaggingSyncRunner = Callable[..., dict[str, object]]
 LOGGER = logging.getLogger(__name__)
+_ADOPTION_FIELDS = {
+    "tagged_question_ids": ("tag_status", "tagged_count"),
+    "evidence_question_ids": ("evidence_status", "evidence_count"),
+    "criteria_question_ids": ("criteria_status", "criteria_count"),
+}
 
 
 class StaleQuestionBankSyncError(RuntimeError):
@@ -129,52 +143,65 @@ def run_session_question_bank_sync_job(
     volume = curriculum_volume(volume_id=payload.get("curriculum_volume_id"))
     if volume is None:
         raise ValueError("question-bank sync requires a valid curriculum volume")
-    deferred_artifact = _load_deferred_artifact(
-        payload,
-        analysis_artifact_root=analysis_artifact_root,
-        session_id=session_id,
-        curriculum_volume_id=str(volume["id"]),
-    )
-
-    loaded, source_path = _load_current_inputs(
-        grading_db,
-        session_id=session_id,
-        source_sha256=source_sha256,
-        config_revision=config_revision,
-        data_root=Path(data_root),
-        require_configured=deferred_artifact is None,
-    )
-    # Grading-rubric (LLM) question types govern the imported rows; the local
-    # heuristic detector only fills questions the rubric does not cover.
-    type_overrides = _rubric_type_overrides(loaded)
-    if not context.store.claim_question_bank_sync_state_if_current(
-        session_id=session_id,
-        job_id=context.job_id,
-        source_paper_sha256=source_sha256,
-        config_revision=config_revision,
-        expected_rubric_path=str(loaded.session.get("rubric_path") or ""),
-        expected_answer_key_path=str(
-            loaded.session.get("answer_key_path") or ""
-        ),
-        details=_versioned_sync_details(
-            context=context,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            stage="tagging" if mode == "tag_retry" else "importing",
-            mode=mode,
-        ),
-    ):
-        raise StaleQuestionBankSyncError(
-            "question-bank sync ownership changed"
-        )
-
+    upload_config_dir = analysis_artifact_root or Path(data_root) / "config" / "uploaded"
     link_service = SourceQuestionLinkService(Path(question_bank_db_path))
     link_rollback_changes: list[dict[str, Any]] = []
+    import_result: dict[str, object] = {}
+    tagging_result: dict[str, object] = {}
+    link_result: dict[str, Any] = {}
+    result: dict[str, object] = {}
+    previous_retry = _sync_retry_source(context) if mode == "tag_retry" else None
+    previous_result = dict(previous_retry.result) if previous_retry is not None else {}
+    links_checked = False
+    expected_question_count = 0
+    expected_config_paths: tuple[str, str] = ("", "")
+    required = False
+    claimed = False
+    settled = False
     try:
+        loaded, source_path = _load_current_inputs(
+            grading_db, session_id=session_id, source_sha256=source_sha256,
+            config_revision=config_revision, data_root=Path(data_root),
+            require_configured=not bool(payload.get("analysis_artifact_id")),
+        )
+        expected_config_paths = (
+            str(loaded.session.get("rubric_path") or ""),
+            str(loaded.session.get("answer_key_path") or ""),
+        )
+        source_bytes = source_path.read_bytes()
+        if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
+            raise StaleQuestionBankSyncError("archived source paper changed")
+        source_questions = loaded.payload.get("rubric", {}).get("questions", [])
+        expected_question_count = len(source_questions) if isinstance(source_questions, list) else 0
+        required = bool(session_intake_details(loaded.session).get(INTAKE_REQUIRED_KEY))
+        if required and intake_is_complete(loaded.session) and not payload.get("analysis_artifact_id"):
+            result = {
+                "session_id": session_id, "outcome": "stale",
+                "reason": "intake_already_complete", "missing_steps": [], "retryable": False,
+            }
+            return result
+        claimed = context.store.claim_question_bank_sync_state_if_current(
+            session_id=session_id, job_id=context.job_id, source_paper_sha256=source_sha256,
+            config_revision=config_revision,
+            expected_rubric_path=expected_config_paths[0],
+            expected_answer_key_path=expected_config_paths[1],
+            details={
+                "stage": "tagging" if mode == "tag_retry" else "importing",
+                "mode": mode,
+                INTAKE_REQUIRED_KEY: required,
+            },
+        )
+        if not claimed:
+            raise StaleQuestionBankSyncError("question-bank sync ownership changed")
         context.raise_if_cancelled()
+        deferred_artifact = _load_deferred_artifact(
+            payload, analysis_artifact_root=analysis_artifact_root, session_id=session_id,
+            curriculum_volume_id=str(volume["id"]),
+        )
+        type_overrides = _rubric_type_overrides(loaded)
         if mode == "tag_retry":
             question_ids = _question_ids(payload.get("question_ids"))
-            import_result: dict[str, object] = {
+            import_result = {
                 "outcome": "complete",
                 "successful_question_ids": question_ids,
                 "failed_question_ids": [],
@@ -183,11 +210,6 @@ def run_session_question_bank_sync_job(
             }
         else:
             context.report(0.03, "question_bank_sync", "staging")
-            source_bytes = source_path.read_bytes()
-            if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
-                raise StaleQuestionBankSyncError(
-                    "source paper changed before question-bank import"
-                )
             source_filename = _source_filename(
                 payload.get("source_safe_filename"),
                 source_path=source_path,
@@ -235,52 +257,28 @@ def run_session_question_bank_sync_job(
                 allow_empty=True,
             )
 
-        context.raise_if_cancelled()
-        _load_current_inputs(
-            grading_db,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            data_root=Path(data_root),
-            require_configured=deferred_artifact is None,
+        import_progress = _result(
+            session_id=session_id, mode=mode, import_result=import_result,
+            tagging_result={}, link_result={},
         )
-
+        if previous_result:
+            import_progress = dict(previous_result)
+        import_progress["question_count"] = max(expected_question_count, int(import_progress.get("question_count") or 0))
+        context.store.record_question_bank_sync_progress(context.job_id, import_progress)
+        context.raise_if_cancelled()
         if question_ids and deferred_artifact is None:
             raise ValueError(
                 "question-bank intake requires the completed analysis artifact; "
                 "refusing a second tagging run"
             )
-        elif deferred_artifact is None:
-            tagging_result = {
-                "outcome": "failed",
-                "requested_count": 0,
-                "tagged_count": 0,
-                "successful_question_ids": [],
-                "failed_question_ids": [],
-                "failed_count": 0,
-                "review_count": 0,
-                "proposal_ids": [],
-                "retryable": bool(import_result.get("retryable")),
-            }
-
-        context.raise_if_cancelled()
-        current, _ = _load_current_inputs(
-            grading_db,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            data_root=Path(data_root),
-            require_configured=deferred_artifact is None,
-        )
         candidates = _bank_questions(
             Path(question_bank_db_path),
             question_ids,
             paper_id=_imported_paper_id(import_result),
         )
-        source_questions = current.payload.get("rubric", {}).get("questions", [])
         if not isinstance(source_questions, list):
             source_questions = []
-        answer_questions = current.payload.get("answer_key", {}).get(
+        answer_questions = loaded.payload.get("answer_key", {}).get(
             "questions", []
         )
         if not isinstance(answer_questions, list):
@@ -307,6 +305,7 @@ def run_session_question_bank_sync_job(
             sync_config_revision=config_revision,
             preserve_existing_confirmed=mode == "tag_retry",
         )
+        links_checked = "unresolved_question_ids" in link_result
         raw_rollback_changes = link_result.pop("_rollback_changes", [])
         link_rollback_changes = [
             dict(item)
@@ -314,195 +313,166 @@ def run_session_question_bank_sync_job(
             if isinstance(item, dict)
         ]
 
+        legacy_fields = [
+            key
+            for key, (_, count_key) in _ADOPTION_FIELDS.items()
+            if key not in previous_result and int(previous_result.get(count_key) or 0) > 0
+        ]
+        if legacy_fields:
+            from question_bank.services.question_read_service import QuestionBankReadService, QuestionBankSnapshotError
+
+            try:
+                saved = QuestionBankReadService(question_bank_db_path, data_root=data_root).session_analysis_status(
+                    session_id, include_question_ids=True,
+                )
+            except QuestionBankSnapshotError:
+                LOGGER.warning("Could not verify saved analysis for sync retry job_id=%s", context.job_id)
+            else:
+                previous_result.update({key: saved[key] for key in legacy_fields})
+
+        def save_adoption_progress(committed: dict[str, object]) -> None:
+            nonlocal tagging_result
+            tagging_result = committed
+            progress = _result(
+                session_id=session_id, mode=mode, import_result=import_result,
+                tagging_result=committed, link_result=link_result,
+            )
+            if mode == "tag_retry":
+                progress = _merge_tag_retry_result(
+                    previous=previous_result, current=progress, retried_question_ids=question_ids,
+                    links_checked=links_checked,
+                )
+            progress["question_count"] = max(expected_question_count, int(progress["question_count"]))
+            context.store.record_question_bank_sync_progress(context.job_id, progress)
+
         if deferred_artifact is not None:
             context.report(0.68, "question_bank_analysis_adoption", "adopting")
             tagging_result = _adopt_deferred_analysis(
-                artifact=deferred_artifact,
-                session_id=session_id,
-                question_bank_db_path=Path(question_bank_db_path),
-                data_root=Path(data_root),
-                link_service=link_service,
-                ai_service_factory=ai_service_factory,
-                taxonomy_governance=taxonomy_governance,
-                confirmed_rubrics=confirmed_rubrics,
-                confirmed_answers=confirmed_answers,
-                cancel_check=context.raise_if_cancelled,
+                artifact=deferred_artifact, session_id=session_id,
+                question_bank_db_path=Path(question_bank_db_path), data_root=Path(data_root),
+                link_service=link_service, ai_service_factory=ai_service_factory,
+                taxonomy_governance=taxonomy_governance, confirmed_rubrics=confirmed_rubrics,
+                confirmed_answers=confirmed_answers, cancel_check=context.raise_if_cancelled,
+                target_question_ids=set(question_ids) if mode == "tag_retry" else None,
+                on_committed=save_adoption_progress,
             )
 
-        # §7.2 hard rule: freeze the evidence/link snapshot after links are
-        # confirmed and any adoption/tag retry has written evidence versions.
-        # §7.2 hard rule: freeze the evidence/link snapshot after links are
-        # confirmed and any adoption/tag retry has written evidence versions.
-        # The rubric is annotated in place (§7.2 question-level records +
-        # §7.1 step ids); only refs/ids are added, scoring content untouched.
-        from question_bank.solution_evidence.evidence_snapshot import (
-            freeze_session_evidence_snapshot,
-        )
-        snapshot_path = freeze_session_evidence_snapshot(
-            Path(question_bank_db_path),
-            grading_session_id=session_id,
-            upload_config_dir=Path(data_root) / "config" / "uploaded",
-            data_root=Path(data_root),
-            rubric_path=resolve_stored_file_path(
-                current.session.get("rubric_path"),
-                data_root=Path(data_root),
-            ),
-            answer_key=(
-                current.payload.get("answer_key")
-                if isinstance(current.payload.get("answer_key"), Mapping)
-                else None
-            ),
-        )
-
+        context.raise_if_cancelled()
         result = _result(
-            session_id=session_id,
-            mode=mode,
-            import_result=import_result,
-            tagging_result=tagging_result,
-            link_result=link_result,
+            session_id=session_id, mode=mode, import_result=import_result,
+            tagging_result=tagging_result, link_result=link_result,
         )
-        result["evidence_snapshot_frozen"] = snapshot_path is not None
         if mode == "tag_retry":
             result = _merge_tag_retry_result(
-                context=context,
-                current=result,
-                retried_question_ids=question_ids,
+                previous=previous_result, current=result, retried_question_ids=question_ids,
+                links_checked=links_checked,
             )
-        state = {
-            "complete": "ready",
-            "partial": "partial",
-            "failed": "failed",
-        }[str(result["outcome"])]
-        if not _transition_owned_sync_state(
-            context=context,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            state=state,
-            details=_versioned_sync_details(
-                context=context,
-                source_sha256=source_sha256,
-                config_revision=config_revision,
-                outcome=result["outcome"],
-                imported_count=result["imported_count"],
-                new_question_count=result.get("new_question_count", 0),
-                reused_count=result.get("reused_count", 0),
-                tagged_count=result["tagged_count"],
-                evidence_count=result["evidence_count"],
-                criteria_count=result.get("criteria_count", 0),
-                linked_count=result["linked_count"],
-                failed_count=result["failed_count"],
-                review_count=result["review_count"],
-            ),
-            error=(
-                "Question-bank import or tagging needs attention."
-                if state == "failed"
-                else None
-            ),
-        ):
-            link_service.rollback_imported_question_links(
-                grading_session_id=session_id,
-                sync_job_id=context.job_id,
-                changes=link_rollback_changes,
+        result["question_count"] = max(expected_question_count, int(result["question_count"]))
+        context.store.record_question_bank_sync_progress(context.job_id, result)
+        with session_config_lock(upload_config_dir, session_id):
+
+            # An owned sync can leave a frozen snapshot only while its source
+            # and rubric are current. The database guard also covers the write.
+            def freeze() -> None:
+                from question_bank.solution_evidence.evidence_snapshot import freeze_session_evidence_snapshot
+
+                context.raise_if_cancelled()
+                try:
+                    revision = current_config_revision(loaded.session, data_root=Path(data_root))
+                except FileNotFoundError as exc:
+                    raise StaleQuestionBankSyncError("grading configuration changed") from exc
+                if revision != loaded.revision:
+                    raise StaleQuestionBankSyncError("grading configuration changed")
+                result["evidence_snapshot_frozen"] = False
+                if result["linked_count"]:
+                    snapshot = freeze_session_evidence_snapshot(
+                        Path(question_bank_db_path), grading_session_id=session_id,
+                        upload_config_dir=upload_config_dir, data_root=Path(data_root),
+                        rubric_path=resolve_stored_file_path(loaded.session.get("rubric_path"), data_root=Path(data_root)),
+                        answer_key=loaded.payload.get("answer_key"),
+                    )
+                    result["evidence_snapshot_frozen"] = snapshot is not None
+                _sync_missing_steps(result, expected_question_count)
+                if result["outcome"] == "complete" and result["missing_steps"]:
+                    result["outcome"] = "partial" if result["imported_count"] else "failed"
+                    result["retryable"] = True
+
+            settled = _finish_sync(
+                context=context, session_id=session_id, source_sha256=source_sha256,
+                config_revision=config_revision, result=result,
+                intake_required=required, publish_snapshot=freeze,
+                expected_config_paths=expected_config_paths,
             )
-            link_rollback_changes = []
-            raise StaleQuestionBankSyncError(
-                "question-bank sync ownership changed"
-            )
+            if not settled:
+                claimed = False
+                raise StaleQuestionBankSyncError("question-bank sync ownership changed")
+        if result["outcome"] == "stale":
+            raise StaleQuestionBankSyncError("sync inputs changed during finalization")
         link_rollback_changes = []
         if (
-            deferred_artifact is not None
-            and result["outcome"] == "complete"
+            deferred_artifact is not None and result["outcome"] == "complete"
             and not result.get("taxonomy_retry_question_ids")
         ):
             assert analysis_artifact_root is not None
-            DeferredAnalysisArtifactStore(
-                Path(analysis_artifact_root)
-            ).discard(deferred_artifact.artifact_id)
-            result["analysis_artifact_consumed"] = True
+            try:
+                DeferredAnalysisArtifactStore(analysis_artifact_root).discard(deferred_artifact.artifact_id)
+                result["analysis_artifact_consumed"] = True
+            except Exception:
+                LOGGER.exception("Could not remove consumed sync artifact for job_id=%s", context.job_id)
         context.report(1.0, "question_bank_sync", str(result["outcome"]))
         return result
-    except StaleQuestionBankSyncError as exc:
-        if link_rollback_changes:
-            link_service.rollback_imported_question_links(
-                grading_session_id=session_id,
-                sync_job_id=context.job_id,
-                changes=link_rollback_changes,
-            )
-            link_rollback_changes = []
-        _transition_owned_sync_state(
-            context=context,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            state="not_started",
-            details=_versioned_sync_details(
-                context=context,
-                source_sha256=source_sha256,
-                config_revision=config_revision,
-                stage="stale",
-                reason=_stale_reason(exc),
-                retryable=False,
-            ),
-        )
-        raise
-    except JobCancellationRequested:
-        if link_rollback_changes:
-            link_service.rollback_imported_question_links(
-                grading_session_id=session_id,
-                sync_job_id=context.job_id,
-                changes=link_rollback_changes,
-            )
-            link_rollback_changes = []
-        _transition_owned_sync_state(
-            context=context,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            state="partial",
-            details=_versioned_sync_details(
-                context=context,
-                source_sha256=source_sha256,
-                config_revision=config_revision,
-                stage="cancelled",
-                retryable=True,
-            ),
-            error=None,
-        )
-        raise
     except Exception as exc:
-        failure_code = _safe_sync_failure_code(exc)
-        LOGGER.exception(
-            "Session question-bank sync failed for session_id=%s job_id=%s",
-            session_id,
-            context.job_id,
-        )
+        unresolved_after_rollback = []
         if link_rollback_changes:
-            link_service.rollback_imported_question_links(
-                grading_session_id=session_id,
-                sync_job_id=context.job_id,
-                changes=link_rollback_changes,
+            try:
+                unresolved_after_rollback = link_service.rollback_imported_question_links(
+                    grading_session_id=session_id, sync_job_id=context.job_id,
+                    changes=link_rollback_changes,
+                )
+            except Exception:
+                LOGGER.exception("Could not roll back sync links for job_id=%s", context.job_id)
+        if not result:
+            result = _result(
+                session_id=session_id, mode=mode, import_result=import_result,
+                tagging_result=tagging_result, link_result=link_result,
             )
-            link_rollback_changes = []
-        _transition_owned_sync_state(
-            context=context,
-            session_id=session_id,
-            source_sha256=source_sha256,
-            config_revision=config_revision,
-            state="failed",
-            details=_versioned_sync_details(
-                context=context,
-                source_sha256=source_sha256,
-                config_revision=config_revision,
-                stage="failed",
-                failure_code=failure_code,
-                retryable=True,
-            ),
-            error="Question-bank import or tagging failed.",
-        )
-        raise RuntimeError(
-            f"session question-bank sync failed [{failure_code}]"
-        ) from exc
+            if mode == "tag_retry":
+                result = _merge_tag_retry_result(
+                    previous=previous_result, current=result,
+                    retried_question_ids=_question_ids(payload.get("question_ids"), allow_empty=True),
+                    links_checked=links_checked,
+                )
+        if unresolved_after_rollback:
+            removed_refs = set(unresolved_after_rollback)
+            result["linked_count"] = max(0, int(result["linked_count"]) - len(removed_refs))
+            result["unresolved_question_ids"] = list(dict.fromkeys([
+                *result["unresolved_question_ids"], *unresolved_after_rollback,
+            ]))
+        result["evidence_snapshot_frozen"] = False
+        _sync_missing_steps(result, expected_question_count)
+        if isinstance(exc, StaleQuestionBankSyncError):
+            result.update(outcome="stale", reason=result.get("reason") or _stale_reason(exc), retryable=False)
+        else:
+            result["outcome"] = _incomplete_sync_outcome(result)
+            result["retryable"] = True
+            if isinstance(exc, JobCancellationRequested):
+                result["reason"] = "cancelled"
+            else:
+                result["failure_code"] = _safe_sync_failure_code(exc)
+                LOGGER.exception("Session question-bank sync failed for job_id=%s", context.job_id)
+        if claimed and not settled and not _finish_sync(
+            context=context, session_id=session_id, source_sha256=source_sha256,
+            config_revision=config_revision, result=result, intake_required=required,
+            expected_config_paths=expected_config_paths,
+        ):
+            result.update(outcome="stale", reason="sync_ownership_changed", retryable=False)
+        if isinstance(exc, JobCancellationRequested) and result["outcome"] != "stale":
+            raise JobCancellationRequested(str(exc), result=result) from exc
+        if result["outcome"] == "failed":
+            context.store.finish(context.job_id, "failed", error=str(result["failure_code"]), result=result)
+        else:
+            context.report(1.0, "question_bank_sync", str(result["outcome"]))
+        return result
 
 
 def _safe_sync_failure_code(exc: Exception) -> str:
@@ -526,7 +496,10 @@ def _load_current_inputs(
     data_root: Path,
     require_configured: bool = True,
 ) -> tuple[LoadedEditorConfig, Path]:
-    loaded = load_editor_config(grading_db, session_id)
+    try:
+        loaded = load_editor_config(grading_db, session_id)
+    except KeyError as exc:
+        raise StaleQuestionBankSyncError("grading session is unavailable") from exc
     if require_configured and not loaded.configured:
         raise ValueError("grading configuration is not ready")
     if loaded.configured and loaded.revision != config_revision:
@@ -545,9 +518,6 @@ def _load_current_inputs(
         or source_path.suffix.casefold() not in {".docx", ".pdf"}
     ):
         raise ValueError("archived source paper is unavailable")
-    actual_sha256 = hashlib.sha256(source_path.read_bytes()).hexdigest()
-    if actual_sha256 != source_sha256:
-        raise StaleQuestionBankSyncError("archived source paper changed")
     return loaded, source_path
 
 
@@ -670,6 +640,7 @@ def _result(
     result: dict[str, object] = {
         "session_id": session_id,
         "outcome": outcome,
+        "import_complete": import_complete,
         "imported_count": len(imported_ids),
         "question_count": max(
             len(imported_ids),
@@ -692,6 +663,7 @@ def _result(
             0,
             int(tagging_result.get("criteria_count") or 0),
         ),
+        **{key: tagging_result[key] for key in _ADOPTION_FIELDS if key in tagging_result},
         "criteria_failed_question_ids": _question_ids(
             tagging_result.get("criteria_failed_question_ids"),
             allow_empty=True,
@@ -739,58 +711,24 @@ def _result(
 
 def _merge_tag_retry_result(
     *,
-    context: JobContext,
+    previous: Mapping[str, Any],
     current: dict[str, object],
     retried_question_ids: list[int],
+    links_checked: bool,
 ) -> dict[str, object]:
     """Report the whole paper after a retry, not only the retried subset."""
 
-    try:
-        retry_of_job_id = _positive_int(
-            context.payload.get("retry_of_job_id"),
-            "retry_of_job_id",
-        )
-    except (TypeError, ValueError):
-        return current
-    previous_job = context.store.get_job(retry_of_job_id)
-    if (
-        previous_job is None
-        or previous_job.job_type != "question_bank_sync"
-        or int(previous_job.payload.get("session_id") or 0)
-        != int(context.payload.get("session_id") or 0)
-    ):
-        return current
-    previous = dict(previous_job.result)
     if not previous:
         return current
 
     retried = set(retried_question_ids)
-    successful_ids = sorted(
-        (
-            set(_question_ids(
-                previous.get("successful_question_ids"),
-                allow_empty=True,
-            ))
-            - retried
-        )
-        | set(_question_ids(
-            current.get("successful_question_ids"),
-            allow_empty=True,
-        ))
-    )
-    failed_ids = sorted(
-        (
-            set(_question_ids(
-                previous.get("failed_question_ids"),
-                allow_empty=True,
-            ))
-            - retried
-        )
-        | set(_question_ids(
-            current.get("failed_question_ids"),
-            allow_empty=True,
-        ))
-    )
+    previous_success = set(_question_ids(previous.get("successful_question_ids"), allow_empty=True))
+    current_success = set(_question_ids(current.get("successful_question_ids"), allow_empty=True)) & retried
+    current_failures = set(_question_ids(current.get("failed_question_ids"), allow_empty=True)) & retried
+    evaluated_ids = current_success | current_failures
+    successful_ids = sorted((previous_success - evaluated_ids) | current_success)
+    previous_failures = set(_question_ids(previous.get("failed_question_ids"), allow_empty=True))
+    failed_ids = sorted((previous_failures - evaluated_ids) | current_failures)
     question_count = max(
         int(previous.get("question_count") or 0),
         int(previous.get("imported_count") or 0),
@@ -815,7 +753,7 @@ def _merge_tag_retry_result(
                 previous.get("taxonomy_review_question_ids"),
                 allow_empty=True,
             ))
-            - retried
+            - evaluated_ids
         )
         | set(_question_ids(
             current.get("taxonomy_review_question_ids"),
@@ -828,7 +766,7 @@ def _merge_tag_retry_result(
                 previous.get("taxonomy_retry_question_ids"),
                 allow_empty=True,
             ))
-            - retried
+            - evaluated_ids
         )
         | set(_question_ids(
             current.get("taxonomy_retry_question_ids"),
@@ -841,18 +779,15 @@ def _merge_tag_retry_result(
                 previous.get("criteria_failed_question_ids"),
                 allow_empty=True,
             ))
-            - retried
+            - evaluated_ids
         )
         | set(_question_ids(
             current.get("criteria_failed_question_ids"),
             allow_empty=True,
         ))
     )
-    unresolved = [
-        str(item).strip()
-        for item in current.get("unresolved_question_ids", [])
-        if str(item).strip()
-    ]
+    links = current if links_checked else previous
+    unresolved = list(links.get("unresolved_question_ids") or [])
     failed_count = len(failed_ids)
     complete = (
         question_count > 0
@@ -870,27 +805,13 @@ def _merge_tag_retry_result(
             int(current.get("imported_count") or 0),
         ),
         "question_count": question_count,
-        "tagged_count": min(
-            question_count,
-            int(previous.get("tagged_count") or 0)
-            + int(current.get("tagged_count") or 0),
-        ),
         "complete_tagged_count": len(successful_ids),
-        "evidence_count": len(successful_ids),
-        "criteria_count": min(
-            question_count,
-            int(previous.get("criteria_count") or 0)
-            + int(current.get("criteria_count") or 0),
-        ),
         "criteria_failed_question_ids": criteria_failed_ids,
-        "linked_count": max(
-            int(previous.get("linked_count") or 0),
-            int(current.get("linked_count") or 0),
-        ),
+        "linked_count": int(links.get("linked_count") or 0),
         "failed_count": failed_count,
         "failures": [
             item for item in previous.get('failures', [])
-            if isinstance(item, dict) and item.get('question_id') not in retried
+            if isinstance(item, dict) and item.get('question_id') not in evaluated_ids
         ] + list(current.get('failures') or []),
         "successful_question_ids": successful_ids,
         "failed_question_ids": failed_ids,
@@ -902,7 +823,34 @@ def _merge_tag_retry_result(
         "taxonomy_retry_question_ids": taxonomy_retry_ids,
         "retryable": bool(failed_ids or taxonomy_retry_ids),
     }
+    unverified_counts = []
+    for ids_key, (_, count_key) in _ADOPTION_FIELDS.items():
+        previous_count = int(previous.get(count_key) or 0)
+        before = set(_question_ids(previous.get(ids_key), allow_empty=True))
+        after = set(_question_ids(current.get(ids_key), allow_empty=True)) & retried
+        if ids_key not in previous and previous_count:
+            # The legacy aggregate may overlap the new writes by an unknown amount.
+            merged.pop(ids_key, None)
+            merged[count_key] = max(previous_count, len(after))
+            unverified_counts.append(count_key)
+        else:
+            known_ids = before | after
+            merged[ids_key] = sorted(known_ids)
+            merged[count_key] = len(known_ids)
+    merged["unverified_counts"] = unverified_counts
     return merged
+
+
+def _sync_retry_source(context: JobContext) -> JobRecord | None:
+    retry_of_job_id = context.payload.get("retry_of_job_id")
+    if isinstance(retry_of_job_id, int) and retry_of_job_id > 0:
+        previous = context.store.get_job(retry_of_job_id)
+        if previous is not None and previous.job_type == context.job_type and all(
+            previous.payload.get(key) == context.payload.get(key)
+            for key in ("session_id", "source_paper_sha256", "config_revision")
+        ):
+            return previous
+    return None
 
 
 def _load_deferred_artifact(
@@ -949,6 +897,8 @@ def _adopt_deferred_analysis(
     confirmed_rubrics: dict[str, dict[str, Any]] | None = None,
     confirmed_answers: dict[str, dict[str, Any]] | None = None,
     cancel_check: Callable[[], None] | None = None,
+    target_question_ids: set[int] | None = None,
+    on_committed: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     links = {
         str(item.get("source_question_id") or "").strip(): item
@@ -966,6 +916,8 @@ def _adopt_deferred_analysis(
         confirmed_rubrics=confirmed_rubrics,
         confirmed_answers=confirmed_answers,
         cancel_check=cancel_check,
+        target_question_ids=target_question_ids,
+        on_committed=on_committed,
     )
 
 
@@ -982,6 +934,8 @@ def _adopt_deferred_analysis_with_links(
     confirmed_answers: dict[str, dict[str, Any]] | None = None,
     cancel_check: Callable[[], None] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    target_question_ids: set[int] | None = None,
+    on_committed: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     if cancel_check is not None:
         cancel_check()
@@ -989,6 +943,12 @@ def _adopt_deferred_analysis_with_links(
         (item, links.get(item.source_question_ref))
         for item in artifact.bundle.items
     ]
+    if target_question_ids is not None:
+        linked_items = [
+            (item, link) for item, link in linked_items
+            if isinstance(link, dict) and int(link["bank_question_id"]) in target_question_ids
+        ]
+    requested_count = len(linked_items) if target_question_ids is None else len(target_question_ids)
     bank_ids = [
         int(link["bank_question_id"])
         for _item, link in linked_items
@@ -997,13 +957,13 @@ def _adopt_deferred_analysis_with_links(
     if not bank_ids:
         return {
             "outcome": "failed",
-            "requested_count": len(artifact.bundle.items),
+            "requested_count": requested_count,
             "tagged_count": 0,
             "evidence_count": 0,
             "criteria_count": 0,
             "successful_question_ids": [],
-            "failed_question_ids": [],
-            "failed_count": len(artifact.bundle.items),
+            "failed_question_ids": sorted(target_question_ids or ()),
+            "failed_count": requested_count,
             "review_count": 0,
             "proposal_ids": [],
             "taxonomy_review_count": 0,
@@ -1012,8 +972,10 @@ def _adopt_deferred_analysis_with_links(
             "taxonomy_retry_question_ids": [],
             "retryable": True,
         }
+    missing_target_ids = sorted((target_question_ids or set()) - set(bank_ids))
 
     # Confirmed links come from the already-initialized import/source-link flow.
+    cancellation: JobCancellationRequested | None = None
     with (
         batch_file_reads(data_root),
         source_content_hash_reuse(),
@@ -1172,11 +1134,13 @@ def _adopt_deferred_analysis_with_links(
                             ),
                         )
                     )
-        except JobCancellationRequested:
+        except JobCancellationRequested as exc:
             # Finished fields stay available for a free local continuation.
+            cancellation = exc
+        if on_committed is not None:
             connection.commit()
-            raise
-    if on_progress is not None:
+            on_committed(_committed_adoption_summary(adoption_results, requested_count, unresolved_source_refs))
+    if cancellation is None and on_progress is not None:
         on_progress(len(linked_items), len(linked_items))
     # A successful write is not proof that all required analysis fields exist.
     # Reuse the bank's write-side completion rules after its projections commit.
@@ -1184,21 +1148,12 @@ def _adopt_deferred_analysis_with_links(
         question_bank_db_path=question_bank_db_path,
         data_root=data_root,
         adoption_results=adoption_results,
-        requested_count=len(artifact.bundle.items),
+        requested_count=requested_count,
         unresolved_link_count=missing_links,
     )
     successful_ids = evaluated['successful_question_ids']
     failed_ids = evaluated['failed_question_ids']
-    tagged_count = sum(
-        item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
-    )
-    evidence_count = sum(
-        item.get("evidence_status") in {"succeeded", "reused"} for item in adoption_results
-    )
-    criteria_count = sum(
-        item.get("criteria_status") in {"succeeded", "reused"}
-        for item in adoption_results
-    )
+    committed = _committed_adoption_summary(adoption_results, requested_count, unresolved_source_refs)
     criteria_failed_ids = [
         int(item["question_id"])
         for item in adoption_results
@@ -1276,22 +1231,18 @@ def _adopt_deferred_analysis_with_links(
         for item in adoption_results
         if item.get("tag_status") == "reused"
     ]
-    failed_count = evaluated['failed_count']
+    failed_count = evaluated['failed_count'] + len(missing_target_ids)
     outcome = evaluated['outcome']
-    return {
+    tagging_result = {
+        **committed,
         "outcome": outcome,
-        "requested_count": len(artifact.bundle.items),
-        "tagged_count": tagged_count,
         "reused_count": len(reused_ids),
         "reused_question_ids": reused_ids,
         "complete_tagged_count": len(successful_ids),
-        "evidence_count": evidence_count,
-        "criteria_count": criteria_count,
         "criteria_failed_question_ids": criteria_failed_ids,
         "successful_question_ids": successful_ids,
-        "failed_question_ids": failed_ids,
+        "failed_question_ids": sorted(set(failed_ids) | set(missing_target_ids)),
         "failed_count": failed_count,
-        "unresolved_question_ids": unresolved_source_refs,
         "review_count": len(proposal_ids),
         "proposal_ids": proposal_ids,
         "taxonomy_review_count": len(taxonomy_review_ids),
@@ -1306,6 +1257,31 @@ def _adopt_deferred_analysis_with_links(
             for item in adoption_results if item.get('input_error_code')
         ] + evaluated['completeness_failures'],
     }
+    if on_committed is not None:
+        on_committed(tagging_result)
+    if cancellation is not None:
+        raise cancellation
+    return tagging_result
+
+
+def _committed_adoption_summary(
+    adoption_results: Sequence[Mapping[str, Any]],
+    requested_count: int,
+    unresolved_source_refs: Sequence[str],
+) -> dict[str, object]:
+    result = {
+        "outcome": "partial",
+        "requested_count": requested_count,
+        "unresolved_question_ids": list(unresolved_source_refs),
+        "retryable": True,
+    }
+    for ids_key, (status_key, count_key) in _ADOPTION_FIELDS.items():
+        question_ids = sorted({
+            int(item["question_id"]) for item in adoption_results if item.get(status_key) in {"succeeded", "reused"}
+        })
+        result[ids_key] = question_ids
+        result[count_key] = len(question_ids)
+    return result
 
 
 def evaluate_intake_completion(
@@ -1566,40 +1542,86 @@ def run_deferred_question_bank_intake(
     return result
 
 
-def _transition_owned_sync_state(
+def _sync_missing_steps(result: dict[str, object], expected_count: int) -> None:
+    count = max(expected_count, int(result.get("question_count") or 0))
+    missing_fields = {
+        field for row in result.get("failures") or [] if isinstance(row, Mapping)
+        for field in row.get("missing_required_fields") or []
+    }
+    missing = []
+    if count == 0 or not result.get("imported_count") or not result.get("import_complete"):
+        missing.append("questions")
+    for key, step in (("tagged_count", "tags"), ("evidence_count", "evidence"), ("criteria_count", "criteria")):
+        field_gap = step in missing_fields or step == "tags" and bool(missing_fields & {"difficulty", "types", "attributes"})
+        saved_count = max(int(result.get(key) or 0), int(result.get("complete_tagged_count") or 0))
+        if field_gap or (key not in (result.get("unverified_counts") or []) and saved_count < count):
+            missing.append(step)
+    linked = int(result.get("linked_count") or 0)
+    if not linked or linked < (expected_count or count) or result.get("unresolved_question_ids"):
+        missing.append("links")
+    missing.extend(field for field in ("knowledge_points", "skills") if field in missing_fields)
+    if not result.get("evidence_snapshot_frozen"):
+        missing.append("snapshot")
+    result["missing_steps"] = missing
+
+
+def interrupted_sync_result(progress: Mapping[str, object]) -> dict[str, object]:
+    result = {
+        **progress,
+        "outcome": _incomplete_sync_outcome(progress),
+        "linked_count": 0,
+        "evidence_snapshot_frozen": False,
+        "reason": "process_restart",
+        "retryable": True,
+    }
+    _sync_missing_steps(result, int(result.get("question_count") or 0))
+    return result
+
+
+def _incomplete_sync_outcome(result: Mapping[str, object]) -> str:
+    saved = ("imported_count", "tagged_count", "evidence_count", "criteria_count")
+    return "partial" if any(result.get(key) for key in saved) else "failed"
+
+
+def _finish_sync(
     *,
     context: JobContext,
     session_id: int,
     source_sha256: str,
     config_revision: str,
-    state: str,
-    details: dict[str, object],
-    error: str | None = None,
+    result: dict[str, object],
+    intake_required: bool,
+    expected_config_paths: tuple[str, str],
+    publish_snapshot: Callable[[], None] | None = None,
 ) -> bool:
+    def terminal_fields(changed: str | None) -> tuple[str, dict[str, object], str | None]:
+        if changed is not None:
+            result.update(outcome="stale", reason=changed, retryable=False)
+        elif publish_snapshot is not None:
+            publish_snapshot()
+        if result["outcome"] == "stale" and publish_snapshot is not None:
+            result["linked_count"] = 0
+            result["evidence_snapshot_frozen"] = False
+            _sync_missing_steps(result, int(result.get("question_count") or 0))
+        outcome = str(result["outcome"])
+        state = {"complete": "ready", "partial": "partial", "failed": "failed", "stale": "not_started"}[outcome]
+        details = {
+            key: result[key] for key in (
+                "outcome", "question_count", "imported_count", "new_question_count", "reused_count",
+                "tagged_count", "evidence_count", "criteria_count", "linked_count", "failed_count",
+                "review_count", "unresolved_question_ids", "evidence_snapshot_frozen", "missing_steps",
+                "retryable", "reason", "failure_code",
+            ) if key in result
+        }
+        details[INTAKE_REQUIRED_KEY] = intake_required
+        error = "本次考试同步题库未完成。" if outcome == "failed" else None
+        return state, details, error
+
     return context.store.transition_question_bank_sync_state_if_owned(
-        session_id=session_id,
-        job_id=context.job_id,
-        source_paper_sha256=source_sha256,
-        config_revision=config_revision,
-        state=state,
-        details=details,
-        error=error,
+        session_id=session_id, job_id=context.job_id, source_paper_sha256=source_sha256,
+        config_revision=config_revision, expected_config_paths=expected_config_paths,
+        finish=terminal_fields,
     )
-
-
-def _versioned_sync_details(
-    *,
-    context: JobContext,
-    source_sha256: str,
-    config_revision: str,
-    **details: object,
-) -> dict[str, object]:
-    return {
-        "job_id": context.job_id,
-        "source_paper_sha256": source_sha256,
-        "config_revision": config_revision,
-        **details,
-    }
 
 
 def _stale_reason(exc: StaleQuestionBankSyncError) -> str:

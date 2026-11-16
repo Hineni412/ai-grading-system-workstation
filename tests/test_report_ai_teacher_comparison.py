@@ -1,5 +1,6 @@
 from __future__ import annotations
 import sqlite3
+from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 from backend.repositories.grading_database import open_grading_repositories
@@ -18,7 +19,7 @@ from backend.report_results import PersonalReportStore, resolve_result_state
 def api_report_jobs_personal_api(tmp_path):
     from tests.test_api_review_routes import analysis_report__seed_analysis_session as _seed_analysis_session, analysis_report__add_personal_report_scans as _add_personal_report_scans
     from backend.api.app import create_app
-    from backend.api.dependencies import get_grading_db, get_job_manager, get_reports_dir, get_job_file_service
+    from backend.api.dependencies import get_grading_db, get_job_manager, get_reports_dir, get_job_file_service, get_ops_write_service
     from backend.jobs.manager import JobManager
     from backend.jobs.store import JobStore
     from backend.files.service import JobFileService
@@ -33,9 +34,14 @@ def api_report_jobs_personal_api(tmp_path):
         target = reports / "test-personal-download.html"
         return dict(file_path=str(target), filename=target.name, generated=1, failed=0, skipped=0)
     manager.register("personal_report_bundle", bundle_handler)
-    app = create_app()
+    from types import SimpleNamespace
+
+    # The app uses its real routes. Use the fixture's already initialized grading
+    # DB rather than starting background maintenance against an unrelated root.
+    app = create_app(path_manager=SimpleNamespace(project_root=tmp_path, version="TEST"))
     app.dependency_overrides[get_grading_db] = lambda: db
     app.dependency_overrides[get_job_manager] = lambda: manager
+    app.dependency_overrides[get_ops_write_service] = object
     app.dependency_overrides[get_reports_dir] = lambda: reports
     app.dependency_overrides[get_job_file_service] = lambda: JobFileService(reports)
     with TestClient(app) as client:
@@ -68,7 +74,7 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     initialize_database(qb_path)
     install_current_knowledge(qb_path)
     volume = "TEST-volume"
-    with sqlite3.connect(db.db_path) as connection:
+    with closing(sqlite3.connect(db.db_path)) as connection, connection:
         connection.execute(
             "UPDATE grading_sessions SET curriculum_volume_id=? WHERE id=?",
             (volume, sid))
@@ -76,18 +82,13 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     portrait = {str(present_id): {"k-portrait": {
         "tier": "stable", "observation_count": 3,
         "full_correct_count": 2, "recent_trend": "up"}}}
-    with sqlite3.connect(qb_path) as connection:
+    with closing(sqlite3.connect(qb_path)) as connection, connection:
         connection.execute(
             "INSERT INTO semester_mastery_responses (volume_id,request_key,validity,content) "
             "VALUES(?,?,?,?)",
             (volume, f"personal-portrait:{sid}", "personal-portrait",
              encode_stored_blob(pickle.dumps(portrait))))
-    knowledge_calls = []
     mastery_calls = []
-    from backend.session_analysis import enrich_personal_knowledge as real_enrich_knowledge
-    def _spy_enrich_knowledge(repositories, data, root, **kwargs):
-        knowledge_calls.append(kwargs)
-        return real_enrich_knowledge(repositories, data, root, **kwargs)
     real_semester_mastery = DiagnosisProfileService.semester_mastery
     def _spy_semester_mastery(self, profile, **kwargs):
         mastery_calls.append(kwargs)
@@ -98,11 +99,10 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
         seen_knowledge.append((data.knowledge_structure, student.knowledge_mastery,
                                student.portrait_mastery))
         return real_knowledge_view(data, student)
-    monkeypatch.setattr("backend.session_analysis.enrich_personal_knowledge", _spy_enrich_knowledge)
     monkeypatch.setattr(DiagnosisProfileService, "semester_mastery", _spy_semester_mastery)
     monkeypatch.setattr(exporter_module, "_personal_knowledge_view", _spy_knowledge_view)
 
-    with sqlite3.connect(db.db_path) as connection:
+    with closing(sqlite3.connect(db.db_path)) as connection, connection:
         connection.execute("UPDATE session_attendance SET attendance_status='absent' WHERE session_id=? AND student_id=?", (sid, student_id))
     monkeypatch.setattr('backend.model_profiles.content_generation.resolve_content_generation_settings',
                         lambda: pytest.fail('读取和导出保存正文不得初始化模型配置'))
@@ -114,8 +114,6 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert '选择题全对，基础扎实' in html.text
     assert 'TEST-saved-name' in html.text
     assert '当前没有可展示的成绩' in html.text
-    # 缺考学生走已存叙述渲染；读取路径每次都经 enrich 读发布结果。
-    assert knowledge_calls and all('include_mastery' not in call for call in knowledge_calls)
     exported = client.post(f'/api/sessions/{sid}/reports/export', json={'report_type': 'personal_analysis_html'})
     assert exported.status_code == 202
     manager.wait(exported.json()['id'], timeout=5)
@@ -176,6 +174,29 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
                                {}, None, data_root)
     archive_receipt.unlink()
     assert before == {path: path.read_bytes() for path in reports.rglob('*.json')}
+
+    # A reassigned paper makes the other saved report stale. A revoked student's
+    # ordinary absence had been readable above, but the revoked report must be hidden.
+    store.save(sid, present_id, narrative=PERSONAL_NARRATIVE, generated_at="2000-01-01T00:00:00")
+    historical_url = f'/api/students/{student_id}/personal-reports'
+    historical = client.get(historical_url).json()['sessions']
+    assert next(report for report in historical if report['session_id'] == sid)['status'] == 'current'
+    with closing(sqlite3.connect(db.db_path)) as connection, connection:
+        connection.execute(
+            "UPDATE session_attendance SET source_reason='教师解除错误答卷关联', created_at='2099-01-01 00:00:00' "
+            "WHERE session_id=? AND student_id=?", (sid, student_id),
+        )
+    current = {row['student_id']: row for row in client.get(f'/api/sessions/{sid}/personal-reports').json()['students']}
+    for report_student_id, expected in [(student_id, 'unavailable'), (present_id, 'stale')]:
+        history = client.get(f'/api/students/{report_student_id}/personal-reports').json()['sessions']
+        report = next(row for row in history if row['session_id'] == sid)
+        assert (report['status'], report['reason']) == (expected, current[report_student_id]['reason'])
+        assert current[report_student_id]['status'] == expected
+    revoked = client.get(f'/api/sessions/{sid}/personal-reports/{student_id}/html')
+    assert revoked.status_code == 409 and revoked.json()['error']['code'] == 'personal_report_unavailable'
+    stale = client.get(f'/api/sessions/{sid}/personal-reports/{present_id}/html')
+    assert stale.status_code == 200 and '选择题全对，基础扎实' in stale.text
+    assert store.load(sid, student_id)['narrative'] == PERSONAL_NARRATIVE
 
 
 def _write_rubric(tmp_path: Path) -> Path:
@@ -321,6 +342,56 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
     assert "cause_analysis" not in loaded.result
     assert Path(loaded.result["file_path"]).is_file()
 
+    # Production generation picks only students with current usable grades.
+    # Saved bodies continue to read even if their current grades have disappeared.
+    from backend.report_pipeline import build_report_pipeline_status, generate_pending_personal_reports
+    from backend.reporting import analysis_report_exporter as report_exporter
+    from tests.test_api_review_routes import analysis_report_PERSONAL_NARRATIVE
+    from types import SimpleNamespace
+
+    reports = tmp_path / "reports"
+    store = PersonalReportStore(reports)
+    absent_id = next(row['student_id'] for row in db.sessions.get_session_attendance(session_id)
+                     if row['attendance_status'] == 'absent')
+    store.save(session_id, absent_id, narrative={"overall_comment": "TEST-old report without grades"})
+    eligible = [row["student_id"] for row in db.results.get_session_results(session_id)]
+    previous = store.save(session_id, eligible[1], narrative={"overall_comment": "TEST-previous body"})
+    def mock_render(data, student, *_args, **_kwargs):
+        if student.student_id == eligible[0]:
+            raise OSError("TEST-temporary-render-failure")
+        return "<html>TEST-rendered</html>"
+    monkeypatch.setattr(report_exporter, "_render_personal_html", mock_render)
+
+    class StubModel:
+        calls = 0
+
+        def json_from_text(self, *_args, **_kwargs):
+            self.calls += 1
+            return analysis_report_PERSONAL_NARRATIVE if self.calls == 1 else None
+
+        json_from_images_once = json_from_text
+
+    model = StubModel()
+    try:
+        plan = build_report_pipeline_status(
+            db=db, session_id=session_id, reports_dir=reports, review_pending=0,
+            active_job_id=None, regenerate_existing=True,
+        )["personal_reports"]
+        assert plan["pending"] == plan["total"] == plan["call_count"] == 2
+        summary = generate_pending_personal_reports(
+            SimpleNamespace(job_id=2, report=lambda *_args: None, raise_if_cancelled=lambda: None),
+            db=db, session_id=session_id, reports_dir=reports, data_root=tmp_path, client=model,
+            exporter_factory=None, regenerate_existing=True,
+        )
+        assert model.calls == plan["call_count"]
+        assert summary == {"generated": 1, "failed": 1, "skipped": 0, "render_failed": 1}
+        assert store.load(session_id, eligible[0])["narrative"] == analysis_report_PERSONAL_NARRATIVE
+        assert store.load(session_id, eligible[1]) == previous
+        assert store.load(session_id, absent_id)["narrative"]["overall_comment"] == "TEST-old report without grades"
+    finally:
+        manager.shutdown()
+        db.close()
+
 
 def report_results__tree_contents(root: Path) -> dict:
     return {str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mtime_ns)
@@ -328,10 +399,11 @@ def report_results__tree_contents(root: Path) -> dict:
 
 
 @pytest.mark.parametrize('failure', ['no_result', 'replace_failed'])
-def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(tmp_path, monkeypatch, failure):
+def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
+    tmp_path, monkeypatch, failure, api_report_jobs_personal_api,
+):
     import backend.report_results as results
     from backend.review_lessons.store import LessonStore
-    import copy
     store = PersonalReportStore(tmp_path)
     previous = store.save(1, 2, narrative={'summary': 'TEST-上次成功'}, needs_update=True)
     lesson = LessonStore(tmp_path, 1)
@@ -361,6 +433,243 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(t
     assert store.load(1, 2) == previous
     assert lesson.load() == previous_lesson
     assert report_results__tree_contents(tmp_path) == before
+
+    if failure == 'replace_failed':
+        from backend.review_lessons.store import write_json_atomic
+
+        def newer_source(version):
+            return {"session_id": 1, "class_name": "", "source_version": version}, empty_deck, {}
+
+        monkeypatch.setattr(results.os, 'replace', original)
+        first_preview = lesson.propose_refresh(1, lambda: newer_source('TEST-v2'))
+        first_update = lesson.apply_refresh(1, first_preview['source_id'])
+        second_preview = lesson.propose_refresh(first_update['revision'], lambda: newer_source('TEST-v3'))
+        previous_backup = lesson.root / f"before-refresh-{first_update['backup_slots']['before-refresh']}.json"
+        previous_copy = previous_backup.read_bytes()
+
+        with monkeypatch.context() as failed_write:
+            failed_write.setattr(results.os, 'replace', fail_selected)
+            with pytest.raises(OSError, match='TEST-atomic-replace-failed'):
+                lesson.apply_refresh(first_update['revision'], second_preview['source_id'])
+        assert lesson.load() == first_update
+        assert previous_backup.read_bytes() == previous_copy
+
+        second_update = lesson.apply_refresh(first_update['revision'], second_preview['source_id'])
+        restored = lesson.restore_before_refresh(second_update['revision'])
+        assert restored['source_id'] == first_update['source_id']
+        assert restored['plan'] == first_update['plan']
+
+        renewed = lesson.propose_refresh(restored['revision'], lambda: newer_source('TEST-v4'))
+        third_update = lesson.apply_refresh(restored['revision'], renewed['source_id'])
+        additional_edit = lesson.save(third_update['revision'], changed_plan)
+        previous_backup = lesson.root / f"before-restore-{restored['backup_slots']['before-restore']}.json"
+        previous_copy = previous_backup.read_bytes()
+        with monkeypatch.context() as failed_write:
+            failed_write.setattr(results.os, 'replace', fail_selected)
+            with pytest.raises(OSError, match='TEST-atomic-replace-failed'):
+                lesson.restore_before_refresh(additional_edit['revision'])
+        assert lesson.load() == additional_edit
+        assert previous_backup.read_bytes() == previous_copy
+        retry = lesson.restore_before_refresh(additional_edit['revision'])
+        assert retry['source_id'] == restored['source_id']
+        assert retry['plan'] == restored['plan']
+        assert not list(lesson.root.glob('.*.tmp'))
+
+        legacy_lesson = LessonStore(tmp_path, 2)
+        first_legacy = legacy_lesson.create(lambda: (
+            {"session_id": 2, "class_name": "", "source_version": "TEST-legacy"}, empty_deck, {}))
+        write_json_atomic(legacy_lesson.root / 'before-refresh.json', first_legacy)
+        saved_legacy = legacy_lesson.save(first_legacy['revision'], changed_plan)
+        assert legacy_lesson.restore_before_refresh(saved_legacy['revision'])['plan'] == first_legacy['plan']
+
+    from types import SimpleNamespace
+    from backend.cause_themes import CAUSE_THEME_PROMPT
+    from backend.class_analysis import ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs
+    from backend.class_analysis import run_cause_analysis, save_cause_result
+    from backend.reporting.analysis_report_exporter import plan_cause_calls
+
+    client, db, sid, papers, reports, _manager = api_report_jobs_personal_api
+    session = db.sessions.get_grading_session(sid)
+    rubric_path = Path(session["rubric_path"])
+    rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
+    rubric["questions"][0]["question_type"] = "fill_blank"
+    rubric_path.write_text(json.dumps(rubric), encoding="utf-8")
+    with closing(sqlite3.connect(db.db_path)) as conn, conn:
+        conn.execute(
+            "UPDATE session_results SET raw_json=json_set(raw_json, '$.grading_details', json(?)) WHERE student_id=?",
+            (json.dumps([{"question_id": "Q1", "observed_answer": "5"}]), papers[1]["student_id"]),
+        )
+    causes = ClassAnalysisStateStore(reports)
+    data = assemble_cause_data(db, sid)
+    q1 = next(source for source in build_cause_inputs(data) if source["question_id"] == "Q1")
+    assert q1["evidence"][0]["student_answer"] == "5"
+    previous_reason, new_reason = "TEST-原有错法", "TEST-新错法"
+    def payload(reason):
+        return {"groups": [{
+            "kind": "error", "category": "计算与化简", "reason": reason,
+            "manifestation": reason, "evidence_ids": [q1["evidence"][0]["id"]],
+        }]}
+    save_cause_result(causes, sid, q1, payload(previous_reason), data=data)
+    state_path = causes._path(sid)
+    observed_new_body = []
+    replace_file = results.os.replace
+    def fail_answer_library(temp, target):
+        if Path(target) == state_path:
+            proposed = json.loads(Path(temp).read_text(encoding="utf-8"))
+            if "5" in proposed["answer_patterns"].get("Q1", {}):
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                observed_new_body.append(saved["cause_analysis"]["questions"]["Q1"]["result"]["groups"][0]["reason"])
+                raise OSError("TEST-answer-library-unavailable")
+        return replace_file(temp, target)
+    monkeypatch.setattr(results.os, "replace", fail_answer_library)
+
+    class CauseModel:
+        def json_from_text(self, prompt, **_options):
+            if prompt.startswith(CAUSE_THEME_PROMPT):
+                return {"assignments": []}
+            request = json.loads(prompt.rsplit("\n", 1)[-1])
+            if request["question_id"] == "Q1" and failure == "replace_failed":
+                return payload(new_reason)
+            raise TimeoutError("TEST-model-unavailable")
+
+    context = SimpleNamespace(payload={"session_id": sid}, report=lambda *_args: None,
+                              raise_if_cancelled=lambda: None)
+    regenerate_plan = plan_cause_calls(db, sid, reports_dir=reports, retry_failed=True, regenerate_existing=True)
+    outcome = run_cause_analysis(context, db=db, data_root=tmp_path, store=causes,
+                                 llm_client_factory=CauseModel, regenerate_existing=True)
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    q1_entry = saved["cause_analysis"]["questions"]["Q1"]
+    expected_reason = new_reason if failure == "replace_failed" else previous_reason
+    assert q1_entry["result"]["groups"][0]["reason"] == expected_reason
+    assert [row["pattern"] for row in saved["error_records"]["Q1"]["records"]] == [expected_reason]
+    assert not saved["answer_patterns"]
+    assert regenerate_plan["pending_question_ids"] == ["Q1", "Q2"]
+    assert outcome["failed_question_ids"] == (["Q2"] if failure == "replace_failed" else ["Q1", "Q2"])
+    assert outcome["saved_question_ids"] == (["Q1"] if failure == "replace_failed" else [])
+    assert observed_new_body == ([new_reason] if failure == "replace_failed" else [])
+    assert outcome["auxiliary_failed_question_ids"] == (["Q1"] if failure == "replace_failed" else [])
+    diagnosis = client.get(f"/api/sessions/{sid}/class-analysis", params={"class_name": "", "view": "overview"})
+    assert diagnosis.status_code == 200
+    assert diagnosis.json()["cause_analysis"]["failed_update_question_ids"] == (
+        ["Q1"] if failure == "no_result" else [])
+    assert plan_cause_calls(db, sid, reports_dir=reports, retry_failed=True)["pending_question_ids"] == ["Q2"]
+    assert plan_cause_calls(db, sid, reports_dir=reports, retry_failed=False)["pending_question_ids"] == []
+
+    if failure == "replace_failed":
+        from backend.class_analysis import CAUSE_NAME_MERGE_PROMPT
+
+        sources = {source["question_id"]: source for source in build_cause_inputs(data)}
+        reasons = {"Q1": "TEST-名称归并甲", "Q2": "TEST-名称归并乙"}
+        target_name = "TEST-统一名称"
+
+        def body(question_id, reason):
+            return {"groups": [{"kind": "error", "category": "计算与化简", "reason": reason,
+                                "manifestation": reason, "evidence_ids": [sources[question_id]["evidence"][0]["id"]]}]}
+
+        # Keep both name sources fresh and use the earlier body only as a library target.
+        save_cause_result(causes, sid, q1, body("Q1", target_name), data=data)
+        failed_renames = []
+
+        def fail_second_name_merge(temp, target):
+            if Path(target) == state_path and not failed_renames:
+                proposed = json.loads(Path(temp).read_text(encoding="utf-8"))
+                q2 = proposed["cause_analysis"]["questions"]["Q2"].get("result")
+                if q2 and q2["groups"][0]["reason"] == target_name:
+                    failed_renames.append("Q2")
+                    raise OSError("TEST-name-merge-unavailable")
+            return replace_file(temp, target)
+
+        real_theme_payloads = []
+
+        class MergeModel:
+            def json_from_text(self, prompt, **_options):
+                request = json.loads(prompt.rsplit("\n", 1)[-1])
+                if prompt.startswith(CAUSE_NAME_MERGE_PROMPT):
+                    return {"merges": [{"from": reason, "to": target_name} for reason in reasons.values()]}
+                if prompt.startswith(CAUSE_THEME_PROMPT):
+                    real_theme_payloads.append({item["reason"] for item in request["patterns"]})
+                    return {"assignments": []}
+                return body(request["question_id"], reasons[request["question_id"]])
+
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(results.os, "replace", fail_second_name_merge)
+            merge_result = run_cause_analysis(context, db=db, data_root=tmp_path, store=causes,
+                                              llm_client_factory=MergeModel, regenerate_existing=True)
+        assert failed_renames == ["Q2"]
+        assert merge_result["status"] == "partial" and merge_result["name_merges"] == 1
+        assert merge_result["saved_question_ids"] == ["Q1", "Q2"]
+        assert merge_result["failed_question_ids"] == []
+        assert merge_result["auxiliary_failed_question_ids"] == ["Q2"]
+        assert real_theme_payloads == [{target_name, reasons["Q2"]}]
+        saved = causes.load(sid)
+        for qid, reason in [("Q1", target_name), ("Q2", reasons["Q2"])]:
+            assert saved["cause_analysis"]["questions"][qid]["result"]["groups"][0]["reason"] == reason
+            assert {row["pattern"] for row in saved["error_records"][qid]["records"]} == {reason}
+        assert saved["cause_analysis"]["name_merges"]["cause_name_merges"] == [
+            {"from": reasons["Q1"], "to": target_name, "question_ids": ["Q1"]}]
+
+    else:
+        from backend.report_pipeline import run_report_pipeline
+        from backend.api.dependencies import get_scan_grading_workspace
+        from backend.scan_grading.workspace import ScanGradingWorkspaceError
+        from tests.test_api_review_routes import analysis_report_PERSONAL_NARRATIVE, analysis_report__patch_configured
+
+        saved_bodies = {}
+        for source in build_cause_inputs(data):
+            qid = source["question_id"]
+            old_payload = payload("TEST-旧错法-" + qid)
+            old_payload["groups"][0]["evidence_ids"] = [source["evidence"][0]["id"]]
+            save_cause_result(causes, sid, source, old_payload, data=data)
+            saved_bodies[qid] = causes.load(sid)["cause_analysis"]["questions"][qid]["result"]
+        legacy_cause = causes.load(sid)["cause_analysis"]
+        # Q1 only knows old evidence contents; Q2 still carries saved member IDs.
+        del legacy_cause["questions"]["Q1"]["input"]["evidence_students"]
+        causes.save(sid, cause_analysis=legacy_cause, cause_themes={}, error_records={})
+        analysis_report__patch_configured(monkeypatch, True)
+        def no_scan_preflight(*_args, **_kwargs):
+            raise ScanGradingWorkspaceError("TEST-no-scan-preflight")
+
+        monkeypatch.setitem(client.app.dependency_overrides, get_scan_grading_workspace,
+                            lambda: SimpleNamespace(get_preflight=no_scan_preflight))
+        calls = []
+
+        class BackfillModel:
+            def json_from_text(self, prompt, **_options):
+                if prompt.startswith(CAUSE_THEME_PROMPT):
+                    calls.append("theme")
+                    return {"assignments": []}
+                return self.json_from_images_once(prompt, [])
+
+            def json_from_images_once(self, _prompt, _images, **_options):
+                calls.append("personal")
+                return analysis_report_PERSONAL_NARRATIVE
+
+        def organize(job):
+            return run_report_pipeline(job, db_path=db.db_path, reports_dir=reports,
+                                       data_root=tmp_path, llm_client_factory=BackfillModel)
+
+        _manager.register("class_analysis_generate", organize)
+        route = f"/api/sessions/{sid}/report-pipeline"
+        before_plan = state_path.read_bytes()
+        plan_response = client.get(route)
+        assert plan_response.status_code == 200
+        plan = plan_response.json()
+        assert plan["causes"]["pending_question_ids"] == [] and plan["causes"]["call_count"] == 0
+        assert plan["themes"]["call_count"] == 1 and plan["themes"]["pending_patterns"] == 2
+        assert plan["personal_reports"]["call_count"] == 2 and not plan["complete"]
+        assert state_path.read_bytes() == before_plan and calls == []
+        submitted = client.post(route, json={"regenerate_existing": False})
+        assert submitted.status_code == 202
+        job_id = submitted.json()["id"]
+        _manager.wait(job_id, timeout=10)
+        job = _manager.get(job_id)
+        assert job.status == "succeeded"
+        assert job.result["causes"]["saved_question_ids"] == []
+        assert job.result["personal_reports"]["generated"] == 2
+        assert calls == ["theme", "personal", "personal"]
+        saved = causes.load(sid)
+        assert {qid: entry["result"] for qid, entry in saved["cause_analysis"]["questions"].items()} == saved_bodies
+        assert sorted(qid for qid, entry in saved["error_records"].items() if entry["records"]) == ["Q1", "Q2"]
 
 
 def report_results__write_legacy_results(root: Path, style: str, session_id: int = 7) -> dict[int, dict]:

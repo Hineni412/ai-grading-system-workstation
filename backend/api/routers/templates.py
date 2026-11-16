@@ -15,14 +15,19 @@ from backend.answer_regions.answer_region_auto_proposal import propose_answer_re
 from backend.answer_regions.answer_region_draft_service import (
     AnswerRegionDraftService,
     DraftLoadResult,
+    DraftPageSwapPendingError,
     DraftRevisionConflictError,
     DraftTemplateMismatchError,
 )
 from backend.answer_regions.answer_region_models import (
+    QuestionBindingCatalog,
+    RegionSnapshotPendingError,
+    canonicalize_region_bindings,
     load_question_binding_catalog,
     normalize_regions,
     validate_regions,
 )
+from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
 from backend.api.app import ApiError
 from backend.api.dependencies import (
     get_grading_db,
@@ -85,6 +90,10 @@ def _region_lock_timeout_error(session_id: int) -> ApiError:
         {"session_id": int(session_id)},
         headers={"Retry-After": "1"},
     )
+
+
+def _snapshot_pending_error() -> ApiError:
+    return ApiError(409, "region_snapshot_pending", "正式题框已写入，请先补写确认快照。")
 
 
 def _upload_response(result: Any) -> TemplateUploadResponse:
@@ -226,6 +235,8 @@ def assign_template_page_role(
             first_page_role=request.first_page_role,
             expected_template_fingerprint=request.expected_template_fingerprint,
         )
+    except RegionSnapshotPendingError:
+        raise _snapshot_pending_error() from None
     except FileNotFoundError:
         raise ApiError(
             404,
@@ -242,7 +253,7 @@ def assign_template_page_role(
         raise ApiError(
             409,
             "template_page_assignment_draft_conflict",
-            "Resolve the existing answer region draft before changing page assignment",
+            "Continue or resolve the saved draft before changing page assignment",
         ) from None
     except TemplatePageAssignmentConflictError:
         raise ApiError(
@@ -292,19 +303,24 @@ def get_region_workspace(
     templates_dir: Path = Depends(get_templates_dir),
     upload_service: TemplateUploadService = Depends(get_template_upload_service),
 ) -> RegionWorkspaceResponse:
-    session = _require_session(db.sessions, session_id)
+    session_dir = _session_dir(templates_dir, session_id)
+    draft_service = AnswerRegionDraftService(session_dir)
     try:
-        template_result = upload_service.load_current(db=db, session_id=session_id)
+        with get_answer_region_session_lock(session_dir):
+            session = _require_session(db.sessions, session_id)
+            template_result = upload_service.load_current(db=db, session_id=session_id)
+            draft_result = draft_service.load(
+                expected_session_id=int(session_id),
+                expected_template_fingerprint=template_result.template_fingerprint,
+            )
+            formal_regions = _public_regions(db.templates.list_answer_regions(int(session_id)))
+            template_ready = db.templates.is_template_ready(int(session_id))
     except FileNotFoundError:
         raise ApiError(404, "template_not_found", "Session template not found") from None
     except TemplateUploadError:
         raise ApiError(404, "template_file_not_found", "Template file not found") from None
-    session_dir = _session_dir(templates_dir, session_id)
-    draft_service = AnswerRegionDraftService(session_dir)
-    draft_result = draft_service.load(
-        expected_session_id=int(session_id)
-    )
-    formal_regions = _public_regions(db.templates.list_answer_regions(int(session_id)))
+    except TimeoutError:
+        raise _region_lock_timeout_error(session_id) from None
     draft_payload = draft_result.draft if draft_result.status == "compatible" else None
     draft_regions = _public_regions(
         list(draft_payload.get("regions", [])) if isinstance(draft_payload, dict) else []
@@ -312,14 +328,11 @@ def get_region_workspace(
     revision = (
         int(draft_payload.get("revision", 0)) if isinstance(draft_payload, dict) else 0
     )
-    rubric_path = resolve_stored_file_path(
-        session.get("rubric_path"),
-        search_roots=[session_dir, templates_dir, Path(db.db_path).parent],
-    )
-    catalog = load_question_binding_catalog(rubric_path)
-    active_regions = draft_regions if draft_result.status == "compatible" else formal_regions
+    catalog = _question_binding_catalog(session, session_dir, db)
+    use_draft = draft_payload is not None and not template_result.regions_snapshot_pending
     validation = validate_regions(
-        active_regions,
+        draft_regions if use_draft else formal_regions,
+        question_catalog=catalog,
         image_sizes={
             "front": (template_result.front.width, template_result.front.height),
             "back": (template_result.back.width, template_result.back.height),
@@ -335,6 +348,7 @@ def get_region_workspace(
             "revision": revision,
             "regions": draft_regions,
             "reason": draft_result.reason,
+            "needs_template_check": draft_result.needs_template_check,
         },
         automatic_candidates=list(catalog.automatic_candidates),
         manual_question_options=[
@@ -350,7 +364,7 @@ def get_region_workspace(
             }
             for issue in validation.issues
         ],
-        template_ready=db.templates.is_template_ready(int(session_id)),
+        template_ready=template_ready,
     )
 
 
@@ -372,13 +386,9 @@ def get_answer_region_auto_proposal(
     fingerprint = draft_service.template_revision(
         *_stored_template_paths(template)
     )
-    rubric_path = resolve_stored_file_path(
-        session.get("rubric_path"),
-        search_roots=[session_dir, templates_dir, Path(db.db_path).parent],
-    )
     try:
         proposal = propose_answer_regions(
-            {"front": front, "back": back}, load_question_binding_catalog(rubric_path),
+            {"front": front, "back": back}, _question_binding_catalog(session, session_dir, db),
         )
     except Exception:
         raise ApiError(503, "answer_region_auto_unavailable", "未能自动框题，请手动框选") from None
@@ -463,8 +473,7 @@ def _template_fingerprint(
     template: dict[str, Any],
     draft_service: AnswerRegionDraftService,
 ) -> str:
-    # Resolve only to verify the template files still exist; the fingerprint
-    # itself hashes the stored path strings and never opens the images.
+    # The ordered stored paths identify the template without opening its images.
     _template_paths(
         template,
         Path(draft_service.draft_path).parent,
@@ -474,19 +483,35 @@ def _template_fingerprint(
     )
 
 
+def _question_binding_catalog(
+    session: dict[str, Any], session_dir: Path, db: GradingRepositoryAccess
+) -> QuestionBindingCatalog:
+    return load_question_binding_catalog(resolve_stored_file_path(
+        session.get("rubric_path"),
+        search_roots=[session_dir, session_dir.parent, Path(db.db_path).parent],
+    ))
+
+
 def _draft_response(
     *,
     session_id: int,
     template: dict[str, Any],
-    draft_service: AnswerRegionDraftService,
     load_result: DraftLoadResult,
     template_fingerprint: str,
+    session_dir: Path,
+    db: GradingRepositoryAccess,
 ) -> RegionDraftResponse:
     public_draft = None
+    issues = ()
     if load_result.status == "compatible" and load_result.draft is not None:
+        regions = _public_regions(list(load_result.draft.get("regions", [])))
+        session = _require_session(db.sessions, session_id)
+        issues = canonicalize_region_bindings(
+            regions, _question_binding_catalog(session, session_dir, db)
+        )
         public_draft = {
             "revision": int(load_result.draft.get("revision", 0)),
-            "regions": _public_regions(list(load_result.draft.get("regions", []))),
+            "regions": regions,
         }
     return RegionDraftResponse(
         status=load_result.status,
@@ -495,6 +520,7 @@ def _draft_response(
         template_fingerprint=template_fingerprint,
         draft=public_draft,
         reason=load_result.reason,
+        issues=[RegionIssueResponse.model_validate(issue, from_attributes=True) for issue in issues],
     )
 
 
@@ -548,16 +574,24 @@ def get_answer_region_draft(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> RegionDraftResponse:
-    template = _require_template(db, session_id)
-    draft_service = _draft_service(templates_dir, session_id)
-    fingerprint = _template_fingerprint(template, draft_service)
-    load_result = draft_service.load(expected_session_id=int(session_id))
+    session_dir = _session_dir(templates_dir, session_id)
+    draft_service = AnswerRegionDraftService(session_dir)
+    try:
+        with get_answer_region_session_lock(session_dir):
+            template = _require_template(db, session_id)
+            fingerprint = _template_fingerprint(template, draft_service)
+            load_result = draft_service.load(
+                expected_session_id=int(session_id), expected_template_fingerprint=fingerprint
+            )
+    except TimeoutError:
+        raise _region_lock_timeout_error(session_id) from None
     return _draft_response(
         session_id=session_id,
         template=template,
-        draft_service=draft_service,
         load_result=load_result,
         template_fingerprint=fingerprint,
+        session_dir=session_dir,
+        db=db,
     )
 
 
@@ -568,27 +602,19 @@ def save_answer_region_draft(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> RegionDraftResponse:
-    template = _require_template(db, session_id)
-    draft_service = _draft_service(templates_dir, session_id)
-    fingerprint = _template_fingerprint(template, draft_service)
-    if (
-        request.expected_template_fingerprint is not None
-        and request.expected_template_fingerprint != fingerprint
-    ):
-        raise ApiError(
-            409,
-            "region_draft_template_changed",
-            "Session template changed before the draft was saved",
-        )
+    session_dir = _session_dir(templates_dir, session_id)
+    draft_service = AnswerRegionDraftService(session_dir)
     try:
-        if request.expected_revision is None:
-            draft_service.save(
-                session_id=int(session_id),
-                template_fingerprint=fingerprint,
-                revision=request.revision,
-                regions=request.regions,
-            )
-        else:
+        with get_answer_region_session_lock(session_dir):
+            template = _require_template(db, session_id)
+            if template["regions_snapshot_pending"]:
+                raise _snapshot_pending_error()
+            fingerprint = _template_fingerprint(template, draft_service)
+            if (
+                request.expected_template_fingerprint is not None
+                and request.expected_template_fingerprint != fingerprint
+            ):
+                raise DraftTemplateMismatchError("session template changed")
             draft_service.save(
                 session_id=int(session_id),
                 template_fingerprint=fingerprint,
@@ -596,6 +622,8 @@ def save_answer_region_draft(
                 revision=request.revision,
                 regions=request.regions,
             )
+    except DraftPageSwapPendingError:
+        raise ApiError(409, "region_draft_page_swap_pending", "样卷正反面已交换，请继续同步草稿。") from None
     except DraftRevisionConflictError:
         raise ApiError(
             409,
@@ -610,13 +638,17 @@ def save_answer_region_draft(
         ) from None
     except ValueError:
         raise ApiError(422, "region_draft_unreadable", "Saved draft cannot be replaced automatically") from None
-    load_result = draft_service.load(expected_session_id=int(session_id))
+    except TimeoutError:
+        raise _region_lock_timeout_error(session_id) from None
     return _draft_response(
         session_id=session_id,
         template=template,
-        draft_service=draft_service,
-        load_result=load_result,
+        load_result=DraftLoadResult(
+            status="compatible", draft={"revision": request.revision, "regions": request.regions}
+        ),
         template_fingerprint=fingerprint,
+        session_dir=session_dir,
+        db=db,
     )
 
 
@@ -626,8 +658,15 @@ def discard_answer_region_draft(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> dict[str, str]:
-    _require_template(db, session_id)
-    _draft_service(templates_dir, session_id).discard()
+    session_dir = _session_dir(templates_dir, session_id)
+    try:
+        with get_answer_region_session_lock(session_dir):
+            template = _require_template(db, session_id)
+            if template["regions_snapshot_pending"]:
+                raise _snapshot_pending_error()
+            AnswerRegionDraftService(session_dir).discard()
+    except TimeoutError:
+        raise _region_lock_timeout_error(session_id) from None
     return {"status": "discarded"}
 
 
@@ -654,7 +693,16 @@ def commit_answer_regions(
             image_sizes=request.image_sizes,
             template_matches=request.template_matches,
             expected_template_fingerprint=request.expected_template_fingerprint,
+            expected_draft_revision=request.expected_draft_revision,
         )
+    except RegionSnapshotPendingError:
+        raise _snapshot_pending_error() from None
+    except DraftRevisionConflictError:
+        raise ApiError(
+            409,
+            "region_draft_revision_conflict",
+            "Answer region draft changed before confirmation",
+        ) from None
     except ValueError as exc:
         raise ApiError(
             400,
@@ -677,23 +725,25 @@ def retry_answer_region_snapshot(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     templates_dir: Path = Depends(get_templates_dir),
 ) -> RegionCommitResponse:
-    template = _require_template(db, session_id)
+    _require_template(db, session_id)
     draft_service = _draft_service(templates_dir, session_id)
-    fingerprint = _template_fingerprint(template, draft_service)
-    if fingerprint != request.expected_template_fingerprint:
-        raise ApiError(
-            409,
-            "region_snapshot_template_changed",
-            "Session template changed before the snapshot was retried",
-        )
     service = AnswerRegionCommitService(
         db,
         Path(draft_service.draft_path).parent,
         draft_service,
     )
     try:
-        result = service.retry_pending_snapshot(session_id=int(session_id))
+        result = service.retry_pending_snapshot(
+            session_id=int(session_id),
+            expected_template_fingerprint=request.expected_template_fingerprint,
+        )
     except TimeoutError:
         raise _region_lock_timeout_error(session_id) from None
+    if result.error == "snapshot_template_changed":
+        raise ApiError(
+            409,
+            "region_snapshot_template_changed",
+            "Session template changed before the snapshot was retried",
+        )
     region_count = len(db.templates.list_answer_regions(int(session_id))) if result.committed else 0
     return _commit_response(result, region_count)

@@ -16,7 +16,7 @@
     - 不覆盖 user_data/databases/
     - 不覆盖 user_data/exams/
     - 不删除任何用户数据
-    - 迁移失败时停止并提示回滚
+    - 根据数据库结果说明可用的程序回退方式
     - 所有操作写入 logs/backup.log
 """
 
@@ -43,6 +43,19 @@ if str(_PROJECT_ROOT) not in sys.path:
 # ── 日志 ──────────────────────────────────────────────
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
+
+_DATABASE_ROLLBACK_BLOCKS = {
+    "applied": "数据库已升级。",
+    "failed": "数据库升级失败，自动恢复未通过校验。",
+    "unknown": "数据库状态待核对。",
+}
+_DATABASE_MESSAGES = {
+    "not_started": "本次未开始数据库升级。",
+    "current": "数据库无需升级。",
+    "rolled_back": "数据库升级失败，已回退到升级前的状态。",
+    **_DATABASE_ROLLBACK_BLOCKS,
+}
+_CHECK_WITH_MAINTENANCE = "请保留当前数据和备份，由受保护维护核对。"
 
 
 def _get_logger(target_dir: Path) -> logging.Logger:
@@ -77,6 +90,22 @@ def _should_skip(rel_path: Path) -> bool:
     return False
 
 
+def _read_update_receipt(backup_dir: Path) -> dict:
+    try:
+        receipt = json.loads((backup_dir / "update_receipt.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # 旧版程序备份没有更新回执。
+        return {}
+    except (OSError, ValueError):
+        return {"migration_status": "unknown"}
+    if not isinstance(receipt, dict):
+        return {"migration_status": "unknown"}
+    status = receipt.get("migration_status")
+    if not isinstance(status, str) or status not in _DATABASE_MESSAGES:
+        receipt["migration_status"] = "unknown"
+    return receipt
+
+
 def _run_protected_migrations(target_dir: Path) -> dict:
     interpreter = target_dir / "runtime" / "python" / "python.exe"
     from path_manager import _load_yaml_simple
@@ -105,46 +134,20 @@ def _run_protected_migrations(target_dir: Path) -> dict:
     try:
         result = json.loads(completed.stdout.strip())
     except ValueError as exc:
-        raise RuntimeError("受控迁移没有返回有效结果；数据库状态需核对") from exc
+        raise RuntimeError("受保护维护没有返回有效结果") from exc
     if not isinstance(result, dict) or result.get("status") not in {
         "current", "applied", "rolled_back", "failed",
     }:
-        raise RuntimeError("受控迁移结果无效；数据库状态需核对")
+        raise RuntimeError("受保护维护返回了无效结果")
     if completed.returncode != 0 and result["status"] in {"current", "applied"}:
-        raise RuntimeError("受控迁移执行异常；数据库状态需核对")
+        raise RuntimeError("受保护维护执行异常")
     return result
 
 
 # ── 核心逻辑 ──────────────────────────────────────────
 
-def _apply_update(
-    update_dir: Path,
-    target_dir: Path,
-    *,
-    dry_run: bool = False,
-) -> dict:
-    """执行增量更新。
-
-    Args:
-        update_dir: 更新包目录
-        target_dir: 工作机项目根目录
-        dry_run: 只检查，不实际操作
-
-    Returns:
-        dict with result details
-    """
+def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: dict) -> dict:
     logger = _get_logger(target_dir)
-    result = {
-        "success": False,
-        "old_version": "unknown",
-        "new_version": "unknown",
-        "code_backup_dir": None,
-        "data_backup_zip": None,
-        "files_updated": 0,
-        "migrations_applied": 0,
-        "migration_status": "not_started",
-        "error": None,
-    }
 
     # ── 1. 验证更新包 ──
     manifest_path = update_dir / "update_manifest.json"
@@ -208,7 +211,7 @@ def _apply_update(
     )
 
     if dry_run:
-        logger.info("[DRY-RUN] 模式，不会修改任何文件")
+        logger.info("[DRY-RUN] 只预览程序更换范围")
 
     # ── 3. 备份当前代码 ──
     if not dry_run:
@@ -222,8 +225,6 @@ def _apply_update(
             code_backup = target_dir / backup_name
 
         code_backup.mkdir(parents=True, exist_ok=True)
-        result["code_backup_dir"] = str(code_backup)
-
         for directory in ("migrations", "update_tools", *runtime_directories):
             source = target_dir / directory
             if source.is_dir():
@@ -244,10 +245,13 @@ def _apply_update(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(current_file, dest)
 
-        logger.info("代码备份到: %s", code_backup)
         receipt = {"migration_status": "not_started", "runtime_directories": runtime_directories,
                    "added_files": [item.relative_to(app_dir).as_posix() for item in app_dir.rglob("*") if item.is_file() and not (target_dir / item.relative_to(app_dir)).exists()]}
-        (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        receipt_path = code_backup / "update_receipt.json"
+        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        result["code_backup_dir"] = str(code_backup)
+        result["program_status"] = "copying"
+        logger.info("代码备份到: %s", code_backup)
         for directory in runtime_directories:
             destination = target_dir / directory
             if not destination.resolve().is_relative_to(target_dir.resolve()):
@@ -314,80 +318,97 @@ def _apply_update(
             )
             logger.info("已更新 update_tools/ 目录")
 
-    # ── 5. 执行数据库迁移 ──
-    if not dry_run:
-        logger.info("通过受控维护执行数据库迁移...")
-        receipt["migration_status"] = "unknown"
-        (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
-        try:
-            migration = _run_protected_migrations(target_dir)
-            result["migration_status"] = migration["status"]
-            receipt["migration_status"] = migration["status"]
-            (code_backup / "update_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
-            result["migrations_applied"] = int(migration.get("migrations_applied", 0))
-            result["data_backup_zip"] = migration.get("backup_path")
-            if migration["status"] == "rolled_back":
-                result["error"] = (
-                    "数据库迁移失败，受控维护已回退本次数据库变更。\n"
-                    f"代码已更新，可从此备份回滚: {result['code_backup_dir']}"
-                )
-            elif migration["status"] == "failed":
-                result["error"] = (
-                    "数据库迁移失败，自动回退未通过校验，请保持应用关闭。\n"
-                    f"操作编号: {migration.get('operation_id')}\n"
-                    f"代码备份: {result['code_backup_dir']}"
-                )
-            else:
-                logger.info("数据库迁移完成，共 %d 个", result["migrations_applied"])
-        except Exception as exc:
-            logger.error("数据库迁移异常: %s", exc)
-            result["migration_status"] = "unknown"
-            result["error"] = (
-                f"数据库迁移异常: {exc}\n"
-                f"受控维护保留了操作状态，请保持应用关闭并核对。\n"
-                f"代码备份: {result['code_backup_dir']}"
-            )
-    else:
-        logger.info("[DRY-RUN] 将执行数据库迁移")
-
-    if not result.get("error"):
+    if dry_run:
         result["success"] = True
-        logger.info(
-            "更新完成: %s -> %s, 更新 %d 个文件, 迁移 %d 个",
-            result["old_version"], new_version,
-            files_updated, result["migrations_applied"],
-        )
+        return result
 
+    # ── 5. 执行数据库迁移 ──
+    result["program_status"] = "copied"
+    logger.info("通过受保护维护检查数据库升级...")
+    receipt["migration_status"] = "unknown"
+    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    result["migration_status"] = "unknown"
+    try:
+        migration = _run_protected_migrations(target_dir)
+        count = int(migration.get("migrations_applied", 0))
+    except Exception as exc:
+        logger.debug("数据库迁移异常: %s", exc)
+        result["error"] = str(exc)
+        return result
+
+    status = migration["status"]
+    result.update(
+        migration_status=status,
+        migrations_applied=count,
+        data_backup_zip=migration.get("backup_path"),
+        operation_id=migration.get("operation_id"),
+    )
+    receipt["migration_status"] = status
+    try:
+        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        result["receipt_migration_status"] = _read_update_receipt(code_backup).get("migration_status", "unknown")
+        result["error"] = f"保存更新回执失败（{exc}）"
+        logger.debug(result["error"])
+        return result
+
+    result["success"] = status in {"current", "applied"}
+    if not result["success"]:
+        result["error"] = _DATABASE_MESSAGES[status]
+    logger.debug(
+        "更新结果 %s -> %s：程序已复制 %d 个文件。%s",
+        result["old_version"], result["new_version"], files_updated, _DATABASE_MESSAGES[status],
+    )
     return result
 
 
 def apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool = False) -> dict:
     update_dir, target_dir = update_dir.resolve(), target_dir.resolve()
+    result = {
+        "success": False,
+        "old_version": "unknown",
+        "new_version": "unknown",
+        "code_backup_dir": None,
+        "data_backup_zip": None,
+        "files_updated": 0,
+        "migrations_applied": 0,
+        "migration_status": "not_started",
+        "program_status": "not_started",
+        "error": None,
+    }
     if update_dir == target_dir or update_dir.is_relative_to(target_dir):
-        return {"success": False, "error": "更新包必须放在原安装文件夹之外，未执行更新"}
-    before_backups = set(target_dir.glob("app_backup_*"))
+        result["error"] = "更新包必须放在原安装文件夹之外"
+        return result
     try:
-        return _apply_update(update_dir, target_dir, dry_run=dry_run)
+        return _apply_update(update_dir, target_dir, dry_run=dry_run, result=result)
     except (OSError, ValueError, RuntimeError) as exc:
-        for backup in set(target_dir.glob("app_backup_*")) - before_backups:
-            receipt_path = backup / "update_receipt.json"
-            if receipt_path.is_file():
-                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-                if receipt.get("migration_status") == "not_started":
-                    try:
-                        recovery = rollback(target_dir, backup.name)
-                    except (OSError, ValueError, RuntimeError) as recovery_error:
-                        return {"success": False, "code_backup_dir": str(backup), "migration_status": "not_started",
-                                "error": f"程序复制未完成：{exc}；自动回退未完成：{recovery_error}。请保持关闭并保留备份。"}
-                    if recovery["success"]:
-                        return {"success": False, "code_backup_dir": str(backup), "migration_status": "not_started",
-                                "error": f"程序复制未完成：{exc}。已恢复原程序，业务数据未改动。"}
-        return {"success": False, "error": f"更新未完成：{exc}。保留已有代码备份；不要用初始数据覆盖当前数据。"}
+        if not result["code_backup_dir"]:
+            result["error"] = str(exc)
+            return result
+        backup = Path(result["code_backup_dir"])
+        phase = "程序复制未完成" if result["program_status"] == "copying" else "未能开始数据库升级"
+        result["error"] = f"{phase}（{exc}）。"
+        try:
+            recovery = rollback(target_dir, backup.name, _before_migration=True)
+        except (OSError, ValueError, RuntimeError) as recovery_error:
+            recovery = {"success": False, "error": str(recovery_error)}
+        if recovery.get("migration_status") in _DATABASE_ROLLBACK_BLOCKS:
+            result["receipt_migration_status"] = recovery["migration_status"]
+            return result
+        if recovery["success"]:
+            result["program_status"] = "restored"
+            result["error"] += "已恢复原程序。"
+        else:
+            result["program_status"] = "restore_failed"
+            result["error"] += f"自动回退未完成（{recovery['error']}）。"
+        return result
 
 
 # ── 回滚 ──────────────────────────────────────────────
 
-def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
+def rollback(
+    target_dir: Path, backup_name: str | None = None, *, _before_migration: bool = False
+) -> dict:
     """回滚到上一个代码备份。"""
     logger = _get_logger(target_dir)
     result = {"success": False, "error": None, "restored_from": None}
@@ -415,13 +436,18 @@ def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
     if not backup_dir.resolve().is_relative_to(target_dir.resolve()):
         result["error"] = "代码备份必须位于目标文件夹内"
         return result
-    receipt_path = backup_dir / "update_receipt.json"
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
+    receipt = _read_update_receipt(backup_dir)
+    status = receipt.get("migration_status")
+    # 自动恢复只接受本次更新写入的未开始记录。手动入口保留旧版无回执备份。
+    if _before_migration and status != "not_started":
+        status = "unknown"
+    blocked = _DATABASE_ROLLBACK_BLOCKS.get(status)
+    if blocked:
+        result["migration_status"] = status
+        result["error"] = f"{blocked} {_CHECK_WITH_MAINTENANCE}"
+        return result
     if receipt.get("runtime_directories") and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
         result["error"] = "请从原更新包的 回退.bat 执行，不能替换正在运行回退工具的 Python"
-        return result
-    if receipt.get("migration_status") in {"applied", "failed", "unknown"}:
-        result["error"] = "数据库已经迁移或状态待核对，未恢复旧数据或旧程序。请保留最新数据，通过受保护维护核对恢复。"
         return result
 
     logger.info("开始回滚，从备份: %s", backup_dir.name)
@@ -503,7 +529,7 @@ def main() -> int:
         print("  AI 阅卷系统 — 代码回滚")
         print("=" * 60)
 
-        # 列出可用备份
+        # 列出备份，所选备份的回退资格由回退入口判断。
         backups = sorted(
             [d for d in target.iterdir()
              if d.is_dir() and d.name.startswith("app_backup_")],
@@ -514,14 +540,14 @@ def main() -> int:
             print("\n  未找到任何代码备份。")
             return 1
 
-        print("\n  可用的代码备份:")
+        print("\n  找到的代码备份:")
         for i, b in enumerate(backups, 1):
             mtime = datetime.fromtimestamp(b.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
             print(f"    {i}. {b.name}  ({mtime})")
 
         r = rollback(target, args.backup_name)
         if r["success"]:
-            print(f"\n  [OK] 已从 {Path(r['restored_from']).name} 恢复代码")
+            print(f"\n  [OK] 已从 {Path(r['restored_from']).name} 恢复程序。已保留当前业务数据。")
         else:
             print(f"\n  [ERROR] {r['error']}")
             return 1
@@ -545,33 +571,59 @@ def main() -> int:
     print(f"\n  更新包: {update_dir}")
     print(f"  目标:   {target}")
     if args.dry_run:
-        print(f"  模式:   DRY-RUN（不修改文件）")
+        print("  模式:   预览程序更换范围")
 
     r = apply_update(update_dir, target, dry_run=args.dry_run)
 
     print(f"\n  {'─' * 56}")
-    print(f"  版本变更:   {r.get('old_version', 'unknown')} -> {r.get('new_version', 'unknown')}")
-    print(f"  更新文件:   {r.get('files_updated', 0)} 个")
-    print(f"  数据库迁移: {r.get('migrations_applied', 0)} 个")
+    if r["new_version"] != "unknown":
+        print(f"  更新包版本 {r['new_version']}（原安装版本 {r['old_version']}）")
+    if args.dry_run and r["success"]:
+        print(f"  本次预览列出 {r['files_updated']} 个待更换的程序文件。")
+        print("  实际更新时会检查数据库是否需要升级。")
+        return 0
+
+    program = r["program_status"]
+    if program == "not_started":
+        print("  尚未更换程序。")
+    elif program == "copied":
+        print(f"  程序复制完成。本次复制 {r['files_updated']} 个更新包程序文件。")
+    database_status = r["migration_status"]
+    database_message = _DATABASE_MESSAGES[database_status]
+    print(f"  {database_message}")
+    if database_status == "applied":
+        print(f"  共应用 {r['migrations_applied']} 项数据库迁移。")
 
     if r.get("code_backup_dir"):
-        print(f"  代码备份:   {Path(r['code_backup_dir']).name}")
+        print(f"  代码备份 {Path(r['code_backup_dir']).name}")
     if r.get("data_backup_zip"):
-        print(f"  数据备份:   {Path(r['data_backup_zip']).name}")
+        print(f"  数据备份 {Path(r['data_backup_zip']).name}")
+    if r.get("operation_id"):
+        print(f"  数据库维护操作编号 {r['operation_id']}")
 
-    if r.get("error"):
+    if r["error"] and r["error"] != database_message:
         print(f"\n  [ERROR] {r['error']}")
-        print(f"\n  回滚方法:")
-        print(f"  python update_tools/apply_update.py --rollback")
-        return 1
 
-    if r["success"] and not args.dry_run:
-        print(f"\n  [OK] 更新完成!")
-    elif args.dry_run:
-        print(f"\n  [DRY-RUN] 以上操作将在实际更新时执行")
+    rollback_status = r.get("receipt_migration_status", database_status)
+    if _DATABASE_ROLLBACK_BLOCKS.get(rollback_status):
+        if not r["success"]:
+            print("  请保持应用关闭。")
+        if "receipt_migration_status" in r:
+            print("  当前回执无法确认可回退。")
+        print(f"  当前不能直接回退程序。{_CHECK_WITH_MAINTENANCE}")
+    elif r["code_backup_dir"] and program != "restored":
+        if program == "restore_failed":
+            print("  请保持应用关闭并保留备份。排除错误后，从原更新包双击 回退.bat 重试。")
+        else:
+            print("  如需回退程序，请关闭应用，再双击原更新包中的 回退.bat。")
+        print("  回退只恢复程序和配套运行环境，保留当前业务数据。")
 
+    if r["success"]:
+        print("\n  [OK] 更新完成。请从原安装文件夹双击 运行.bat。")
+    else:
+        print("\n  [ERROR] 更新未完成。")
     print("\n" + "=" * 60)
-    return 0
+    return 0 if r["success"] else 1
 
 
 if __name__ == "__main__":

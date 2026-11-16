@@ -571,6 +571,11 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
     return entry.get("selection_kind") in {"direct", "task_matched"}
 
 
+def _remediation_keys(entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    return {str(entry["key"]) for entry in entries
+            if _is_core(entry) and entry.get("practice_purpose") == "remediation"}
+
+
 def _loss_refs(target: Mapping[str, Any]) -> list[dict[str, Any]]:
     all_refs = [ref for ref in target.get("source_question_refs", []) if isinstance(ref, Mapping)]
     has_current = any(ref.get("source_kind") == "current_exam" for ref in all_refs)
@@ -1469,6 +1474,18 @@ def _refresh_supplement_warnings(draft: dict[str, Any], config: PersonalizedReco
             "difficulty_bands": {band: sum(item.get("difficulty_band") == band for item in items)
                                  for band in ("starter", "consolidation", "stretch")}}
     draft["warnings"] = list(dict.fromkeys(w for student in draft["students"] for w in student["warnings"]))
+
+
+def _loss_coverage_warnings(uncovered: Sequence[Mapping[str, Any]]) -> list[str]:
+    label = "失分题型" if any(is_type_key(item["stable_key"]) for item in uncovered) else "失分知识点"
+    capacity = "、".join(item["display_name"] for item in uncovered if item["reason"] == "capacity")
+    no_candidate = "、".join(item["display_name"] for item in uncovered if item["reason"] == "no_candidate")
+    warnings = []
+    if capacity:
+        warnings.append(f"受本卷题量和整卷限制，以下{label}这次没放进：{capacity}（题库里有合适的题，可加大题量或下一轮再练）。")
+    if no_candidate:
+        warnings.append(f"以下{label}在题库里暂时没有符合具体任务、范围、难度和近期原题排除要求的题：{no_candidate}。")
+    return warnings
 
 
 def _order_practice_items(items: list[dict[str, Any]], placements=None) -> None:
@@ -2458,34 +2475,10 @@ class PersonalizedRecommendationModule:
     ) -> dict[str, Any]:
         clean_id = _draft_id(draft_id)
         with connect(self.db_path) as connection:
-            source_row = connection.execute(
-                """
-                SELECT request_json
-                FROM personalized_recommendation_drafts
-                WHERE draft_id = ?
-                """,
-                (clean_id,),
-            ).fetchone()
-        if source_row is None:
-            raise RecommendationDraftNotFound(clean_id)
-        source_request = load_stored_json(source_row["request_json"])
-        if (
-            source_request.get("config", {}).get("paper_mode") == "shared"
-        ):
-            raise RecommendationEditInvalid(
-                "shared paper questions cannot be edited per student"
-            )
-        source_candidates, _source = (
-            self._current_source_for_request(
-                source_request,
-                draft_id=clean_id,
-            )
-        )
-        with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT d.*, r.draft_json
+                SELECT d.revision, d.status, d.paper_mode, d.request_json, r.draft_json
                 FROM personalized_recommendation_drafts d
                 JOIN personalized_recommendation_revisions r USING (draft_id, revision)
                 WHERE d.draft_id = ?
@@ -2504,15 +2497,21 @@ class PersonalizedRecommendationModule:
                 raise RecommendationEditInvalid(
                     "reviewed recommendation cannot be changed"
                 )
-            request = load_stored_json(row["request_json"])
             draft = load_stored_json(row["draft_json"])
-            before, after = self._apply_edit(
+            if (row["paper_mode"] or draft.get("config", {}).get("paper_mode")
+                    or load_stored_json(row["request_json"]).get("config", {}).get("paper_mode")) == "shared":
+                raise RecommendationEditInvalid(
+                    "shared paper questions cannot be edited per student"
+                )
+            change = self._apply_edit(
                 draft,
                 draft_id=clean_id,
-                request=request,
+                stored_request=row["request_json"],
                 command=command,
-                candidates=source_candidates,
             )
+            if change is None:
+                return {**draft, "needs_update": True}
+            before, after = change
             next_revision = current_revision + 1
             draft["revision"] = next_revision
             draft["history"].append(
@@ -2534,14 +2533,14 @@ class PersonalizedRecommendationModule:
                 "INSERT INTO personalized_recommendation_revisions (draft_id, revision, draft_json) VALUES (?, ?, ?)",
                 (clean_id, next_revision, encode_stored_json(encoded)),
             )
-            cursor = connection.execute(
+            connection.execute(
                 """
                 UPDATE personalized_recommendation_drafts
                 SET result_version = ?,
                     revision = ?,
                     updated_at = datetime('now','localtime'),
                     students_json = ?
-                WHERE draft_id = ? AND revision = ?
+                WHERE draft_id = ?
                 """,
                 (
                     clean_id,
@@ -2556,14 +2555,8 @@ class PersonalizedRecommendationModule:
                         for s in draft.get("students", [])
                     ]),
                     clean_id,
-                    current_revision,
                 ),
             )
-            if cursor.rowcount != 1:
-                raise RecommendationRevisionConflict(
-                    command.expected_revision,
-                    current_revision + 1,
-                )
             connection.execute(
                 """
                 INSERT INTO personalized_recommendation_events (
@@ -2586,28 +2579,6 @@ class PersonalizedRecommendationModule:
                 ),
             )
         return draft
-
-    def _current_source_for_request(
-        self,
-        request: Mapping[str, Any],
-        *,
-        draft_id: str | None = None,
-    ) -> tuple[tuple[dict[str, Any], ...], str]:
-        diagnosis = request["diagnosis"]
-        config = request["config"]
-        student_ids = tuple(
-            str(item["student_id"])
-            for item in diagnosis["students"]
-        )
-        excluded = set()
-        candidate_config = PersonalizedRecommendationConfig(**_config_constructor(config))
-        candidates, _relations, _ = self._source_snapshot(
-            question_ids=request.get('assembly_snapshot', {}).get('question_ids', ()),
-            excluded_question_ids=excluded,
-            knowledge_keys=self._candidate_scope(diagnosis, candidate_config),
-            candidate_config=candidate_config,
-        )
-        return candidates, ""
 
     def _source_practice_metadata(self, diagnosis: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
         """Keep frozen exam sources; current-bank reads only support compatibility inputs."""
@@ -3341,7 +3312,8 @@ class PersonalizedRecommendationModule:
                 item = _draft_item(entry["candidate"], stage="direct", slot=order, student_id=sid,
                                    target=entry["target"], matched_key=entry["matched_key"], maintenance=False,
                                    selection_kind=entry["selection_kind"], match_details=entry, practice_entries=own)
-                item.update(item_order=order, beneficiary_student_ids=beneficiaries)
+                item.update(item_order=order, beneficiary_student_ids=beneficiaries,
+                            covered_loss_keys=sorted(_remediation_keys(own)))
                 if shared is not None:
                     names = "、".join(str(member.get("student_name") or member["student_id"]) for member in profiles if str(member["student_id"]) in beneficiaries)
                     item["reason"] = (f"公共卷：本题主要对应 {names} 的训练需求。" if _is_core(entry)
@@ -3370,13 +3342,10 @@ class PersonalizedRecommendationModule:
             if missing:
                 target_word = _target_word(targets_by_student[sid])
                 warnings.append(f"符合范围、适合难度、近期原题排除与整卷限制的题目不足；同{target_word}最多{config.max_questions_per_skill}道、解答题最多{config.max_written_questions}道，相似题受限，保留 {missing} 道缺口。")
-            covered = {_loss_need_id(member) for _, group in selected for member in group
-                       if _is_core(member) and member.get("practice_purpose") == "remediation" and member["student_id"] == sid}
+            covered = {key for item in items for key in item["covered_loss_keys"]}
             missing_targets = [target for target in targets_by_student[sid]
-                               if _loss_refs(target) and not any(need[1] == target["stable_key"] for need in covered)]
+                               if _loss_refs(target) and target["stable_key"] not in covered]
             uncovered = []
-            capacity_names = []
-            no_candidate_names = []
             for target in missing_targets:
                 key = str(target["stable_key"])
                 display = str(target.get("display_name") or key)
@@ -3387,12 +3356,7 @@ class PersonalizedRecommendationModule:
                 )
                 uncovered.append({"stable_key": key, "display_name": display,
                                   "reason": "capacity" if had_candidate else "no_candidate"})
-                (capacity_names if had_candidate else no_candidate_names).append(display)
-            missing_label = "失分题型" if any(is_type_key(t.get("stable_key")) for t in missing_targets) else "失分知识点"
-            if capacity_names:
-                warnings.append(f"受本卷题量和整卷限制，以下{missing_label}这次没放进：{'、'.join(capacity_names)}（题库里有合适的题，可加大题量或下一轮再练）。")
-            if no_candidate_names:
-                warnings.append(f"以下{missing_label}在题库里暂时没有符合具体任务、范围、难度和近期原题排除要求的题：{'、'.join(no_candidate_names)}。")
+            warnings.extend(_loss_coverage_warnings(uncovered))
             loss_target_count = sum(1 for target in targets_by_student[sid] if _loss_refs(target))
             coverage = {"loss_target_count": loss_target_count,
                         "covered_count": loss_target_count - len(missing_targets),
@@ -4275,10 +4239,9 @@ class PersonalizedRecommendationModule:
         draft: dict[str, Any],
         *,
         draft_id: str,
-        request: dict[str, Any],
+        stored_request: str | bytes,
         command: RecommendationEditCommand,
-        candidates: Sequence[dict[str, Any]],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         student = next(
             (
                 item
@@ -4300,108 +4263,159 @@ class PersonalizedRecommendationModule:
         if item is None:
             raise RecommendationEditInvalid("item is not in the draft")
         before = deepcopy(item)
-        if command.action == "lock":
-            item["locked"] = True
-        elif command.action == "unlock":
-            item["locked"] = False
-        elif command.action == "exclude":
-            if item["locked"]:
-                raise RecommendationEditInvalid(
-                    "locked item must be unlocked before exclusion"
+        if command.action in {"lock", "unlock"}:
+            item["locked"] = command.action == "lock"
+            return before, item
+        if item["locked"]:
+            action = "exclusion" if command.action == "exclude" else "replacement"
+            raise RecommendationEditInvalid(f"locked item must be unlocked before {action}")
+
+        config = PersonalizedRecommendationConfig(**_config_constructor(draft["config"]))
+        kept = [value for value in student["items"] if value is not item]
+        candidates = ()
+        replacing = command.action == "replace"
+        legacy_items = [value for value in kept if "covered_loss_keys" not in value] if student.get("coverage") else []
+        if replacing or legacy_items or (config.purpose == "handout" and kept):
+            from question_bank.services.question_read_service import QuestionBankSnapshotError
+
+            request = load_stored_json(stored_request)
+            source_config = PersonalizedRecommendationConfig(**_config_constructor(request["config"]))
+            try:
+                candidates, _, _ = self._source_snapshot(
+                    knowledge_keys=self._candidate_scope(request["diagnosis"], source_config),
+                    candidate_config=source_config, include_relations=False,
                 )
+            except QuestionBankSnapshotError:
+                return None
+            by_id = {candidate["question_id"]: candidate for candidate in candidates}
+            if replacing and any(
+                (candidate := by_id.get(value["question_id"])) is None
+                or candidate["criterion_version_id"] != value["criterion_version_id"]
+                for value in kept
+            ):
+                return None
+            if legacy_items and not self._restore_coverage_keys(
+                student, legacy_items, request, by_id, source_config, draft_id,
+            ):
+                return None
+
+        if command.action == "exclude":
             student["items"].remove(item)
-            config = PersonalizedRecommendationConfig(**_config_constructor(draft['config']))
-            _order_practice_items(student["items"], self._handout_placements(student['items'], candidates, config))
             _add_edit_shortage(student, str(item["stage"]))
             after = {
                 "item_id": item["item_id"],
                 "question_id": None,
                 "excluded": True,
             }
-            _refresh_supplement_warnings(draft, PersonalizedRecommendationConfig(**_config_constructor(draft["config"])))
-            return before, after
         else:
-            if item["locked"]:
-                raise RecommendationEditInvalid(
-                    "locked item must be unlocked before replacement"
-                )
-            config = PersonalizedRecommendationConfig(
-                **_config_constructor(request["config"])
+            replacement = self._replace_item(
+                item, kept, by_id, request=request, config=source_config, draft_id=draft_id,
+                command=command, next_revision=int(draft["revision"]) + 1,
             )
-            source_profile = next(profile for profile in request["diagnosis"]["students"]
-                                  if profile["student_id"] == student["student_id"])
-            relations = tuple({"relation_type": relation.relation_type, "source_key": relation.source_key,
-                               "target_key": relation.target_key} for relation in self.current_knowledge.relations)
-            scope = _scope_leaves(config.group_scope_keys or config.scope_keys or config.target_keys,
-                                  diagnosis=request["diagnosis"], relations=relations,
-                                  resolver=self.current_knowledge, volume_id=config.curriculum_volume_id)
-            entries, _ = self._candidate_entries(
-                profile=source_profile, targets=(item["target"],), candidates=candidates,
-                metadata=self._source_practice_metadata(request["diagnosis"]),
-                config=config, supplement_keys=scope or (str(item["matched_key"]),),
-                recent=self._request_recent(request, (str(student["student_id"]),), draft_id=draft_id)
-                           .get(str(student["student_id"]), set()),
-                excluded=set())
-            by_id = {candidate["question_id"]: candidate for candidate in candidates}
-            printed = [by_id[value["question_id"]] for value in student["items"] if value is not item]
-            def allowed_purpose(entry):
-                if item.get("local_practice"):
-                    return bool(entry.get("local_practice"))
-                if not config.remediation_only or config.paper_mode == 'shared':
-                    return True
-                if item.get('practice_purpose') == 'consolidation':
-                    return (config.purpose == 'handout' and _is_core(entry)
-                        and entry.get('practice_purpose') == 'consolidation'
-                        and sum(value.get('practice_purpose') == 'consolidation'
-                                for value in student['items'] if value is not item) < config.max_consolidation_questions)
-                return ((_is_core(entry) and entry.get('practice_purpose') == 'remediation')
-                    or (item.get('practice_purpose') == 'new' and _unmeasured_entry(entry)
-                        and sum(value.get('practice_purpose') == 'new'
-                                for value in student['items'] if value is not item) < config.max_unmeasured_questions))
-            eligible = [entry for entry in entries
-                        if entry["candidate"]["question_id"] != item["question_id"]
-                        and (item.get("selection_kind") == "supplement" or _is_core(entry))
-                        and allowed_purpose(entry)
-                        and _paper_diversity_allowed(entry["candidate"], printed, config)
-                        and (command.replacement_question_id is None
-                             or entry["candidate"]["question_id"] == command.replacement_question_id)]
-            if not eligible:
-                raise RecommendationEditInvalid("no approved replacement is available")
-            selected = min(eligible, key=lambda entry: (not _is_core(entry), entry.get("match_level", 2),
-                                                       *_entry_fit_rank(entry), entry["candidate"]["question_id"]))
-            matched_entries = self.evaluate_candidates(
-                diagnosis={**request["diagnosis"], "students": [source_profile]}, config=config,
-                candidates=(selected["candidate"],), graded_activities=request.get("graded_activities"),
-                recent=self._request_recent(request, (str(student["student_id"]),), draft_id=draft_id))['pools'].get(str(student['student_id']), [])
-            if matched_entries:
-                if config.remediation_only and config.paper_mode == "individual":
-                    matched_entries = [entry for entry in matched_entries if allowed_purpose(entry)]
-            if matched_entries:
-                selected = _member_entries(matched_entries)[str(student['student_id'])]
-            replacement = _draft_item(
-                selected["candidate"], stage=item["stage"], slot=int(item["slot"]), student_id=student["student_id"],
-                target=selected["target"], matched_key=selected["matched_key"], maintenance=False,
-                selection_kind=selected["selection_kind"], match_details=selected,
-                practice_entries=matched_entries)
-            replacement["beneficiary_student_ids"] = [student["student_id"]]
-            replacement["item_id"] = item["item_id"]
-            replacement["item_order"] = item["item_order"]
-            # 保留原失分来源作为难度依据；补充／直接匹配说明随替换结果更新。
-            replacement["replacement_history"] = [
-                *item.get("replacement_history", []),
-                {
-                    "question_id": item["question_id"],
-                    "reason": command.reason.strip(),
-                    "actor_ref": command.actor_ref.strip(),
-                    "revision": int(draft["revision"]) + 1,
-                },
-            ]
             student["items"][student["items"].index(item)] = replacement
-            _order_practice_items(student["items"], self._handout_placements(student['items'], candidates, config))
-            item = replacement
-            _refresh_supplement_warnings(draft, PersonalizedRecommendationConfig(**_config_constructor(draft["config"])))
-        after = deepcopy(item)
+            after = replacement
+        _order_practice_items(student["items"], self._handout_placements(student["items"], candidates, config))
+        _refresh_loss_coverage(student)
+        _refresh_supplement_warnings(draft, config)
         return before, after
+
+    def _restore_coverage_keys(self, student, legacy_items, request, by_id, config, draft_id) -> bool:
+        # Older drafts kept only the aggregate and the card's main target.
+        # Evaluate the saved targets against the kept questions for this edit.
+        sid = str(student["student_id"])
+        if any(
+            (candidate := by_id.get(item["question_id"])) is None
+            or candidate["criterion_version_id"] != item["criterion_version_id"]
+            for item in legacy_items
+        ):
+            return False
+        retained = tuple(by_id[item["question_id"]] for item in legacy_items)
+        diagnosis = request["diagnosis"]
+        profile = next(profile for profile in diagnosis["students"] if profile["student_id"] == sid)
+        recent = self._request_recent(request, (sid,), draft_id=draft_id)
+        entries, _ = self._candidate_entries(
+            profile=profile, targets=student["targets"], candidates=retained,
+            metadata=self._source_practice_metadata(diagnosis), config=config,
+            supplement_keys=self._candidate_scope(diagnosis, config), recent=recent.get(sid, set()),
+            excluded=set(), core_only=True,
+        )
+        for item in legacy_items:
+            item["covered_loss_keys"] = sorted(_remediation_keys(
+                entry for entry in entries if entry["candidate"]["question_id"] == item["question_id"]
+            ))
+        return True
+
+    def _replace_item(self, item, kept, by_id, *, request, config, draft_id,
+                      command: RecommendationEditCommand, next_revision: int) -> dict[str, Any]:
+        sid = command.student_id.strip()
+        source_profile = next(profile for profile in request["diagnosis"]["students"]
+                              if profile["student_id"] == sid)
+        recent = self._request_recent(request, (sid,), draft_id=draft_id)
+        relations = tuple({"relation_type": relation.relation_type, "source_key": relation.source_key,
+                           "target_key": relation.target_key} for relation in self.current_knowledge.relations)
+        scope = _scope_leaves(config.group_scope_keys or config.scope_keys or config.target_keys,
+                              diagnosis=request["diagnosis"], relations=relations,
+                              resolver=self.current_knowledge, volume_id=config.curriculum_volume_id)
+        entries, _ = self._candidate_entries(
+            profile=source_profile, targets=(item["target"],), candidates=tuple(by_id.values()),
+            metadata=self._source_practice_metadata(request["diagnosis"]),
+            config=config, supplement_keys=scope or (str(item["matched_key"]),),
+            recent=recent.get(sid, set()), excluded=set(),
+        )
+        printed = [by_id[value["question_id"]] for value in kept]
+
+        def allowed_purpose(entry):
+            if item.get("local_practice"):
+                return bool(entry.get("local_practice"))
+            if not config.remediation_only or config.paper_mode == "shared":
+                return True
+            if item.get("practice_purpose") == "consolidation":
+                return (config.purpose == "handout" and _is_core(entry)
+                        and entry.get("practice_purpose") == "consolidation"
+                        and sum(value.get("practice_purpose") == "consolidation"
+                                for value in kept) < config.max_consolidation_questions)
+            return ((_is_core(entry) and entry.get("practice_purpose") == "remediation")
+                    or (item.get("practice_purpose") == "new" and _unmeasured_entry(entry)
+                        and sum(value.get("practice_purpose") == "new"
+                                for value in kept) < config.max_unmeasured_questions))
+
+        eligible = [entry for entry in entries
+                    if entry["candidate"]["question_id"] != item["question_id"]
+                    and (item.get("selection_kind") == "supplement" or _is_core(entry))
+                    and allowed_purpose(entry)
+                    and _paper_diversity_allowed(entry["candidate"], printed, config)
+                    and (command.replacement_question_id is None
+                         or entry["candidate"]["question_id"] == command.replacement_question_id)]
+        if not eligible:
+            raise RecommendationEditInvalid("no approved replacement is available")
+        selected = min(eligible, key=lambda entry: (not _is_core(entry), entry.get("match_level", 2),
+                                                   *_entry_fit_rank(entry), entry["candidate"]["question_id"]))
+        selected_for_slot = selected
+        matched_entries = self.evaluate_candidates(
+            diagnosis={**request["diagnosis"], "students": [source_profile]}, config=config,
+            candidates=(selected["candidate"],), graded_activities=request.get("graded_activities"),
+            recent=recent)["pools"].get(sid, [])
+        if config.remediation_only and config.paper_mode == "individual":
+            matched_entries = [entry for entry in matched_entries if allowed_purpose(entry)]
+        if matched_entries:
+            selected = _member_entries(matched_entries)[sid]
+        replacement = _draft_item(
+            selected["candidate"], stage=item["stage"], slot=int(item["slot"]), student_id=sid,
+            target=selected["target"], matched_key=selected["matched_key"], maintenance=False,
+            selection_kind=selected["selection_kind"], match_details=selected, practice_entries=matched_entries,
+        )
+        replacement.update(
+            beneficiary_student_ids=[sid], item_id=item["item_id"], item_order=item["item_order"],
+            covered_loss_keys=sorted(_remediation_keys((*matched_entries, selected_for_slot))),
+        )
+        replacement["replacement_history"] = [
+            *item.get("replacement_history", []),
+            {
+                "question_id": item["question_id"], "reason": command.reason.strip(),
+                "actor_ref": command.actor_ref.strip(), "revision": next_revision,
+            },
+        ]
+        return replacement
 
 
 def _normalize_diagnosis(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -4902,6 +4916,27 @@ def _relation_evidence(value: Mapping[str, Any]) -> dict[str, Any]:
         "rationale": str(value["rationale"]),
         "revision": int(value["revision"]),
     }
+
+
+def _refresh_loss_coverage(student: dict[str, Any]) -> None:
+    coverage = student.get("coverage")
+    if coverage is None:
+        return
+    old_reasons = {entry["stable_key"]: entry["reason"] for entry in coverage["uncovered"]}
+    covered = {key for item in student["items"] for key in item["covered_loss_keys"]}
+    loss_targets = [target for target in student["targets"] if _loss_refs(target)]
+    uncovered = [
+        {"stable_key": key, "display_name": str(target.get("display_name") or key),
+         "reason": old_reasons.get(key, "capacity")}
+        for target in loss_targets if (key := str(target["stable_key"])) not in covered
+    ]
+    student["coverage"] = {
+        "loss_target_count": len(loss_targets), "covered_count": len(loss_targets) - len(uncovered),
+        "uncovered": uncovered,
+    }
+    old_warnings = set(_loss_coverage_warnings(coverage["uncovered"]))
+    student["warnings"] = [warning for warning in student["warnings"] if warning not in old_warnings]
+    student["warnings"].extend(_loss_coverage_warnings(uncovered))
 
 
 def _add_edit_shortage(student: dict[str, Any], stage: str) -> None:

@@ -24,7 +24,7 @@ import { useConfigWorkspaceStore } from '../../stores/config-workspace'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useSessionStore } from '../../stores/session'
 import { useConfirm } from '../../composables/useConfirm'
-import { useSessionSwitch } from '../../composables/useSessionSwitch'
+import { saveReviewLessonBeforeSwitch, useSessionSwitch } from '../../composables/useSessionSwitch'
 import SessionManagementDrawer from '../sessions/SessionManagementDrawer.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
@@ -156,31 +156,36 @@ watch(() => sessionStore.selectedSessionId, (value) => {
 async function selectCurriculumVolume(value: unknown): Promise<void> {
   const nextVolumeId = typeof value === 'string' && value ? value : null
   const selectedSession = sessionStore.currentSession
+  const configSessionId = configStore.sessionId
+  const currentVolumeId = curriculumScope.selectedVolumeId
   const changesCurrentExam = Boolean(
     nextVolumeId
     && selectedSession
     && selectedSession.curriculum_volume_id !== nextVolumeId,
   )
   if (changesCurrentExam && configStore.hasPendingSubmission) {
-    await alert({ title: '请先完成核对', message: '当前考试仍有上传或生成结果等待核对。请先完成核对，再切换教学学期。' })
+    const message = configStore.hasPendingEditorSave
+      ? '请先回到考试配置，处理本次评分依据保存，再切换教学学期。'
+      : '当前考试仍有上传或生成结果等待核对。请先完成核对，再切换教学学期。'
+    await alert({ title: '请先完成核对', message })
     return
   }
+  let discardEditor = false
   if (changesCurrentExam && configStore.hasDirtyEditor) {
-    const discard = await confirm({
+    discardEditor = await confirm({
       title: '切换教学学期？',
       message: '当前评分依据有未保存修改，切换教学学期会收起当前考试并丢弃这些修改。',
       confirmLabel: '切换',
       danger: true,
     })
-    if (!discard) {
-      return
-    }
-    configStore.discardEditorDraft()
+    if (!discardEditor) return
   }
   if (changesCurrentExam) {
-    if (!configStore.selectSession(null, true)) {
-      return
-    }
+    const saveLesson = saveReviewLessonBeforeSwitch()
+    if (saveLesson && !await saveLesson) return
+    if (sessionStore.selectedSessionId !== selectedSession?.id || configStore.sessionId !== configSessionId
+      || curriculumScope.selectedVolumeId !== currentVolumeId) return
+    if (!configStore.selectSession(null, discardEditor)) return
     sessionStore.clearSelection()
   }
   curriculumScope.selectVolume(nextVolumeId)

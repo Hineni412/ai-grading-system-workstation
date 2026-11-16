@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test, type Page } from '@playwright/test'
 
+import type { LessonDeck, LessonState } from '../src/api/review-lessons'
 import type { ResultsCenterStudent } from '../src/api/results-center'
 import { SESSION_STORAGE_KEY } from '../src/stores/session'
 
-// The suite supplies a synthetic backend; only OCR proposals are intercepted below.
+// The suite supplies a synthetic backend. Individual steps can simulate a failed read.
 if (!process.env.AI_GRADING_REVIEW_ARTIFACTS) {
   throw new Error('Run tools/run_test_suite.py review with its isolated backend')
 }
@@ -29,6 +30,7 @@ async function openAnswer(page: Page) {
   expect(item).toMatchObject({ score_awarded: 12 })
   expect(item.metadata.teacher_review).toBeUndefined()
   expect(item.metadata.step_assessments ?? []).toEqual([])
+  await page.getByRole('button', { name: '看整页', exact: true }).click()
   const paper = page.getByRole('img', { name: '原卷正面', exact: true })
   await expect.poll(() => paper.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
 }
@@ -43,9 +45,48 @@ async function resultScores(page: Page) {
 }
 
 test('teacher score survives refresh, a stale window and reopening', async ({ page, browser, baseURL }, testInfo) => {
+  // Use a process-required question so the teacher can record learning impact.
+  const configUrl = '/api/sessions/1/config'
+  const configResponse = await page.request.get(configUrl)
+  expect(configResponse.ok()).toBe(true)
+  const { rubric, answer_key } = await configResponse.json()
+  const part = rubric.questions.find((entry: { question_id: string }) => entry.question_id === 'Q1').parts[0]
+  part.response_mode = 'process_required'
+  expect((await page.request.put(configUrl, { data: { rubric, answer_key } })).ok()).toBe(true)
+
   const browserErrors: string[] = []
   page.on('pageerror', (error) => browserErrors.push(error.message))
+  const confirms: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/review/questions/Q1/confirm')) {
+      confirms.push(request.url())
+    }
+  })
   await page.addInitScript((key) => localStorage.setItem(key, '1'), SESSION_STORAGE_KEY)
+  const lessonUrl = '/api/sessions/1/review-lesson'
+  await page.goto('/results?tab=lesson&question=Q1')
+  await page.getByTestId('lesson-create').click()
+  await expect(page.getByText('成绩已同步', { exact: true })).toBeVisible()
+  const initialLesson: LessonState = await (await page.request.get(lessonUrl)).json()
+  const q1 = initialLesson.deck!.cards.Q1!.items[0]!
+  const stepId = q1.parts[0]!.steps[0]!.id
+  const firstSample = q1.crop_pool.find(sample => sample.score === 12)!
+  const secondSample = q1.crop_pool.find(sample => sample.score === 10)!
+  const plan = initialLesson.draft!.plan
+  const firstCard = plan.cards.Q1!
+  firstCard.tier = '精讲'
+  firstCard.arranged = true
+  const itemPlan = firstCard.items[q1.id]!
+  itemPlan.parts[q1.parts[0]!.key] = true
+  itemPlan.steps[stepId]!.prompt_html = 'TEST-教师保留的讲解'
+  itemPlan.added = [firstSample, secondSample].map((sample, index) => ({
+    id: `TEST-sample-${index}`, step: stepId, key: sample.key,
+    included: true, focus: null, title: `教师选取原卷 ${index + 1}`,
+  }))
+  const savedLesson = await page.request.put(lessonUrl, {
+    data: { revision: initialLesson.draft!.revision, plan },
+  })
+  expect(savedLesson.ok()).toBe(true)
   await openAnswer(page)
   await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 85, 'SYN-002': 70 })
 
@@ -71,22 +112,29 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 85, 'SYN-002': 70 })
     })
 
-    await test.step('the current confirmation control is visible and saves through the real API', async () => {
+    await test.step('saving survives a failed refresh and retry only reads the saved score', async () => {
       await page.getByLabel('本步失分影响', { exact: true }).click()
       await page.locator('.t-select__dropdown:visible').getByText('局部失误（计算或漏写）', { exact: true }).click()
       await expect(confirm).toBeVisible()
       await expect(confirm).toBeEnabled()
       await page.screenshot({ path: testInfo.outputPath('review-before-save.png') })
+      const resultsUrl = '**/api/sessions/1/results-center'
+      await page.route(resultsUrl, route => route.abort('failed'))
       const saved = page.waitForResponse((response) =>
         response.url().endsWith('/review/questions/Q1/confirm') && response.request().method() === 'POST')
       await confirm.click()
       const response = await saved
       expect(response.status()).toBe(200)
       expect(response.request().postDataJSON().items[0].step_scores[0].learning_impact).toBe('local')
-      await expect(score).toHaveValue('16')
+      const drawer = page.getByRole('dialog', { name: 'Synthetic Student A', exact: true })
+      await expect(drawer.getByRole('alert')).toContainText('此份评分已保存。页面暂时无法刷新。')
       await expect(resultScores(page)).resolves.toEqual({ 'SYN-001': 89, 'SYN-002': 70 })
-      await page.getByRole('dialog', { name: 'Synthetic Student A', exact: true })
-        .getByRole('button', { name: '关闭', exact: true }).click()
+      await page.unroute(resultsUrl)
+      await drawer.getByRole('button', { name: '重新读取', exact: true }).click()
+      await expect(score).toHaveValue('16')
+      await expect(drawer.getByText('此份评分已保存。', { exact: true })).toBeVisible()
+      expect(confirms).toHaveLength(1)
+      await drawer.getByRole('button', { name: '关闭', exact: true }).click()
       await expect(page).toHaveURL(/\/results\?tab=details/)
       const row = page.getByRole('row').filter({ hasText: 'SYN-001' })
       await expect(row.locator('.results-matrix__total strong')).toHaveText('89 / 100')
@@ -124,6 +172,44 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
         await freshContext.close()
       }
       await page.screenshot({ path: testInfo.outputPath('results-after-refresh.png') })
+    })
+
+    await test.step('classroom follows the final score on reopening and at export', async () => {
+      await page.goto('/results?tab=lesson&question=Q1')
+      await expect(page.getByText('成绩已同步', { exact: true })).toBeVisible()
+      const synced: LessonState = await (await page.request.get(lessonUrl)).json()
+      expect(synced.deck!.cards.Q1!.rate).toBeCloseTo((16 + 10) / 34)
+      expect(synced.draft!.plan.cards.Q1).toMatchObject({
+        tier: '精讲', arranged: true,
+        items: { [q1.id]: { steps: { [stepId]: { prompt_html: 'TEST-教师保留的讲解' } },
+          added: itemPlan.added } },
+      })
+
+      await stalePage.goto('/results?tab=details')
+      await stalePage.getByRole('button', { name: /Synthetic Student A，Q1，教师已确认，得分 16/ }).click()
+      await scoreInput(stalePage).fill('17')
+      const confirmed = stalePage.waitForResponse(response =>
+        response.url().endsWith('/review/questions/Q1/confirm') && response.request().method() === 'POST')
+      await stalePage.getByRole('button', { name: '保存', exact: true }).click()
+      expect((await confirmed).status()).toBe(200)
+      await expect(resultScores(stalePage)).resolves.toEqual({ 'SYN-001': 90, 'SYN-002': 70 })
+
+      await page.getByRole('button', { name: '导出 HTML 课件', exact: true }).click()
+      await expect(page.getByText('第 1 题有错因卡或原卷样本需要核对。', { exact: true })).toBeVisible()
+      const htmlLink = page.getByRole('link', { name: '打开课件', exact: true })
+      await expect(htmlLink).toBeVisible()
+      const htmlResponse = await page.request.get((await htmlLink.getAttribute('href'))!)
+      expect(htmlResponse.ok()).toBe(true)
+      const html = await htmlResponse.text()
+      const exportedDeck: LessonDeck = JSON.parse(html.match(/id="lesson-data">([^<]+)<\/script>/)![1]!)
+      const exported = exportedDeck.cards.Q1!
+      expect(exported.rate).toBeCloseTo((17 + 10) / 34)
+      expect(exported.not_full).toBe(1)
+      const exportedStep = exported.items[0]!.parts[0]!.steps[0]!
+      expect(exportedStep.prompt_html).toBe('TEST-教师保留的讲解')
+      expect(exportedStep.errors.filter(error => error.added).flatMap(error => error.samples.map(sample => sample.key)))
+        .toEqual([secondSample.key])
+      await page.screenshot({ path: testInfo.outputPath('lesson-score-synced.png') })
     })
 
     expect(browserErrors).toEqual([])

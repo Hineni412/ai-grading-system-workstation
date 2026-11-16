@@ -398,12 +398,14 @@ class SourceQuestionLinkService:
         grading_session_id: str | int,
         sync_job_id: int,
         changes: Iterable[Mapping[str, Any]],
-    ) -> None:
-        """Undo only link rows that are still owned by the stale sync job."""
+    ) -> list[str]:
+        """Undo links still owned by this sync and return affected refs without a confirmed link."""
 
         self.initialize_database()
         session_id = _required_text(grading_session_id, "grading_session_id")
+        unresolved_ids: list[str] = []
         with connect(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             for change in reversed([dict(item) for item in changes]):
                 source_id = _required_text(
                     change.get("source_question_id"),
@@ -417,6 +419,8 @@ class SourceQuestionLinkService:
                     (session_id, source_id),
                 ).fetchone()
                 if current is None or _sync_owner(_link_from_row(current)) != int(sync_job_id):
+                    if current is None or current["status"] != "confirmed":
+                        unresolved_ids.append(source_id)
                     continue
                 before = change.get("before")
                 if (
@@ -430,6 +434,7 @@ class SourceQuestionLinkService:
                         """,
                         (session_id, source_id),
                     )
+                    unresolved_ids.append(source_id)
                     continue
                 conn.execute(
                     """
@@ -455,6 +460,9 @@ class SourceQuestionLinkService:
                         source_id,
                     ),
                 )
+                if before["status"] != "confirmed":
+                    unresolved_ids.append(source_id)
+        return unresolved_ids
 
     def discard_automatic_links_for_interrupted_syncs(
         self,

@@ -10,26 +10,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from backend.answer_regions.answer_region_draft_service import DraftLoadResult, DraftRevisionConflictError
 from backend.answer_regions.answer_region_models import (
     RegionIssue,
+    RegionSnapshotPendingError,
     RegionValidationResult,
+    load_question_binding_catalog,
     normalize_regions,
     validate_regions,
 )
 from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
 from path_manager import resolve_stored_file_path
-from backend.question_id_contract import QuestionIdCatalog, QuestionIdContractError
 
 logger = logging.getLogger(__name__)
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
-_STUDENT_NAME_REGION_ID = "__student_name__"
-_STUDENT_NAME_REGION_ALIASES = {
-    _STUDENT_NAME_REGION_ID,
-    "student_name",
-    "name",
-    "姓名",
-    "姓名区域",
-}
 
 
 class _SnapshotCollisionError(Exception):
@@ -66,26 +60,45 @@ class AnswerRegionCommitService:
         image_sizes: dict[str, tuple[int, int]],
         template_matches: bool,
         expected_template_fingerprint: str | None = None,
+        expected_draft_revision: int | None = None,
     ) -> AnswerRegionCommitResult:
         with self._lock:
-            if template_matches and expected_template_fingerprint is not None:
-                template_matches = self._current_template_matches(
-                    session_id=session_id,
-                    template_id=template_id,
-                    expected_template_fingerprint=expected_template_fingerprint,
+            template = self._templates.get_session_template(session_id)
+            if template and template.get("regions_snapshot_pending"):
+                raise RegionSnapshotPendingError("answer region confirmation snapshot is pending")
+            current_fingerprint = self._current_template_fingerprint(template, template_id)
+            if current_fingerprint is not None:
+                draft = self._draft_service.load(
+                    expected_session_id=session_id,
+                    expected_template_fingerprint=current_fingerprint,
                 )
+                if draft.status == "swap_pending":
+                    return AnswerRegionCommitResult(False, False, RegionValidationResult((
+                        RegionIssue("region_draft_page_swap_pending", draft.reason or ""),
+                    )))
+                saved = draft.draft
+                saved_revision = int(saved["revision"]) if saved is not None else 0
+                if draft.status in {"incompatible", "corrupt"} or (
+                    expected_draft_revision is not None and saved_revision != expected_draft_revision
+                ):
+                    raise DraftRevisionConflictError("answer region draft changed before confirmation")
+                # Protect old requests and zero revisions by verifying that the
+                # confirmation covers the boxes it would remove.
+                if (
+                    saved is not None
+                    and (expected_draft_revision is None or saved_revision == 0)
+                    and _confirmation_boxes(saved["regions"]) != _confirmation_boxes(regions)
+                ):
+                    raise DraftRevisionConflictError("answer region draft changed before confirmation")
             normalized = normalize_regions(regions)
-            normalized, binding_issues = self._canonicalize_region_bindings(
-                session_id=session_id,
-                regions=normalized,
-            )
-            region_validation = validate_regions(
+            validation = validate_regions(
                 normalized,
+                question_catalog=load_question_binding_catalog(self._rubric_path(session_id)),
                 image_sizes=image_sizes,
-                template_matches=template_matches,
-            )
-            validation = RegionValidationResult(
-                tuple(binding_issues) + region_validation.issues
+                template_matches=template_matches and current_fingerprint is not None and (
+                    expected_template_fingerprint is None
+                    or current_fingerprint == expected_template_fingerprint
+                ),
             )
             if not validation.can_commit:
                 return AnswerRegionCommitResult(False, False, validation)
@@ -124,89 +137,23 @@ class AnswerRegionCommitService:
                 draft_marker=draft_marker,
             )
 
-    def _canonicalize_region_bindings(
-        self,
-        *,
-        session_id: int,
-        regions: list[dict[str, Any]],
-    ) -> tuple[list[dict[str, Any]], list[RegionIssue]]:
-        try:
-            catalog = self._load_question_catalog(session_id)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, QuestionIdContractError):
-            logger.exception("Failed to load the question-id catalog before region commit")
-            return regions, [
-                RegionIssue(
-                    "question_catalog_invalid",
-                    "The current scoring configuration has invalid question identifiers.",
-                )
-            ]
-        except (TypeError, ValueError, KeyError):
-            logger.exception("Failed to resolve the scoring configuration before region commit")
-            return regions, [
-                RegionIssue(
-                    "question_catalog_invalid",
-                    "The current scoring configuration is unavailable.",
-                )
-            ]
-
-        issues: list[RegionIssue] = []
-        for region in regions:
-            region_uuid = _optional_text(region.get("region_uuid"))
-            mapped = _optional_text(region.get("mapped_question_id"))
-            if mapped is None:
-                continue
-
-            canonical_mapped = _canonical_region_binding(catalog, mapped)
-            if canonical_mapped is None:
-                issues.append(
-                    RegionIssue(
-                        "unknown_question_id",
-                        f"Question identifier {mapped!r} is not present in the current rubric.",
-                        region_uuid=region_uuid,
-                        question_id=mapped,
-                    )
-                )
-                continue
-            region["mapped_question_id"] = canonical_mapped
-
-            detected = _optional_text(region.get("detected_question_id"))
-            if detected is None:
-                continue
-            canonical_detected = _canonical_region_binding(catalog, detected)
-            # A teacher's mapped binding is authoritative.  An unrecognised
-            # machine-detected label must not become another formal identity.
-            region["detected_question_id"] = canonical_detected
-
-        return regions, issues
-
-    def _load_question_catalog(self, session_id: int) -> QuestionIdCatalog:
-        session = self._db.sessions.get_grading_session(session_id)
-        if not isinstance(session, dict):
-            raise ValueError("grading session is unavailable")
+    def _rubric_path(self, session_id: int) -> Path:
+        session = self._db.sessions.get_grading_session(session_id) or {}
         search_roots = [self._session_dir, self._session_dir.parent]
         db_path = self._db.db_path
         if db_path:
             search_roots.append(Path(db_path).parent)
-        rubric_path = resolve_stored_file_path(
+        return resolve_stored_file_path(
             session.get("rubric_path"),
             search_roots=search_roots,
         )
-        rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
-        if not isinstance(rubric, dict):
-            raise ValueError("rubric must be an object")
-        return QuestionIdCatalog.from_document(rubric)
 
-    def _current_template_matches(
-        self,
-        *,
-        session_id: int,
-        template_id: int,
-        expected_template_fingerprint: str,
-    ) -> bool:
+    def _current_template_fingerprint(
+        self, template: dict[str, Any] | None, template_id: int
+    ) -> str | None:
         try:
-            template = self._templates.get_session_template(session_id)
             if template is None or int(template.get("id")) != template_id:
-                return False
+                return None
             paths = [
                 resolve_stored_file_path(
                     template.get(f"{page}_template_path"),
@@ -215,19 +162,18 @@ class AnswerRegionCommitService:
                 for page in ("front", "back")
             ]
             if not all(path.is_file() for path in paths):
-                return False
-            return (
-                self._draft_service.template_revision(
-                    str(template.get("front_template_path") or ""),
-                    str(template.get("back_template_path") or ""),
-                )
-                == expected_template_fingerprint
+                return None
+            return self._draft_service.template_revision(
+                str(template.get("front_template_path") or ""),
+                str(template.get("back_template_path") or ""),
             )
         except Exception:
             logger.exception("Failed to verify current answer-region template fingerprint")
-            return False
+            return None
 
-    def retry_pending_snapshot(self, *, session_id: int) -> AnswerRegionCommitResult:
+    def retry_pending_snapshot(
+        self, *, session_id: int, expected_template_fingerprint: str
+    ) -> AnswerRegionCommitResult:
         with self._lock:
             validation = RegionValidationResult(())
             try:
@@ -247,8 +193,14 @@ class AnswerRegionCommitService:
                     validation,
                     error="session_template_missing",
                 )
+            if self._current_template_fingerprint(template, int(template["id"])) != expected_template_fingerprint:
+                return AnswerRegionCommitResult(
+                    False, False, validation, error="snapshot_template_changed"
+                )
             if not bool(template.get("regions_snapshot_pending")):
-                return AnswerRegionCommitResult(True, False, validation)
+                return AnswerRegionCommitResult(
+                    self._templates.is_template_ready(session_id), False, validation
+                )
 
             snapshot_token = template.get("regions_snapshot_token")
             if not isinstance(snapshot_token, str) or not snapshot_token:
@@ -273,6 +225,7 @@ class AnswerRegionCommitService:
                 snapshot_token=snapshot_token,
                 validation=validation,
                 draft_marker=draft_marker,
+                recovery_fingerprint=expected_template_fingerprint,
             )
 
     def _write_pending_snapshot(
@@ -281,7 +234,8 @@ class AnswerRegionCommitService:
         session_id: int,
         snapshot_token: str,
         validation: RegionValidationResult,
-        draft_marker: str | None,
+        draft_marker: tuple[int, int] | None,
+        recovery_fingerprint: str | None = None,
     ) -> AnswerRegionCommitResult:
         snapshot_path: Path | None = None
         if not _valid_snapshot_token(snapshot_token):
@@ -361,7 +315,7 @@ class AnswerRegionCommitService:
                     previous_workflow,
                     previous_workflow_exists,
                 )
-            with self._draft_service._lock:
+            if draft_marker is not None:
                 if _draft_marker(self._draft_service.draft_path) != draft_marker:
                     return self._pending_error_result(
                         session_id,
@@ -369,7 +323,14 @@ class AnswerRegionCommitService:
                         snapshot_path,
                         "draft_changed_during_commit",
                     )
-                self._draft_service.discard()
+                if recovery_fingerprint is None or _draft_matches_confirmation(
+                    self._draft_service.load(
+                        expected_session_id=session_id,
+                        expected_template_fingerprint=recovery_fingerprint,
+                    ),
+                    formal_regions,
+                ):
+                    self._draft_service.discard()
         except Exception:
             logger.exception("Failed to discard answer-region draft")
             return self._pending_error_result(
@@ -584,7 +545,7 @@ def _build_workflow_state(
             "template_mapping_path": template.get("template_config_path") if template else None,
             "regions_path": template.get("regions_path") if template else None,
         },
-        "template_ready": templates.is_template_ready(session_id),
+        "template_ready": templates.is_template_ready(session_id, include_pending_snapshot=True),
         "region_count": len(formal_regions),
         "progress": db.papers.get_session_progress(session_id),
         "extra": merged_extra,
@@ -617,9 +578,31 @@ def _draft_marker(draft_path: Path) -> tuple[int, int] | None:
     return state.st_mtime_ns, state.st_size
 
 
-def _snapshot_is_pending(db: Any, session_id: int) -> bool:
+def _draft_matches_confirmation(
+    loaded: DraftLoadResult, formal_regions: list[dict[str, Any]]
+) -> bool:
+    draft = loaded.draft
+    if loaded.status != "compatible" or loaded.needs_template_check or draft is None:
+        return False
+    # Older pending confirmations carry no draft revision. Only remove a
+    # same-template draft whose saved boxes are already in the formal version.
     try:
-        template = db.templates.get_session_template(session_id)
+        return _confirmation_boxes(draft["regions"]) == _confirmation_boxes(formal_regions)
+    except ValueError:
+        return False
+
+
+def _confirmation_boxes(regions: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    fields = (
+        "region_uuid", "page", "region_order", "x", "y", "w", "h",
+        "mapped_question_id", "mapping_status", "multi_region_confirmed",
+    )
+    return [tuple(region.get(field) for field in fields) for region in normalize_regions(regions)]
+
+
+def _snapshot_is_pending(templates: Any, session_id: int) -> bool:
+    try:
+        template = templates.get_session_template(session_id)
     except Exception:
         logger.exception("Failed to read answer-region pending state")
         return True
@@ -628,18 +611,3 @@ def _snapshot_is_pending(db: Any, session_id: int) -> bool:
 
 def _valid_snapshot_token(snapshot_token: str) -> bool:
     return bool(_SAFE_TOKEN.fullmatch(snapshot_token))
-
-
-def _optional_text(value: object) -> str | None:
-    text = str(value or "").strip()
-    return text or None
-
-
-def _canonical_region_binding(
-    catalog: QuestionIdCatalog,
-    raw_question_id: object,
-) -> str | None:
-    text = _optional_text(raw_question_id)
-    if text in _STUDENT_NAME_REGION_ALIASES:
-        return _STUDENT_NAME_REGION_ID
-    return catalog.resolve(text)

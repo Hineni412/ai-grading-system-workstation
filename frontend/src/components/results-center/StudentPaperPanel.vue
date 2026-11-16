@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../../api/errors'
 import { importCards, type ImportCardPage } from '../../api/score-import'
 import type {
   ResultsCenterItem,
@@ -8,9 +7,7 @@ import type {
   ResultsCenterStudent,
 } from '../../api/results-center'
 import {
-  confirmReviewItem,
   type ResolvedReviewItem,
-  type ReviewConfirmInput,
   type ReviewRubricPoint,
   type ReviewRubricSection,
 } from '../../api/review'
@@ -19,10 +16,10 @@ import {
   canReviewSteps,
   reviewDraftIssue,
   reviewDraftKey,
-  reviewDraftRevision,
+  reviewTarget,
+  type ReviewTarget,
   stepNeedsReview,
   stepNumber,
-  submittedSteps,
   useReviewDraftStore,
   type ReviewStepDraft,
 } from '../../stores/review-drafts'
@@ -52,7 +49,8 @@ import {
   scoreStatusLabel,
   type PaperMark,
 } from './student-paper'
-import { unexpectedLosses, walkthroughDataFor } from './paper-walkthrough'
+import { invalidateWalkthroughData, unexpectedLosses, walkthroughDataFor } from './paper-walkthrough'
+import { invalidateSessionResults } from './session-results-cache'
 
 const props = defineProps<{
   sessionId: number
@@ -62,11 +60,14 @@ const props = defineProps<{
   initialItemKey?: string | null
   editable?: boolean
   imported?: boolean
+  refreshingSavedScore?: boolean
 }>()
 
 const emit = defineEmits<{
   review: [item: ResultsCenterItem]
-  saved: []
+  saved: [target: ReviewTarget, isCurrent: () => boolean]
+  reload: [target: ReviewTarget, isCurrent: () => boolean]
+  'selection-change': []
 }>()
 
 const draftStore = useReviewDraftStore()
@@ -273,6 +274,7 @@ const reviewContext = ref<{
   rubricFailed: boolean
 }>({ key: null, state: 'idle', item: null, rubric: null, rubricFailed: false })
 let reviewContextRequest = 0
+let activeReviewRead: { results: ResultsCenterResponse; itemId: string; promise: Promise<boolean> } | null = null
 
 // 左侧「本题」视图：选中题有裁剪图时默认展示；整页视图由「看整页」显式进入。
 const focusCropUrl = computed(() => reviewContext.value.item?.media.crop_url ?? null)
@@ -325,13 +327,16 @@ const rubricParts = computed(() => {
 })
 
 const contextEditable = computed(() => {
-  const context = reviewContext.value
+  const { state, item } = reviewContext.value
   const row = selectedItem.value
   return props.editable === true
-    && context.state === 'ready'
-    && context.item !== null
+    && state === 'ready'
+    && item !== null
     && row !== null
     && row.combined_group !== true
+    && item.session_id === props.sessionId && item.student_id === props.student.student_id
+    && item.review_item_id === row.review_item_id && item.question_id === row.question_id
+    && item.result_id === row.result_id && item.detail_id === row.detail_id
 })
 
 const currentDraft = computed(() => {
@@ -349,6 +354,15 @@ const draftIssue = computed(() => {
 
 const submitting = ref(false)
 const submitFailed = ref<'' | 'conflict' | 'error'>('')
+let selectionVersion = 0
+watch([
+  () => props.sessionId, () => props.student.student_id, selectedItemKey,
+  () => selectedItem.value?.question_id, () => selectedItem.value?.result_id, () => selectedItem.value?.detail_id,
+], () => {
+  selectionVersion += 1
+  submitFailed.value = ''
+  emit('selection-change')
+}, { flush: 'sync' })
 
 const saveVisible = computed(() => {
   const draft = currentDraft.value
@@ -357,7 +371,7 @@ const saveVisible = computed(() => {
     && (draft.dirty || item.score_status === 'ai_review')
 })
 
-const saveDisabled = computed(() => draftIssue.value !== null || submitting.value)
+const saveDisabled = computed(() => draftIssue.value !== null || submitting.value || props.refreshingSavedScore === true)
 
 function hasUnsavedDraft(item: ResultsCenterItem): boolean {
   return draftStore.drafts[`review-item:${item.review_item_id}`]?.dirty === true
@@ -372,7 +386,7 @@ function prepareDraft(): void {
   }
 }
 
-function loadReviewContext(item: ResultsCenterItem): void {
+async function loadReviewContext(item: ResultsCenterItem): Promise<boolean> {
   const request = ++reviewContextRequest
   reviewContext.value = {
     key: item.review_item_id,
@@ -382,7 +396,7 @@ function loadReviewContext(item: ResultsCenterItem): void {
     rubricFailed: false,
   }
   const data = walkthroughDataFor(props.results)
-  void Promise.all([
+  const [items, rubricResult] = await Promise.all([
     data.items(item.question_id).then(
       (items) => items,
       () => null,
@@ -391,47 +405,55 @@ function loadReviewContext(item: ResultsCenterItem): void {
       (rubric) => ({ rubric, failed: false }),
       () => ({ rubric: null, failed: true }),
     ),
-  ]).then(([items, rubricResult]) => {
-    if (request !== reviewContextRequest) return
-    reviewContext.value = {
-      key: item.review_item_id,
-      state: 'ready',
-      item: items?.find(
-        (entry) => entry.review_item_id === item.review_item_id,
-      ) ?? null,
-      rubric: rubricResult.rubric,
-      rubricFailed: rubricResult.failed,
-    }
-    prepareDraft()
-    void nextTick(scrollToSelectedRow)
-  })
+  ])
+  if (request !== reviewContextRequest) return false
+  reviewContext.value = {
+    key: item.review_item_id,
+    state: 'ready',
+    item: items?.find(
+      entry => entry.review_item_id === item.review_item_id,
+    ) ?? null,
+    rubric: rubricResult.rubric,
+    rubricFailed: rubricResult.failed,
+  }
+  prepareDraft()
+  void nextTick(scrollToSelectedRow)
+  return reviewContext.value.item !== null
 }
+
+function readReviewSelection(): Promise<boolean> {
+  const row = selectedItem.value
+  if (row === null) return Promise.resolve(false)
+  if (activeReviewRead?.results === props.results && activeReviewRead.itemId === row.review_item_id) {
+    return activeReviewRead.promise
+  }
+  ensureDeduction(row)
+  const promise = loadReviewContext(row).finally(() => {
+    if (activeReviewRead?.promise === promise) activeReviewRead = null
+  })
+  activeReviewRead = { results: props.results, itemId: row.review_item_id, promise }
+  return promise
+}
+
+defineExpose({ readReviewSelection })
 
 async function submitReviewContext(): Promise<void> {
   const item = reviewContext.value.item
   const draft = currentDraft.value
   if (item === null || draft === null || saveDisabled.value) return
-  const note = draft.note.trim()
-  const input: ReviewConfirmInput = {
-    review_item_id: item.review_item_id,
-    expected_revision: reviewDraftRevision(draft),
-    student_id: item.student_id,
-    result_id: item.result_id,
-    detail_id: item.detail_id,
-    score_awarded: Number(draft.scoreText.trim()),
-    ...(note ? { deduction_reason: note } : {}),
-    ...(draft.stepScores ? { step_scores: submittedSteps(draft) } : {}),
-  }
+  const target = reviewTarget(item)
+  const submittedResults = props.results
+  const version = selectionVersion
+  const isCurrent = () => version === selectionVersion
   submitting.value = true
   submitFailed.value = ''
   try {
-    await confirmReviewItem(item.session_id, item.question_id, input)
-    draftStore.markConfirmed(draft.key)
-    emit('saved')
-  } catch (error) {
-    submitFailed.value = error instanceof ApiError && error.kind === 'conflict'
-      ? 'conflict'
-      : 'error'
+    const outcome = await draftStore.confirmSingle(item, draft)
+    if (outcome === 'saved') {
+      invalidateSessionResults(target.sessionId)
+      invalidateWalkthroughData(submittedResults)
+      if (isCurrent()) emit('saved', target, isCurrent)
+    } else if (isCurrent()) submitFailed.value = outcome
   } finally {
     submitting.value = false
   }
@@ -447,8 +469,11 @@ function resetDraft(): void {
 
 function discardDraft(): void {
   const item = reviewContext.value.item
-  if (item !== null) draftStore.markConfirmed(reviewDraftKey(item))
-  emit('saved')
+  if (item === null) return
+  const version = selectionVersion
+  draftStore.markConfirmed(reviewDraftKey(item))
+  submitFailed.value = ''
+  emit('reload', reviewTarget(item), () => version === selectionVersion)
 }
 
 function pointStep(point: ReviewRubricPoint): ReviewStepDraft | undefined {
@@ -551,25 +576,26 @@ function onQuestionKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(() => window.addEventListener('keydown', onQuestionKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onQuestionKeydown))
+onBeforeUnmount(() => {
+  selectionVersion += 1
+  reviewContextRequest += 1
+  window.removeEventListener('keydown', onQuestionKeydown)
+})
 
 watch(
-  [() => props.results, selectedItemKey],
-  ([, key]) => {
+  [() => props.results, () => props.sessionId, selectedItemKey, () => props.student.student_id],
+  () => {
     reviewContextRequest += 1
+    activeReviewRead = null
     submitFailed.value = ''
-    const row = props.items.find(
-      (entry) => entry.review_item_id === key,
-    ) ?? null
-    if (row === null) {
+    if (selectedItem.value === null) {
       deduction.value = { key: null, state: 'idle', text: null }
       reviewContext.value = {
         key: null, state: 'idle', item: null, rubric: null, rubricFailed: false,
       }
       return
     }
-    ensureDeduction(row)
-    loadReviewContext(row)
+    void readReviewSelection()
   },
 )
 

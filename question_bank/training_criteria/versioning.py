@@ -183,31 +183,32 @@ def evaluate_criterion_quality(
 def usable_training_criterion(
     workspace: Mapping[str, Any], *, verify_source: bool = True,
 ) -> dict[str, Any] | None:
-    """Return a saved criterion for viewing, or a matching criterion for adoption.
+    """Select an eligible criterion using the saved or freshly verified source.
 
     A still-matching approved version stays authoritative. If none exists, a
     quality-passed current draft is admitted without a separate teacher click.
     """
 
-    if not verify_source:
-        return _saved_criterion(workspace)
     if workspace.get("read_failure"):
         return None
     source_hash = str(workspace.get("current_source_hash") or "")
+    accepted = {source_hash, *workspace.get("compatible_source_hashes", ())}
+    if not verify_source:
+        accepted.update(workspace.get("saved_source_hashes", ()))
 
     def _matches(version: object) -> Mapping[str, Any] | None:
         if not isinstance(version, Mapping):
             return None
-        if str(version.get("source_content_hash") or "") not in {source_hash, *workspace.get("compatible_source_hashes", ())}:
+        if str(version.get("source_content_hash") or "") not in accepted:
             return None
         return version
 
     approved = _matches(workspace.get("approved_version"))
     if approved is not None and str(approved.get("status") or "") == "approved":
         return dict(approved)
+    current = _matches(workspace.get("current_version"))
     if workspace.get("part_evidence_changed"):
         return None
-    current = _matches(workspace.get("current_version"))
     if (
         current is not None
         and str(current.get("status") or "") in {"proposed", "approved"}
@@ -215,6 +216,19 @@ def usable_training_criterion(
     ):
         return dict(current)
     return None
+
+
+def _with_availability(workspace: dict[str, Any], usable: Mapping[str, Any] | None) -> dict[str, Any]:
+    current = workspace.get("current_version")
+    state = "missing"
+    if usable is not None:
+        state = "available"
+    elif isinstance(current, Mapping):
+        state = str(current["status"])
+        accepted = {workspace["current_source_hash"], *workspace.get("compatible_source_hashes", ())}
+        if state in {"proposed", "approved"} and current["source_content_hash"] not in accepted:
+            state = "stale"
+    return dict(workspace, available=usable is not None, state=state)
 
 
 def _criterion_has_history_reference(connection, identifier: str, data_root: Path) -> bool:
@@ -253,19 +267,6 @@ def _criterion_has_history_reference(connection, identifier: str, data_root: Pat
     return has_saved_exam_reference(Path(data_root) / "config" / "uploaded", (identifier,))
 
 
-def _saved_criterion(workspace: Mapping[str, Any]) -> dict[str, Any] | None:
-    if workspace.get("read_failure"):
-        return None
-    approved = workspace.get("approved_version")
-    if isinstance(approved, Mapping) and approved.get("status") in {"approved", "stale"}:
-        return dict(approved)
-    current = workspace.get("current_version")
-    if (isinstance(current, Mapping) and current.get("status") in {"proposed", "approved", "stale"}
-            and current.get("quality_status") == "passed"):
-        return dict(current)
-    return None
-
-
 def _criterion_covered_by_current_evidence(
     criterion: Mapping[str, Any] | None,
     profile: Mapping[str, Any] | None,
@@ -276,7 +277,8 @@ def _criterion_covered_by_current_evidence(
     evidence already derives the same criteria, so no new model call is
     needed to repair the stale mark.
     """
-    if not isinstance(criterion, Mapping) or not profile or not profile.get("available"):
+    if (not isinstance(criterion, Mapping) or criterion.get("status") not in {"proposed", "approved", "stale"}
+            or not profile or not profile.get("available")):
         return False
     embedded = criterion.get("criteria", {}).get("solution_evidence", {})
     embedded_id = str(embedded.get("version_id") or "") if isinstance(embedded, Mapping) else ""
@@ -337,11 +339,11 @@ def saved_criteria_states(
             head = heads.get(question_id)
             rows = versions.get(question_id, [])
             workspace = TrainingCriterionModule._workspace_view(question_id, head, rows)
-            usable = _saved_criterion(workspace)
+            usable = usable_training_criterion(workspace, verify_source=False)
             profile = profiles.get(question_id)
-            criteria_ready = (
-                usable is not None and str(usable.get("status") or "") != "stale"
-            ) or _criterion_covered_by_current_evidence(usable, profile) or (
+            criteria_ready = usable is not None or _criterion_covered_by_current_evidence(
+                workspace.get("current_version"), profile,
+            ) or (
                 head is None and not rows and question_id not in saved_ids
                 and bool(profile and profile.get("available")))
             result[question_id] = {
@@ -379,35 +381,6 @@ def saved_analysis_states(
     }
 
 
-def sync_criterion_source(
-    db_path: Path,
-    data_root: Path,
-    connection: sqlite3.Connection,
-    question_id: int,
-) -> None:
-    """Mark saved criteria stale inside the transaction that changed the question.
-
-    Runs under a savepoint so a mid-way failure leaves no partial stale/event/
-    head writes for the caller's save transaction to commit.
-    """
-    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
-
-    connection.execute("SAVEPOINT criterion_source_sync")
-    try:
-        question = QuestionAnalysisInputLoader(
-            db_path=db_path,
-            data_root=data_root,
-            external_connection=connection,
-        ).load([int(question_id)])[0]
-        TrainingCriterionModule(db_path, data_root=data_root)._sync_source(
-            question, connection=connection)
-    except Exception:
-        connection.execute("ROLLBACK TO criterion_source_sync")
-        connection.execute("RELEASE criterion_source_sync")
-        raise
-    connection.execute("RELEASE criterion_source_sync")
-
-
 class TrainingCriterionModule:
     """Keep a current draft and protected teacher decisions or historical facts."""
 
@@ -416,8 +389,8 @@ class TrainingCriterionModule:
         self.data_root = Path(data_root) if data_root is not None else self.db_path.parent.parent
 
     def read(self, question: QuestionAnalysisInput) -> dict[str, Any]:
-        """Read the saved workspace without changing it or comparing question content."""
-        return self._with_current_source(self._workspace(question.question_id), question)
+        """Read the saved workspace without checking source files."""
+        return self.read_many((question,))[question.question_id]
 
     def read_many(
         self, questions: Sequence[QuestionAnalysisInput],
@@ -461,12 +434,14 @@ class TrainingCriterionModule:
                     workspace = self._workspace_view(
                         question_id, heads.get(question_id), versions.get(question_id, []),
                     )
-                    result[question_id] = self._with_current_source(workspace, by_id[question_id], profile=profiles.get(question_id), profile_loaded=True, verify_source=verify_source)
+                    result[question_id] = self._with_current_source(
+                        workspace, by_id[question_id], profile=profiles.get(question_id), verify_source=verify_source,
+                    )
         return result
 
     def _with_current_source(
         self, workspace: dict[str, Any], question: QuestionAnalysisInput, *,
-        profile: Mapping[str, Any] | None = None, profile_loaded: bool = False,
+        profile: Mapping[str, Any] | None = None,
         verify_source: bool = False,
     ) -> dict[str, Any]:
         adjusted = dict(workspace)
@@ -477,18 +452,13 @@ class TrainingCriterionModule:
                 compatible_source_hashes=list(compatible_source_content_hashes(question, kind="training_criteria")))
         if adjusted.get("read_failure"):
             return dict(adjusted, available=False, state="missing")
-        if not profile_loaded:
-            from question_bank.solution_evidence.part_assessments import load_profiles
-            profile = load_profiles(self.db_path, [question.question_id], data_root=self.data_root,
-                question_inputs={question.question_id: question}, verify_source=verify_source).get(question.question_id)
         alias = str(profile.get("source_type_alias") or "") if profile and profile.get("available") else ""
         if alias and verify_source:
             from dataclasses import replace
             compatible_question = replace(question, tagging_context=replace(question.tagging_context, question_type=alias))
             adjusted["compatible_source_hashes"].extend(compatible_source_content_hashes(
                 compatible_question, kind="training_criteria"))
-        usable = (usable_training_criterion(adjusted) if verify_source
-                  else _saved_criterion(adjusted))
+        usable = usable_training_criterion(adjusted, verify_source=verify_source)
         current = adjusted.get("current_version")
         teacher_owned = usable is not None and usable.get("status") == "approved"
         if verify_source and isinstance(current, Mapping) and current.get("source_kind") in {"teacher_manual", "confirmed_rubric_adapter"}:
@@ -496,7 +466,7 @@ class TrainingCriterionModule:
                 source_hash, *adjusted["compatible_source_hashes"],
             }
         if (profile and profile.get("available") and not teacher_owned
-                and (verify_source or usable is None)):
+                and (verify_source or usable is None or profile.get("evidence_status") == "approved")):
             rejected = False
             if isinstance(current, Mapping) and current.get("status") == "rejected":
                 rejected_evidence = current.get("criteria", {}).get("solution_evidence", {})
@@ -514,17 +484,10 @@ class TrainingCriterionModule:
                         version for version in adjusted.get("versions", [])
                         if version["version_id"] != derived["version_id"]
                     )]
-                    usable = usable_training_criterion(adjusted) if verify_source else _saved_criterion(adjusted)
-        current = adjusted.get("current_version")
-        adjusted["available"] = usable is not None
-        adjusted["state"] = (
-            "available"
-            if usable is not None
-            else str(current["status"])
-            if isinstance(current, Mapping)
-            else "missing"
-        )
-        return adjusted
+                    if not verify_source:
+                        adjusted["saved_source_hashes"] = [derived["source_content_hash"]]
+                    usable = usable_training_criterion(adjusted, verify_source=verify_source)
+        return _with_availability(adjusted, usable)
 
     def propose(
         self,
@@ -574,7 +537,7 @@ class TrainingCriterionModule:
                 and int(expected_revision) != current_revision
             ):
                 raise CriterionRevisionConflict(current_revision)
-            self._sync_source(question, connection=connection)
+            self.sync_source(question.question_id, question, connection=connection)
             existing = connection.execute(
                 """
                 SELECT version_id, source_content_hash, criteria_hash
@@ -611,7 +574,7 @@ class TrainingCriterionModule:
                 replacement_id = None
                 if current_id and head["approved_version_id"] != current_id:
                     current = connection.execute("SELECT * FROM training_criterion_versions WHERE version_id=?", (current_id,)).fetchone()
-                    if (current is not None and current["status"] in {"proposed", "stale"}
+                    if (current is not None and current["status"] == "proposed"
                             and not current["decision_by"]
                             and not _criterion_has_history_reference(connection, current_id, self.data_root)):
                         replacement_id = current_id
@@ -650,7 +613,7 @@ class TrainingCriterionModule:
             current = connection.execute(
                 "SELECT * FROM training_criterion_versions WHERE version_id=?", (current_id,),
             ).fetchone() if current_id else None
-            if (current is not None and current["status"] in {"proposed", "stale"}
+            if (current is not None and current["status"] == "proposed"
                     and current["source_kind"] in {"combined_model", "backfill", "teacher_manual"}
                     and not current["decision_by"]
                     and (head is None or head["approved_version_id"] != current_id)
@@ -851,9 +814,11 @@ class TrainingCriterionModule:
     ) -> dict[str, Any]:
         if question.question_id != command.question_id:
             raise ValueError("criterion review belongs to another question")
-        self._sync_source(question)
+        from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+
         with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            self.sync_source(question.question_id, question, connection=connection)
             head = _head(connection, command.question_id)
             current_revision = int(head["revision"]) if head is not None else 0
             if current_revision != command.expected_revision:
@@ -979,6 +944,10 @@ class TrainingCriterionModule:
                 to_status=target_status,
                 revision=next_revision,
             )
+            SolutionEvidenceRepository(self.db_path, data_root=self.data_root).record_review(
+                connection, question_id=command.question_id, version_id=command.version_id,
+                status=target_status, actor=command.actor_ref, reason=command.reason,
+            )
         return self._workspace(command.question_id)
 
     def get_version(self, version_id: str) -> dict[str, Any]:
@@ -1015,6 +984,40 @@ class TrainingCriterionModule:
         if profile is None or not profile.get("available"):
             return None
         return _version_from_profile(question, profile)
+
+    def backfill_revision(
+        self, question: QuestionAnalysisInput, expected: int | None, *,
+        type_correction: object = None, connection: sqlite3.Connection | None = None,
+    ) -> int:
+        """Check the request's criterion revision, allowing its own source correction."""
+        from question_bank.solution_evidence.part_assessments import reading
+
+        with reading(self.db_path, connection=connection) as connection:
+            head = _head(connection, question.question_id)
+            revision = int(head["revision"]) if head is not None else 0
+            if expected is None:
+                if head is None and self._current_projection(question, connection=connection) is None:
+                    return 0
+            elif revision == expected:
+                return revision
+            elif revision == expected + 1 and isinstance(type_correction, Mapping) and head is not None:
+                local_type = str(type_correction.get("local_type") or "")
+                old_question = question.with_question_type(local_type)
+                old_hashes = compatible_source_content_hashes(old_question, kind="training_criteria")
+                if (local_type and type_correction.get("action") == "applied"
+                        and type_correction.get("suggested_type") == question.tagging_context.question_type
+                        and head["current_source_hash"] == question.criterion_source_content_hash
+                        and connection.execute(
+                            "SELECT 1 FROM training_criterion_events WHERE question_id=? "
+                            "AND resulting_revision=? AND event_type<>'stale' LIMIT 1",
+                            (question.question_id, revision),
+                        ).fetchone() is None
+                        and connection.execute(
+                            "SELECT source_content_hash FROM training_criterion_versions WHERE version_id=?",
+                            (head["current_version_id"],),
+                        ).fetchone()[0] in old_hashes):
+                    return revision
+        raise CriterionRevisionConflict(revision)
 
     def freeze(
         self,
@@ -1136,7 +1139,7 @@ class TrainingCriterionModule:
             ).fetchone()
             if run is None:
                 raise CriterionVersionNotFound(run_id)
-            if str(run["status"]) not in {"pending", "failed", "cancelled"}:
+            if run["status"] != "pending":
                 raise CriterionTransitionError(
                     "backfill run cannot be started"
                 )
@@ -1145,7 +1148,7 @@ class TrainingCriterionModule:
                 SELECT question_id
                 FROM training_criterion_backfill_items
                 WHERE run_id = ?
-                  AND status IN ('pending', 'failed', 'cancelled')
+                  AND status = 'pending'
                 ORDER BY question_id
                 """,
                 (run_id,),
@@ -1169,7 +1172,7 @@ class TrainingCriterionModule:
                     attempt_count = attempt_count + 1,
                     updated_at = datetime('now','localtime')
                 WHERE run_id = ?
-                  AND status IN ('pending', 'failed', 'cancelled')
+                  AND status = 'pending'
                 """,
                 (run_id,),
             )
@@ -1188,23 +1191,29 @@ class TrainingCriterionModule:
         ],
         version_id: str | None = None,
         error_category: str = "",
+        connection: sqlite3.Connection | None = None,
+        recovering: bool = False,
     ) -> None:
-        with connect(self.db_path, data_root=self.data_root) as connection:
+        with connect(self.db_path, data_root=self.data_root, external_connection=connection) as connection:
             cursor = connection.execute(
                 """
                 UPDATE training_criterion_backfill_items
                 SET status = ?,
-                    version_id = ?,
+                    version_id = (SELECT version_id FROM training_criterion_versions
+                                  WHERE version_id = ? AND question_id = ?),
                     error_category = ?,
                     updated_at = datetime('now','localtime')
-                WHERE run_id = ? AND question_id = ? AND status = 'running'
+                WHERE run_id = ? AND question_id = ?
+                  AND (status = 'running' OR (? AND status = 'failed'))
                 """,
                 (
                     status,
                     version_id,
+                    int(question_id),
                     str(error_category or ""),
                     run_id,
                     int(question_id),
+                    recovering,
                 ),
             )
             if cursor.rowcount != 1:
@@ -1212,200 +1221,120 @@ class TrainingCriterionModule:
                     "backfill item is no longer running"
                 )
 
-    def complete_backfill(self, run_id: str) -> dict[str, Any]:
+    def complete_backfill(
+        self, run_id: str, *, stopped: bool = False, unfinished: Mapping[int, str] | None = None,
+    ) -> dict[str, Any]:
+        """Close the batch from its durable question results."""
         with connect(self.db_path, data_root=self.data_root) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            statuses = [
-                str(row["status"])
-                for row in connection.execute(
-                    """
-                    SELECT status
-                    FROM training_criterion_backfill_items
-                    WHERE run_id = ?
-                    """,
-                    (run_id,),
-                ).fetchall()
-            ]
-            status = _aggregate_backfill_status(statuses)
-            connection.execute(
-                """
-                UPDATE training_criterion_backfill_runs
-                SET status = ?,
-                    updated_at = datetime('now','localtime'),
-                    finished_at = datetime('now','localtime')
-                WHERE run_id = ?
-                """,
-                (status, run_id),
-            )
-        return self.get_backfill_run(run_id)
-
-    def cancel_backfill(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path, data_root=self.data_root) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                """
-                UPDATE training_criterion_backfill_items
-                SET status = 'cancelled',
-                    error_category = 'cancelled',
-                    updated_at = datetime('now','localtime')
-                WHERE run_id = ? AND status IN ('pending', 'running')
-                """,
-                (run_id,),
-            )
-            connection.execute(
-                """
-                UPDATE training_criterion_backfill_runs
-                SET status = 'cancelled',
-                    updated_at = datetime('now','localtime'),
-                    finished_at = datetime('now','localtime')
-                WHERE run_id = ?
-                """,
-                (run_id,),
-            )
-        return self.get_backfill_run(run_id)
-
-    def recover_interrupted_backfills(self) -> int:
-        with connect(self.db_path, data_root=self.data_root) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            runs = connection.execute(
-                """
-                SELECT run_id
-                FROM training_criterion_backfill_runs
-                WHERE status = 'running'
-                """
-            ).fetchall()
-            for row in runs:
-                run_id = str(row["run_id"])
-                connection.execute(
-                    """
-                    UPDATE training_criterion_backfill_items
-                    SET status = 'failed',
-                        error_category = 'interrupted',
-                        updated_at = datetime('now','localtime')
-                    WHERE run_id = ? AND status = 'running'
-                    """,
-                    (run_id,),
-                )
-                connection.execute(
-                    """
-                    UPDATE training_criterion_backfill_runs
-                    SET status = 'failed',
-                        updated_at = datetime('now','localtime'),
-                        finished_at = datetime('now','localtime')
-                    WHERE run_id = ?
-                    """,
-                    (run_id,),
-                )
-        return len(runs)
-
-    def recover_backfill(self, run_id: str) -> dict[str, Any]:
-        with connect(self.db_path, data_root=self.data_root) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            run = connection.execute(
-                """
-                SELECT status
-                FROM training_criterion_backfill_runs
-                WHERE run_id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            if run is None:
-                raise CriterionVersionNotFound(run_id)
-            if str(run["status"]) == "running":
-                connection.execute(
-                    """
-                    UPDATE training_criterion_backfill_items
-                    SET status = 'failed',
-                        error_category = 'interrupted',
-                        updated_at = datetime('now','localtime')
-                    WHERE run_id = ? AND status = 'running'
-                    """,
-                    (run_id,),
-                )
-                connection.execute(
-                    """
-                    UPDATE training_criterion_backfill_runs
-                    SET status = 'failed',
-                        updated_at = datetime('now','localtime'),
-                        finished_at = datetime('now','localtime')
-                    WHERE run_id = ?
-                    """,
-                    (run_id,),
-                )
-        return self.get_backfill_run(run_id)
-
-    def _sync_source(self, question: QuestionAnalysisInput, *, connection=None) -> None:
-        source_hash = question.criterion_source_content_hash
-        owns_connection = connection is None
-        with (connect(self.db_path) if owns_connection else nullcontext(connection)) as connection:
-            if owns_connection:
-                connection.execute("BEGIN IMMEDIATE")
-            head = _head(connection, question.question_id)
-            if head is None or source_content_hash_matches(
-                question, str(head["current_source_hash"]), kind="training_criteria",
-            ):
-                return
-            revision = int(head["revision"]) + 1
-            version_ids = {
-                str(value)
-                for value in (
-                    head["current_version_id"],
-                    head["approved_version_id"],
-                )
-                if value
-            }
-            for version_id in version_ids:
-                row = connection.execute(
-                    """
-                    SELECT status, source_content_hash, decision_by
-                    FROM training_criterion_versions
-                    WHERE version_id = ?
-                    """,
-                    (version_id,),
-                ).fetchone()
-                if (
-                    row is None
-                    or str(row["source_content_hash"]) == source_hash
-                    or str(row["status"]) not in {"proposed", "approved"}
-                    or row["decision_by"]
-                    or _criterion_has_history_reference(connection, version_id, self.data_root)
+            run = self._backfill(connection, run_id)
+            for item in run["items"]:
+                if item["status"] not in {"pending", "running"} and not (
+                    unfinished is not None and item["status"] == "failed" and item["error_category"] in {
+                        "interrupted", "response_saved", "version_save", "local_storage", "outcome_unknown",
+                    }
                 ):
                     continue
-                from_status = str(row["status"])
+                qid = item["question_id"]
+                version = self._saved_backfill_version(connection, run_id, qid) if unfinished is not None else None
+                reason = (unfinished or {}).get(qid)
+                if version is not None:
+                    status, version_id, error = version
+                elif item["status"] in {"pending", "running"} or (reason and reason != item["error_category"]):
+                    status = "cancelled" if stopped and reason in {None, "not_sent"} else "failed"
+                    version_id = None
+                    error = reason or ("not_sent" if stopped or item["status"] == "pending" else "interrupted")
+                else:
+                    continue
                 connection.execute(
                     """
-                    UPDATE training_criterion_versions
-                    SET status = 'stale',
-                        updated_at = datetime('now','localtime')
-                    WHERE version_id = ?
+                    UPDATE training_criterion_backfill_items
+                    SET status=?, version_id=?, error_category=?, updated_at=datetime('now','localtime')
+                    WHERE run_id=? AND question_id=?
                     """,
-                    (version_id,),
+                    (status, version_id, error, run_id, qid),
                 )
-                _event(
-                    connection,
-                    question_id=question.question_id,
-                    version_id=version_id,
-                    event_type="stale",
-                    actor_ref="system",
-                    reason="question content changed",
-                    from_status=from_status,
-                    to_status="stale",
-                    revision=revision,
+                item["status"] = status
+            status = _aggregate_backfill_status([item["status"] for item in run["items"]])
+            if run["status"] != status or run["finished_at"] is None:
+                connection.execute(
+                    "UPDATE training_criterion_backfill_runs SET status=?, updated_at=datetime('now','localtime'), "
+                    "finished_at=COALESCE(finished_at,datetime('now','localtime')) WHERE run_id=?",
+                    (status, run_id),
                 )
+            return self._backfill_after_commit(connection, run_id)
+
+    def cancel_backfill(self, run_id: str) -> dict[str, Any]:
+        return self.complete_backfill(run_id, stopped=True)
+
+    def recover_backfill(self, run_id: str, *, stopped: bool = False,
+                         unfinished: Mapping[int, str] | None = None) -> dict[str, Any]:
+        return self.complete_backfill(run_id, stopped=stopped, unfinished=unfinished or {})
+
+    @staticmethod
+    def _saved_backfill_version(
+        connection: sqlite3.Connection, run_id: str, question_id: int,
+    ) -> tuple[str, str | None, str] | None:
+        source_reference = f"analysis:criterion-backfill:{run_id}:{question_id}"
+        version = connection.execute(
+            "SELECT version_id, quality_status FROM training_criterion_versions "
+            "WHERE question_id=? AND source_kind='backfill' AND source_reference=?",
+            (question_id, source_reference),
+        ).fetchone()
+        if version is not None:
+            passed = version["quality_status"] == "passed"
+            return ("succeeded" if passed else "failed", version["version_id"], "" if passed else "needs_review")
+        # With no criterion head, current evidence can supply the criterion.
+        # A head needs this run's own proposal, which is checked above.
+        saved = connection.execute(
+            """
+            SELECT 1 FROM question_solution_evidence_versions
+            WHERE question_id=? AND source_kind IN ('backfill','combined_model') AND source_reference=?
+              AND NOT EXISTS (SELECT 1 FROM training_criterion_heads WHERE question_id=?)
+              AND (source_kind='backfill' OR EXISTS (
+                  SELECT 1 FROM question_analysis_items
+                  WHERE operation_id=? AND question_id=? AND criteria_status='succeeded'))
+            """,
+            (question_id, source_reference, question_id, f"criterion-backfill:{run_id}", question_id),
+        ).fetchone()
+        return ("succeeded", None, "") if saved is not None else None
+
+    def sync_source(
+        self, question_id: int, question: QuestionAnalysisInput | None, *, connection: sqlite3.Connection,
+    ) -> None:
+        """Record the source for current use while retaining earlier decisions."""
+        head = _head(connection, question_id)
+        if head is None:
+            return
+        # A content edit can be saved while an old asset is unreadable. In
+        # that case no saved version can establish a match to the new source.
+        source_hash = question.criterion_source_content_hash if question else "0" * 64
+        compatible = compatible_source_content_hashes(question, kind="training_criteria") if question else {source_hash}
+        if head["current_source_hash"] in compatible:
+            return
+        revision = int(head["revision"]) + 1
+        version_ids = {head["current_version_id"], head["approved_version_id"]} - {None}
+        for version_id in sorted(version_ids):
+            row = connection.execute(
+                "SELECT status, source_content_hash, decision_by FROM training_criterion_versions WHERE version_id=?",
+                (version_id,),
+            ).fetchone()
+            if (row is None or row["source_content_hash"] in compatible
+                    or row["status"] not in {"proposed", "approved"} or row["decision_by"]
+                    or _criterion_has_history_reference(connection, version_id, self.data_root)):
+                continue
             connection.execute(
-                """
-                UPDATE training_criterion_heads
-                SET current_source_hash = ?,
-                    revision = ?,
-                    updated_at = datetime('now','localtime')
-                WHERE question_id = ?
-                """,
-                (
-                    source_hash,
-                    revision,
-                    question.question_id,
-                ),
+                "UPDATE training_criterion_versions SET status='stale', updated_at=datetime('now','localtime') WHERE version_id=?",
+                (version_id,),
             )
+            _event(connection, question_id=question_id, version_id=version_id, event_type="stale",
+                   actor_ref="system", reason="question content changed", from_status=row["status"],
+                   to_status="stale", revision=revision)
+        connection.execute(
+            "UPDATE training_criterion_heads SET current_source_hash=?, revision=?, updated_at=datetime('now','localtime') "
+            "WHERE question_id=?",
+            (source_hash, revision, question_id),
+        )
 
     def _workspace(self, question_id: int) -> dict[str, Any]:
         from question_bank.solution_evidence.part_assessments import reading
@@ -1473,19 +1402,7 @@ class TrainingCriterionModule:
             "versions": versions,
             **({"read_failure": "criterion_unreadable"} if unreadable else {}),
         }
-        usable = usable_training_criterion(workspace)
-        available = usable is not None
-        return {
-            **workspace,
-            "state": (
-                "available"
-                if available
-                else str(current["status"])
-                if current is not None
-                else "missing"
-            ),
-            "available": available,
-        }
+        return _with_availability(workspace, usable_training_criterion(workspace))
 
     @staticmethod
     def _backfill(connection, run_id: str) -> dict[str, Any]:
@@ -1794,6 +1711,5 @@ __all__ = [
     "evaluate_criterion_quality",
     "saved_analysis_states",
     "saved_criteria_states",
-    "sync_criterion_source",
     "usable_training_criterion",
 ]

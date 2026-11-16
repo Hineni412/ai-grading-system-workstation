@@ -6,6 +6,7 @@ import uuid
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping, NoReturn
+from sqlite3 import Error as SQLiteError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
@@ -142,6 +143,7 @@ from question_bank.services.question_write_service import (
 from question_bank.services.taxonomy_review_service import (
     TaxonomyReviewApplicationNotFound,
     TaxonomyReviewRequestConflict,
+    TaxonomyReviewScopeUnavailable,
     TaxonomyReviewSelectionInvalid,
     TaxonomyReviewService,
     TaxonomyReviewUndoConflict,
@@ -1009,20 +1011,11 @@ def get_taxonomy_suggestion_run(
     manager: JobManager = Depends(get_job_manager),
 ) -> TaxonomySuggestionRunResponse:
     try:
-        run = service.get_run(run_id)
         latest_job = _latest_taxonomy_suggestion_job(manager, run_id)
-        if (
-            run.get("status") in {"queued", "running", "cancelling"}
-            and latest_job is not None
-            and latest_job.status in {"succeeded", "failed", "cancelled"}
-        ):
-            run = service.recover_interrupted(
-                run_id,
-                cancelled=(
-                    latest_job.status == "cancelled"
-                    or run.get("status") == "cancelling"
-                ),
-            )
+        if latest_job is not None and latest_job.status in {"succeeded", "failed", "cancelled"}:
+            run = service.recover_interrupted(run_id, cancelled=latest_job.cancel_requested)
+        else:
+            run = service.get_run(run_id)
     except TaxonomySuggestionNotFound as exc:
         raise ApiError(
             404,
@@ -1051,23 +1044,39 @@ def retry_taxonomy_suggestions(
 ) -> TaxonomySuggestionStartResponse:
     token = body.request_token.lower()
     try:
-        run = service.get_run(run_id)
+        prior = manager.store.find_latest_job_by_payload(
+            job_type="taxonomy_suggestion", payload_equals={"client_request_token": token},
+        )
+        latest = _latest_taxonomy_suggestion_job(manager, run_id)
+        active = latest is not None and latest.status in {"queued", "running", "paused"}
+        if prior is not None or active:
+            run = service.get_run(run_id)
+        else:
+            run = service.recover_interrupted(run_id, cancelled=bool(latest and latest.cancel_requested))
         if run.get("stale"):
             raise ApiError(
                 409,
                 "taxonomy_suggestion_stale",
                 "Pending proposals changed; start a new suggestion run",
             )
-        operation = (
-            "process"
-            if run.get("status") in {"queued", "running"}
-            else "retry"
-        )
+        if prior is not None:
+            if (prior.payload.get("run_id") != run_id or prior.payload.get("operation") != "retry"
+                    or (body.proposal_ids is not None
+                        and set(body.proposal_ids) != set(prior.payload.get("proposal_ids", ())))):
+                raise TaxonomySuggestionJobRequestConflictError("taxonomy suggestion request token was reused")
+            return TaxonomySuggestionStartResponse(job=_job_response(prior), run=TaxonomySuggestionRunResponse(**run))
+        if active:
+            raise TaxonomySuggestionJobBusyError("taxonomy suggestion has active work")
+        eligible = service.retryable_proposal_ids(run)
+        selected = set(body.proposal_ids) if body.proposal_ids is not None else eligible
+        if run["stale"] or not selected or not selected.issubset(eligible):
+            raise ApiError(409, "taxonomy_suggestion_retry_not_available", "Only remaining proposals can be retried")
         job, _created = manager.submit_idempotent_taxonomy_suggestion(
             {
                 "run_id": run["run_id"],
-                "operation": operation,
+                "operation": "retry",
                 "client_request_token": token,
+                "proposal_ids": sorted(selected),
             }
         )
     except ApiError:
@@ -1195,6 +1204,7 @@ def apply_taxonomy_suggestion_batch(
             accepted_manual_decisions=[
                 item.model_dump() for item in body.accepted_manual_decisions
             ],
+            load_saved_scope=suggestion_service.saved_review_scope,
         )
     except TaxonomySuggestionNotFound as exc:
         raise ApiError(404, "taxonomy_suggestion_not_found", "Suggestion run not found") from exc
@@ -1207,9 +1217,11 @@ def apply_taxonomy_suggestion_batch(
         ) from exc
     except TaxonomyReviewRequestConflict as exc:
         raise ApiError(409, "taxonomy_review_request_conflict", "Request token was reused") from exc
+    except TaxonomyReviewScopeUnavailable as exc:
+        raise ApiError(409, "taxonomy_review_scope_unavailable", str(exc)) from exc
     except (TaxonomyReviewSelectionInvalid, TaxonomyReviewInvalid, ValueError) as exc:
         raise ApiError(422, "taxonomy_review_invalid", "Taxonomy batch is invalid") from exc
-    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError) as exc:
+    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError, SQLiteError) as exc:
         _raise_taxonomy_storage_api_error(exc)
     return TaxonomyReviewOperationResponse(**payload)
 
@@ -1227,6 +1239,29 @@ def get_taxonomy_review_operation(
         payload = service.read_operation(operation_id)
     except TaxonomyReviewApplicationNotFound as exc:
         raise ApiError(404, "taxonomy_review_operation_not_found", "Operation not found") from exc
+    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError) as exc:
+        _raise_taxonomy_storage_api_error(exc)
+    return TaxonomyReviewOperationResponse(**payload)
+
+
+@router.post(
+    "/taxonomy/review-operations/{operation_id}/continue",
+    response_model=TaxonomyReviewOperationResponse,
+    responses=TAXONOMY_REVIEW_ERROR_RESPONSES,
+)
+def continue_taxonomy_review_operation(
+    operation_id: str,
+    service: TaxonomyReviewService = Depends(get_taxonomy_review_service),
+    suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service),
+) -> TaxonomyReviewOperationResponse:
+    try:
+        payload = service.continue_operation(operation_id, load_saved_scope=suggestions.saved_review_scope)
+    except TaxonomyReviewApplicationNotFound as exc:
+        raise ApiError(404, "taxonomy_review_operation_not_found", "Operation not found") from exc
+    except TaxonomyReviewUndoConflict as exc:
+        raise ApiError(409, "taxonomy_review_undo_conflict", str(exc)) from exc
+    except TaxonomyReviewScopeUnavailable as exc:
+        raise ApiError(409, "taxonomy_review_scope_unavailable", str(exc)) from exc
     except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError) as exc:
         _raise_taxonomy_storage_api_error(exc)
     return TaxonomyReviewOperationResponse(**payload)
@@ -1252,7 +1287,7 @@ def undo_taxonomy_review_operation(
         raise ApiError(404, "taxonomy_review_operation_not_found", "Operation not found") from exc
     except (TaxonomyReviewUndoConflict, TaxonomyRevisionConflict) as exc:
         raise ApiError(409, "taxonomy_review_undo_conflict", "Later changes prevent undo") from exc
-    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError) as exc:
+    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError, SQLiteError) as exc:
         _raise_taxonomy_storage_api_error(exc)
     return TaxonomyReviewOperationResponse(**payload)
 
@@ -1788,7 +1823,7 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
 @router.get('/submitted-job', response_model=JobResponse,
             responses={404: {"model": ErrorResponse, "description": "Submitted job not found"}})
 def find_submitted_question_bank_job(
-        job_type: Literal['question_bank_repair', 'question_type_pool'],
+        job_type: Literal['question_bank_repair', 'question_type_pool', 'classification_organize'],
         client_request_token: Annotated[str, Query(pattern=r'^[0-9a-f]{32}$')],
         response: Response, manager: JobManager = Depends(get_job_manager)) -> JobResponse:
     job = manager.store.find_latest_job_by_payload(
@@ -1882,12 +1917,21 @@ def _classification_review_jobs(manager):
 def get_classification_reserve(service: QuestionBankReadService = Depends(get_question_bank_read_service),
         suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service),
         legacy_skills: SkillCandidateService = Depends(get_skill_candidate_service),
-        manager: JobManager = Depends(get_job_manager)):
+        manager: JobManager = Depends(get_job_manager),
+        review_service: TaxonomyReviewService = Depends(get_taxonomy_review_service),
+        review_operations_offset: Annotated[int, Query(ge=0)] = 0):
     from question_bank.services.classification_reserve import reserve_items
     value = reserve_items(service, suggestions)
     value['legacy_skill_reviews'] = legacy_skills.legacy_review_summary()
     value['review_jobs'] = _classification_review_jobs(manager)
     value['type_review_jobs'] = _pool_review_jobs(manager, service.data_root)
+    try:
+        operations, total, offset = review_service.list_operations(review_operations_offset)
+    except (TaxonomyStorageError, OSError, TimeoutError, RuntimeError) as exc:
+        _raise_taxonomy_storage_api_error(exc)
+    value['taxonomy_review_operations'] = operations
+    value['taxonomy_review_operations_total'] = total
+    value['taxonomy_review_operations_offset'] = offset
     return value
 
 
@@ -1910,26 +1954,22 @@ def organize_classification_reserve(body: ClassificationOrganizeRequest,
         suggestions: TaxonomySuggestionService = Depends(get_taxonomy_suggestion_service),
         manager: JobManager = Depends(get_job_manager)):
     from question_bank.services.classification_reserve import prepare_reserve, ClassificationReserveInvalid
-    original = manager.store.find_latest_job_by_payload(job_type='classification_organize',
-        payload_equals={'client_request_token': body.client_request_token})
-    if original:
-        if original.payload.get('input_fingerprint') != body.input_fingerprint or original.payload.get('field') != body.field:
-            raise ApiError(409, 'classification_request_conflict', '本次请求编号已用于其他整理清单')
-        return _job_response(_recover_classification_receipt(original, manager, service))
-    pending = manager.store.find_latest_job_by_payload(job_type='classification_organize',
-        payload_equals={'field': body.field}, statuses=('queued', 'running', 'succeeded'))
-    if pending and (pending.status in {'queued', 'running'} or pending.result.get('outcome') == 'ready_for_review'):
-        return _job_response(pending)
-    saved = manager.store.find_latest_job_by_payload(job_type='classification_organize',
-        payload_equals={'input_fingerprint': body.input_fingerprint})
-    if saved:
-        return _job_response(_recover_classification_receipt(saved, manager, service))
+    payload = body.model_dump(exclude={'recover_only'})
     try:
+        existing, _ = manager.store.register_classification_request(payload, original_only=body.recover_only)
+        if existing is not None:
+            if body.recover_only or existing.payload.get('input_fingerprint') == body.input_fingerprint:
+                existing = _recover_classification_receipt(existing, manager, service)
+            return _job_response(existing)
+        if body.recover_only:
+            raise ApiError(404, 'classification_job_not_found', '整理任务不存在')
         value = prepare_reserve(service, suggestions, body.field, body.item_keys)
         if value['input_fingerprint'] != body.input_fingerprint:
             raise ClassificationReserveInvalid('分类储备已变化，请重新查看')
-        payload = {**body.model_dump(), 'question_ids': value['question_ids'], 'fingerprint': value['input_fingerprint']}
-        job, _ = manager.submit_idempotent_classification(payload)
+        payload.update(question_ids=value['question_ids'], fingerprint=value['input_fingerprint'])
+        job, created = manager.submit_idempotent_classification(payload)
+        if not created and job.payload.get('input_fingerprint') == body.input_fingerprint:
+            job = _recover_classification_receipt(job, manager, service)
     except ClassificationReserveInvalid as exc:
         raise ApiError(409, 'classification_reserve_changed', str(exc)) from exc
     except TaggingSyncJobRequestConflictError as exc:
@@ -2590,13 +2630,10 @@ def start_training_criterion_backfill(
             "criterion_backfill_invalid",
             "Criterion backfill selection is invalid",
         ) from exc
-    job = _active_criterion_backfill_job(manager, run["run_id"])
+    job = _criterion_backfill_job(manager, run["run_id"])
     if created or (job is None and run["status"] == "pending"):
         try:
-            job = manager.submit(
-                "criterion_backfill",
-                {"run_id": run["run_id"]},
-            )
+            job = manager.submit_criterion_backfill({"run_id": run["run_id"]})
         except UnsupportedJobTypeError as exc:
             raise ApiError(
                 503,
@@ -2643,7 +2680,9 @@ def cancel_training_criterion_backfill(
     ),
     manager: JobManager = Depends(get_job_manager),
 ) -> TrainingCriterionBackfillRunResponse:
-    job = _active_criterion_backfill_job(manager, run_id)
+    from backend.jobs.criterion_backfill import backfill_summary, recover_criterion_backfill
+
+    job = _criterion_backfill_job(manager, run_id)
     try:
         payload = module.get_backfill_run(run_id)
     except CriterionVersionNotFound as exc:
@@ -2652,10 +2691,14 @@ def cancel_training_criterion_backfill(
             "criterion_backfill_not_found",
             "Criterion backfill run was not found",
         ) from exc
-    if job is not None:
+    if job is not None and job.status in {"queued", "running"}:
         manager.cancel(job.id)
-    if job is None or job.status == "queued":
+        job = manager.get(job.id)
+    if job is None and payload["status"] == "pending":
         payload = module.cancel_backfill(run_id)
+    elif job is not None and job.status in {"cancelled", "failed"} and payload["status"] in {"pending", "running"}:
+        payload = recover_criterion_backfill(module, run_id, stopped=job.cancel_requested)
+        manager.store.settle_criterion_backfill_result(job.id, backfill_summary(payload))
     return TrainingCriterionBackfillRunResponse(**payload)
 
 
@@ -2673,18 +2716,39 @@ def retry_training_criterion_backfill(
     ),
     manager: JobManager = Depends(get_job_manager),
 ) -> TrainingCriterionBackfillStartResponse:
+    from backend.jobs.criterion_backfill import backfill_summary, recover_criterion_backfill
+
     try:
-        source = module.recover_backfill(run_id)
+        source = module.get_backfill_run(run_id)
     except CriterionVersionNotFound as exc:
         raise ApiError(
             404,
             "criterion_backfill_not_found",
             "Criterion backfill run was not found",
         ) from exc
+    original = _criterion_backfill_job(manager, run_id)
+    if original is not None and original.status in {"queued", "running"}:
+        raise ApiError(409, "criterion_backfill_retry_not_available", "Wait for the original backfill to finish")
+    if source["status"] != "pending" or original is not None or body.recover_only:
+        source = recover_criterion_backfill(
+            module, run_id, stopped=bool(original and original.cancel_requested),
+            governance=get_taxonomy_governance(),
+        )
+        if original is not None:
+            result = backfill_summary(source, link_job_queued=bool(original.result.get("link_job_queued")))
+            if result != original.result:
+                manager.store.settle_criterion_backfill_result(original.id, result)
+                original = manager.get(original.id)
+    if body.recover_only:
+        return TrainingCriterionBackfillStartResponse(
+            run=TrainingCriterionBackfillRunResponse(**source),
+            job=_job_response(original) if original is not None else None,
+        )
     retryable = {
         int(item["question_id"])
         for item in source["items"]
         if item["status"] in {"failed", "cancelled"}
+        and item["error_category"] not in {"response_saved", "version_save", "local_storage", "needs_review"}
     }
     selected = set(body.question_ids or sorted(retryable))
     if not selected or not selected.issubset(retryable):
@@ -2699,10 +2763,7 @@ def retry_training_criterion_backfill(
             request_token=body.request_token.lower(),
             mode=source["mode"],
         )
-        job = manager.submit(
-            "criterion_backfill",
-            {"run_id": run["run_id"], "retry_of_run_id": run_id},
-        )
+        job = manager.submit_criterion_backfill({"run_id": run["run_id"], "retry_of_run_id": run_id})
     except CriterionRequestConflict as exc:
         raise ApiError(
             409,
@@ -2740,22 +2801,12 @@ def _load_criterion_question(
         ) from exc
 
 
-def _active_criterion_backfill_job(
+def _criterion_backfill_job(
     manager: JobManager,
     run_id: str,
 ) -> JobRecord | None:
-    jobs, _total = manager.list(
-        job_types=("criterion_backfill",),
-        statuses=("queued", "running"),
-        limit=200,
-    )
-    return next(
-        (
-            job
-            for job in jobs
-            if str(job.payload.get("run_id") or "") == run_id
-        ),
-        None,
+    return manager.store.find_latest_job_by_payload(
+        job_type="criterion_backfill", payload_equals={"run_id": run_id},
     )
 
 
@@ -3281,7 +3332,6 @@ def get_question_solution_evidence(
             "Question not found",
             {"question_id": int(question_id)},
         )
-    latest = SolutionEvidenceRepository(question_bank_db_path).latest(question_id)
     from question_bank.solution_evidence.part_assessments import load_profiles
     profile = load_profiles(question_bank_db_path, [question_id], data_root=data_root).get(question_id)
     if profile and profile["available"]:
@@ -3291,24 +3341,11 @@ def get_question_solution_evidence(
             status=profile["evidence_status"], evidence=profile["evidence"],
             part_assessments=profile["parts"], assessment_revision=profile["revision"],
         )
-    if latest is None:
-        return QuestionSolutionEvidenceResponse(
-            question_id=int(question_id),
-            available=False,
-        )
-    if latest["evidence"] is None:
-        return QuestionSolutionEvidenceResponse(
-            question_id=int(question_id),
-            available=False,
-            evidence_version_id=str(latest["evidence_version_id"]),
-            status=str(latest["status"]),
-        )
+    historical = SolutionEvidenceRepository(question_bank_db_path).historical_status(question_id)
+    version_id, status = historical or (None, None)
     return QuestionSolutionEvidenceResponse(
-        question_id=int(question_id),
-        available=True,
-        evidence_version_id=str(latest["evidence_version_id"]),
-        status=str(latest["status"]),
-        evidence=dict(latest["evidence"]),
+        question_id=question_id, available=False,
+        evidence_version_id=version_id, status=status,
     )
 
 

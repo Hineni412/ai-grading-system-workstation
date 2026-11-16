@@ -36,6 +36,8 @@ from backend.question_id_contract import canonicalize_grading_config_payload
 if TYPE_CHECKING:
     from backend.jobs.store import JobStore
 
+MappingStatus = Literal["not_present", "refreshed", "reconfirm_required"]
+
 
 @dataclass(frozen=True, slots=True)
 class PublishedConfig:
@@ -60,7 +62,7 @@ class LoadedEditorConfig:
 @dataclass(frozen=True, slots=True)
 class ConfigSaveResult:
     config_saved: bool
-    mapping_status: Literal["not_present", "refreshed", "reconfirm_required"]
+    mapping_status: MappingStatus
     mapping_message: str
 
 
@@ -213,7 +215,7 @@ def save_editor_config(
     bank_db_path: Path | None = None,
 ) -> tuple[LoadedEditorConfig, bool]:
     with session_config_lock(Path(upload_config_dir), int(session_id)):
-        return _save_editor_config_locked(
+        current, saved, _ = _save_editor_config_locked(
             db,
             upload_config_dir,
             session_id=session_id,
@@ -223,6 +225,7 @@ def save_editor_config(
             job_store=job_store,
             bank_db_path=bank_db_path,
         )
+        return current, saved
 
 
 def _save_editor_config_locked(
@@ -235,7 +238,7 @@ def _save_editor_config_locked(
     commands: tuple[ConfigEditorCommand, ...],
     job_store: JobStore | None,
     bank_db_path: Path | None = None,
-) -> tuple[LoadedEditorConfig, bool]:
+) -> tuple[LoadedEditorConfig, bool, bool]:
     from backend.config_workspace.evidence_save import save_evidence_editor_config, sync_commands
     if sync_commands(commands):
         return save_evidence_editor_config(
@@ -246,7 +249,7 @@ def _save_editor_config_locked(
     current = load_editor_config(db, session_id)
     _require_revision(expected_revision, current)
     if not edits and not commands:
-        return current, False
+        return current, False, False
     if not current.configured:
         raise ConfigEditorValidationError(({
             "code": "draft_not_configured",
@@ -324,7 +327,7 @@ def _save_editor_config_locked(
         if publication is not None:
             remove_published_config(Path(upload_config_dir), publication.created_paths)
         raise
-    return load_editor_config(db, session_id), True
+    return load_editor_config(db, session_id), True, True
 
 
 def save_editor_config_and_refresh_mapping(
@@ -338,11 +341,11 @@ def save_editor_config_and_refresh_mapping(
     job_store: JobStore,
     mapping_output_dir: Path,
     bank_db_path: Path | None = None,
-    mapping_refresher: Callable[[], Literal["not_present", "refreshed", "reconfirm_required"]] | None = None,
-) -> tuple[LoadedEditorConfig, bool, ConfigSaveResult]:
+    mapping_refresher: Callable[[], MappingStatus] | None = None,
+) -> tuple[LoadedEditorConfig, ConfigSaveResult]:
     with session_config_lock(Path(upload_config_dir), int(session_id)):
         job_store.assert_config_session_idle(session_id)
-        current, saved = _save_editor_config_locked(
+        current, saved, needs_refresh = _save_editor_config_locked(
             db,
             upload_config_dir,
             session_id=session_id,
@@ -353,15 +356,13 @@ def save_editor_config_and_refresh_mapping(
             bank_db_path=bank_db_path,
         )
         if not saved:
-            return current, False, ConfigSaveResult(False, "not_present", "评分依据未变化。")
-        refresher = mapping_refresher or (
-            lambda: refresh_template_mapping_from_session(
-                db,
-                session_id,
-                output_root=mapping_output_dir,
-            )
+            return current, ConfigSaveResult(False, "not_present", "评分依据未变化。")
+        refresher = mapping_refresher or (lambda: refresh_template_mapping_from_session(
+            db, session_id, output_root=mapping_output_dir,
+        ))
+        return current, refresh_mapping_after_config_save(
+            db, session_id, refresher if needs_refresh else None,
         )
-        return current, True, refresh_mapping_after_config_save(refresher)
 
 
 def publish_legacy_config_and_refresh_mapping(
@@ -375,7 +376,7 @@ def publish_legacy_config_and_refresh_mapping(
     source_paper_sha256: str,
     mapping_output_dir: Path,
     job_store: JobStore | None = None,
-    mapping_refresher: Callable[[], Literal["not_present", "refreshed", "reconfirm_required"]] | None = None,
+    mapping_refresher: Callable[[], MappingStatus] | None = None,
 ) -> ConfigSaveResult:
     if job_store is None:
         from backend.jobs.store import JobStore
@@ -407,7 +408,7 @@ def publish_legacy_config_and_refresh_mapping(
                 output_root=mapping_output_dir,
             )
         )
-        return refresh_mapping_after_config_save(refresher)
+        return refresh_mapping_after_config_save(db, session_id, refresher)
 
 
 def refresh_template_mapping_from_session(
@@ -416,12 +417,11 @@ def refresh_template_mapping_from_session(
     *,
     output_root: Path,
     after_refresh: Callable[[dict[str, Any]], None] | None = None,
-) -> Literal["not_present", "refreshed", "reconfirm_required"]:
+) -> MappingStatus:
     session = db.sessions.get_grading_session(int(session_id))
     template = db.templates.get_session_template(int(session_id))
     if not session or not template:
         return "not_present"
-    _invalidate_template_mapping_confirmation(db, session_id)
     db_path = Path(db.db_path)
     data_root = db_path.parent.parent if db_path.parent.name == "databases" else None
     front = resolve_stored_file_path(template.get("front_template_path"), data_root=data_root)
@@ -448,41 +448,30 @@ def refresh_template_mapping_from_session(
     return "refreshed"
 
 
-def _invalidate_template_mapping_confirmation(db: Any, session_id: int) -> None:
-    if db.templates.get_session_template(int(session_id)) is not None:
-        db.templates.mark_template_confirmed(int(session_id), False)
+def config_save_result(status: MappingStatus) -> ConfigSaveResult:
+    messages = {
+        "not_present": "评分依据已保存。请在「样卷题框」准备样卷。",
+        "refreshed": "评分依据已保存，题框候选已刷新。请在「样卷题框」确认。",
+        "reconfirm_required": "评分依据已保存。请在「样卷题框」重新确认题框。",
+    }
+    return ConfigSaveResult(True, status, messages[status])
 
 
 def refresh_mapping_after_config_save(
-    refresher: Callable[[], Literal["not_present", "refreshed", "reconfirm_required"]],
+    db: Any,
+    session_id: int,
+    refresher: Callable[[], MappingStatus] | None,
 ) -> ConfigSaveResult:
     try:
-        status = refresher()
+        if db.templates.is_template_ready(session_id):
+            return ConfigSaveResult(True, "refreshed", "评分依据已保存，样卷题框已确认。")
+        if refresher is not None:
+            return config_save_result(refresher())
+        if db.templates.get_session_template(session_id) is None:
+            return config_save_result("not_present")
     except Exception:
-        return ConfigSaveResult(
-            config_saved=True,
-            mapping_status="reconfirm_required",
-            mapping_message="评分依据已保存；样卷映射需要回旧入口重新确认",
-        )
-    if status == "refreshed":
-        return ConfigSaveResult(
-            config_saved=True,
-            mapping_status="refreshed",
-            mapping_message="评分依据已保存，样卷映射已刷新",
-        )
-    if status == "reconfirm_required":
-        return ConfigSaveResult(
-            config_saved=True,
-            mapping_status="reconfirm_required",
-            mapping_message="评分依据已保存；样卷映射需要回到旧入口重新确认。",
-        )
-    if status != "not_present":
-        raise ValueError("mapping refresh returned an invalid status")
-    return ConfigSaveResult(
-        config_saved=True,
-        mapping_status="not_present",
-        mapping_message="评分依据已保存；当前考试没有样卷映射。",
-    )
+        pass
+    return config_save_result("reconfirm_required")
 
 
 def _require_revision(expected: str, current: LoadedEditorConfig) -> None:

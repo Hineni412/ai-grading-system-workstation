@@ -124,6 +124,7 @@ from question_bank.personalized_papers import (
     PersonalizedPaperError,
     PersonalizedPaperModule,
 )
+from question_bank.personalized_papers.module import PaperBatchInProgress
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
@@ -479,19 +480,23 @@ def _overview_response_bytes(
     exam_scope: Mapping[str, Any],
     volume_id: str,
     include_student_detail: bool,
-    prepared_profile=None,
-    resolver=None,
 ) -> bytes:
     overview = overview_payload(
         service, scope=scope, exam_scope=exam_scope, volume_id=volume_id,
-        prepared_profile=prepared_profile, resolver=resolver)
-    if not include_student_detail:
-        overview = {
-            **overview,
-            "associations": [],
-            "students": [],
-            "nodes": [{**node, "students": []} for node in overview.get("nodes", [])],
-        }
+        include_student_detail=include_student_detail)
+    return _encode_overview(overview)
+
+
+def _overview_without_student_detail(overview: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **overview,
+        "associations": [],
+        "students": [],
+        "nodes": [{**node, "students": []} for node in overview["nodes"]],
+    }
+
+
+def _encode_overview(overview: dict[str, Any]) -> bytes:
     # Pydantic already prepares JSON-compatible fields; avoid FastAPI walking
     # the entire nested result again, while retaining the finite-number check.
     return json.dumps(TrainingOverviewResponse.model_validate(overview).model_dump(mode='json'),
@@ -535,7 +540,8 @@ def _saved_page_response(service, kind, scope_dump, exam_scope_dump, grouping=No
     key = _page_request_key(kind, scope_dump, exam_scope_dump, grouping, **request)
     saved = service._read_semester_publication(
         lambda store, revision: store.read_response(
-            str(volume_id), key, revision, datetime.now(UTC)), volume_id=str(volume_id))
+            str(volume_id), key, revision, datetime.now(UTC),
+            allow_stale=service.materialized_mastery), volume_id=str(volume_id))
     if saved is None:
         return None
     content, saved_validity = saved
@@ -551,20 +557,18 @@ def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *,
     def pages(scope):
         scope_model = TrainingScopeRequest.model_validate(scope)
         scope_dump = scope_model.model_dump(exclude_none=True)
-        overview_body = TrainingOverviewRequest(
-            scope=scope_model, exam_scope=exam_model)
         overview_input = service.read_semester_profile(
             scope=scope_dump, exam_scope=exam_scope_dump, view_kind="overview",
             prepared=(prepared["overview"], prepared["mastery"]))
-        yield (_page_request_key("overview", scope_dump, exam_scope_dump,
-                                 volume_id=volume_id,
-                                 include_student_detail=overview_body.include_student_detail),
-               "",
-               _overview_response_bytes(
-                   service, scope=scope_dump, exam_scope=exam_scope_dump,
-                   volume_id=volume_id,
-                   include_student_detail=overview_body.include_student_detail,
-                   prepared_profile=overview_input, resolver=prepared["resolver"]))
+        overview = overview_payload(
+            service, scope=scope_dump, exam_scope=exam_scope_dump, volume_id=volume_id,
+            prepared_profile=overview_input, resolver=prepared["resolver"])
+        for include_student_detail in (True, False):
+            yield (_page_request_key("overview", scope_dump, exam_scope_dump,
+                                     volume_id=volume_id, include_student_detail=include_student_detail),
+                   "",
+                   _encode_overview(overview if include_student_detail else
+                                    _overview_without_student_detail(overview)))
         diagnosis = service.read_semester_profile(
             scope=scope_dump, exam_scope=exam_scope_dump, resolver=prepared["resolver"],
             prepared=(prepared["diagnosis"], prepared["mastery"]))
@@ -683,16 +687,24 @@ def build_training_overview(
         scope_dump = body.scope.model_dump(exclude_none=True)
         exam_scope_dump = body.exam_scope.model_dump(exclude_none=True)
         if isinstance(service, DiagnosisProfileService):
+            volume_id = body.exam_scope.curriculum_volume_id or ""
             saved = _saved_page_response(
                 service, "overview", scope_dump, exam_scope_dump, None,
-                volume_id=body.exam_scope.curriculum_volume_id or "",
+                volume_id=volume_id,
                 include_student_detail=body.include_student_detail)
+            if saved is None and not body.include_student_detail:
+                # Older releases published only the complete overview.
+                full = _saved_page_response(
+                    service, "overview", scope_dump, exam_scope_dump, None,
+                    volume_id=volume_id, include_student_detail=True)
+                if full is not None:
+                    saved = _encode_overview(_overview_without_student_detail(json.loads(full)))
             if saved is not None:
                 return _display_response(
                     saved, getattr(service, 'stale_semester_publication', False))
             content = _overview_response_bytes(
                 service, scope=scope_dump, exam_scope=exam_scope_dump,
-                volume_id=body.exam_scope.curriculum_volume_id or "",
+                volume_id=volume_id,
                 include_student_detail=body.include_student_detail)
             return _display_response(
                 content, getattr(service, 'stale_semester_publication', False))
@@ -725,14 +737,7 @@ def build_training_overview(
             "Training data is temporarily unavailable",
         ) from exc
     if not body.include_student_detail:
-        # The overview payload can be a shared cached object; build a new
-        # dict instead of mutating it.
-        overview = {
-            **overview,
-            "associations": [],
-            "students": [],
-            "nodes": [{**node, "students": []} for node in overview.get("nodes", [])],
-        }
+        overview = _overview_without_student_detail(overview)
     return TrainingOverviewResponse.model_validate(overview)
 
 
@@ -1495,6 +1500,7 @@ def cancel_personalized_paper_batch(
     response_model=PersonalizedPaperBatchResponse,
     responses={
         404: {"model": ErrorResponse, "description": "Batch was not found"},
+        409: {"model": ErrorResponse, "description": "Batch is still running"},
         422: {"model": ErrorResponse, "description": "Retry scope was invalid"},
         **TRAINING_DATABASE_RESPONSES,
     },
@@ -1508,6 +1514,7 @@ def retry_personalized_paper_batch(
         batch = module.retry_batch(
             batch_run_id,
             student_ids=body.student_ids,
+            continue_batch=body.continue_batch,
         )
     except (PersonalizedPaperError, OSError, sqlite3.Error, ValueError) as exc:
         _raise_paper_api_error(exc)
@@ -2599,6 +2606,12 @@ def _paper_batch_response(
 
 
 def _raise_paper_api_error(exc: Exception) -> NoReturn:
+    if isinstance(exc, PaperBatchInProgress):
+        raise ApiError(
+            409,
+            "personalized_paper_batch_in_progress",
+            "正在制作的试卷仍在收尾，请稍后刷新再重试。",
+        ) from exc
     if isinstance(exc, (PaperInstanceNotFound, PaperArtifactNotFound)):
         raise ApiError(
             404,

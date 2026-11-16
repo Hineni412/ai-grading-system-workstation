@@ -4,6 +4,7 @@ import copy
 import json
 import sqlite3
 import uuid
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -23,19 +24,35 @@ def invalid_evidence(message: str, field: str = "evidence") -> ConfigEditorValid
     },))
 
 
-def _link_names(snapshot_question: dict[str, Any], bank_db_path: Path | None) -> dict[str, str]:
-    names = {str(link["stable_key"]): str(link.get("name") or link["stable_key"])
-             for links in snapshot_question.get("links", {}).values() for link in links
-             if link.get("stable_key")}
-    if names and bank_db_path is not None and bank_db_path.is_file():
-        with sqlite3.connect(bank_db_path.as_uri() + "?mode=ro", uri=True) as conn:
-            rows = conn.execute(
+def _link_names(questions: dict[str, Any], bank_db_path: Path | None) -> dict[str, dict[str, str]]:
+    names_by_question = {
+        qid: {str(link["stable_key"]): str(link.get("name") or link["stable_key"])
+              for links in question.get("links", {}).values() for link in links
+              if link.get("stable_key")}
+        for qid, question in questions.items()
+    }
+    keys_by_release: dict[str, set[str]] = {}
+    for qid, names in names_by_question.items():
+        if names:
+            release_id = questions[qid].get("graph_release_id") or ""
+            keys_by_release.setdefault(release_id, set()).update(names)
+    if not keys_by_release or bank_db_path is None or not bank_db_path.is_file():
+        return names_by_question
+
+    with closing(sqlite3.connect(bank_db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        published = {
+            release_id: dict(conn.execute(
                 "SELECT stable_key,display_name FROM knowledge_graph_node_profiles WHERE release_id=? "
                 "AND stable_key IN (SELECT value FROM json_each(?))",
-                (snapshot_question.get("graph_release_id") or "", json.dumps(list(names))),
-            ).fetchall()
-        names.update({str(key): str(name) for key, name in rows})
-    return names
+                (release_id, json.dumps(list(keys))),
+            ))
+            for release_id, keys in keys_by_release.items()
+        }
+    for qid, names in names_by_question.items():
+        published_names = published.get(questions[qid].get("graph_release_id") or "", {})
+        for key in names.keys() & published_names.keys():
+            names[key] = str(published_names[key])
+    return names_by_question
 
 
 def attach_editor_evidence(rows: list[dict[str, Any]], payload: dict[str, Any],
@@ -47,11 +64,16 @@ def attach_editor_evidence(rows: list[dict[str, Any]], payload: dict[str, Any],
     annotate_rubric_payload(annotated["rubric"], snapshot, session_id,
                            answer_key=annotated.get("answer_key"))
     by_question = {str(q["question_id"]): q for q in annotated["rubric"]["questions"]}
-    for qid, question in by_question.items():
-        frozen = snapshot["questions"].get(qid)
-        if not frozen or not frozen.get("usable"):
-            continue
-        names = _link_names(frozen, bank_db_path)
+    frozen_questions = {qid: question for qid, question in snapshot["questions"].items()
+                        if qid in by_question and question and question.get("usable")}
+    link_names = _link_names(frozen_questions, bank_db_path)
+    rows_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = row["question_id"], row["part_id"], row["step_id"]
+        rows_by_key.setdefault(key, []).append(row)
+    for qid, frozen in frozen_questions.items():
+        question = by_question[qid]
+        names = link_names[qid]
         parts = {str(p["part_id"]): p for p in frozen["evidence"]["parts"]}
         for part in question.get("parts", []):
             evidence_pid = resolve_evidence_part_id(part, frozen, qid)
@@ -81,12 +103,11 @@ def attach_editor_evidence(rows: list[dict[str, Any]], payload: dict[str, Any],
                                   for link in frozen.get("links", {}).get(pid, [])
                                   if link.get("stable_key") and link.get("resolution_status", "resolved") == "resolved"],
                     })
-                for row in rows:
-                    if (row["question_id"], row["part_id"], row["step_id"]) == (
-                            qid, str(part["part_id"]), str(step["step_id"])):
-                        row["evidence"] = {"version_id": frozen["source_evidence_version_id"],
-                                           "part_id": evidence_pid, "points": projected,
-                                           "operation_id": frozen.get("editor_operation_id")}
+                key = qid, str(part["part_id"]), str(step["step_id"])
+                for row in rows_by_key.get(key, ()):
+                    row["evidence"] = {"version_id": frozen["source_evidence_version_id"],
+                                       "part_id": evidence_pid, "points": projected,
+                                       "operation_id": frozen.get("editor_operation_id")}
 
 
 def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
@@ -106,7 +127,7 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
     if [p.part_id for p in command.parts] != list(old_parts):
         raise invalid_evidence("同步题库时只能调整现有小问内的步骤，不能新增、删除或移动小问。")
     new_parts = {str(p["part_id"]): p for p in new_question["parts"]}
-    names = _link_names(frozen, bank_db_path)
+    names = _link_names({qid: frozen}, bank_db_path)[qid]
     evidence = copy.deepcopy(frozen["evidence"])
     evidence_parts = {p["part_id"]: p for p in evidence["parts"]}
     next_links: dict[str, list[dict[str, Any]]] = {}

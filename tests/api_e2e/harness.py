@@ -77,6 +77,14 @@ class E2EPaths:
     template_back: Path
     scan_pdf: Path
 
+    @property
+    def project_root(self) -> Path:
+        return self.data_root.parent
+
+    @property
+    def migration_project_root(self) -> Path:
+        return Path(__file__).resolve().parents[2]
+
 
 class FakeLLM:
     _BATCH_QUESTION_IDS = re.compile(
@@ -581,7 +589,7 @@ class ApiE2EHarness:
             )
         return details
 
-def build_paths(tmp_path: Path) -> E2EPaths:
+def build_paths(tmp_path: Path, *, prepared: bool = False) -> E2EPaths:
     data_root = tmp_path / "synthetic_data"
     databases_dir = data_root / "databases"
     reports_dir = data_root / "reports"
@@ -591,6 +599,26 @@ def build_paths(tmp_path: Path) -> E2EPaths:
     outputs_dir = data_root / "outputs"
     backups_dir = data_root / "backups"
     upload_config_dir = data_root / "config" / "uploaded"
+    paths = E2EPaths(
+        data_root=data_root,
+        db_path=databases_dir / "grading_system.db",
+        qb_db_path=databases_dir / "question_bank.db",
+        reports_dir=reports_dir,
+        exams_dir=exams_dir,
+        templates_dir=templates_dir,
+        annotated_dir=annotated_dir,
+        outputs_dir=outputs_dir,
+        backups_dir=backups_dir,
+        upload_config_dir=upload_config_dir,
+        bootstrap_rubric=upload_config_dir / "bootstrap_rubric.json",
+        bootstrap_answer=upload_config_dir / "bootstrap_answer.json",
+        template_front=templates_dir / "template_front.png",
+        template_back=templates_dir / "template_back.png",
+        scan_pdf=exams_dir / "TEST-class-scans.pdf",
+    )
+    if prepared:
+        return paths
+
     for directory in (
         databases_dir,
         reports_dir,
@@ -603,16 +631,12 @@ def build_paths(tmp_path: Path) -> E2EPaths:
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
-    bootstrap_rubric = upload_config_dir / "bootstrap_rubric.json"
-    bootstrap_answer = upload_config_dir / "bootstrap_answer.json"
-    for path in (bootstrap_rubric, bootstrap_answer):
+    for path in (paths.bootstrap_rubric, paths.bootstrap_answer):
         path.write_text(json.dumps({}), encoding="utf-8")
 
-    template_front = templates_dir / "template_front.png"
-    template_back = templates_dir / "template_back.png"
     image_assets = (
-        (template_front, "white"),
-        (template_back, "white"),
+        (paths.template_front, "white"),
+        (paths.template_back, "white"),
         (exams_dir / "SYN-001_front.png", "lightgray"),
         (exams_dir / "SYN-001_back.png", "lightgray"),
         (exams_dir / "SYN-002_front.png", "gainsboro"),
@@ -624,31 +648,14 @@ def build_paths(tmp_path: Path) -> E2EPaths:
         image.save(path, format="PNG")
 
     import fitz
-    scan_pdf = exams_dir / "TEST-class-scans.pdf"
     with fitz.open() as document:
         for code in ("SYN-001", "SYN-002"):
             for side in ("front", "back"):
                 page = document.new_page(width=120, height=160)
                 page.insert_image(page.rect, filename=str(exams_dir / f"{code}_{side}.png"))
-        document.save(scan_pdf)
+        document.save(paths.scan_pdf)
 
-    return E2EPaths(
-        data_root=data_root,
-        db_path=databases_dir / "grading_system.db",
-        qb_db_path=databases_dir / "question_bank.db",
-        reports_dir=reports_dir,
-        exams_dir=exams_dir,
-        templates_dir=templates_dir,
-        annotated_dir=annotated_dir,
-        outputs_dir=outputs_dir,
-        backups_dir=backups_dir,
-        upload_config_dir=upload_config_dir,
-        bootstrap_rubric=bootstrap_rubric,
-        bootstrap_answer=bootstrap_answer,
-        template_front=template_front,
-        template_back=template_back,
-        scan_pdf=scan_pdf,
-    )
+    return paths
 
 
 def build_job_manager(paths: E2EPaths, *, controls: E2EControls) -> JobManager:
@@ -715,66 +722,110 @@ def serve_browser_review() -> None:
     from tests.question_bank_support import _seed_question_bank, _seed_skill_browsing
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--port", type=int)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--prepare-only", action="store_true")
+    modes.add_argument("--prepared", action="store_true")
+    parser.add_argument("--request-metrics", action="store_true")
     args = parser.parse_args()
-    sandbox = Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"])
-    paths = build_paths(sandbox)
+    if not args.prepare_only and args.port is None:
+        parser.error("--port is required when serving")
+    if args.request_metrics and not args.prepared:
+        parser.error("--request-metrics requires --prepared")
+    sandbox = Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"]).resolve()
+    fixture_file = sandbox / "browser-fixture.json"
+    if args.prepared and not fixture_file.is_file():
+        parser.error("prepared browser fixture is missing")
+    paths = build_paths(sandbox, prepared=args.prepared)
     application_paths = path_manager.get_path_manager()
     application_paths._project_root = sandbox
     application_paths._data_root = paths.data_root
     application_paths._logs_root = sandbox / "logs"
-    _seed_question_bank(paths)
-    _seed_skill_browsing(paths)
     db = open_grading_repositories(paths.db_path)
-    from backend.repositories.students import StudentRecord
-    db.students.upsert_students([
-        StudentRecord("SYN-001", "Synthetic Student A", "Synthetic Class"),
-        StudentRecord("SYN-002", "Synthetic Student B", "Synthetic Class"),
-    ])
+    if not args.prepared:
+        from backend.repositories.students import StudentRecord
+
+        _seed_question_bank(paths)
+        _seed_skill_browsing(paths)
+        db.students.upsert_students([
+            StudentRecord("SYN-001", "Synthetic Student A", "Synthetic Class"),
+            StudentRecord("SYN-002", "Synthetic Student B", "Synthetic Class"),
+        ])
+    sink = None
+    if args.request_metrics:
+        from tools.performance.page_report import RequestMetricsFile
+
+        sink = RequestMetricsFile(sandbox / "request-metrics.jsonl")
     controls = E2EControls()
     manager = build_job_manager(paths, controls=controls)
     try:
-        app = create_app(path_manager=paths)
+        app = create_app(path_manager=paths, performance_sink=sink)
         install_dependency_overrides(app, db=db, manager=manager, paths=paths)
-        with patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR), TestClient(app) as client:
-            harness = ApiE2EHarness(client, db, manager, paths, controls)
-            session_id = harness.create_configured_session()
-            harness.scan(session_id)
-            harness.grade(session_id)
-
-            # These controls exist only on this isolated test server. Browser
-            # requests under /api still use production routes and persistence.
-            @app.post("/__test__/grading-scenarios")
-            def create_scenario(body: dict) -> dict:
-                from uuid import uuid4
-                sid = harness.create_configured_session(upload=False, name=f"TEST-browser-{uuid4().hex}")
-                if body.get("fail_second_student"):
-                    controls.failed_grading_students.add((sid, 2))
-                if body.get("hold"):
-                    controls.grading_gates[sid] = threading.Event()
-                return {"session_id": sid, "scan_file": str(paths.scan_pdf)}
-
-            @app.get("/__test__/grading-scenarios/{sid}/calls")
-            def model_calls(sid: int) -> dict:
-                with db._connect() as connection:
-                    failures = [dict(row) for row in connection.execute(
-                        "SELECT student_id,error_message FROM exam_papers WHERE session_id=? AND processing_status='failed'", (sid,))]
-                return {"calls": [call for call in controls.fake_llm_calls if call.startswith(f"grading:{sid}:")],
-                    "failures": failures}
-
-            @app.post("/__test__/grading-scenarios/{sid}/release")
-            def release_model(sid: int) -> dict:
-                controls.failed_grading_students.discard((sid, 2))
-                gate = controls.grading_gates.get(sid)
-                if gate is not None:
-                    gate.set()
-                return {"released": True}
-
-            uvicorn.run(app, host="127.0.0.1", port=args.port)
+        with patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR):
+            if args.prepared:
+                uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
+                return
+            with TestClient(app) as client:
+                harness = ApiE2EHarness(client, db, manager, paths, controls)
+                _serve_seeded_browser(app, harness, port=args.port,
+                                      fixture_file=fixture_file if args.prepare_only else None)
     finally:
         for gate in controls.grading_gates.values():
             gate.set()
         manager.shutdown()
+
+
+def _serve_seeded_browser(
+    app: FastAPI,
+    harness: ApiE2EHarness,
+    *,
+    port: int | None,
+    fixture_file: Path | None,
+) -> None:
+    import uvicorn
+
+    db, paths, controls = harness.db, harness.paths, harness.controls
+    session_id = harness.create_configured_session()
+    harness.scan(session_id)
+    harness.grade(session_id)
+    if fixture_file is not None:
+        with db._connect() as connection:
+            counts = {
+                table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+                for table in ("grading_sessions", "students", "exam_papers", "session_details")
+            }
+        fixture_file.write_text(json.dumps({"session_id": session_id, "counts": counts}), encoding="utf-8")
+        return
+
+    # These controls exist only on this isolated test server. Browser
+    # requests under /api still use production routes and persistence.
+    @app.post("/__test__/grading-scenarios")
+    def create_scenario(body: dict) -> dict:
+        from uuid import uuid4
+        sid = harness.create_configured_session(upload=False, name=f"TEST-browser-{uuid4().hex}")
+        if body.get("fail_second_student"):
+            controls.failed_grading_students.add((sid, 2))
+        if body.get("hold"):
+            controls.grading_gates[sid] = threading.Event()
+        return {"session_id": sid, "scan_file": str(paths.scan_pdf)}
+
+    @app.get("/__test__/grading-scenarios/{sid}/calls")
+    def model_calls(sid: int) -> dict:
+        with db._connect() as connection:
+            failures = [dict(row) for row in connection.execute(
+                "SELECT student_id,error_message FROM exam_papers WHERE session_id=? AND processing_status='failed'", (sid,))]
+        return {"calls": [call for call in controls.fake_llm_calls if call.startswith(f"grading:{sid}:")],
+            "failures": failures}
+
+    @app.post("/__test__/grading-scenarios/{sid}/release")
+    def release_model(sid: int) -> dict:
+        controls.failed_grading_students.discard((sid, 2))
+        gate = controls.grading_gates.get(sid)
+        if gate is not None:
+            gate.set()
+        return {"released": True}
+
+    uvicorn.run(app, host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":

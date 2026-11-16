@@ -48,6 +48,8 @@ export interface ClassCauseEvidence {
   missing_steps?: string[]
   /** 按步骤整理时存在的独立扣分步骤单元；页面暂不展示。 */
   failed_steps?: Record<string, unknown>[]
+  /** 这条错因证据实际引用的步骤。旧归类和需要更新的结果可缺省。 */
+  matched_step?: { part_id: string; step_id: string }
   previous_answers?: { question_id: string; student_answer: string; text: string; evidence_steps: string[] }[]
 }
 
@@ -94,6 +96,8 @@ export interface ClassCauseAnalysis {
   pending_questions: number
   total_questions: number
   failed_questions: number
+  failed_question_ids: string[]
+  failed_update_question_ids: string[]
   question_states: ClassCauseQuestionStates
   stale: boolean
   generated_at: string | null
@@ -272,6 +276,8 @@ function decodeCauseEvidence(value: unknown): ClassCauseEvidence[] {
     && (item.evidence_steps === undefined || strings(item.evidence_steps))
     && (item.missing_steps === undefined || strings(item.missing_steps))
     && (item.failed_steps === undefined || (Array.isArray(item.failed_steps) && item.failed_steps.every(isRecord)))
+    && (item.matched_step === undefined || (isRecord(item.matched_step)
+      && typeof item.matched_step.part_id === 'string' && typeof item.matched_step.step_id === 'string'))
     && (item.previous_answers === undefined || (Array.isArray(item.previous_answers) && item.previous_answers.every((previous) => (
       isRecord(previous) && typeof previous.question_id === 'string' && typeof previous.student_answer === 'string'
       && typeof previous.text === 'string' && strings(previous.evidence_steps)
@@ -346,6 +352,9 @@ function decodeCauseAnalysis(value: unknown): ClassCauseAnalysis | null {
   if (!isRecord(value) || status === undefined
     || !isNonnegativeInteger(value.pending_questions) || !isNonnegativeInteger(value.total_questions)
     || !isNonnegativeInteger(value.failed_questions) || typeof value.stale !== 'boolean'
+    || !Array.isArray(value.failed_question_ids) || !value.failed_question_ids.every(id => typeof id === 'string')
+    || !Array.isArray(value.failed_update_question_ids)
+    || !value.failed_update_question_ids.every(id => typeof id === 'string')
     || states === null
     || !isNonnegativeInteger(states.current) || !isNonnegativeInteger(states.stale)
     || !(states.old_prompt === undefined || isNonnegativeInteger(states.old_prompt))
@@ -356,6 +365,8 @@ function decodeCauseAnalysis(value: unknown): ClassCauseAnalysis | null {
   return {
     status,
     pending_questions: value.pending_questions,
+    failed_question_ids: value.failed_question_ids,
+    failed_update_question_ids: value.failed_update_question_ids,
     total_questions: value.total_questions,
     failed_questions: value.failed_questions,
     question_states: {
@@ -598,14 +609,16 @@ export const classAnalysisApi = {
     sessionId: number,
     signal?: AbortSignal,
     className?: string,
-    view?: 'full' | 'summary' | 'overview',
+    view?: 'full' | 'summary' | 'overview' | 'results_overview',
     questionId?: string,
+    includeStepOverview = true,
   ): Promise<ClassAnalysisResponse> {
     const id = requireSessionId(sessionId)
     const query = new URLSearchParams()
     if (className !== undefined) query.set('class_name', className)
     if (view !== undefined) query.set('view', view)
     if (questionId !== undefined) query.set('question_id', questionId)
+    if (!includeStepOverview) query.set('include_step_overview', 'false')
     return apiClient.request(`/api/sessions/${id}/class-analysis${query.size ? `?${query}` : ''}`, {
       decode: decodeClassAnalysisResponse,
       signal,

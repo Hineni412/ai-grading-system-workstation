@@ -2315,12 +2315,13 @@ export const trainingApi = {
   retryPaperBatch(
     batchRunId: string,
     studentIds: string[] = [],
+    continueBatch = false,
   ): Promise<PersonalizedPaperBatch> {
     return apiClient.request(
       `/api/training/paper-batches/${batchRunId}/retry`,
       {
         method: 'POST',
-        body: { student_ids: studentIds },
+        body: { student_ids: studentIds, ...(continueBatch ? { continue_batch: true } : {}) },
         decode: decodePersonalizedPaperBatch,
         timeoutMs: 600_000,
       },

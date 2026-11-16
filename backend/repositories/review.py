@@ -911,9 +911,15 @@ class ReviewRepository:
     def get_session_review_rows(
         self,
         session_id: int,
+        *, include_evidence: bool = True, student_id: int | None = None,
     ) -> list[dict[str, Any]]:
+        where = "sr.session_id = ?"
+        parameters = [int(session_id)]
+        if student_id is not None:
+            where += " AND sr.student_id = ?"
+            parameters.append(int(student_id))
         rows = self.session.connection.execute(
-            """
+            f"""
             SELECT
                 sr.id AS result_id,
                 sr.student_id,
@@ -933,17 +939,29 @@ class ReviewRepository:
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
             JOIN session_details sd ON sd.result_id = sr.id
-            WHERE sr.session_id = ?
+            WHERE {where}
             ORDER BY sr.id, sd.id
             """,
-            (session_id,),
+            parameters,
         ).fetchall()
         # Fetch the paper-level payload once per result, not once per question.
+        payload = "raw_json" if include_evidence else """CASE WHEN json_valid(raw_json)
+            THEN json_object(
+                'detail_metadata', (
+                    SELECT json_group_object(m.key, json_object(
+                        'need_review', json(m.value -> '$.need_review'),
+                        'needs_human_review', json(m.value -> '$.needs_human_review'),
+                        'alternative_solution_detected', json(m.value -> '$.alternative_solution_detected')
+                    ))
+                    FROM json_each(raw_json, '$.detail_metadata') AS m
+                    WHERE json_type(raw_json, '$.detail_metadata') = 'object' AND m.type = 'object'
+                ), 'combined_scores', json_extract(raw_json, '$.combined_scores')
+            ) ELSE raw_json END"""
         parsed_raw_json = {
             int(row["id"]): safe_json_loads(row["raw_json"])
             for row in self.session.connection.execute(
-                "SELECT id, raw_json FROM session_results WHERE session_id = ?",
-                (int(session_id),),
+                f"SELECT id, {payload} AS raw_json FROM session_results sr WHERE {where}",
+                parameters,
             ).fetchall()
         }
         result: list[dict[str, Any]] = []
@@ -1332,11 +1350,12 @@ class ReviewRepositoryGateway:
     def get_session_review_rows(
         self,
         session_id: int,
+        *, include_evidence: bool = True, student_id: int | None = None,
     ) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
                 return ReviewRepository(session).get_session_review_rows(
-                    session_id
+                    session_id, include_evidence=include_evidence, student_id=student_id,
                 )
 
     def get_review_media_context(

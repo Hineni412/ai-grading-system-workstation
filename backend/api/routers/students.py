@@ -313,7 +313,7 @@ def get_student_key_step_repeats(
     diagnoses = [
         build_session_step_diagnosis(
             db, session_id, student_ids=[int(student_id)],
-            question_bank_path=question_bank_db_path,
+            question_bank_path=question_bank_db_path, use_saved_step_history=True,
         )
         for session_id in session_ids
     ]

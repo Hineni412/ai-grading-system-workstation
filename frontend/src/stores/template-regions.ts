@@ -1,4 +1,4 @@
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref, shallowRef, toRaw } from 'vue'
 import { defineStore } from 'pinia'
 
 import { isAmbiguousWriteError, ApiError } from '../api/errors'
@@ -27,11 +27,12 @@ export type TemplateAssignmentState = 'idle' | 'saving' | 'error'
 export const useTemplateRegionStore = defineStore('template-regions', () => {
   const sessionId = ref<number | null>(null)
   const workspace = ref<RegionWorkspace | null>(null)
-  const editorState = ref<EditorState>({ revision: 0, regions: [] })
+  const editorState = shallowRef<EditorState>({ revision: 0, regions: [] })
   const loadState = ref<RegionLoadState>('idle')
   const saveState = ref<RegionSaveState>('idle')
   const uploadState = ref<TemplateUploadState>('idle')
   const assignmentState = ref<TemplateAssignmentState>('idle')
+  const assignmentRetry = ref<{ role: PageRole; fingerprint: string; activePage: PageRole } | null>(null)
   const errorMessage = ref('')
   const scoringConfigured = ref(false)
   const editorReady = ref(false)
@@ -39,19 +40,27 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   const autoProposalState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const autoProposalMessage = ref('')
   const editorEpoch = ref(0)
+  const savedRevision = ref(0)
   let autoProposalController: AbortController | null = null
   let generation = 0
-  let savedRevision = 0
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let saveInFlight: Promise<void> | null = null
 
-  const readOnly = computed(() => workspace.value?.template_ready === true && !editingConfirmed.value)
+  const templateReady = computed(() => workspace.value?.template_ready === true)
   const snapshotPending = computed(() => workspace.value?.template.regions_snapshot_pending === true)
+  const draftSyncPending = computed(() => workspace.value?.draft.status === 'swap_pending')
+  const assignmentNeedsRetry = computed(() => draftSyncPending.value || assignmentRetry.value !== null)
+  const readOnly = computed(() => snapshotPending.value || (templateReady.value && !editingConfirmed.value))
+  const assignmentBusy = computed(() => assignmentState.value === 'saving' || assignmentNeedsRetry.value)
+  const hasBindingIssues = computed(() => workspace.value?.issues.some((issue) =>
+    issue.code === 'unknown_question_id' || issue.code === 'question_catalog_invalid') ?? false)
   const draftChoiceRequired = computed(() => workspace.value?.draft.status === 'compatible'
     && !editorReady.value)
+  const hasUnsavedEdits = computed(() => editorReady.value
+    && editorState.value.revision > savedRevision.value)
   const hasUnsavedWork = computed(() => uploadState.value === 'uploading'
     || assignmentState.value === 'saving'
-    || (editorReady.value && !readOnly.value && editorState.value.revision > savedRevision))
+    || hasUnsavedEdits.value)
   const missingQuestionIds = computed(() => {
     const bound = new Set(editorState.value.regions.map((region) => region.mapped_question_id))
     const missing = (workspace.value?.automatic_candidates ?? []).filter((id) =>
@@ -60,7 +69,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     return missing
   })
   const canAutoPropose = computed(() => editorReady.value && !readOnly.value
-    && scoringConfigured.value && uploadState.value === 'idle' && assignmentState.value !== 'saving'
+    && scoringConfigured.value && uploadState.value === 'idle' && !assignmentBusy.value
     && !['conflict', 'error', 'saving'].includes(saveState.value))
 
   function cancelAutoProposal(): void {
@@ -127,23 +136,23 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     saveState.value = 'idle'
     uploadState.value = 'idle'
     assignmentState.value = 'idle'
+    assignmentRetry.value = null
     errorMessage.value = ''
     scoringConfigured.value = false
     editorReady.value = false
     editingConfirmed.value = false
-    savedRevision = 0
+    savedRevision.value = 0
     return generation
   }
 
   function applyWorkspace(value: RegionWorkspace): void {
     workspace.value = value
     editingConfirmed.value = false
-    const blockedDraft = ['compatible', 'incompatible', 'corrupt'].includes(value.draft.status)
-    editorReady.value = !blockedDraft
+    editorReady.value = value.template.regions_snapshot_pending || value.draft.status === 'missing'
     const regions = value.formal_regions
-    savedRevision = 0
+    savedRevision.value = 0
     editorState.value = {
-      revision: savedRevision,
+      revision: 0,
       active_page: 'front',
       regions: structuredClone(regions),
     }
@@ -175,7 +184,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   }
 
   function updateEditor(value: EditorState): void {
-    if (!editorReady.value || readOnly.value) return
+    if (!editorReady.value || readOnly.value || assignmentBusy.value) return
     if (autoProposalState.value === 'loading') cancelAutoProposal()
     editorState.value = structuredClone(value)
     // A conflict pauses writes, but must never discard the teacher's next edit.
@@ -194,10 +203,10 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     }
     const id = sessionId.value
     const current = workspace.value
-    if (id === null || current === null || readOnly.value
-      || editorState.value.revision <= savedRevision || saveState.value === 'conflict') return
+    if (id === null || current === null || readOnly.value || assignmentNeedsRetry.value
+      || editorState.value.revision <= savedRevision.value || saveState.value === 'conflict') return
     const requestGeneration = generation
-    const sent = structuredClone(toRaw(editorState.value))
+    const sent = editorState.value
     saveState.value = 'saving'
     errorMessage.value = ''
     saveInFlight = (async () => {
@@ -206,19 +215,31 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
           revision: sent.revision,
           regions: sent.regions as Region[],
           expected_template_fingerprint: current.template.template_fingerprint,
-          expected_revision: savedRevision,
+          expected_revision: savedRevision.value,
         })
         if (requestGeneration !== generation || sessionId.value !== id) return
-        savedRevision = response.draft?.revision ?? sent.revision
+        if (response.status !== 'compatible' || response.draft === null) throw new Error('Draft save not confirmed')
+        savedRevision.value = response.draft.revision
         if (workspace.value !== null) {
-          workspace.value = { ...workspace.value, draft: {
-            status: 'compatible', revision: savedRevision, regions: response.draft?.regions ?? sent.regions as Region[],
-          } }
+          const existingIssues = workspace.value.issues
+          const issues = [...response.issues, ...existingIssues.filter((issue) =>
+            issue.code !== 'unknown_question_id' && issue.code !== 'question_catalog_invalid')]
+          workspace.value = {
+            ...workspace.value,
+            draft: { status: 'compatible', revision: savedRevision.value, regions: response.draft.regions, needs_template_check: false },
+            issues: JSON.stringify(issues) === JSON.stringify(existingIssues) ? existingIssues : issues,
+          }
         }
-        saveState.value = editorState.value.revision > savedRevision ? 'idle' : 'saved'
+        saveState.value = hasUnsavedEdits.value ? 'idle' : 'saved'
         errorMessage.value = ''
       } catch (error) {
         if (requestGeneration !== generation || sessionId.value !== id) return
+        if (error instanceof ApiError && error.code === 'region_snapshot_pending') {
+          workspace.value = { ...current, template_ready: false,
+            template: { ...current.template, regions_snapshot_pending: true } }
+          saveState.value = 'idle'
+          return
+        }
         saveState.value = error instanceof ApiError && error.status === 409 ? 'conflict' : 'error'
         errorMessage.value = saveState.value === 'conflict'
           ? '服务器草稿已变化，当前画框尚未保存。请核对后读取服务器草稿。'
@@ -230,13 +251,14 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     await saveInFlight
     // Completion must wait for edits made while the previous save was running.
     if (requestGeneration === generation && sessionId.value === id
-      && editorState.value.revision > savedRevision
+      && hasUnsavedEdits.value && !snapshotPending.value
       && !['error', 'conflict'].includes(saveState.value)) await flushDraft()
   }
 
   async function upload(file: File, firstPageRole: PageRole): Promise<void> {
     const id = sessionId.value
-    if (id === null || !scoringConfigured.value || uploadState.value === 'uploading') return
+    if (id === null || !scoringConfigured.value || uploadState.value === 'uploading'
+      || assignmentBusy.value || snapshotPending.value) return
     cancelAutoProposal()
     uploadState.value = 'uploading'
     errorMessage.value = ''
@@ -255,76 +277,120 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     }
   }
 
-  async function assignFirstPageRole(firstPageRole: PageRole): Promise<void> {
+  async function assignFirstPageRole(): Promise<void> {
     const id = sessionId.value
     const current = workspace.value
     if (id === null || current === null || assignmentState.value === 'saving'
-      || uploadState.value === 'uploading') return
-    await flushDraft()
-    if (saveInFlight || ['error', 'conflict'].includes(saveState.value)) {
-      errorMessage.value = saveInFlight
-        ? '草稿仍在保存，请稍后再交换当前样卷正反面。'
-        : '请先解决草稿保存问题，再交换当前样卷正反面。'
-      return
+      || uploadState.value === 'uploading' || snapshotPending.value) return
+    const requestGeneration = generation
+    const pending = assignmentNeedsRetry.value
+    const firstPageRole = current.template.first_page_role
+    const request = assignmentRetry.value ?? {
+      role: draftSyncPending.value ? firstPageRole : firstPageRole === 'front' ? 'back' : 'front',
+      fingerprint: current.template.template_fingerprint,
+      activePage: editorState.value.active_page ?? 'front',
     }
-    const previousActivePage = editorState.value.active_page ?? 'front'
-    cancelAutoProposal()
     assignmentState.value = 'saving'
-    errorMessage.value = ''
+    let sentAssignment = false
     try {
-      const result = await assignTemplatePageRole(
-        id,
-        firstPageRole,
-        current.template.template_fingerprint,
-      )
-      if (result.draft_sync_pending) {
+      cancelAutoProposal()
+      if (!pending && editorReady.value && current.draft.needs_template_check
+          && editorState.value.revision === savedRevision.value) {
+        editorState.value = { ...editorState.value, revision: savedRevision.value + 1 }
+      }
+      await flushDraft()
+      if (requestGeneration !== generation) return
+      if (snapshotPending.value || saveInFlight || ['error', 'conflict'].includes(saveState.value)) {
         assignmentState.value = 'error'
-        errorMessage.value = '正反面已经交换，但草稿同步尚未完成。请再次点击“交换当前正反面”完成恢复。'
         return
       }
-      const roleChangedForClient = (
-        result.template.first_page_role !== current.template.first_page_role
+      errorMessage.value = ''
+      sentAssignment = true
+      const result = await assignTemplatePageRole(
+        id,
+        request.role,
+        request.fingerprint,
       )
+      if (requestGeneration !== generation) return
+      if (result.draft_sync_pending) {
+        assignmentRetry.value = request
+        assignmentState.value = 'error'
+        workspace.value = { ...current, template: result.template, template_ready: false,
+          draft: { status: 'swap_pending', revision: savedRevision.value, regions: [], needs_template_check: false } }
+        editorReady.value = false
+        saveState.value = 'idle'
+        return
+      }
+      const roleChangedForClient = !draftSyncPending.value
+        ? result.template.first_page_role !== firstPageRole
+        : assignmentRetry.value !== null
       await load(id)
+      if (sessionId.value !== id) return
       if (loadState.value !== 'ready' || workspace.value === null) {
         assignmentState.value = 'error'
         errorMessage.value = '正反面已经更新，请重新读取页面查看结果。'
         return
       }
-      if (workspace.value.draft.status === 'compatible') continueDraft()
+      if (workspace.value.draft.status === 'compatible' && !workspace.value.draft.needs_template_check) continueDraft()
       if (roleChangedForClient && editorReady.value) {
-        showPage(previousActivePage === 'front' ? 'back' : 'front')
+        showPage(request.activePage === 'front' ? 'back' : 'front')
       }
       assignmentState.value = 'idle'
       errorMessage.value = ''
     } catch (error) {
+      if (requestGeneration !== generation) return
       assignmentState.value = 'error'
-      errorMessage.value = isAmbiguousWriteError(error)
-        ? '正反面交换结果尚未确认；再次点击同一按钮会安全核对，不会重复翻转。'
+      if (!sentAssignment) {
+        errorMessage.value = '草稿尚未保存，请保存草稿后再交换正反面。'
+        saveState.value = 'error'
+        return
+      }
+      if (error instanceof ApiError && error.code === 'template_page_assignment_changed') {
+        await load(id)
+        if (generation === requestGeneration + 1 && loadState.value === 'ready') {
+          errorMessage.value = '样卷已更新。页面已读取当前样卷，请核对页序后继续。'
+        }
+        return
+      }
+      if (error instanceof ApiError && error.code === 'region_snapshot_pending') {
+        assignmentRetry.value = null
+        await checkConfirmationResult(id, requestGeneration, editorState.value.revision)
+        return
+      }
+      const lockBusy = error instanceof ApiError && error.code === 'answer_region_lock_timeout'
+      const ambiguous = writeResultUnknown(error)
+      if (ambiguous) assignmentRetry.value = request
+      else if (!lockBusy) assignmentRetry.value = null
+      errorMessage.value = ambiguous
+        ? '正反面交换结果待核对。请继续核对页序。'
         : error instanceof ApiError && error.code === 'template_page_assignment_draft_conflict'
-          ? '现有草稿与样卷不一致，请先处理旧草稿，再交换当前样卷正反面。'
+          ? current.draft.needs_template_check
+            ? '请先继续上次草稿并核对题框位置，再交换正反面。'
+            : '请先处理旧草稿，再交换正反面。'
           : error instanceof ApiError && error.code === 'template_page_assignment_unsupported'
             ? '这份旧式样卷不能直接交换，请重新上传 PDF 并指定第一页对应关系。'
-            : error instanceof ApiError && error.code === 'template_page_assignment_changed'
-              ? '样卷已被其他操作更新。系统没有重复写入，请重新读取页面后再决定是否交换。'
-              : error instanceof ApiError && error.code === 'answer_region_lock_timeout'
-                ? '当前样卷正在被另一项操作使用。系统没有重复写入，请稍后再试。'
-                : '当前样卷正反面没有更新，系统没有自动重试。请稍后再试。'
+            : lockBusy
+              ? '当前样卷正在被另一项操作使用，请稍后再试。'
+              : '当前样卷正反面没有更新，请稍后再试。'
     }
   }
 
   async function discardDraft(): Promise<void> {
-    if (sessionId.value === null) return
+    if (sessionId.value === null || assignmentBusy.value || snapshotPending.value) return
     const id = sessionId.value
-    await discardRegionDraft(id)
+    try {
+      await discardRegionDraft(id)
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'region_snapshot_pending') throw error
+    }
     await load(id)
   }
 
   function continueDraft(): void {
     const current = workspace.value
-    if (current?.draft.status !== 'compatible') return
-    savedRevision = current.draft.revision
-    editorState.value = { revision: savedRevision, active_page: 'front',
+    if (current?.draft.status !== 'compatible' || assignmentBusy.value || snapshotPending.value) return
+    savedRevision.value = current.draft.revision
+    editorState.value = { revision: savedRevision.value, active_page: 'front',
       regions: structuredClone(toRaw(current.draft.regions)) }
     editorReady.value = true
     editingConfirmed.value = current.template_ready
@@ -338,10 +404,10 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
 
   async function startEditingConfirmed(): Promise<void> {
     const current = workspace.value
-    if (!current?.template_ready) return
+    if (!current?.template_ready || assignmentBusy.value) return
     editingConfirmed.value = true
     editorReady.value = true
-    savedRevision = 0
+    savedRevision.value = 0
     editorState.value = { revision: 1, active_page: 'front', regions:
       structuredClone(toRaw(current.formal_regions)).map((region) => ({
         ...region, is_confirmed: false,
@@ -357,10 +423,14 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   async function commit(): Promise<RegionCommitResponse | null> {
     const id = sessionId.value
     const current = workspace.value
-    if (id === null || current === null || saveState.value === 'conflict') return null
+    if (id === null || current === null || readOnly.value || assignmentBusy.value
+      || saveState.value === 'conflict') return null
+    const requestGeneration = generation
     cancelAutoProposal()
     await flushDraft()
-    if (['error', 'conflict'].includes(saveState.value)) return null
+    if (requestGeneration !== generation || snapshotPending.value || ['error', 'conflict'].includes(saveState.value)
+      || hasBindingIssues.value) return null
+    const confirmedRevision = editorState.value.revision
     let result: RegionCommitResponse
     try {
       result = await commitRegions(id, {
@@ -371,13 +441,24 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
         },
         template_matches: true,
         expected_template_fingerprint: current.template.template_fingerprint,
+        expected_draft_revision: savedRevision.value,
       })
     } catch (error) {
-      errorMessage.value = error instanceof ApiError && error.code === 'answer_region_lock_timeout'
-        ? '当前考试正在被另一项操作使用，请稍后重试完成标定。'
-        : '题框暂时无法确认，草稿仍已保留，请稍后重试。'
+      if (requestGeneration !== generation) return null
+      const snapshotIsPending = error instanceof ApiError && error.code === 'region_snapshot_pending'
+      if (error instanceof ApiError && error.code === 'region_draft_revision_conflict') {
+        saveState.value = 'conflict'
+        errorMessage.value = '服务器已保存另一版草稿。请读取服务器草稿后再确认。'
+      } else if (snapshotIsPending || writeResultUnknown(error)) {
+        await checkConfirmationResult(id, requestGeneration, confirmedRevision)
+      } else {
+        errorMessage.value = error instanceof ApiError && error.code === 'answer_region_lock_timeout'
+          ? '当前考试正在被另一项操作使用，请稍后重试完成标定。'
+          : '题框暂时无法确认，草稿仍已保留，请稍后重试。'
+      }
       return null
     }
+    if (requestGeneration !== generation) return null
     if (result.committed) await load(id)
     else {
       workspace.value = { ...current, issues: result.issues }
@@ -386,19 +467,89 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     return result
   }
 
-  async function retrySnapshot(): Promise<void> {
-    if (sessionId.value === null || workspace.value === null) return
+  function writeResultUnknown(error: unknown): boolean {
+    return isAmbiguousWriteError(error) || (error instanceof ApiError
+      && (error.kind === 'server' || error.kind === 'contract')
+      && error.code !== 'answer_region_lock_timeout')
+  }
+
+  async function checkConfirmationResult(id: number, requestGeneration: number, revision: number): Promise<void> {
+    try {
+      const current = await fetchRegionWorkspace(id)
+      if (requestGeneration !== generation) return
+      if (editorState.value.revision === revision
+          && (current.template.regions_snapshot_pending
+            || (current.template_ready && current.draft.status === 'missing'))) {
+        applyWorkspace(current)
+        saveState.value = 'idle'
+        errorMessage.value = current.template.regions_snapshot_pending
+          ? '已读到上次确认的正式题框，请补写确认快照。' : ''
+        return
+      }
+      errorMessage.value = '请核对当前题框后继续。已保存的草稿可再次读取。'
+    } catch {
+      if (requestGeneration === generation) {
+        errorMessage.value = '确认结果待核对。请重新读取服务器草稿。'
+      }
+    }
+  }
+
+  async function retrySnapshot(): Promise<boolean> {
     const id = sessionId.value
-    await retryRegionSnapshot(id, workspace.value.template.template_fingerprint)
-    await load(id)
+    const previous = workspace.value
+    if (id === null || previous === null || !snapshotPending.value) return false
+    const requestGeneration = generation
+    const fingerprint = previous.template.template_fingerprint
+    try {
+      const result = await retryRegionSnapshot(id, fingerprint)
+      if (requestGeneration !== generation) return false
+      if (result.snapshot_pending) {
+        errorMessage.value = '确认快照仍待补写，请稍后重试。'
+        return false
+      }
+      if (hasUnsavedEdits.value) {
+        const current = await fetchRegionWorkspace(id)
+        if (requestGeneration !== generation) return false
+        if (current.template.template_fingerprint !== fingerprint) {
+          saveState.value = 'conflict'
+          errorMessage.value = '样卷已变化。当前修改仍在本页，请核对服务器草稿。'
+          return false
+        }
+        workspace.value = current
+        if (current.template.regions_snapshot_pending) return false
+        editingConfirmed.value = current.template_ready
+        if (current.draft.status === 'missing') savedRevision.value = 0
+        else if (current.draft.status !== 'compatible' || current.draft.revision !== savedRevision.value) {
+          saveState.value = 'conflict'
+          errorMessage.value = '服务器另有草稿。当前修改仍在本页，请核对两份题框。'
+          return false
+        }
+        await flushDraft()
+        if (!result.committed && saveState.value === 'saved') {
+          errorMessage.value = '上一次确认已失效。本页草稿已保存，请按当前评分依据检查后再确认。'
+        }
+        return false
+      }
+      await load(id)
+      if (sessionId.value !== id) return false
+      if (snapshotPending.value) errorMessage.value = '确认快照仍待补写，请稍后重试。'
+      else if (!result.committed && loadState.value === 'ready') {
+        errorMessage.value = '上一次确认已失效，请按当前评分依据检查题框。'
+      }
+      return result.committed && templateReady.value && !draftChoiceRequired.value
+    } catch {
+      if (sessionId.value === id) errorMessage.value = '暂时无法确认快照状态，请稍后重试。'
+    }
+    return false
   }
 
   return { sessionId, workspace, editorState, loadState, saveState, uploadState,
     autoProposalState, autoProposalMessage, editorEpoch, missingQuestionIds, canAutoPropose,
     autoPropose, cancelAutoProposal,
     assignmentState,
-    errorMessage, scoringConfigured, editorReady, readOnly,
-    snapshotPending, draftChoiceRequired, hasUnsavedWork, load, updateEditor,
+    errorMessage, scoringConfigured, editorReady, readOnly, templateReady, hasBindingIssues,
+    snapshotPending, draftSyncPending, assignmentNeedsRetry, assignmentBusy,
+    draftChoiceRequired, hasUnsavedEdits, hasUnsavedWork, load, updateEditor,
     flushDraft, upload, assignFirstPageRole, discardDraft, continueDraft,
     restartFromFormal, startEditingConfirmed, showPage, commit, retrySnapshot }
 })

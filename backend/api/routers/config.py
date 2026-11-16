@@ -4,11 +4,12 @@ import hashlib
 import json
 import logging
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
@@ -24,7 +25,7 @@ from backend.api.routers.jobs import _job_response
 from backend.api.routers.score_import import require_import_config_editable
 from backend.api.routers.sessions import _require_session
 from backend.api.schemas.config import (
-    ConfigEditorResponse,
+    ConfigEditorReadResponse,
     ConfigEditorSaveRequest,
     ConfigEditorSaveResponse,
     ConfigGenerationQuestionStatesResponse,
@@ -50,6 +51,7 @@ from backend.config_workspace.editor import (
     SplitScoringUnitCommand,
     SyncEvidenceInput,
 )
+from backend.config_workspace.evidence_save import evidence_editor_save_status
 from backend.config_workspace.locks import session_config_lock
 from backend.config_workspace.publish import (
     ConfigRevisionConflict,
@@ -555,7 +557,8 @@ def _editor_edits(values: list[Any]) -> tuple[ConfigEditorEdit, ...]:
                     else value
                 )
                 for key, value in item.model_dump().items()
-            }
+            },
+            answer_only_max_score_provided=item.answer_only_max_score_provided,
         )
         for item in values
     )
@@ -576,19 +579,26 @@ def _editor_api_error(exc: Exception) -> ApiError:
 
 @router.get(
     "/sessions/{session_id}/config/editor",
-    response_model=ConfigEditorResponse,
+    response_model=ConfigEditorReadResponse,
+    response_model_exclude_unset=True,
     responses=CONFIG_EDITOR_ERROR_RESPONSES,
 )
 def get_config_editor(
     session_id: int,
+    evidence_operation_id: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_-]{1,100}$"),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     upload_config_dir: Path = Depends(get_upload_config_dir),
     bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> dict[str, Any]:
     _require_active_session(db, session_id)
     try:
-        return editor_response(load_editor_config(db, session_id),
-                               upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
+        current = load_editor_config(db, session_id)
+        body = editor_response(current, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
+        if evidence_operation_id is not None:
+            body["evidence_save"] = evidence_editor_save_status(
+                upload_config_dir, current.session, evidence_operation_id, bank_db_path,
+            )
+        return body
     except (OSError, ValueError, json.JSONDecodeError):
         raise ApiError(
             500,
@@ -614,7 +624,7 @@ def save_config_editor(
     _require_active_session(db, session_id)
     require_import_config_editable(db, templates_dir, session_id)
     try:
-        current, saved, mapping_result = save_editor_config_and_refresh_mapping(
+        current, save_result = save_editor_config_and_refresh_mapping(
             db,
             upload_config_dir,
             session_id=session_id,
@@ -639,11 +649,7 @@ def save_config_editor(
             "Configuration could not be saved",
         ) from None
     body = editor_response(current, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
-    body["save_result"] = {
-        "config_saved": saved,
-        "mapping_status": mapping_result.mapping_status,
-        "mapping_message": mapping_result.mapping_message,
-    }
+    body["save_result"] = asdict(save_result)
     return body
 
 
@@ -660,6 +666,19 @@ def _require_active_session(
             {"session_id": int(session_id)},
         )
     return session
+
+
+def _require_ungraded_for_generation(db: GradingRepositoryAccess, session_id: int) -> None:
+    from backend.repositories.base import SQLiteConnectionFactory
+
+    with SQLiteConnectionFactory(Path(db.db_path)).session(read_only=True) as session:
+        has_scores = session.connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM session_results WHERE session_id=?) "
+            "OR EXISTS(SELECT 1 FROM teacher_score_locks WHERE session_id=?)",
+            (session_id, session_id),
+        ).fetchone()[0]
+    if has_scores:
+        raise ApiError(409, "config_generation_has_results", "本场已有成绩，继续使用本场保存的评分依据。")
 
 
 def _config_busy_error(session_id: int) -> ApiError:
@@ -1034,6 +1053,7 @@ def generate_session_config_from_source(
     replay = _replay_config_request(manager, session_id, request)
     if replay is not None:
         return replay
+    _require_ungraded_for_generation(db, session_id)
     try:
         record = source_service.load_for_generation(
             session_id=session_id,
@@ -1181,7 +1201,6 @@ def retry_session_config_generation(
     templates_dir: Path = Depends(get_config_mapping_output_dir),
 ) -> JobResponse:
     _require_active_session(db, session_id)
-    require_import_config_editable(db, templates_dir, session_id)
     replay = _replay_config_request(manager, session_id, request)
     if replay is not None:
         return replay
@@ -1243,6 +1262,14 @@ def retry_session_config_generation(
         and source.status in {"failed", "cancelled"}
         and request.retry_question_ids is None
     )
+    mapping_only = resume_complete_draft and source.stage == "config_mapping"
+    if not mapping_only:
+        require_import_config_editable(db, templates_dir, session_id)
+        _require_ungraded_for_generation(db, session_id)
+    targeted = (
+        source.payload.get("mode") == "regenerate_questions"
+        or source.payload.get("resume_regenerate_questions") is True
+    )
     if (
         source.job_type == "config_generation"
         and str(source.payload.get("generation_mode") or "")
@@ -1256,7 +1283,7 @@ def retry_session_config_generation(
         )
     if (
         source.job_type != "config_generation"
-        or str(source.payload.get("mode") or "") == "regenerate_questions"
+        or (targeted and not (resume_complete_draft or resume_saved_intake))
         or source.status not in {"succeeded", "failed", "cancelled"}
         or not (
             retry_failed_batches
@@ -1312,12 +1339,14 @@ def retry_session_config_generation(
         "generation_mode": "batched",
         "source_job_id": int(request.source_job_id),
         "input_id": str(source.payload.get("input_id") or ""),
-        "local_only": request.local_only,
+        "local_only": request.local_only or resume_complete_draft or retry_score_allocation,
         "sync_to_question_bank": bool(
             source.payload.get("sync_to_question_bank")
         ),
         **_request_identity(request),
     }
+    if targeted:
+        payload["resume_regenerate_questions"] = True
     source_id = str(source.payload.get("source_id") or "").strip()
     source_revision = str(source.payload.get("source_revision") or "").strip()
     if source_id and source_revision:
@@ -1342,7 +1371,7 @@ def retry_session_config_generation(
                     409, "link_preview_changed", "补关联预估已变化，请重新确认费用"
                 )
             payload["link_authorization"] = dict(request.link_authorization)
-    elif source.payload.get("link_authorization") is not None:
+    elif not payload["local_only"] and source.payload.get("link_authorization") is not None:
         payload["link_authorization"] = dict(source.payload["link_authorization"])
     try:
         if request.client_request_token:

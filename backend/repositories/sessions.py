@@ -974,9 +974,12 @@ class SessionRepositoryGateway:
             add_values(row, ["file_path"])
         return paths
 
-    def reset_session_for_scan_replacement(self, session_id: int) -> dict[str, int]:
+    def reset_session_for_scan_replacement(self, session_id: int, batch_id: str) -> dict[str, int]:
         """Delete every downstream result while preserving exam setup and roster."""
         from backend.files.storage_ledger import track_storage_reference_update
+        from backend.repositories.settings import SettingsRepository
+        from backend.scan_grading.grading_run_store import scan_batch_setting_key
+
         with track_storage_reference_update(self._sessions):
             counts: dict[str, int] = {}
             with self._sessions.session() as repository_session:
@@ -985,6 +988,11 @@ class SessionRepositoryGateway:
                     reviews = ReviewRepository(repository_session)
                     papers = PaperRepository(repository_session)
                     sessions = SessionRepository(repository_session)
+                    settings = SettingsRepository(repository_session)
+                    setting_key = scan_batch_setting_key(session_id)
+                    batch = json.dumps({"batch_id": batch_id, "run_floor_id": 0})
+                    if settings.get_app_setting(setting_key) == batch:
+                        return counts
                     active = sessions.session_active_work_counts(int(session_id))
                     if active["active_jobs"] or active["active_grading_runs"]:
                         raise SessionDeletionActiveWork(**active)
@@ -1028,6 +1036,7 @@ class SessionRepositoryGateway:
                         """,
                         (int(session_id),),
                     )
+                    settings.set_app_setting(setting_key, batch)
             return counts
 
     def hard_delete_grading_session(

@@ -10,7 +10,7 @@ from question_bank.services.taxonomy_review_suggestions import (
     TaxonomySuggestionService,
 )
 
-from .manager import JobContext
+from .manager import JobCancellationRequested, JobContext
 
 _RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 _TERMINAL_RUN_STATUSES = frozenset(
@@ -32,6 +32,7 @@ def run_taxonomy_suggestion_job(
         Sequence[Mapping[str, Any]],
     ],
     ai_service_factory: Callable[[], Any],
+    data_root: Path,
     batch_size: int = 8,
     concurrency: int = _SUGGESTION_BATCH_CONCURRENCY,
 ) -> dict[str, object]:
@@ -42,22 +43,15 @@ def run_taxonomy_suggestion_job(
     if operation not in {"process", "retry"}:
         raise ValueError("taxonomy suggestion operation is invalid")
 
-    context.raise_if_cancelled()
     context.report(0.02, _JOB_STAGE, "正在准备待审词和相关题目。")
     service = TaxonomySuggestionService(
         state_path=Path(suggestion_state_path),
         governance=taxonomy_governance,
         question_loader=question_loader,
+        data_root=data_root,
     )
-    gateway = _LazySuggestionGateway(ai_service_factory)
-    execute = (
-        service.process_run
-        if operation == "process"
-        else service.retry_failed
-    )
-    result = execute(
-        run_id,
-        gateway,
+    gateway = _LazySuggestionGateway(ai_service_factory, service.archive)
+    options = dict(
         batch_size=batch_size,
         concurrency=concurrency,
         progress_callback=lambda snapshot: _report_progress(
@@ -66,9 +60,13 @@ def run_taxonomy_suggestion_job(
         ),
         cancel_requested=context.is_cancel_requested,
     )
+    if operation == "retry":
+        result = service.retry_failed(run_id, gateway, proposal_ids=context.payload.get("proposal_ids"), **options)
+    else:
+        result = service.process_run(run_id, gateway, **options)
     summary = _safe_summary(result, operation=operation)
     if context.is_cancel_requested():
-        context.raise_if_cancelled()
+        raise JobCancellationRequested(f"job {context.job_id} cancellation requested", result=summary)
     context.report(
         1.0,
         _JOB_STAGE,
@@ -78,14 +76,20 @@ def run_taxonomy_suggestion_job(
 
 
 class _LazySuggestionGateway:
-    def __init__(self, factory: Callable[[], Any]) -> None:
+    def __init__(self, factory: Callable[[], Any], archive) -> None:
         self._factory = factory
         self._service: Any | None = None
         self._lock = threading.Lock()
+        self._archive = archive
 
     def suggest_taxonomy_reviews(
         self,
         batch: Sequence[Mapping[str, Any]],
+        *,
+        operation_id: str,
+        request_id: str,
+        should_stop: Callable[[], bool],
+        before_send: Callable[[], None],
     ) -> Sequence[Mapping[str, Any]]:
         service = self._service
         if service is None:
@@ -98,7 +102,8 @@ class _LazySuggestionGateway:
             raise RuntimeError(
                 "taxonomy suggestion model service is unavailable"
             )
-        return suggest(batch)
+        return suggest(batch, archive=self._archive, operation_id=operation_id,
+                       request_id=request_id, should_stop=should_stop, before_send=before_send)
 
 
 def _report_progress(

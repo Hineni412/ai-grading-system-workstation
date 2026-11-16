@@ -42,8 +42,13 @@ class ReportRepository:
             return None
         return str(row["rubric_path"])
 
-    def session_report_snapshot(self, session_id: int, *, include_answer_evidence: bool = True,
-                                evidence_question_ids: tuple[str, ...] | None = None) -> SessionReportSnapshot:
+    def session_report_snapshot(
+        self, session_id: int, *, include_answer_evidence: bool = True,
+        evidence_question_ids: tuple[str, ...] | None = None,
+        include_secondary_errors: bool = False,
+        scores_only: bool = False,
+        answer_student_id: int | None = None,
+    ) -> SessionReportSnapshot:
         connection = self._session.connection
         session_row = connection.execute(
             """
@@ -53,10 +58,11 @@ class ReportRepository:
             """,
             (int(session_id),),
         ).fetchone()
-        raw_payload = "sr.raw_json" if include_answer_evidence else (
+        without_answers = (
             "CASE WHEN json_valid(sr.raw_json) THEN "
             "json_remove(sr.raw_json, '$.detail_metadata', '$.grading_details') ELSE sr.raw_json END"
         )
+        raw_payload = "sr.raw_json" if include_answer_evidence else without_answers
         raw_params: list[Any] = []
         if include_answer_evidence and evidence_question_ids is not None:
             from backend.question_id_contract import question_id_coordinates
@@ -81,6 +87,9 @@ class ReportRepository:
                         WHERE d.type='object' AND json_extract(d.value, '$.question_id')
                             IN (SELECT value FROM json_each(?))))) ELSE sr.raw_json END"""
                 raw_params = [json.dumps(selected_keys), json.dumps(selected_keys)]
+        if include_answer_evidence and answer_student_id is not None:
+            raw_payload = f"CASE WHEN sr.student_id = ? THEN {raw_payload} ELSE {without_answers} END"
+            raw_params.insert(0, answer_student_id)
         result_rows = connection.execute(
             f"""
             SELECT
@@ -119,30 +128,26 @@ class ReportRepository:
             """,
             (int(session_id),),
         ).fetchall()
-        detail_rows = connection.execute(
-            """
-            SELECT
-                sr.id AS result_id,
-                sr.student_id,
-                s.student_code,
-                s.name AS student_name,
-                s.class_name,
-                sd.question_id,
-                sd.score_awarded,
-                sd.ai_score_awarded,
-                sd.deduction_reason,
-                sd.knowledge_ids,
-                sd.error_category,
-                sd.error_summary,
-                sd.confidence_score
-            FROM session_details sd
-            JOIN session_results sr ON sr.id = sd.result_id
-            JOIN students s ON s.id = sr.student_id
-            WHERE sr.session_id = ?
-            ORDER BY sr.id ASC, sd.id ASC
-            """,
-            (int(session_id),),
-        ).fetchall()
+        results = [dict(row) for row in result_rows]
+        if scores_only:
+            from backend.scan_grading.grading_completeness import safe_json_loads, saved_grading_completeness
+
+            legacy_results = []
+            for result in results:
+                payload = safe_json_loads(result["raw_json"])
+                result["raw_json"] = payload
+                if saved_grading_completeness(payload) is None:
+                    legacy_results.append(result["result_id"])
+            details = [
+                dict(row) for row in connection.execute(
+                    """SELECT result_id,question_id,score_awarded FROM session_details
+                       WHERE result_id IN (SELECT value FROM json_each(?))
+                       ORDER BY result_id,id""",
+                    (json.dumps(legacy_results),),
+                )
+            ] if legacy_results else []
+        else:
+            details = self._question_details(session_id, include_secondary_errors=include_secondary_errors)
         lock_rows = connection.execute(
             """
             SELECT
@@ -164,8 +169,6 @@ class ReportRepository:
             """,
             (int(session_id),),
         ).fetchall()
-        results = [dict(row) for row in result_rows]
-        details = [_detail_with_knowledge_ids(row) for row in detail_rows]
         locks = [dict(row) for row in lock_rows]
         result_student_ids = {int(row["student_id"]) for row in results}
         manual_locks = [
@@ -185,6 +188,40 @@ class ReportRepository:
             details=details,
             locks=locks,
         )
+
+    def _question_details(self, session_id: int, *, include_secondary_errors: bool) -> list[dict[str, Any]]:
+        secondary_errors_column = ", sd.secondary_errors_json" if include_secondary_errors else ""
+        detail_rows = self._session.connection.execute(
+            f"""
+            SELECT
+                sr.id AS result_id,
+                sr.student_id,
+                s.student_code,
+                s.name AS student_name,
+                s.class_name,
+                sd.question_id,
+                sd.score_awarded,
+                sd.ai_score_awarded,
+                sd.deduction_reason,
+                sd.knowledge_ids,
+                sd.error_category,
+                sd.error_summary,
+                sd.confidence_score{secondary_errors_column}
+            FROM session_details sd
+            JOIN session_results sr ON sr.id = sd.result_id
+            JOIN students s ON s.id = sr.student_id
+            WHERE sr.session_id = ?
+            ORDER BY sr.id ASC, sd.id ASC
+            """,
+            (int(session_id),),
+        ).fetchall()
+        details = [_detail_with_knowledge_ids(row) for row in detail_rows]
+        if include_secondary_errors:
+            from backend.repositories.results import _parse_secondary_errors
+
+            for detail in details:
+                detail["secondary_errors"] = _parse_secondary_errors(detail.pop("secondary_errors_json"))
+        return details
 
 
 def _synthesize_manual_results(
@@ -265,20 +302,21 @@ class ReportRepositoryGateway:
         question_bank_path: Path | None = None,
         include_answer_evidence: bool = True,
         evidence_question_ids: tuple[str, ...] | None = None,
+        include_secondary_errors: bool = False,
+        scores_only: bool = False,
+        answer_student_id: int | None = None,
     ) -> SessionReportSnapshot:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
                 snapshot = ReportRepository(session).session_report_snapshot(
                     session_id, include_answer_evidence=include_answer_evidence,
                     evidence_question_ids=evidence_question_ids,
+                    include_secondary_errors=include_secondary_errors,
+                    scores_only=scores_only, answer_student_id=answer_student_id,
                 )
         backfill: dict[str, list[dict[str, str]]] = {}
         assessments: dict[str, dict[str, Any]] = {}
         if question_bank_path is not None:
-            backfill = load_question_bank_knowledge_backfill(
-                Path(question_bank_path),
-                int(session_id),
-            )
             from path_manager import resolve_stored_file_path
             from backend.question_id_contract import canonicalize_question_document
             try:
@@ -289,10 +327,9 @@ class ReportRepositoryGateway:
                 rubric = canonicalize_question_document(json.loads(rubric_path.read_text(encoding="utf-8")))
             except (OSError, ValueError, TypeError):
                 rubric = {}
-            overrides, assessments = load_question_bank_part_context(
+            backfill, assessments = load_session_report_knowledge(
                 Path(question_bank_path), int(session_id), rubric,
             )
-            backfill.update(overrides)
         if not backfill:
             return snapshot
         return SessionReportSnapshot(
@@ -396,8 +433,8 @@ def _knowledge_leaf_label(tag_path: str) -> str:
     return ""
 
 
-def load_question_bank_part_context(
-    question_bank_path: Path, session_id: int, rubric: dict[str, Any],
+def load_session_report_knowledge(
+    question_bank_path: Path, session_id: int, rubric: dict[str, Any], *, projection=None,
 ) -> tuple[dict[str, list[dict[str, str]]], dict[str, dict[str, Any]]]:
     """Use the same exact part/source matching as the knowledge heatmap."""
     from integration.question_tag_projection_service import QuestionTagProjectionService
@@ -415,17 +452,22 @@ def load_question_bank_part_context(
             # Missing rubric/parts cannot justify falling back to parent tags.
             if not rubric:
                 return overrides, {}
-            projection = QuestionTagProjectionService(
-                question_bank_path, external_connection=connection,
-            ).project_session(grading_session_id=session_id, rubric=rubric)
+            if projection is None:
+                projection = QuestionTagProjectionService(
+                    question_bank_path, external_connection=connection,
+                ).project_session(grading_session_id=session_id, rubric=rubric)
+            parts = [item for item in projection.items if item.assessment.get("granularity") == "part"]
+            keys = {key for item in parts for key in item.tags.get("knowledge_point", ())}
             names = {
                 str(row["stable_key"]): str(row["display_name"])
-                for row in connection.execute("SELECT stable_key,display_name FROM knowledge_tag_identities")
+                for row in connection.execute(
+                    "SELECT stable_key,display_name FROM knowledge_tag_identities "
+                    "WHERE stable_key IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(keys)),),
+                )
             }
         assessments = {}
-        for item in projection.items:
-            if item.assessment.get("granularity") != "part":
-                continue
+        for item in parts:
             # An explicit empty list prevents old parent/rubric tags from being
             # spread across parts whose historical source cannot be matched.
             overrides[item.item_ref] = [
@@ -435,7 +477,7 @@ def load_question_bank_part_context(
             assessments[item.item_ref] = dict(item.assessment)
         return overrides, assessments
     except (sqlite3.Error, OSError, ValueError, KeyError):
-        return {}, {}
+        return load_question_bank_knowledge_backfill(question_bank_path, session_id), {}
 
 
 __all__ = [
@@ -443,4 +485,5 @@ __all__ = [
     "ReportRepositoryGateway",
     "SessionReportSnapshot",
     "load_question_bank_knowledge_backfill",
+    "load_session_report_knowledge",
 ]

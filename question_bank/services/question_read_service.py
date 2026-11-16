@@ -1596,6 +1596,8 @@ class QuestionBankReadService:
     def session_analysis_status(
         self,
         grading_session_id: int,
+        *,
+        include_question_ids: bool = False,
     ) -> dict[str, Any]:
         """Return the current saved projections for a grading session's linked questions."""
 
@@ -1624,6 +1626,9 @@ class QuestionBankReadService:
             ).fetchall()
             materials = self._analysis_materials(conn, [int(row["id"]) for row in rows])
             items = [dict(row, **materials[int(row["id"])]) for row in rows]
+        tagged_ids = [int(item["id"]) for item in items if item["difficulty_ready"] and item["tags_ready"]]
+        evidence_ids = [int(item["id"]) for item in items if item["evidence_ready"]]
+        criteria_ids = [int(item["id"]) for item in items if item["criteria_ready"]]
         incomplete = [
             item
             for item in items
@@ -1636,18 +1641,17 @@ class QuestionBankReadService:
         ]
         return {
             "question_count": len(items),
-            "tagged_count": sum(
-                bool(item["difficulty_ready"]) and bool(item["tags_ready"])
-                for item in items
-            ),
-            "evidence_count": sum(bool(item["evidence_ready"]) for item in items),
-            "criteria_count": sum(bool(item["criteria_ready"]) for item in items),
+            "tagged_count": len(tagged_ids),
+            "evidence_count": len(evidence_ids),
+            "criteria_count": len(criteria_ids),
             "complete_count": len(items) - len(incomplete),
             "incomplete_question_ids": [int(item["id"]) for item in incomplete],
             "incomplete_source_refs": [
                 str(item["question_number"] or f"Q{item['id']}")
                 for item in incomplete
             ],
+            **({"tagged_question_ids": tagged_ids, "evidence_question_ids": evidence_ids,
+                "criteria_question_ids": criteria_ids} if include_question_ids else {}),
         }
 
     def _read_filter_parts(self, filters: QuestionReadFilters, *, taxonomy_expansions: dict[str, tuple[str, ...]] | None = None):

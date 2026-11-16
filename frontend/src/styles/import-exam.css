@@ -79,8 +79,8 @@
   background: transparent;
 }
 .config-intake-bar--import > .import-draft + .import-source {
-  margin-block-start: 20px;
-  padding-block-start: 20px;
+  margin-block-start: var(--space-4);
+  padding-block-start: var(--space-4);
   border-block-start: var(--border-width) solid var(--color-border-subtle);
 }
 
@@ -94,19 +94,18 @@
 .import-draft__field--date strong { display: flex; align-items: center; min-height: var(--control-height-small); font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); color: var(--color-text-primary); }
 .import-draft__save { justify-self: end; }
 
-.import-section-heading--small { margin-block-end: var(--space-3); }
-.import-section-heading--small h3 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
-.import-section-heading--small .app-segmented { flex-shrink: 0; }
-
-/* 导入准备页：吸底动作槽（槽位吸底，内部条不吸底） */
-.import-action-slot { position: sticky; bottom: 0; z-index: 8; }
-.import-action-slot .import-sticky-bar { position: static; margin-block-start: var(--space-4); }
-.import-sticky-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+/* 导入准备页的操作条随内容取宽，由槽位吸底。 */
+.import-action-slot { position: sticky; bottom: 0; z-index: 8; inline-size: fit-content; max-inline-size: 100%; margin-inline-start: auto; }
+.import-action-slot .import-action-bar { position: relative; flex-wrap: wrap; }
+.import-action-bar .import-sticky-bar__status { flex-wrap: wrap; }
+.import-action-bar .import-sticky-bar__actions { max-inline-size: 100%; }
+.import-sticky-bar__body { min-width: 0; max-inline-size: 60ch; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
 .import-sticky-bar__sub { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .import-sticky-bar__sub.is-warning { color: var(--color-warning); }
 .import-sticky-bar__sub svg { width: 14px; height: 14px; flex: none; }
 .import-action-bar__progress {
-  position: absolute; inset-block-start: -1px; inset-inline: -1px;
+  position: absolute; inset-block-start: 0; inset-inline-start: 0;
+  inline-size: 100%;
   height: 3px; border-radius: var(--radius-panel) var(--radius-panel) 0 0;
   appearance: none; overflow: hidden;
 }
@@ -146,30 +145,21 @@
 .import-workspace .import-actions-bar > p { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 
 /* 已有来源时的文件摘要行（上传与拆题） */
-.import-file-summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
-.import-file-summary > svg { width: 22px; height: 22px; flex: none; color: var(--color-accent); }
-.import-file-summary__names { min-width: 0; flex: 1; }
-.import-file-summary__names strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
+.import-file-summary { inline-size: fit-content; max-inline-size: 100%; }
+.import-file-summary__names { min-width: 0; max-inline-size: 60ch; }
+.import-file-summary__names strong { display: block; overflow-wrap: anywhere; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
 .import-file-summary__names p { margin: 0; overflow-wrap: anywhere; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 
-.import-source__files { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
-.import-source__files.is-separate { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .import-file-picker { display: flex; align-items: center; gap: var(--space-4); min-width: 0; min-height: 104px; padding: var(--space-4) var(--space-5); border: var(--border-width) dashed var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
-.import-file-picker.has-file { border-style: solid; background: var(--color-success-subtle); }
 .import-file-picker > svg { width: 24px; height: 24px; flex: none; align-self: center; color: var(--color-accent); }
 .import-file-picker > div { min-width: 0; flex: 1; }
 .import-file-picker strong { overflow-wrap: anywhere; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
 .import-workspace .import-file-picker p { margin-block-start: var(--space-1); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .import-file-picker .app-button { flex: none; }
-.import-workspace .import-source__current { margin-block-start: var(--space-3); overflow-wrap: anywhere; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.import-workspace .import-inline-note { display: flex; align-items: flex-start; gap: var(--space-2); margin-block: var(--space-3); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.import-inline-note svg { width: 16px; height: 16px; flex: none; margin-block-start: 2px; }
 
 /* 分析并入库：范围行与结果指标 */
 .import-scope-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-block-start: var(--space-3); }
 .import-scope-row__count { font-size: var(--font-size-dense); }
-.import-scope-row__volume { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
-.import-scope-row__volume .app-select { max-width: 220px; }
 .import-scope-row__reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 /* 导入成绩页：整块面板内的编号分区 */
 .import-scores .import-panel { padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
@@ -203,7 +193,6 @@
   .import-workspace .page-header__actions { flex: 1 1 100%; justify-content: flex-start; width: 100%; }
   .import-workspace .config-stage-rail { max-width: 100%; overflow-x: auto; }
   .import-section-heading { flex-wrap: wrap; gap: var(--space-3); }
-  .import-source__files.is-separate { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .config-intake-bar--import, .import-details-panel { padding: var(--space-4); }

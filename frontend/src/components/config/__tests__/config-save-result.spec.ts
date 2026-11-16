@@ -8,12 +8,16 @@ import type {
   ConfigEditorResponse,
   ConfigEditorSaveRequest,
   ConfigEditorSaveResponse,
+  ConfigSource,
 } from '../../../api/config-workspace'
 import { ApiError } from '../../../api/errors'
 import type { JobResponse } from '../../../api/jobs'
-import { useConfigWorkspaceStore } from '../../../stores/config-workspace'
+import type { RegionReadiness } from '../../../api/template-regions'
+import { CONFIG_WORKSPACE_STORAGE_KEY, useConfigWorkspaceStore } from '../../../stores/config-workspace'
+import { useJobStore } from '../../../stores/jobs'
 import { useSessionStore } from '../../../stores/session'
 import SessionConfigView from '../../../views/SessionConfigView.vue'
+import { taskDetail } from '../../shell/task-center-format'
 
 function editor(answer = '旧答案', revision = 'a'): ConfigEditorResponse {
   return {
@@ -48,10 +52,12 @@ async function settle(): Promise<void> {
 
 async function mountView(options: {
   saver: (sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>
-  loader?: (sessionId: number) => Promise<ConfigEditorResponse>
+  loader?: (sessionId: number, signal?: AbortSignal, evidenceOperationId?: string) => Promise<ConfigEditorResponse>
+  readinessLoader?: (sessionId: number) => Promise<RegionReadiness>
   generator?: (sessionId: number, request: unknown) => Promise<JobResponse>
   initialEditor?: ConfigEditorResponse
   originalScores?: boolean
+  persistedWorkspace?: string
 }) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/sessions', component: SessionConfigView }] })
   await router.push('/sessions')
@@ -66,21 +72,39 @@ async function mountView(options: {
   })
   const workspace = useConfigWorkspaceStore(pinia)
   workspace.selectSession(7)
-  workspace.setSource({ session_id: 7, source_id: 'e'.repeat(32), source_revision: 'f'.repeat(64),
+  const workspaceSource = { session_id: 7, source_id: 'e'.repeat(32), source_revision: 'f'.repeat(64),
     safe_filename: '数学卷.pdf', suffix: '.pdf', size_bytes: 12, sha256_prefix: 'c'.repeat(12),
     parse_state: 'ready', questions: [{ question_id: 'Q12', question_type: 'proof',
       question_preview: '证明题', answer_preview: '', answer_present: false, needs_review: false,
-      local_answer_trusted: false, has_question_asset: false, has_answer_asset: false }] })
+      local_answer_trusted: false, has_question_asset: false, has_answer_asset: false }] } satisfies ConfigSource
+  workspace.setSource(workspaceSource)
   workspace.setEditor(options.initialEditor ?? editor())
+  if (options.persistedWorkspace !== undefined) {
+    localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, options.persistedWorkspace)
+    await workspace.hydrateSafeIndex([7], 7, {
+      loadActiveSource: async () => workspaceSource,
+      loadSource: async () => workspaceSource,
+      loadEditor: options.loader,
+    }, false)
+    await workspace.hydrateSafeIndex([7], 7, {
+      loadActiveSource: async () => workspaceSource,
+      loadSource: async () => workspaceSource,
+      loadEditor: options.loader,
+    })
+  }
   const host = document.createElement('div')
   document.body.append(host)
-  const app = createApp(SessionConfigView, { editorSaver: options.saver, editorLoader: options.loader,
-    generationSubmitter: options.generator })
-  app.use(pinia)
-  app.use(router)
-  app.mount(host)
+  function mount() {
+    const app = createApp(SessionConfigView, { editorSaver: options.saver, editorLoader: options.loader,
+      generationSubmitter: options.generator, templateReadinessLoader: options.readinessLoader })
+    app.use(pinia)
+    app.use(router)
+    app.mount(host)
+    return () => app.unmount()
+  }
+  const unmount = mount()
   await nextTick()
-  return { host, workspace, unmount: () => app.unmount() }
+  return { host, workspace, mount, unmount, jobs: useJobStore(pinia) }
 }
 
 describe('ConfigSaveResult', () => {
@@ -132,8 +156,12 @@ describe('ConfigSaveResult', () => {
     unknown.total_score = null
     Object.assign(unknown.rows[0]!, { score: null, question_max_score: null, part_max_score: null, question_type: 'choice' })
     const authoritative = { ...unknown, revision: 'b'.repeat(64), rows: unknown.rows.map(row => ({ ...row, standard_answer: '本地答案' })) }
-    const loader = vi.fn(async () => authoritative)
-    const mounted = await mountView({ saver: vi.fn(async () => { throw timeout }), loader,
+    const loader = vi.fn<() => Promise<ConfigEditorResponse>>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(unknown)
+      .mockResolvedValueOnce(authoritative)
+    const saver = vi.fn(async () => { throw timeout })
+    const mounted = await mountView({ saver, loader,
       initialEditor: unknown, originalScores: true })
     mounted.host.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')!.click()
     await nextTick()
@@ -145,12 +173,156 @@ describe('ConfigSaveResult', () => {
     await settle()
 
     expect(loader).toHaveBeenCalledExactlyOnceWith(7)
+    expect(mounted.workspace.saveStatus).toBe('unknown')
+    expect(mounted.workspace.effectiveEditorRows[0]?.standard_answer).toBe('本地答案')
+    expect(mounted.workspace.selectSession(8, true)).toBe(false)
+    expect(mounted.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')?.disabled).toBe(true)
+    const check = mounted.host.querySelector<HTMLButtonElement>('button[name="核对本次保存"]')!
+    check.click()
+    await settle()
+    expect(mounted.host.textContent).toContain('尚未核对到本次保存结果')
+    expect(mounted.workspace.hasDirtyEditor).toBe(true)
+    expect(mounted.host.querySelector('button[name="继续本次保存"]')).not.toBeNull()
+    check.click()
+    await settle()
+
+    expect(loader.mock.calls).toEqual([[7], [7], [7]])
+    expect(saver).toHaveBeenCalledOnce()
     expect(mounted.workspace.hasDirtyEditor).toBe(false)
     expect(mounted.workspace.saveStatus).toBe('success')
     expect(mounted.workspace.editor?.rows[0]?.score).toBeNull()
     expect(mounted.workspace.effectiveTotalScore).toBeNull()
     expect(mounted.host.textContent).toContain('总分待确定')
     expect(mounted.host.textContent).not.toContain('本次修改未保存')
+    mounted.unmount()
+
+    window.history.replaceState(null, '', '/sessions')
+    const conflict = new ApiError({ kind: 'conflict', status: 409,
+      code: 'config_revision_conflict', message: 'conflict', details: {}, requestId: 'safe', retryable: false })
+    const continuedSave = vi.fn<(sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>>()
+      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(conflict)
+    const continuedRead = vi.fn<() => Promise<ConfigEditorResponse>>()
+      .mockResolvedValueOnce(editor())
+      .mockResolvedValueOnce(editor('本地答案', 'b'))
+    const noTemplate = vi.fn(async () => ({
+      session_id: 7, scoring_configured: true, template_present: false, template_ready: false,
+    }))
+    const continued = await mountView({ saver: continuedSave, loader: continuedRead, readinessLoader: noTemplate })
+    continued.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: '本地答案' })
+    await settle()
+    continued.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
+    await settle()
+    expect(continuedSave).toHaveBeenCalledOnce()
+    continued.host.querySelector<HTMLButtonElement>('button[name="继续本次保存"]')!.click()
+    expect(continuedSave.mock.calls[1]).toEqual(continuedSave.mock.calls[0])
+    expect(continued.workspace.selectSession(8, true)).toBe(false)
+    expect(continued.workspace.hasDirtyEditor).toBe(true)
+    await settle()
+    expect(continuedRead.mock.calls).toEqual([[7], [7]])
+    expect(continued.workspace.hasDirtyEditor).toBe(false)
+    expect(continued.host.querySelector('.config-save-result')?.textContent).toContain('请准备样卷')
+    continued.unmount()
+
+    const customRule = editor()
+    Object.assign(customRule.rows[0]!, { final_answer_rule: '原自定义写答规则', part_id: 'Q12' })
+    const defaultRule = editor('旧答案', 'b')
+    Object.assign(defaultRule.rows[0]!, { part_id: 'Q12',
+      final_answer_rule: '一般解答题需要写出最终答或明确结论；未写答/结论不完整，酌情扣1分' })
+    const resetRule = await mountView({ saver: vi.fn(async () => { throw timeout }),
+      loader: vi.fn(async () => defaultRule), initialEditor: customRule })
+    resetRule.workspace.updateEditor({ row_id: customRule.rows[0]!.row_id, final_answer_rule: '  ' })
+    await settle()
+    resetRule.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
+    await settle()
+    expect(resetRule.workspace.hasDirtyEditor).toBe(false)
+    expect(resetRule.workspace.editor?.rows[0]?.final_answer_rule).toBe(defaultRule.rows[0]?.final_answer_rule)
+    resetRule.unmount()
+
+    const operationId = 'test-scoring-save'
+    const crossBankCommand: ConfigEditorCommand = {
+      kind: 'replace_question_structure', question_id: 'Q12',
+      parts: [{ part_id: 'P1', steps: [{ step_id: 'S1', score: 100, core_goal: '题库判定点' }] }],
+      sync_evidence: { operation_id: operationId, evidence_version_id: 'test-version' },
+    }
+    const bankOnly = { ...editor(), evidence_save: { bank_saved: true, config_saved: false } }
+    const crossBankLoader = vi.fn<() => Promise<ConfigEditorResponse>>()
+      .mockResolvedValueOnce({ ...editor(), evidence_save: { bank_saved: true, config_saved: true } })
+      .mockResolvedValueOnce({ ...editor('本场答案', 'b'), evidence_save: { bank_saved: true, config_saved: true } })
+    const alreadyBound = await mountView({ saver: vi.fn(async () => { throw timeout }), loader: crossBankLoader })
+    alreadyBound.workspace.addEditorCommand(crossBankCommand)
+    await settle()
+    alreadyBound.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
+    await settle()
+    expect(alreadyBound.workspace.hasDirtyEditor).toBe(true)
+    expect(alreadyBound.workspace.editor?.revision).toBe(editor().revision)
+    expect(alreadyBound.host.querySelector('button[name="核对本次保存"]')).not.toBeNull()
+    expect(alreadyBound.host.querySelector('button[name="继续保存本场评分依据"]')).toBeNull()
+    alreadyBound.host.querySelector<HTMLButtonElement>('button[name="核对本次保存"]')!.click()
+    await settle()
+    expect(alreadyBound.workspace.editor?.revision).toBe('b'.repeat(64))
+    expect(alreadyBound.workspace.hasDirtyEditor).toBe(false)
+    alreadyBound.unmount()
+    const partialSaveLoader = vi.fn(async () => bankOnly)
+    const busy = new ApiError({ kind: 'conflict', status: 409, code: 'config_generation_in_progress',
+      message: '当前考试有任务正在运行', details: { session_id: 7 }, requestId: 'test-busy', retryable: false })
+    const crossBankSaver = vi.fn<(sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>>()
+      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValueOnce(saved('本场答案', 'reconfirm_required'))
+    const readinessLoader = vi.fn<() => Promise<RegionReadiness>>()
+      .mockResolvedValueOnce({ session_id: 7, scoring_configured: true, template_present: true, template_ready: true })
+      .mockRejectedValue(timeout)
+    const scan = await mountView({ saver: crossBankSaver, loader: partialSaveLoader, readinessLoader })
+    scan.workspace.addEditorCommand(crossBankCommand)
+    await settle()
+    scan.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
+    await settle()
+    expect(partialSaveLoader).toHaveBeenCalledExactlyOnceWith(7, undefined, operationId)
+    expect(scan.host.textContent).toContain('题库判定资料已保存。本场评分依据待保存。')
+    expect(crossBankSaver).toHaveBeenCalledOnce()
+    scan.host.querySelector<HTMLButtonElement>('button[name="继续保存本场评分依据"]')!.click()
+    await settle()
+    expect(crossBankSaver.mock.calls[1]).toEqual(crossBankSaver.mock.calls[0])
+    expect(scan.host.textContent).toContain('题库判定资料已保存。本场评分依据待保存。')
+    expect(scan.host.textContent).toContain('请等任务结束后继续保存。')
+    expect(scan.workspace.editorCommands).toEqual([crossBankCommand])
+    const persisted = localStorage.getItem(CONFIG_WORKSPACE_STORAGE_KEY)!
+    expect(JSON.parse(persisted)).toMatchObject({ sessionId: 7, pendingEvidenceOperationId: operationId })
+    expect(persisted).not.toContain('题库判定点')
+    expect(persisted).not.toContain('test-version')
+    scan.unmount()
+
+    const request = crossBankSaver.mock.calls[0]![1]
+    const resumedLoader = vi.fn(async (_session: number, _signal?: AbortSignal, id?: string) => id
+      ? { ...editor(), evidence_save: { ...bankOnly.evidence_save, request } } : editor())
+    const resumed = await mountView({ saver: crossBankSaver, loader: resumedLoader, persistedWorkspace: persisted, readinessLoader })
+    expect(resumedLoader).toHaveBeenCalledWith(7, undefined, operationId)
+    expect(resumed.workspace.editorCommands).toEqual([crossBankCommand])
+    expect(crossBankSaver).toHaveBeenCalledTimes(2)
+    resumed.host.querySelector<HTMLButtonElement>('button[name="继续保存本场评分依据"]')!.click()
+    await settle()
+    expect(crossBankSaver).toHaveBeenCalledTimes(3)
+    expect(crossBankSaver.mock.calls[2]).toEqual(crossBankSaver.mock.calls[0])
+    expect(resumed.workspace.hasDirtyEditor).toBe(false)
+    expect(JSON.parse(localStorage.getItem(CONFIG_WORKSPACE_STORAGE_KEY)!)).not.toHaveProperty('pendingEvidenceOperationId')
+    expect(resumed.host.querySelector('.config-save-result')?.textContent).toContain('评分依据已保存。')
+    expect(resumed.host.querySelector('.config-save-result')?.textContent).toContain('请重新确认题框')
+    expect(resumed.host.querySelector('a[href$="/grading-run"]')).toBeNull()
+    resumed.unmount()
+
+    const missingLoad = vi.fn(async (_session: number, _signal?: AbortSignal, id?: string) => id
+      ? { ...editor(), evidence_save: { bank_saved: false, config_saved: false } } : editor())
+    const missingSaver = vi.fn(async () => saved())
+    const missing = await mountView({ saver: missingSaver, loader: missingLoad, persistedWorkspace: persisted })
+    expect(missing.host.querySelector('button[name="继续本次保存"]')).toBeNull()
+    expect(missing.host.querySelector('button[name="继续保存本场评分依据"]')).toBeNull()
+    missing.host.querySelector<HTMLButtonElement>('button[name="退出本次核对"]')!.click()
+    await settle()
+    expect(missingSaver).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(CONFIG_WORKSPACE_STORAGE_KEY)!)).not.toHaveProperty('pendingEvidenceOperationId')
+    expect(missing.workspace.hasDirtyEditor).toBe(false)
+    missing.unmount()
   })
 
   it('does not let an old save replace edits made after that request started', async () => {
@@ -170,6 +342,7 @@ describe('ConfigSaveResult', () => {
       { row_id: 'row-q12-p1-s1', standard_answer: 'newer draft' },
     ])
     expect(mounted.workspace.editor?.rows[0]?.standard_answer).toBe('旧答案')
+    expect(mounted.workspace.hasPendingSubmission).toBe(false)
     mounted.unmount()
 
     // 结构命令接管该题全部待保存行编辑；撤销命令后未保存状态按剩余编辑重算。
@@ -217,6 +390,70 @@ describe('ConfigSaveResult', () => {
     mounted.workspace.removeStructureCommand('Q-B')
     expect(mounted.workspace.editorCommands).toEqual([])
     expect(mounted.workspace.hasDirtyEditor).toBe(false)
+
+    const job: JobResponse = {
+      id: 1, job_type: 'config_generation', payload: { session_id: 7 },
+      status: 'failed', progress: 1, stage: 'config_mapping', detail: '', error: null,
+      cancel_requested: false, created_at: '', started_at: null, updated_at: '', finished_at: null,
+      result: { outcome: 'complete', config_saved: true, mapping_status: 'reconfirm_required' },
+    }
+    const delayedReplacement = deferred<ConfigEditorResponse>()
+    const editorLoader = vi.fn<() => Promise<ConfigEditorResponse>>()
+      .mockResolvedValueOnce(editor('后台已保存的新答案', 'b'))
+      .mockImplementationOnce(() => delayedReplacement.promise)
+    const reopened = await mountView({ saver: vi.fn(async () => saved()), loader: editorLoader })
+    reopened.unmount()
+    reopened.jobs.track(job)
+    reopened.workspace.attachJob(job.id, reopened.workspace.captureGenerationContext())
+    const unmountReopened = reopened.mount()
+    await settle()
+    expect(editorLoader).toHaveBeenCalledExactlyOnceWith(7)
+    expect(reopened.workspace.editor?.rows[0]?.standard_answer).toBe('后台已保存的新答案')
+    unmountReopened()
+    const unmountAgain = reopened.mount()
+    await settle()
+    expect(editorLoader).toHaveBeenCalledOnce()
+
+    reopened.jobs.track({ ...job, id: 2 })
+    reopened.workspace.attachJob(2, reopened.workspace.captureGenerationContext())
+    await settle()
+    reopened.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: '读取期间输入的草稿' })
+    delayedReplacement.resolve(editor('迟到的读取结果', 'c'))
+    await settle()
+    expect(reopened.workspace.effectiveEditorRows[0]?.standard_answer).toBe('读取期间输入的草稿')
+    expect(reopened.workspace.editor?.revision).toBe('b'.repeat(64))
+    unmountAgain()
+
+    const history = { ...job, status: 'succeeded', result: { ...job.result, outcome: 'stale' } } satisfies JobResponse
+    const manualEditor = editor('后来手动保存的答案', 'd')
+    const supersededRead = deferred<ConfigEditorResponse>()
+    const staleLoader = vi.fn(() => supersededRead.promise)
+    const manual = await mountView({ saver: vi.fn(async () => saved()), loader: staleLoader,
+      initialEditor: manualEditor, readinessLoader: async () => ({
+        session_id: 7, scoring_configured: true, template_present: true, template_ready: false,
+      }) })
+    manual.unmount()
+    manual.jobs.track(history)
+    manual.workspace.attachJob(job.id, manual.workspace.captureGenerationContext())
+    const unmountManual = manual.mount()
+    await settle()
+    expect(staleLoader).not.toHaveBeenCalled()
+    expect(manual.workspace.editor?.revision).toBe(manualEditor.revision)
+    expect(manual.workspace.editor?.rows[0]?.standard_answer).toBe('后来手动保存的答案')
+    expect(manual.host.querySelector('a[href$="/regions"]')?.textContent).toContain('继续标定')
+    expect(manual.jobs.jobs[job.id]?.result.config_saved).toBe(true)
+    expect(taskDetail(history)).toBe('本场评分依据已变化，原任务停止处理题框。')
+
+    manual.jobs.track({ ...job, id: 2 })
+    manual.workspace.attachJob(2, manual.workspace.captureGenerationContext())
+    await settle()
+    expect(staleLoader).toHaveBeenCalledExactlyOnceWith(7)
+    manual.jobs.track({ ...history, id: 2 })
+    supersededRead.resolve(editor('已经被替代的评分依据', 'b'))
+    await settle()
+    expect(manual.workspace.editor?.revision).toBe(manualEditor.revision)
+    expect(manual.host.querySelector('a[href$="/regions"]')?.textContent).toContain('继续标定')
+    unmountManual()
   })
 
 })

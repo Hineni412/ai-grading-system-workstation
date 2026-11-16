@@ -69,3 +69,4 @@ class LessonSave(LessonRevision):
 
 class LessonRefresh(LessonRevision):
     source_id: str | None = None
+    sync_scores: bool = False

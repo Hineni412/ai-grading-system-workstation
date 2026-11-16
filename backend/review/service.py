@@ -141,11 +141,26 @@ class ReviewApplicationService:
         session: dict[str, Any],
         *,
         requested_question_id: str | None = None,
+        requested_student_id: int | None = None,
         needs_review_only: bool = False,
         scope: str | None = None,
         manual_context: dict[str, Any] | None = None,
         include_evidence: bool = True,
     ) -> list[ReviewItem]:
+        def load_items() -> list[ReviewItem]:
+            return self._list_items_uncached(
+                int(session_id),
+                session,
+                requested_question_id=requested_question_id,
+                requested_student_id=requested_student_id,
+                needs_review_only=needs_review_only,
+                scope=scope,
+                manual_context=manual_context,
+                include_evidence=include_evidence,
+            )
+
+        if requested_student_id is not None:
+            return load_items()
         key = (
             "review-list-items",
             str(Path(self.db.db_path).resolve(strict=False)),
@@ -165,15 +180,7 @@ class ReviewApplicationService:
             _LIST_ITEMS_CACHE,
             key,
             lambda: self._list_items_token(session),
-            lambda: self._list_items_uncached(
-                int(session_id),
-                session,
-                requested_question_id=requested_question_id,
-                needs_review_only=needs_review_only,
-                scope=scope,
-                manual_context=manual_context,
-                include_evidence=include_evidence,
-            ),
+            load_items,
         )
 
     def _list_items_token(self, session: dict[str, Any]) -> tuple | None:
@@ -200,11 +207,15 @@ class ReviewApplicationService:
         session: dict[str, Any],
         *,
         requested_question_id: str | None = None,
+        requested_student_id: int | None = None,
         needs_review_only: bool = False,
         scope: str | None = None,
         manual_context: dict[str, Any] | None = None,
         include_evidence: bool = True,
     ) -> list[ReviewItem]:
+        normalized_scope = str(scope or "").strip()
+        if normalized_scope not in {"", "teacher_pending", "ungraded", "ai_review", "teacher_final", "all"}:
+            raise ReviewValidationError("Unsupported review scope.")
         (
             score_map,
             question_catalog,
@@ -214,7 +225,9 @@ class ReviewApplicationService:
         ) = (
             _load_scoring_item_map(session, self.db)
         )
-        raw_rows = self.db.reviews.get_session_review_rows(int(session_id))
+        raw_rows = self.db.reviews.get_session_review_rows(
+            int(session_id), include_evidence=include_evidence, student_id=requested_student_id,
+        )
         if manual_context is not None:
             items = self._list_unified_items(
                 int(session_id),
@@ -226,7 +239,10 @@ class ReviewApplicationService:
                 question_type_by_id,
                 combined_groups,
                 requested_question_id=requested_question_id,
+                requested_student_id=requested_student_id,
                 include_evidence=include_evidence,
+                ai_review_only=not include_evidence and normalized_scope == "ai_review",
+                teacher_pending_only=not include_evidence and normalized_scope == "teacher_pending",
             )
         else:
             items = [
@@ -246,16 +262,6 @@ class ReviewApplicationService:
                 is not None
             ]
 
-        normalized_scope = str(scope or "").strip()
-        if normalized_scope not in {
-            "",
-            "teacher_pending",
-            "ungraded",
-            "ai_review",
-            "teacher_final",
-            "all",
-        }:
-            raise ReviewValidationError("Unsupported review scope.")
         filtered_items = [
             item
             for item in items
@@ -303,12 +309,7 @@ class ReviewApplicationService:
             metadata = _detail_metadata_for_qid(raw_json, question_id)
         else:
             # Counts and write validation need flags, not every student's proof.
-            metadata_map = raw_json.get("detail_metadata") or {}
-            direct = metadata_map.get(question_id) if isinstance(metadata_map, dict) else None
-            metadata = {
-                key: direct.get(key) is True
-                for key in ("need_review", "needs_human_review")
-            } if isinstance(direct, dict) else {}
+            metadata = _compact_review_metadata(raw_json, question_id)
         ai_score = row.get("ai_score_awarded")
         if ai_score is not None:
             metadata["ai_score_awarded"] = float(ai_score)
@@ -318,17 +319,7 @@ class ReviewApplicationService:
             else []
         )
         confidence = _clean_confidence(row.get("confidence_score"))
-        needs_review = _is_substantive_review_reason(
-            str(row.get("deduction_reason") or ""),
-            str(row.get("error_category") or ""),
-            confidence,
-            explicit_review=metadata.get("need_review") is True or metadata.get("needs_human_review") is True,
-            objective=(
-                question_type_by_id.get(question_id)
-                in {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}
-                or is_objective_detail(row)
-            ),
-        )
+        needs_review = _row_needs_ai_review(row, question_type_by_id.get(question_id), metadata)
         detail_id = int(row.get("detail_id") or 0)
         student_id = int(row.get("student_id") or 0)
         if detail_id <= 0 or student_id <= 0:
@@ -377,17 +368,22 @@ class ReviewApplicationService:
         combined_groups: list[dict[str, Any]],
         *,
         requested_question_id: str | None = None,
+        requested_student_id: int | None = None,
         include_evidence: bool = True,
+        ai_review_only: bool = False,
+        teacher_pending_only: bool = False,
     ) -> list[ReviewItem]:
         scan_batch_id = str(manual_context.get("scan_batch_id") or "").strip()
         papers = [
             item
             for item in manual_context.get("papers", [])
             if isinstance(item, dict) and item.get("student_id") is not None
+            and (requested_student_id is None or int(item["student_id"]) == requested_student_id)
         ]
         locks = self.db.reviews.list_teacher_score_locks(
             session_id,
             scan_batch_id,
+            student_id=requested_student_id,
         )
         lock_by_key = {
             (int(item["student_id"]), str(item["question_id"])): item
@@ -434,7 +430,7 @@ class ReviewApplicationService:
             qid: score for qid, score in score_map.items()
             if requested_question_id is None or qid == requested_question_id
         }
-        needs_completeness_check = any(
+        needs_completeness_check = not ai_review_only and any(
             (int(paper["student_id"]), qid) not in ai_rows_by_key
             and (int(paper["student_id"]), qid) not in lock_by_key
             for paper in papers for qid in selected_scores
@@ -470,6 +466,7 @@ class ReviewApplicationService:
             for group in combined_groups
             for member in group["question_ids"]
         }
+        pending_only = ai_review_only or teacher_pending_only
         items: list[ReviewItem] = []
         for paper in papers:
             student_id = int(paper["student_id"])
@@ -483,7 +480,7 @@ class ReviewApplicationService:
                     # 满分/零分/可推算的学生成员明细照常显示。
                     entry = student_combined.get(group["group_id"])
                     if entry is not None:
-                        if group["group_id"] in emitted_groups:
+                        if pending_only or group["group_id"] in emitted_groups:
                             continue
                         emitted_groups.add(group["group_id"])
                         metadata = {
@@ -557,6 +554,21 @@ class ReviewApplicationService:
                 ai_result_conflict = len(matching_rows) > 1
                 row = matching_rows[0] if len(matching_rows) == 1 else None
                 lock = lock_by_key.get((student_id, question_id))
+                lock_scale_changed = bool(
+                    lock and (
+                        abs(float(lock.get("max_score") or 0) - float(max_score)) > 1e-6
+                        or float(lock.get("score_awarded") or 0) > float(max_score) + 1e-6
+                    )
+                )
+                if ai_review_only and (row is None or lock is not None):
+                    continue
+                if teacher_pending_only and lock is not None and not lock_scale_changed:
+                    continue
+                if pending_only and lock is None and row is not None and int(row.get("detail_id") or 0) > 0:
+                    stored_id = str(row.get("question_id") or "").strip()
+                    flags = _compact_review_metadata(row.get("raw_json"), stored_id)
+                    if not _row_needs_ai_review(row, question_type_by_id.get(stored_id), flags):
+                        continue
                 ai_item = (
                     self._review_item_from_ai_row(
                         session_id,
@@ -568,6 +580,8 @@ class ReviewApplicationService:
                     if row is not None
                     else None
                 )
+                if ai_review_only and (ai_item is None or not ai_item.needs_review):
+                    continue
                 metadata = dict(ai_item.metadata) if ai_item else {}
                 if row is not None:
                     metadata["stored_question_id"] = str(
@@ -601,18 +615,6 @@ class ReviewApplicationService:
                     or teacher_review.get("scan_batch_id") != scan_batch_id
                 ):
                     metadata.pop("teacher_review", None)
-                lock_scale_changed = bool(
-                    lock
-                    and (
-                        abs(
-                            float(lock.get("max_score") or 0)
-                            - float(max_score)
-                        )
-                        > 1e-6
-                        or float(lock.get("score_awarded") or 0)
-                        > float(max_score) + 1e-6
-                    )
-                )
                 if teacher_locked:
                     score_status = (
                         "failed"
@@ -752,18 +754,14 @@ class ReviewApplicationService:
         manual_context: dict[str, Any] | None = None,
     ) -> dict[str, int]:
         """Count the same AI-review items as list_questions without question models."""
-        question_ids: set[str] = set()
-        item_count = 0
-        for item in self.list_items(
+        items = self.list_items(
             session_id,
             session,
+            scope="ai_review",
             manual_context=manual_context,
             include_evidence=False,
-        ):
-            if item.score_status == "ai_review":
-                question_ids.add(item.question_id)
-                item_count += 1
-        return {"question_count": len(question_ids), "item_count": item_count}
+        )
+        return {"question_count": len({item.question_id for item in items}), "item_count": len(items)}
 
     def list_questions(
         self,
@@ -1476,6 +1474,26 @@ def _current_scoring_item_id(
     if current_part is None:
         return current_question_id if raw_part == 1 else None
     return current_question_id if raw_part == current_part else None
+
+
+def _compact_review_metadata(raw_json: Any, question_id: str) -> dict[str, bool]:
+    metadata = raw_json.get("detail_metadata") if isinstance(raw_json, dict) else None
+    direct = metadata.get(question_id) if isinstance(metadata, dict) else None
+    if not isinstance(direct, dict):
+        return {}
+    return {key: direct.get(key) is True
+            for key in ("need_review", "needs_human_review", "alternative_solution_detected")}
+
+
+def _row_needs_ai_review(row: dict[str, Any], question_type: str | None, metadata: dict[str, Any]) -> bool:
+    return _is_substantive_review_reason(
+        str(row.get("deduction_reason") or ""),
+        str(row.get("error_category") or ""),
+        row.get("confidence_score"),
+        explicit_review=metadata.get("need_review") is True or metadata.get("needs_human_review") is True,
+        objective=(question_type in {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}
+                   or is_objective_detail(row)),
+    )
 
 
 def _item_matches_scope(

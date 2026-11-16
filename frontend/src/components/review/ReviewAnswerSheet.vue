@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useIntersectionObserver } from '@vueuse/core'
 
 import { resolveReviewItem, type ReviewItemLike, type ReviewRubricSection } from '../../api/review'
 import { reviewDraftKey, reviewDraftIssue, scoreIssue, stepNumber, stepNeedsReview, aiStepFor, useReviewDraftStore } from '../../stores/review-drafts'
@@ -29,6 +30,16 @@ const imageFailed = ref(false)
 const imageKey = ref(0)
 const imageExpanded = ref(false)
 const imageAspect = ref(0)
+const imageFrame = ref<HTMLElement | null>(null)
+const cropRequested = ref(props.position === 0 || typeof IntersectionObserver === 'undefined')
+if (!cropRequested.value) {
+  const { stop } = useIntersectionObserver(imageFrame, (entries) => {
+    if (entries.some(entry => entry.isIntersecting)) {
+      cropRequested.value = true
+      stop()
+    }
+  }, { rootMargin: '120px' })
+}
 const reviewItem = computed(() => resolveReviewItem(props.item))
 const draft = computed(() => draftStore.drafts[reviewDraftKey(props.item)]!)
 const issue = computed(() => reviewDraftIssue(draft.value, reviewItem.value.max_score))
@@ -114,6 +125,10 @@ function onImageLoad(event: Event): void {
   if (reviewItem.value.media.crop_url) emit('imageAspect', reviewItem.value.media.crop_url, imageAspect.value)
 }
 
+function onImageError(): void {
+  if (cropRequested.value || props.position === 0) imageFailed.value = true
+}
+
 watch(
   () => props.item,
   (item) => {
@@ -150,12 +165,13 @@ watch(
       />
     </header>
 
-    <div class="review-answer-sheet__image-frame">
+    <div ref="imageFrame" class="review-answer-sheet__image-frame">
       <p v-if="reviewItem.media.originals_available === false" class="review-answer-sheet__image-error">原卷已清理，分数和作答记录仍保留。</p>
       <img
         v-else-if="!imageFailed"
         :key="`${reviewItem.review_item_id}:${imageKey}`"
-        :src="reviewItem.media.crop_url ?? undefined"
+        :class="{ 'review-answer-sheet__crop--pending': position > 0 && imageAspect === 0 }"
+        :src="cropRequested || position === 0 ? reviewItem.media.crop_url ?? undefined : undefined"
         :alt="`${reviewItem.student_name} 的 ${reviewItem.question_id} 答卷裁剪`"
         :data-testid="`answer-crop-${position}`"
         role="button"
@@ -165,7 +181,7 @@ watch(
         @keydown.enter.prevent="imageExpanded = true"
         @keydown.space.prevent="imageExpanded = true"
         @load="onImageLoad"
-        @error="imageFailed = true"
+        @error="onImageError"
       >
       <div v-else class="review-answer-sheet__image-error" role="status">
         <span>答卷图片暂时无法显示</span>

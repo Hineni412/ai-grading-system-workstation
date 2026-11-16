@@ -125,6 +125,10 @@ class PaperArtifactNotFound(PersonalizedPaperError):
     pass
 
 
+class PaperBatchInProgress(PersonalizedPaperError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class CreatePaperCommand:
     operation_token: str
@@ -208,118 +212,122 @@ class PersonalizedPaperModule:
     ) -> dict[str, Any]:
         clean_draft_id = _identifier(draft_id, "draft_id")
         initialize_database(self.db_path)
-        result = self._create_review_instance_ready(clean_draft_id, command)
-        if command.direct_freeze and str(result["status"]) == "review_pending":
-            return self._freeze_rendered(
-                str(result["paper_instance_id"]),
-                command=command,
-            )
-        return result
+        return self._create_review_instance_ready(clean_draft_id, command)
 
     def _create_review_instance_ready(
         self,
         draft_id: str,
         command: CreatePaperCommand,
+        *,
+        draft: Mapping[str, Any] | None = None,
+        pdf_converter: PdfConversionAdapter | None = None,
+        identity_font_buffer: bytes | None = None,
     ) -> dict[str, Any]:
-        """Create one review instance after the caller prepared the database."""
+        """Make or resume the same student's paper for this draft revision."""
 
-        clean_draft_id = _identifier(draft_id, "draft_id")
         paper_instance_id = _hash_payload(
             {
                 "kind": "personalized-paper-instance",
-                "draft_id": clean_draft_id,
+                "draft_id": draft_id,
                 "student_id": command.student_id,
                 "operation_token": command.operation_token,
             }
         )
-        with _instance_lock(paper_instance_id):
+        student_lock = _instance_lock(
+            f"paper:{draft_id}:{command.expected_draft_revision}:{command.student_id}"
+        )
+        with student_lock:
             existing = self._instance_by_id(paper_instance_id)
+            if existing is None:
+                if draft is None:
+                    draft = self._training_draft(draft_id, command.expected_draft_revision)
+                existing = self._current_instance_for_student(
+                    draft_id,
+                    student_id=command.student_id,
+                    draft_revision=command.expected_draft_revision,
+                )
+                if existing is None:
+                    self._prepare_review_instance(draft, paper_instance_id, command)
             if existing is not None:
-                if str(existing["status"]) in {"review_pending", "frozen"}:
-                    return self._public_instance(existing)
-                snapshot = self._snapshot_for_resume(
-                    existing,
-                    command=command,
-                )
-                return self._resume_review_document(
-                    existing,
-                    snapshot=snapshot,
-                    command=command,
-                )
+                paper_instance_id = str(existing["paper_instance_id"])
+            with _instance_lock(paper_instance_id):
+                row = self._instance_row(paper_instance_id)
+                if int(row["draft_revision"]) != command.expected_draft_revision:
+                    raise PaperRevisionConflict(
+                        command.expected_draft_revision, int(row["draft_revision"]),
+                    )
+                if row["status"] == "frozen":
+                    return self._public_instance(row)
+                review_path = row["review_docx_path"]
+                if row["status"] != "review_pending" or not (
+                    review_path and row["review_docx_sha256"] and self._absolute_artifact(review_path).is_file()
+                ):
+                    self._resume_review_document(
+                        row, snapshot=self._snapshot_for_resume(row),
+                    )
+                    row = self._instance_row(paper_instance_id)
+                if command.direct_freeze:
+                    return self._freeze_rendered(
+                        row,
+                        actor_ref=command.actor_ref,
+                        pdf_converter=pdf_converter,
+                        identity_font_buffer=identity_font_buffer,
+                    )
+                return self._public_instance(row)
 
-            recommendation = PersonalizedRecommendationModule(
-                db_path=self.db_path,
-                data_root=self.data_root,
-                clock=self.clock,
-            )
-            try:
-                draft = recommendation.ensure_current(clean_draft_id)
-            except RecommendationDraftNotFound as exc:
-                raise PaperInstanceNotFound(clean_draft_id) from exc
-            except RecommendationSourceChanged as exc:
-                raise PaperSourceChanged(
-                    "recommendation sources changed before paper creation"
-                ) from exc
-            if int(draft["revision"]) != command.expected_draft_revision:
-                raise PaperRevisionConflict(
-                    command.expected_draft_revision,
-                    int(draft["revision"]),
-                )
-            if draft.get("config", {}).get("purpose", "training") != "training":
-                raise PaperInvalid("讲义不能创建可回收训练卷，请重新生成训练卷草稿。")
-            student = _student_from_draft(draft, command.student_id)
-            if not student.get("items"):
-                raise PaperInvalid(
-                    "a paper cannot be created without recommended items"
-                )
-            prepared_items = self._prepare_items(
-                student,
-                paper_instance_id=paper_instance_id,
-            )
-            initial_budget = _paper_budget(
-                prepared_items,
-                context_window_tokens=command.context_window_tokens,
-                page_count=max(1, math.ceil(len(prepared_items) / 2)),
-                page_count_is_estimate=True,
-            )
-            if initial_budget["status"] != "ready":
-                raise PaperBudgetExceeded(initial_budget)
-            paper_batch_id = _hash_payload(
-                {
-                    "draft_id": clean_draft_id,
-                    "draft_result_version": draft["draft_id"],
-                }
-            )
-            series_version = self._reserve_instance(
-                paper_instance_id=paper_instance_id,
-                operation_token=command.operation_token,
-                draft=draft,
-                student=student,
-                paper_batch_id=paper_batch_id,
-                command=command,
-                budget=initial_budget,
-            )
-            snapshot = self._build_snapshot(
-                paper_instance_id=paper_instance_id,
-                paper_batch_id=paper_batch_id,
-                series_version=series_version,
-                draft=draft,
-                student=student,
-                command=command,
-                budget=initial_budget,
-                prepared_items=prepared_items,
-            )
-            self._store_snapshot_and_items(
-                paper_instance_id,
-                snapshot=snapshot,
-                prepared_items=prepared_items,
-            )
-            row = self._instance_row(paper_instance_id)
-            return self._resume_review_document(
-                row,
-                snapshot=snapshot,
-                command=command,
-            )
+    def _training_draft(self, draft_id: str, expected_revision: int) -> dict[str, Any]:
+        recommendation = PersonalizedRecommendationModule(
+            db_path=self.db_path, data_root=self.data_root, clock=self.clock,
+        )
+        try:
+            draft = recommendation.ensure_current(draft_id)
+        except RecommendationDraftNotFound as exc:
+            raise PaperInstanceNotFound(draft_id) from exc
+        except RecommendationSourceChanged as exc:
+            raise PaperSourceChanged("recommendation sources changed before paper creation") from exc
+        if int(draft["revision"]) != expected_revision:
+            raise PaperRevisionConflict(expected_revision, int(draft["revision"]))
+        if draft.get("config", {}).get("purpose", "training") != "training":
+            raise PaperInvalid("讲义不能创建可回收训练卷，请重新生成训练卷草稿。")
+        return draft
+
+    def _prepare_review_instance(
+        self, draft: Mapping[str, Any], paper_instance_id: str, command: CreatePaperCommand,
+    ) -> None:
+        student = _student_from_draft(draft, command.student_id)
+        if not student.get("items"):
+            raise PaperInvalid("a paper cannot be created without recommended items")
+        prepared_items = self._prepare_items(student, paper_instance_id=paper_instance_id)
+        budget = _paper_budget(
+            prepared_items,
+            context_window_tokens=command.context_window_tokens,
+            page_count=max(1, math.ceil(len(prepared_items) / 2)),
+            page_count_is_estimate=True,
+        )
+        if budget["status"] != "ready":
+            raise PaperBudgetExceeded(budget)
+        paper_batch_id = _hash_payload({"draft_id": draft["draft_id"], "draft_result_version": draft["draft_id"]})
+        series_version = self._reserve_instance(
+            paper_instance_id=paper_instance_id,
+            operation_token=command.operation_token,
+            draft=draft,
+            student=student,
+            paper_batch_id=paper_batch_id,
+            command=command,
+            budget=budget,
+        )
+        snapshot = self._build_snapshot(
+            paper_instance_id=paper_instance_id,
+            paper_batch_id=paper_batch_id,
+            series_version=series_version,
+            draft=draft,
+            student=student,
+            budget=budget,
+            prepared_items=prepared_items,
+        )
+        self._store_snapshot_and_items(
+            paper_instance_id, snapshot=snapshot, prepared_items=prepared_items,
+        )
 
     def freeze(
         self,
@@ -331,18 +339,7 @@ class PersonalizedPaperModule:
         initialize_database(self.db_path)
         with _instance_lock(clean_id):
             row = self._instance_row(clean_id)
-            current_revision = int(row["revision"])
-            if command.expected_revision != current_revision:
-                raise PaperRevisionConflict(
-                    command.expected_revision,
-                    current_revision,
-                )
-            if str(row["status"]) != "review_pending":
-                raise PaperInvalid(
-                    "only a review-pending paper can be frozen"
-                )
-            snapshot = load_stored_json(row["snapshot_json"])
-            items = _snapshot_items(snapshot)
+            self._require_review_pending(row, command.expected_revision)
             self.artifact_root.mkdir(parents=True, exist_ok=True)
             temp_root = self.artifact_root / ".tmp"
             temp_root.mkdir(parents=True, exist_ok=True)
@@ -363,22 +360,6 @@ class PersonalizedPaperModule:
                         uploaded,
                         limit=MAX_REVIEW_DOCX_BYTES,
                     )
-                    try:
-                        inspect_docx(
-                            uploaded,
-                            paper_instance_id=clean_id,
-                            task_item_codes=tuple(
-                                str(item["task_item_code"]) for item in items
-                            ),
-                            question_snapshots=tuple(
-                                _mapping(item["question_snapshot"])
-                                for item in items
-                            ),
-                        )
-                    except PaperRenderError as exc:
-                        raise PaperInvalid(
-                            "reviewed DOCX no longer matches the paper"
-                        ) from exc
                     reviewed_relative = self._relative_artifact(
                         clean_id,
                         f"reviewed-v{int(row['series_version'])}-{received_hash[:12]}.docx",
@@ -394,42 +375,41 @@ class PersonalizedPaperModule:
 
     def _freeze_rendered(
         self,
-        paper_instance_id: str,
+        row,
         *,
-        command: CreatePaperCommand,
+        actor_ref: str,
         pdf_converter: PdfConversionAdapter | None = None,
         identity_font_buffer: bytes | None = None,
     ) -> dict[str, Any]:
-        """Freeze the freshly rendered review DOCX without a teacher upload."""
-        row = self._instance_row(paper_instance_id)
-        if str(row["status"]) == "frozen":
-            return self._public_instance(row)
+        """Freeze the saved review DOCX while the caller holds the instance lock."""
         freeze_command = FreezePaperCommand(
-            operation_token=_direct_freeze_token(command.operation_token),
+            operation_token=_direct_freeze_token(str(row["operation_token"])),
             expected_revision=int(row["revision"]),
             filename="review.docx",
-            actor_ref=command.actor_ref,
+            actor_ref=actor_ref,
         )
-        with _instance_lock(paper_instance_id):
-            row = self._instance_row(paper_instance_id)
-            if str(row["status"]) == "frozen":
-                return self._public_instance(row)
-            if str(row["status"]) != "review_pending":
-                raise PaperInvalid(
-                    "only a review-pending paper can be frozen"
-                )
-            return self._convert_and_commit_frozen(
-                row,
-                source_docx=self._absolute_artifact(
-                    str(row["review_docx_path"])
-                ),
-                reviewed_relative=str(row["review_docx_path"]),
-                reviewed_hash=str(row["review_docx_sha256"]),
-                publish_source=False,
-                command=freeze_command,
-                pdf_converter=pdf_converter,
-                identity_font_buffer=identity_font_buffer,
-            )
+        self._require_review_pending(row, freeze_command.expected_revision)
+        review_path = str(row["review_docx_path"])
+        return self._convert_and_commit_frozen(
+            row,
+            source_docx=self._absolute_artifact(review_path),
+            reviewed_relative=review_path,
+            reviewed_hash=str(row["review_docx_sha256"]),
+            publish_source=False,
+            command=freeze_command,
+            pdf_converter=pdf_converter,
+            identity_font_buffer=identity_font_buffer,
+        )
+
+    @staticmethod
+    def _require_review_pending(row, expected_revision: int) -> None:
+        current_revision = int(row["revision"])
+        if expected_revision != current_revision:
+            raise PaperRevisionConflict(expected_revision, current_revision)
+        if row["status"] != "review_pending" or not (
+            row["review_docx_path"] and row["review_docx_sha256"]
+        ):
+            raise PaperInvalid("only a review-pending paper with a prepared DOCX can be frozen")
 
     def _convert_and_commit_frozen(
         self,
@@ -447,6 +427,16 @@ class PersonalizedPaperModule:
         clean_id = str(row["paper_instance_id"])
         snapshot = load_stored_json(row["snapshot_json"])
         items = _snapshot_items(snapshot)
+        if publish_source:
+            try:
+                inspect_docx(
+                    source_docx,
+                    paper_instance_id=clean_id,
+                    task_item_codes=tuple(str(item["task_item_code"]) for item in items),
+                    question_snapshots=tuple(_mapping(item["question_snapshot"]) for item in items),
+                )
+            except PaperRenderError as exc:
+                raise PaperInvalid("reviewed DOCX no longer matches the paper") from exc
         self.artifact_root.mkdir(parents=True, exist_ok=True)
         temp_root = self.artifact_root / ".tmp"
         temp_root.mkdir(parents=True, exist_ok=True)
@@ -567,13 +557,13 @@ class PersonalizedPaperModule:
                     f"frozen-v{int(row['series_version'])}-{pdf_hash[:12]}.pdf",
                 )
                 pdf_final = self._absolute_artifact(pdf_relative)
-                if publish_source:
-                    _atomic_publish(
-                        source_docx,
-                        self._absolute_artifact(reviewed_relative),
-                    )
-                _atomic_publish(stamped, pdf_final)
                 try:
+                    if publish_source:
+                        _atomic_publish(
+                            source_docx,
+                            self._absolute_artifact(reviewed_relative),
+                        )
+                    _atomic_publish(stamped, pdf_final)
                     return self._commit_frozen(
                         row=row,
                         command=command,
@@ -631,62 +621,16 @@ class PersonalizedPaperModule:
         clean_draft_id = _identifier(draft_id, "draft_id")
         clean_token = _token(operation_token)
         initialize_database(self.db_path)
-        return self._create_review_batch_ready(
-            clean_draft_id,
-            operation_token=clean_token,
-            expected_draft_revision=expected_draft_revision,
-            student_ids=student_ids,
-            actor_ref=actor_ref,
-            context_window_tokens=context_window_tokens,
-            direct_freeze=direct_freeze,
-        )
-
-    def _create_review_batch_ready(
-        self,
-        draft_id: str,
-        *,
-        operation_token: str,
-        expected_draft_revision: int,
-        student_ids: Sequence[str] = (),
-        actor_ref: str,
-        context_window_tokens: int = 32_768,
-        direct_freeze: bool = False,
-    ) -> dict[str, Any]:
-        """Create a batch after the caller prepared the database."""
-
-        clean_draft_id = _identifier(draft_id, "draft_id")
-        clean_token = _token(operation_token)
         requested = tuple(dict.fromkeys(
             str(value or "").strip() for value in student_ids if str(value or "").strip()
         ))
-        recommendation = PersonalizedRecommendationModule(
-            db_path=self.db_path,
-            data_root=self.data_root,
-            clock=self.clock,
-        )
-        try:
-            draft = recommendation.ensure_current(clean_draft_id)
-        except RecommendationDraftNotFound as exc:
-            raise PaperInstanceNotFound(clean_draft_id) from exc
-        except RecommendationSourceChanged as exc:
-            raise PaperSourceChanged(
-                "recommendation sources changed before paper batch creation"
-            ) from exc
-        if int(draft["revision"]) != int(expected_draft_revision):
-            raise PaperRevisionConflict(
-                int(expected_draft_revision), int(draft["revision"])
-            )
-        if draft.get("config", {}).get("purpose", "training") != "training":
-            raise PaperInvalid("讲义不能创建可回收训练卷，请重新生成训练卷草稿。")
-        available = {
-            str(item.get("student_id") or ""): item
-            for item in _mappings(draft.get("students"))
-        }
-        targets = requested or tuple(available)
+        draft_revision = int(expected_draft_revision)
+        draft = self._training_draft(clean_draft_id, draft_revision)
+        targets = requested or tuple(str(student["student_id"]) for student in draft["students"])
         batch_run_id = _hash_payload({
             "kind": "personalized-paper-review-batch",
             "draft_id": clean_draft_id,
-            "draft_revision": int(expected_draft_revision),
+            "draft_revision": draft_revision,
             "operation_token": clean_token,
             "student_ids": list(targets),
         })
@@ -694,107 +638,106 @@ class PersonalizedPaperModule:
             "draft_id": clean_draft_id,
             "draft_result_version": draft["draft_id"],
         })
-        self._reserve_batch(
-            batch_run_id=batch_run_id,
-            operation_token=clean_token,
-            draft_id=clean_draft_id,
-            draft_revision=int(expected_draft_revision),
-            paper_batch_id=paper_batch_id,
-            targets=targets,
-            actor_ref=actor_ref,
-            request_json=_json({
-                "requested_student_ids": list(requested),
-                "context_window_tokens": int(context_window_tokens),
-                "actor_ref": actor_ref,
-                "direct_freeze": bool(direct_freeze),
-            }),
-        )
+        request = {
+            "requested_student_ids": list(requested),
+            "context_window_tokens": int(context_window_tokens),
+            "actor_ref": actor_ref,
+            "direct_freeze": bool(direct_freeze),
+        }
+        lock = _instance_lock(batch_run_id)
+        if not lock.acquire(blocking=False):
+            raise PaperBatchInProgress(batch_run_id)
+        try:
+            return self._create_or_resume_batch(
+                batch_run_id, clean_token, draft, paper_batch_id, targets, request,
+            )
+        finally:
+            lock.release()
+
+    def _create_or_resume_batch(
+        self,
+        batch_run_id: str,
+        operation_token: str,
+        draft: Mapping[str, Any],
+        paper_batch_id: str,
+        targets: Sequence[str],
+        request: Mapping[str, Any],
+    ) -> dict[str, Any]:
         with connect(self.db_path) as connection:
-            existing_status = connection.execute(
-                """
-                SELECT status FROM personalized_paper_batches
-                WHERE batch_run_id = ?
-                """,
+            connection.execute("BEGIN IMMEDIATE")
+            batch = connection.execute(
+                "SELECT * FROM personalized_paper_batches WHERE batch_run_id = ?",
                 (batch_run_id,),
             ).fetchone()
-            saved_items = connection.execute(
-                """
-                SELECT * FROM personalized_paper_batch_items
-                WHERE batch_run_id = ? ORDER BY item_order
-                """,
+            if batch is None:
+                self._reserve_batch(
+                    connection,
+                    batch_run_id=batch_run_id,
+                    operation_token=operation_token,
+                    draft_id=str(draft["draft_id"]),
+                    draft_revision=int(draft["revision"]),
+                    paper_batch_id=paper_batch_id,
+                    targets=targets,
+                    actor_ref=str(request["actor_ref"]),
+                    request_json=_json(request),
+                )
+            else:
+                if batch["status"] == "cancelled" or batch["manifest_path"]:
+                    return self._public_batch(batch_run_id)
+                request = json.loads(batch["request_json"])
+        return self._run_batch(batch_run_id, operation_token, draft, request)
+
+    def _run_batch(
+        self,
+        batch_run_id: str,
+        operation_token: str,
+        draft: Mapping[str, Any],
+        request: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        with connect(self.db_path) as connection:
+            queued = connection.execute(
+                """SELECT student_id, status FROM personalized_paper_batch_items
+                   WHERE batch_run_id = ? AND status IN ('pending', 'running')
+                   ORDER BY status = 'running' DESC, item_order""",
                 (batch_run_id,),
             ).fetchall()
-        if existing_status is not None and str(existing_status["status"]) != "creating":
-            return self._public_batch(batch_run_id)
+        direct_freeze = bool(request.get("direct_freeze", False))
+        available = {str(student["student_id"]): student for student in draft["students"]}
         identity_font_buffer = None
-        if direct_freeze:
+        if direct_freeze and queued:
             with _PDF_FINALIZE_LOCK:
                 identity_font_buffer = prepare_identity_font("".join(
-                    str(available.get(sid, {}).get(field) or "")
-                    for sid in targets for field in ("student_name", "student_code", "class_id")
+                    str(available.get(row["student_id"], {}).get(field) or "")
+                    for row in queued for field in ("student_name", "student_code", "class_id")
                 ))
-        def create_item(saved: Mapping[str, Any]) -> None:
-            if self._batch_is_cancelled(batch_run_id):
+
+        def create_item(row: sqlite3.Row) -> None:
+            student_id = str(row["student_id"])
+            # The batch lock owns recovered claims. Only new claims can be stopped.
+            if row["status"] == "pending" and not self._start_batch_item(batch_run_id, student_id):
                 return
-            student_id = str(saved["student_id"])
-            if str(saved["status"]) == "succeeded":
-                return
-            if str(saved["status"]) == "failed":
-                return
-            self._start_batch_item(batch_run_id, student_id)
             if student_id not in available:
                 failure = {"student_id": student_id, "error_code": "student_not_in_draft"}
                 self._finish_batch_item(batch_run_id, **failure)
                 return
             per_student_token = hashlib.sha256(
-                f"{clean_token}:{student_id}".encode("utf-8")
+                f"{operation_token}:{student_id}".encode("utf-8")
             ).hexdigest()[:32]
             try:
-                lock_id = hashlib.sha256(
-                    f"batch:{clean_draft_id}:{expected_draft_revision}:{student_id}".encode("utf-8")
-                ).hexdigest()
-                with _instance_lock(lock_id):
-                    per_student_command = CreatePaperCommand(
+                instance = self._create_review_instance_ready(
+                    str(draft["draft_id"]),
+                    CreatePaperCommand(
                         operation_token=per_student_token,
-                        expected_draft_revision=int(expected_draft_revision),
+                        expected_draft_revision=int(draft["revision"]),
                         student_id=student_id,
-                        actor_ref=actor_ref,
-                        context_window_tokens=context_window_tokens,
+                        actor_ref=str(request.get("actor_ref") or "local_teacher"),
+                        context_window_tokens=int(request.get("context_window_tokens") or 32768),
                         direct_freeze=direct_freeze,
-                    )
-                    instance = self._current_instance_for_student(
-                        clean_draft_id,
-                        student_id=student_id,
-                        draft_revision=int(expected_draft_revision),
-                    )
-                    if instance is not None:
-                        try:
-                            self._artifact_path_ready(
-                                str(instance["paper_instance_id"]),
-                                "review-docx",
-                            )
-                        except PaperArtifactNotFound:
-                            row = self._instance_row(str(instance["paper_instance_id"]))
-                            if str(row["status"]) == "frozen":
-                                raise
-                            instance = self._resume_review_document(
-                                row,
-                                snapshot=load_stored_json(row["snapshot_json"]),
-                                command=per_student_command,
-                                record_event=False,
-                            )
-                    else:
-                        instance = self._create_review_instance_ready(
-                            clean_draft_id,
-                            per_student_command,
-                        )
-                    if direct_freeze and str(instance["status"]) == "review_pending":
-                        instance = self._freeze_rendered(
-                            str(instance["paper_instance_id"]),
-                            command=per_student_command,
-                            pdf_converter=batch_converter,
-                            identity_font_buffer=identity_font_buffer,
-                        )
+                    ),
+                    draft=draft,
+                    pdf_converter=batch_converter,
+                    identity_font_buffer=identity_font_buffer,
+                )
                 self._finish_batch_item(
                     batch_run_id,
                     student_id=student_id,
@@ -821,85 +764,38 @@ class PersonalizedPaperModule:
             else nullcontext(self.pdf_converter)
         )
         with converter_session as batch_converter, ThreadPoolExecutor(max_workers=4, thread_name_prefix="training-paper") as pool:
-            for start in range(0, len(saved_items), 4):
-                if self._batch_is_cancelled(batch_run_id):
+            for start in range(0, len(queued), 4):
+                wave = queued[start:start + 4]
+                if wave[0]["status"] == "pending" and self._batch_status(batch_run_id) != "creating":
                     break
-                list(pool.map(create_item, [dict(row) for row in saved_items[start:start + 4]]))
-        self._fail_missing_batch_artifacts(batch_run_id)
-        created, failed = self._batch_results(batch_run_id)
-        downloads = self._publish_review_batch(
-            batch_run_id,
-            draft=draft,
-            instances=created,
-            failures=failed,
-        )
-        status = (
-            "cancelled" if self._batch_is_cancelled(batch_run_id)
-            else "complete" if created and not failed
-            else "partial" if created else "failed"
-        )
-        with connect(self.db_path) as connection:
-            connection.execute(
-                """
-                UPDATE personalized_paper_batches
-                SET status = ?, succeeded_count = ?, failed_count = ?,
-                    manifest_path = ?, bundle_path = ?,
-                    updated_at = datetime('now','localtime')
-                WHERE batch_run_id = ?
-                """,
-                (
-                    status,
-                    len(created),
-                    len(failed),
-                    str(downloads.get("manifest_path") or "") or None,
-                    str(downloads.get("bundle_path") or "") or None,
-                    batch_run_id,
-                ),
-            )
-        return self._public_batch(batch_run_id)
+                list(pool.map(create_item, wave))
+        return self._finish_batch(batch_run_id, direct_freeze=direct_freeze)
 
     def cancel_batch(self, batch_run_id: str) -> dict[str, Any]:
         clean_id = _identifier(batch_run_id, "batch_run_id")
         initialize_database(self.db_path)
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            batch = connection.execute(
-                """
-                SELECT * FROM personalized_paper_batches
-                WHERE batch_run_id = ?
-                """,
-                (clean_id,),
-            ).fetchone()
-            if batch is None:
-                raise PaperInstanceNotFound(clean_id)
-            if str(batch["status"]) == "creating":
+            batch = self._batch_row(connection, clean_id)
+            if batch["status"] == "creating":
                 connection.execute(
                     """
                     UPDATE personalized_paper_batch_items
                     SET status = 'failed', error_code = 'batch_cancelled',
                         updated_at = datetime('now','localtime')
-                    WHERE batch_run_id = ? AND status IN ('pending', 'running')
+                    WHERE batch_run_id = ? AND status = 'pending'
                     """,
                     (clean_id,),
                 )
-                counts = connection.execute(
-                    """
-                    SELECT
-                        SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END)
-                    FROM personalized_paper_batch_items WHERE batch_run_id = ?
-                    """,
-                    (clean_id,),
-                ).fetchone()
                 connection.execute(
                     """
                     UPDATE personalized_paper_batches
-                    SET status = 'cancelled', succeeded_count = ?, failed_count = ?,
-                        updated_at = datetime('now','localtime')
+                    SET status = 'cancelled', updated_at = datetime('now','localtime')
                     WHERE batch_run_id = ?
                     """,
-                    (int(counts[0] or 0), int(counts[1] or 0), clean_id),
+                    (clean_id,),
                 )
+                self._save_batch_counts(connection, clean_id)
         return self._public_batch(clean_id)
 
     def get_batch(self, batch_run_id: str) -> dict[str, Any]:
@@ -911,84 +807,108 @@ class PersonalizedPaperModule:
         batch_run_id: str,
         *,
         student_ids: Sequence[str] = (),
+        continue_batch: bool = False,
     ) -> dict[str, Any]:
         """Resume interrupted items or explicitly retry failed students only."""
 
         clean_id = _identifier(batch_run_id, "batch_run_id")
-        requested_retry = set(
-            str(value or "").strip() for value in student_ids if str(value or "").strip()
-        )
+        requested = {str(value or "").strip() for value in student_ids if str(value or "").strip()}
+        if continue_batch and requested:
+            raise PaperInvalid("continuation cannot specify a retry scope")
         initialize_database(self.db_path)
+        lock = _instance_lock(clean_id)
+        if not lock.acquire(blocking=False):
+            raise PaperBatchInProgress(clean_id)
+        try:
+            return self._retry_batch(clean_id, requested, continue_batch=continue_batch)
+        finally:
+            lock.release()
+
+    def _retry_batch(self, batch_run_id: str, requested: set[str], *, continue_batch: bool) -> dict[str, Any]:
+        with connect(self.db_path) as connection:
+            connection.execute("BEGIN")
+            batch = self._batch_row(connection, batch_run_id)
+            rows = self._batch_item_rows(connection, batch_run_id)
+        if requested and not requested <= {str(row["student_id"]) for row in rows if row["status"] != "succeeded"}:
+            raise PaperInvalid("retry scope contains students without a failed item")
+        request = json.loads(batch["request_json"])
+        eligible = {"pending", "running"} if continue_batch else {"pending", "running", "failed"}
+        if not any(row["status"] in eligible for row in rows):
+            return self._finish_or_read_batch(batch, request)
+
+        draft = self._training_draft(str(batch["draft_id"]), int(batch["draft_revision"]))
+        # Continuation keeps the original claims and status. New claims recheck stop in SQLite.
+        if continue_batch:
+            return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request)
+
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            batch = connection.execute(
-                "SELECT * FROM personalized_paper_batches WHERE batch_run_id = ?",
-                (clean_id,),
-            ).fetchone()
-            if batch is None:
-                raise PaperInstanceNotFound(clean_id)
-            available_failures = {
-                str(row["student_id"])
-                for row in connection.execute(
-                    """
-                    SELECT student_id FROM personalized_paper_batch_items
-                    WHERE batch_run_id = ? AND status IN ('failed', 'running', 'pending')
-                    """,
-                    (clean_id,),
-                ).fetchall()
-            }
-            targets = requested_retry or available_failures
-            invalid = targets - available_failures
-            if invalid:
-                raise PaperInvalid("retry scope contains students without a failed item")
-            if not targets:
-                operation_token = ""
-                draft_id = ""
-                draft_revision = 0
-                original_requested = ()
-                context_window_tokens = 32768
-                actor_ref = "local_teacher"
-            else:
-                connection.execute(
-                    f"""
-                    UPDATE personalized_paper_batch_items
-                    SET status = 'pending', paper_instance_id = NULL, error_code = NULL,
-                        updated_at = datetime('now','localtime')
-                    WHERE batch_run_id = ? AND student_id IN ({','.join('?' for _ in targets)})
-                      AND status IN ('failed', 'running', 'pending')
-                    """,
-                    (clean_id, *sorted(targets)),
+            current_batch = self._batch_row(connection, batch_run_id)
+            unfinished = {str(row["student_id"]): row for row in self._batch_item_rows(connection, batch_run_id)
+                          if row["status"] != "succeeded"}
+            targets = requested or set(unfinished)
+            stopped_while_preparing = batch["status"] == "creating" and current_batch["status"] == "cancelled"
+            if stopped_while_preparing:
+                targets = {student_id for student_id in targets if unfinished[student_id]["status"] == "running"}
+            if targets:
+                # Keep claims from the original process. Requeue only the selected failed rows.
+                connection.executemany(
+                    """UPDATE personalized_paper_batch_items
+                       SET status = ?, error_code = ?, updated_at = datetime('now','localtime')
+                       WHERE batch_run_id = ? AND student_id = ?""",
+                    [("pending", None, batch_run_id, student_id) for student_id in sorted(targets)
+                     if unfinished[student_id]["status"] == "failed"]
+                    + [("failed", "batch_interrupted", batch_run_id, student_id)
+                       for student_id, row in unfinished.items()
+                       if student_id not in targets and row["status"] in {"running", "pending"}],
                 )
+                status = "cancelled" if stopped_while_preparing else "creating"
                 connection.execute(
-                    """
-                    UPDATE personalized_paper_batches
-                    SET status = 'creating', manifest_path = NULL, bundle_path = NULL,
-                        updated_at = datetime('now','localtime')
-                    WHERE batch_run_id = ?
-                    """,
-                    (clean_id,),
+                    """UPDATE personalized_paper_batches
+                       SET status = ?, manifest_path = NULL, bundle_path = NULL,
+                           frozen_bundle_path = NULL, updated_at = datetime('now','localtime')
+                       WHERE batch_run_id = ?""",
+                    (status, batch_run_id),
                 )
-                request = json.loads(str(batch["request_json"]))
-                original_requested = tuple(request.get("requested_student_ids") or ())
-                context_window_tokens = int(request.get("context_window_tokens") or 32768)
-                actor_ref = str(request.get("actor_ref") or "local_teacher")
-                direct_freeze = bool(request.get("direct_freeze", False))
-                operation_token = str(batch["operation_token"])
-                draft_id = str(batch["draft_id"])
-                draft_revision = int(batch["draft_revision"])
+                self._save_batch_counts(connection, batch_run_id)
         if not targets:
-            return self._public_batch(clean_id)
-        return self._create_review_batch_ready(
-            draft_id,
-            operation_token=operation_token,
-            expected_draft_revision=draft_revision,
-            student_ids=original_requested,
-            actor_ref=actor_ref,
-            context_window_tokens=context_window_tokens,
-            direct_freeze=direct_freeze,
-        )
+            return self._finish_or_read_batch(current_batch, request)
+        return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request)
 
-    def _fail_missing_batch_artifacts(self, batch_run_id: str) -> None:
+    def _finish_or_read_batch(self, batch, request: Mapping[str, Any]) -> dict[str, Any]:
+        batch_run_id = str(batch["batch_run_id"])
+        if batch["manifest_path"]:
+            return self._public_batch(batch_run_id)
+        return self._finish_batch(batch_run_id, direct_freeze=bool(request.get("direct_freeze", False)))
+
+    def _finish_batch(self, batch_run_id: str, *, direct_freeze: bool) -> dict[str, Any]:
+        self._fail_missing_batch_artifacts(batch_run_id, direct_freeze=direct_freeze)
+        with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            batch = self._batch_row(connection, batch_run_id)
+            instances, failures = self._batch_results(connection, self._batch_item_rows(connection, batch_run_id))
+            status = str(batch["status"])
+            if status != "cancelled":
+                if not instances:
+                    status = "failed"
+                else:
+                    status = "partial" if failures else "complete"
+            connection.execute(
+                """UPDATE personalized_paper_batches
+                   SET status = ?, updated_at = datetime('now','localtime') WHERE batch_run_id = ?""",
+                (status, batch_run_id),
+            )
+        # File compression uses the settled results without holding a database write lock.
+        downloads = self._publish_review_batch(batch, status=status, instances=instances, failures=failures)
+        with connect(self.db_path) as connection:
+            connection.execute(
+                """UPDATE personalized_paper_batches
+                   SET manifest_path = ?, bundle_path = ? WHERE batch_run_id = ?""",
+                (downloads["manifest_path"], downloads["bundle_path"], batch_run_id),
+            )
+        return self._public_batch(batch_run_id)
+
+    def _fail_missing_batch_artifacts(self, batch_run_id: str, *, direct_freeze: bool) -> None:
         with connect(self.db_path) as connection:
             rows = connection.execute(
                 """
@@ -998,28 +918,30 @@ class PersonalizedPaperModule:
                 """,
                 (batch_run_id,),
             ).fetchall()
-        missing: list[str] = []
+        missing: list[tuple[str, str, str]] = []
         for row in rows:
+            artifact = "review-docx"
             try:
-                self._artifact_path_ready(
-                    str(row["paper_instance_id"]),
-                    "review-docx",
-                )
+                self._artifact_path_ready(str(row["paper_instance_id"]), artifact)
+                if direct_freeze:
+                    artifact = "frozen-pdf"
+                    self._artifact_path_ready(str(row["paper_instance_id"]), artifact)
             except PaperArtifactNotFound:
-                missing.append(str(row["student_id"]))
+                reason = "review_artifact_missing" if artifact == "review-docx" else "frozen_artifact_missing"
+                missing.append((reason, batch_run_id, str(row["student_id"])))
         if not missing:
             return
         with connect(self.db_path) as connection:
             connection.executemany(
                 """
                 UPDATE personalized_paper_batch_items
-                SET status = 'failed', paper_instance_id = NULL,
-                    error_code = 'review_artifact_missing',
+                SET status = 'failed', paper_instance_id = NULL, error_code = ?,
                     updated_at = datetime('now','localtime')
                 WHERE batch_run_id = ? AND student_id = ? AND status = 'succeeded'
                 """,
-                ((batch_run_id, student_id) for student_id in missing),
+                missing,
             )
+            self._save_batch_counts(connection, batch_run_id)
 
     def list_batches_for_draft(self, draft_id: str) -> tuple[dict[str, Any], ...]:
         clean_id = _identifier(draft_id, "draft_id")
@@ -1036,31 +958,35 @@ class PersonalizedPaperModule:
             ).fetchall()
         return tuple(self._public_batch(str(row["batch_run_id"])) for row in rows)
 
-    def _batch_is_cancelled(self, batch_run_id: str) -> bool:
+    def _batch_status(self, batch_run_id: str) -> str:
         with connect(self.db_path) as connection:
-            row = connection.execute(
-                """
-                SELECT status FROM personalized_paper_batches
-                WHERE batch_run_id = ?
-                """,
-                (batch_run_id,),
-            ).fetchone()
-        return row is not None and str(row["status"]) == "cancelled"
+            return str(self._batch_row(connection, batch_run_id)["status"])
+
+    @staticmethod
+    def _batch_row(connection, batch_run_id: str):
+        batch = connection.execute(
+            "SELECT * FROM personalized_paper_batches WHERE batch_run_id = ?",
+            (batch_run_id,),
+        ).fetchone()
+        if batch is None:
+            raise PaperInstanceNotFound(batch_run_id)
+        return batch
+
+    @staticmethod
+    def _batch_item_rows(connection, batch_run_id: str):
+        return connection.execute(
+            """SELECT * FROM personalized_paper_batch_items
+               WHERE batch_run_id = ? ORDER BY item_order""",
+            (batch_run_id,),
+        ).fetchall()
 
     def _batch_results(
         self,
-        batch_run_id: str,
+        connection,
+        rows: Sequence[sqlite3.Row],
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-        with connect(self.db_path) as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM personalized_paper_batch_items
-                WHERE batch_run_id = ? ORDER BY item_order
-                """,
-                (batch_run_id,),
-            ).fetchall()
         created = [
-            self._get_ready(str(row["paper_instance_id"]))
+            self._public_instance_from_connection(connection, str(row["paper_instance_id"]))
             for row in rows if str(row["status"]) == "succeeded"
         ]
         failed = [
@@ -1078,21 +1004,21 @@ class PersonalizedPaperModule:
         *,
         student_id: str,
         draft_revision: int,
-    ) -> dict[str, Any] | None:
+    ) -> sqlite3.Row | None:
         with connect(self.db_path) as connection:
-            row = connection.execute(
+            return connection.execute(
                 """
                 SELECT * FROM personalized_paper_instances
                 WHERE draft_id = ? AND student_id = ? AND draft_revision = ?
-                  AND status IN ('review_pending', 'frozen')
-                ORDER BY series_version DESC LIMIT 1
+                ORDER BY CASE WHEN status IN ('review_pending', 'frozen') THEN 0 ELSE 1 END,
+                         series_version DESC LIMIT 1
                 """,
                 (draft_id, student_id, draft_revision),
             ).fetchone()
-        return self._public_instance(row) if row is not None else None
 
     def _reserve_batch(
         self,
+        connection,
         *,
         batch_run_id: str,
         operation_token: str,
@@ -1103,48 +1029,27 @@ class PersonalizedPaperModule:
         actor_ref: str,
         request_json: str,
     ) -> None:
-        with connect(self.db_path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            existing = connection.execute(
-                """
-                SELECT batch_run_id FROM personalized_paper_batches
-                WHERE batch_run_id = ?
-                """,
-                (batch_run_id,),
-            ).fetchone()
-            if existing is not None:
-                return
-            connection.execute(
-                """
-                INSERT INTO personalized_paper_batches (
-                    batch_run_id, operation_token, operation_fingerprint,
-                    draft_id, draft_revision, paper_batch_id, status, request_json,
-                    requested_count, created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, 'creating', ?, ?, ?)
-                """,
-                (
-                    batch_run_id,
-                    operation_token,
-                    "0" * 64,  # Unused legacy column; no request fingerprint.
-                    draft_id,
-                    draft_revision,
-                    paper_batch_id,
-                    request_json,
-                    len(targets),
-                    actor_ref,
-                ),
-            )
-            connection.executemany(
-                """
-                INSERT INTO personalized_paper_batch_items (
-                    batch_run_id, student_id, item_order, status
-                ) VALUES (?, ?, ?, 'pending')
-                """,
-                (
-                    (batch_run_id, student_id, index)
-                    for index, student_id in enumerate(targets, start=1)
-                ),
-            )
+        connection.execute(
+            """
+            INSERT INTO personalized_paper_batches (
+                batch_run_id, operation_token, operation_fingerprint,
+                draft_id, draft_revision, paper_batch_id, status, request_json,
+                requested_count, created_by
+            ) VALUES (?, ?, ?, ?, ?, ?, 'creating', ?, ?, ?)
+            """,
+            (
+                batch_run_id, operation_token, "0" * 64,
+                draft_id, draft_revision, paper_batch_id, request_json, len(targets), actor_ref,
+            ),
+        )
+        connection.executemany(
+            """
+            INSERT INTO personalized_paper_batch_items (
+                batch_run_id, student_id, item_order, status
+            ) VALUES (?, ?, ?, 'pending')
+            """,
+            ((batch_run_id, student_id, index) for index, student_id in enumerate(targets, start=1)),
+        )
 
     def _finish_batch_item(
         self,
@@ -1156,71 +1061,64 @@ class PersonalizedPaperModule:
     ) -> None:
         status = "succeeded" if paper_instance_id else "failed"
         with connect(self.db_path) as connection:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE personalized_paper_batch_items
                 SET status = ?, paper_instance_id = ?, error_code = ?,
                     updated_at = datetime('now','localtime')
                 WHERE batch_run_id = ? AND student_id = ?
-                  AND status IN ('pending', 'running')
+                  AND status = 'running'
                 """,
                 (status, paper_instance_id, error_code, batch_run_id, student_id),
             )
+            if updated.rowcount:
+                self._save_batch_counts(connection, batch_run_id)
 
-    def _start_batch_item(self, batch_run_id: str, student_id: str) -> None:
+    @staticmethod
+    def _save_batch_counts(connection, batch_run_id: str) -> None:
+        succeeded, failed = connection.execute(
+            """SELECT COUNT(CASE WHEN status = 'succeeded' THEN 1 END),
+                      COUNT(CASE WHEN status = 'failed' THEN 1 END)
+               FROM personalized_paper_batch_items WHERE batch_run_id = ?""",
+            (batch_run_id,),
+        ).fetchone()
+        connection.execute(
+            """UPDATE personalized_paper_batches
+               SET succeeded_count = ?, failed_count = ?, updated_at = datetime('now','localtime')
+               WHERE batch_run_id = ?""",
+            (succeeded, failed, batch_run_id),
+        )
+
+    def _start_batch_item(self, batch_run_id: str, student_id: str) -> bool:
         with connect(self.db_path) as connection:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE personalized_paper_batch_items
                 SET status = 'running', updated_at = datetime('now','localtime')
                 WHERE batch_run_id = ? AND student_id = ? AND status = 'pending'
+                  AND EXISTS (
+                      SELECT 1 FROM personalized_paper_batches batch
+                      WHERE batch.batch_run_id = personalized_paper_batch_items.batch_run_id
+                        AND batch.status = 'creating'
+                  )
                 """,
                 (batch_run_id, student_id),
             )
+            return updated.rowcount == 1
 
     def _public_batch(self, batch_run_id: str) -> dict[str, Any]:
         with connect(self.db_path) as connection:
-            batch = connection.execute(
-                """
-                SELECT * FROM personalized_paper_batches
-                WHERE batch_run_id = ?
-                """,
-                (batch_run_id,),
-            ).fetchone()
-            if batch is None:
-                raise PaperInstanceNotFound(batch_run_id)
-            rows = connection.execute(
-                """
-                SELECT * FROM personalized_paper_batch_items
-                WHERE batch_run_id = ? ORDER BY item_order
-                """,
-                (batch_run_id,),
-            ).fetchall()
-            instances = [
-                connection.execute(
-                    """
-                    SELECT * FROM personalized_paper_instances
-                    WHERE paper_instance_id = ?
-                    """,
-                    (row["paper_instance_id"],),
-                ).fetchone()
-                for row in rows if str(row["status"]) == "succeeded"
-            ]
-        items = [self._public_instance(row) for row in instances if row is not None]
-        failures = [
-            {
-                "student_id": str(row["student_id"]),
-                "error_code": str(row["error_code"]),
-            }
-            for row in rows if str(row["status"]) == "failed"
-        ]
+            connection.execute("BEGIN")
+            batch = self._batch_row(connection, batch_run_id)
+            rows = self._batch_item_rows(connection, batch_run_id)
+            items, failures = self._batch_results(connection, rows)
         return {
             "batch_run_id": str(batch["batch_run_id"]),
             "paper_batch_id": str(batch["paper_batch_id"]),
             "status": str(batch["status"]),
             "requested_count": int(batch["requested_count"]),
-            "succeeded_count": int(batch["succeeded_count"]),
-            "failed_count": int(batch["failed_count"]),
+            "succeeded_count": len(items),
+            "failed_count": len(failures),
             "items": items,
             "failures": failures,
             "downloads": {
@@ -1234,7 +1132,7 @@ class PersonalizedPaperModule:
                 ),
                 "frozen_bundle": (
                     f"/api/training/paper-batches/{batch_run_id}/files/frozen-bundle"
-                    if any(item["status"] == "frozen" for item in items) else None
+                    if batch["manifest_path"] and any(item["status"] == "frozen" for item in items) else None
                 ),
             },
         }
@@ -1251,7 +1149,8 @@ class PersonalizedPaperModule:
             raise PaperArtifactNotFound(kind)
         column, media_type = columns[kind]
         if kind == "frozen-bundle":
-            self._publish_frozen_batch(clean_id)
+            with _instance_lock(clean_id):
+                return self._publish_frozen_batch(clean_id), media_type
         with connect(self.db_path) as connection:
             row = connection.execute(
                 """
@@ -1354,22 +1253,12 @@ class PersonalizedPaperModule:
                 sqlite3.Error, zipfile.BadZipFile):
             return False
 
-    def _publish_frozen_batch(self, batch_run_id: str) -> None:
+    def _publish_frozen_batch(self, batch_run_id: str) -> Path:
         with connect(self.db_path) as connection:
-            rows = connection.execute(
-                """
-                SELECT paper_instance_id, student_id
-                FROM personalized_paper_batch_items
-                WHERE batch_run_id = ? AND status = 'succeeded'
-                ORDER BY item_order
-                """,
-                (batch_run_id,),
-            ).fetchall()
-        instances: list[dict[str, Any]] = []
-        for row in rows:
-            instance = self._get_ready(str(row["paper_instance_id"]))
-            if instance["status"] == "frozen" and instance["downloads"]["frozen_pdf"]:
-                instances.append(instance)
+            if not self._batch_row(connection, batch_run_id)["manifest_path"]:
+                raise PaperArtifactNotFound("frozen-bundle")
+            items, _failures = self._batch_results(connection, self._batch_item_rows(connection, batch_run_id))
+        instances = [item for item in items if item["status"] == "frozen"]
         if not instances:
             raise PaperArtifactNotFound("frozen-bundle")
         relative = (
@@ -1435,15 +1324,17 @@ class PersonalizedPaperModule:
                 """,
                 (relative, batch_run_id),
             )
+        return destination
 
     def _publish_review_batch(
         self,
-        batch_run_id: str,
+        batch,
         *,
-        draft: Mapping[str, Any],
+        status: str,
         instances: Sequence[Mapping[str, Any]],
         failures: Sequence[Mapping[str, str]],
     ) -> dict[str, str | None]:
+        batch_run_id = str(batch["batch_run_id"])
         relative_root = (
             Path("question_bank") / "personalized_papers" / "batches" / batch_run_id
         )
@@ -1452,14 +1343,11 @@ class PersonalizedPaperModule:
         manifest = {
             "schema_version": "personalized-paper-review-batch-v1",
             "batch_run_id": batch_run_id,
-            "draft_id": str(draft.get("draft_id") or ""),
-            "draft_revision": int(draft.get("revision") or 0),
+            "draft_id": str(batch["draft_id"]),
+            "draft_revision": int(batch["draft_revision"]),
             "created_at": self.clock().isoformat(),
-            "status": (
-                "complete" if instances and not failures
-                else "partial" if instances else "failed"
-            ),
-            "requested_count": len(instances) + len(failures),
+            "status": status,
+            "requested_count": int(batch["requested_count"]),
             "succeeded_count": len(instances),
             "failed_count": len(failures),
             "items": [
@@ -1504,8 +1392,6 @@ class PersonalizedPaperModule:
                 _atomic_publish(staged_manifest, manifest_path)
                 _atomic_publish(staged_bundle, bundle_path)
         return {
-            "bundle": f"/api/training/paper-batches/{batch_run_id}/files/bundle" if instances else None,
-            "manifest": f"/api/training/paper-batches/{batch_run_id}/files/manifest",
             "bundle_path": (relative_root / "papers.zip").as_posix() if instances else None,
             "manifest_path": (relative_root / "manifest.json").as_posix(),
         }
@@ -1783,6 +1669,15 @@ class PersonalizedPaperModule:
             ).fetchone()
             if existing is not None:
                 return int(existing["series_version"])
+            current = connection.execute(
+                "SELECT revision FROM personalized_recommendation_drafts WHERE draft_id = ?",
+                (draft["draft_id"],),
+            ).fetchone()
+            if current is None:
+                raise PaperInstanceNotFound(str(draft["draft_id"]))
+            current_revision = int(current["revision"])
+            if current_revision != command.expected_draft_revision:
+                raise PaperRevisionConflict(command.expected_draft_revision, current_revision)
             version = int(
                 connection.execute(
                     """
@@ -1837,7 +1732,6 @@ class PersonalizedPaperModule:
         series_version: int,
         draft: Mapping[str, Any],
         student: Mapping[str, Any],
-        command: CreatePaperCommand,
         budget: Mapping[str, Any],
         prepared_items: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
@@ -1861,7 +1755,7 @@ class PersonalizedPaperModule:
             "layout_version": LAYOUT_VERSION,
             "budget_version": BUDGET_VERSION,
             "student": {
-                "student_id": command.student_id,
+                "student_id": str(student["student_id"]),
                 "student_code": _optional_text(student.get("student_code")),
                 "student_name": _optional_text(student.get("student_name")),
                 "class_id": _optional_text(student.get("class_id")),
@@ -1878,41 +1772,21 @@ class PersonalizedPaperModule:
             "items": items,
         }
 
-    def _snapshot_for_resume(
-        self,
-        row,
-        *,
-        command: CreatePaperCommand,
-    ) -> dict[str, Any]:
+    def _snapshot_for_resume(self, row) -> dict[str, Any]:
         snapshot = load_stored_json(row["snapshot_json"])
         if _mappings(snapshot.get("items")):
             return snapshot
-        recommendation = PersonalizedRecommendationModule(
-            db_path=self.db_path,
-            data_root=self.data_root,
-            clock=self.clock,
-        )
-        try:
-            draft = recommendation.ensure_current(str(row["draft_id"]))
-        except RecommendationDraftNotFound as exc:
-            raise PaperInstanceNotFound(str(row["draft_id"])) from exc
-        except RecommendationSourceChanged as exc:
-            raise PaperSourceChanged(
-                "recommendation sources changed before paper creation"
-            ) from exc
-        if int(draft["revision"]) != command.expected_draft_revision:
-            raise PaperRevisionConflict(
-                command.expected_draft_revision,
-                int(draft["revision"]),
-            )
-        student = _student_from_draft(draft, command.student_id)
+        draft = self._training_draft(str(row["draft_id"]), int(row["draft_revision"]))
+        student = _student_from_draft(draft, str(row["student_id"]))
+        if not student.get("items"):
+            raise PaperInvalid("a paper cannot be created without recommended items")
         prepared_items = self._prepare_items(
             student,
             paper_instance_id=str(row["paper_instance_id"]),
         )
         budget = _paper_budget(
             prepared_items,
-            context_window_tokens=command.context_window_tokens,
+            context_window_tokens=int(json.loads(row["budget_json"])["context_window_tokens"]),
             page_count=max(1, math.ceil(len(prepared_items) / 2)),
             page_count_is_estimate=True,
         )
@@ -1924,7 +1798,6 @@ class PersonalizedPaperModule:
             series_version=int(row["series_version"]),
             draft=draft,
             student=student,
-            command=command,
             budget=budget,
             prepared_items=prepared_items,
         )
@@ -2001,8 +1874,6 @@ class PersonalizedPaperModule:
         row,
         *,
         snapshot: Mapping[str, Any],
-        command: CreatePaperCommand,
-        record_event: bool = True,
     ) -> dict[str, Any]:
         paper_instance_id = str(row["paper_instance_id"])
         relative = self._relative_artifact(
@@ -2072,18 +1943,18 @@ class PersonalizedPaperModule:
                     connection,
                     paper_instance_id,
                 )
-                if record_event:
+                if row["status"] != "review_pending":
                     self._insert_event(
                         connection,
                         paper_instance_id=paper_instance_id,
-                        operation_token=command.operation_token,
+                        operation_token=str(row["operation_token"]),
                         event_type="created",
-                        actor_ref=command.actor_ref,
+                        actor_ref=str(row["created_by"]),
                         expected_revision=0,
                         resulting_revision=int(result["revision"]),
                         details={
                             "review_docx_sha256": review_hash,
-                            "student_id": command.student_id,
+                            "student_id": str(row["student_id"]),
                             "formula_fallback_count": len(formula_fallbacks),
                         },
                         result=result,

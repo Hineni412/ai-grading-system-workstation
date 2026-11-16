@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -39,6 +40,7 @@ from backend.config_workspace.deferred_analysis import (
 from backend.config_workspace.locks import session_config_lock
 from backend.config_workspace.publish import (
     PublishedConfig,
+    config_revision,
     load_editor_config,
     publish_generated_config,
     refresh_mapping_after_config_save,
@@ -85,10 +87,14 @@ from question_bank.services.source_question_link_service import (
     SourceQuestionLinkService,
     _normalize_question_number,
 )
-from question_bank.taxonomy.curriculum_catalog import (
-    curriculum_volume,
-    infer_curriculum_volume_from_text,
+from question_bank.solution_evidence.evidence_snapshot import (
+    annotate_rubric_payload,
+    build_session_snapshot,
+    load_snapshot,
+    stage_snapshot_publication,
+    validate_rubric_evidence_coverage,
 )
+from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 from question_bank.training_criteria import (
     ConfigQuestionAnalysisSource,
     DeferredAnalysisFailure,
@@ -108,7 +114,7 @@ from .question_bank_sync import (
 )
 
 if TYPE_CHECKING:
-    from .store import JobStore
+    from .store import JobRecord, JobStore
 
 
 _INPUT_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -205,6 +211,48 @@ def read_config_generation_draft(
 ) -> dict[str, Any] | None:
     path = _draft_path(upload_config_dir, job_id)
     return _read_json_object(path) if path.is_file() else None
+
+
+def _load_staged_generation_analysis(
+    upload_config_dir: Path, inputs: Mapping[str, Any], session_id: int,
+) -> DeferredAnalysisArtifact | None:
+    artifact_id = str(inputs.get("analysis_artifact_id") or "")
+    if not _INPUT_ID.fullmatch(artifact_id):
+        return None
+    store = DeferredAnalysisArtifactStore(upload_config_dir)
+    if not store.exists(artifact_id):
+        return None
+    return store.load(
+        artifact_id, session_id=session_id, source_id=str(inputs["source_id"]),
+        source_revision=str(inputs["source_revision"]),
+        curriculum_volume_id=str(inputs["curriculum_volume_id"]),
+    )
+
+
+def _generation_resume_step(
+    upload_config_dir: Path,
+    job: JobRecord,
+    session: Mapping[str, Any],
+    draft: Mapping[str, Any] | None,
+    *,
+    data_root: Path | None,
+) -> Literal["analysis", "publication", "mapping", "superseded"]:
+    if job.stage == "config_mapping":
+        for key, section in (("rubric_path", "rubric"), ("answer_key_path", "answer_key")):
+            stored = str(session.get(key) or "")
+            expected = Path(upload_config_dir) / f"{section}_job-{job.id}.json"
+            if not stored or resolve_stored_file_path(stored, data_root=data_root).resolve() != expected.resolve():
+                return "superseded"
+        return "mapping"
+    if _prepared_generation_publication(draft) is not None:
+        return "publication"
+    return "analysis"
+
+
+def _prepared_generation_publication(draft: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    meta = (draft or {}).get("meta")
+    publication = meta.get("config_publication") if isinstance(meta, dict) else None
+    return publication if isinstance(publication, dict) else None
 
 
 def discard_config_generation_input(upload_config_dir: Path, input_id: str) -> None:
@@ -307,7 +355,11 @@ def run_config_generation_job(
                     "Failed to mark cancelled config generation job %s",
                     context.job_id,
                 )
-        elif input_id and mode != "retry":
+        elif input_id and mode == "retry":
+            source_job = context.store.get_job(int(context.payload.get("source_job_id") or 0))
+            if source_job is not None:
+                context.store.confirm_cancelled(context.job_id, result=source_job.result)
+        elif input_id:
             try:
                 discard_config_generation_input(upload_config_dir, input_id)
             except Exception:
@@ -328,15 +380,17 @@ def run_config_generation_job(
                 summary = _summary_from_batch_draft(
                     int(context.payload.get("session_id") or 0), payload
                 )
-                context.store.finish(
-                    context.job_id, "failed", error=str(exc), result=summary,
-                )
+                context.store.fail_config_generation(context.job_id, str(exc), summary)
             except Exception:
                 LOGGER.exception(
                     "Failed config generation job %s checkpoint could not be summarized",
                     context.job_id,
                 )
-        elif input_id and mode != "retry":
+        elif input_id and mode == "retry":
+            source_job = context.store.get_job(int(context.payload.get("source_job_id") or 0))
+            if source_job is not None:
+                context.store.fail_config_generation(context.job_id, str(exc), source_job.result)
+        elif input_id:
             try:
                 discard_config_generation_input(upload_config_dir, input_id)
             except Exception:
@@ -360,7 +414,7 @@ def run_config_generation_job(
                         context.job_id,
                     )
         raise
-    if input_id and result.get("outcome") != "partial":
+    if input_id and result.get("outcome") == "complete" and result.get("config_saved") is True:
         discard_config_generation_input(upload_config_dir, input_id)
     if mode == "retry" and result.get("outcome") == "complete":
         cleanup_consumed_config_retry_artifacts(
@@ -374,35 +428,82 @@ def run_config_generation_job(
 def preserve_interrupted_config_generation_checkpoints(
     upload_config_dir: Path,
     store: JobStore,
+    *,
+    mapping_output_dir: Path | None = None,
 ) -> set[str]:
-    """Mark interrupted checkpointed jobs retryable before generic restart cleanup."""
+    """Finish the bound jobs and preserve unfinished work before restart cleanup."""
+    from backend.repositories.grading_database import open_grading_repositories
+
+    data_root = _infer_data_root(store.db_path)
+    db = open_grading_repositories(store.db_path)
     jobs, _total = store.list_jobs(
         job_types=("config_generation",),
         statuses=("queued", "running"),
         limit=10_000,
         offset=0,
     )
+    jobs.extend(store.interrupted_config_mapping_failures())
     protected_inputs: set[str] = set()
     for job in jobs:
-        draft = _draft_path(upload_config_dir, job.id)
-        if not draft.is_file():
-            continue
-        # 断点存在就必须保护上传输入；即使草稿无法概括、任务收尾失败，
-        # 也不能让任务停留在 running 或丢掉可重试的输入。
         input_id = str(job.payload.get("input_id") or "").strip()
-        if input_id:
+        draft_path = _draft_path(upload_config_dir, job.id)
+        if input_id and draft_path.is_file():
             protected_inputs.add(input_id)
         try:
-            payload = _read_json_object(draft)
-            summary = _summary_from_batch_draft(
-                int(job.payload.get("session_id") or 0), payload
-            )
+            session_id = _required_int(job.payload, "session_id")
+            if job.stage == "config_mapping":
+                with session_config_lock(upload_config_dir, session_id):
+                    session = db.sessions.get_grading_session(session_id)
+                    step = _generation_resume_step(
+                        upload_config_dir, job, session or {}, None, data_root=data_root,
+                    )
+                    if step == "mapping" and session is not None and not session.get("is_deleted"):
+                        _refresh_mapping_and_finalize_job(
+                            db=db, session_id=session_id, store=store, job_id=job.id,
+                            mapping_output_dir=mapping_output_dir or data_root / "templates",
+                            summary=dict(job.result),
+                        )
+                    else:
+                        store.finalize_bound_config_generation(
+                            job.id, {**job.result, "outcome": "stale",
+                                     "mapping_message": "本场评分依据已变化，原任务停止收尾。"},
+                        )
+                protected_inputs.discard(input_id)
+                continue
+            draft = read_config_generation_draft(upload_config_dir, job.id)
+            if draft is None and _INPUT_ID.fullmatch(input_id):
+                parent_id = job.payload.get("source_job_id")
+                parent = store.get_job(parent_id) if isinstance(parent_id, int) and parent_id > 0 else None
+                if parent and parent.job_type == job.job_type and parent.payload.get("session_id") == session_id:
+                    draft = read_config_generation_draft(upload_config_dir, parent.id)
+                    if draft is not None:
+                        _write_json_atomic(draft_path, draft)
+            if draft is None and _INPUT_ID.fullmatch(input_id):
+                inputs = load_config_generation_input(upload_config_dir, input_id)
+                artifact = _load_staged_generation_analysis(upload_config_dir, inputs, session_id)
+                if artifact is not None:
+                    protected_inputs.add(input_id)
+                    session = db.sessions.get_grading_session(session_id)
+                    bundle = artifact.bundle
+                    if inputs.get("regenerate_question_ids"):
+                        bundle = bundle.filtered(inputs["regenerate_question_ids"])
+                    draft = _deferred_analysis_draft(
+                        bundle, exam_title=str((session or {}).get("name") or "待命名试卷"),
+                    )
+                    _write_json_atomic(draft_path, draft)
+            if draft is None:
+                continue
+            if input_id:
+                protected_inputs.add(input_id)
+            summary = _summary_from_batch_draft(session_id, draft)
+        except FileNotFoundError:
+            continue
         except Exception:
             LOGGER.exception(
                 "Interrupted config generation job %s draft could not be summarized",
                 job.id,
             )
-            summary = None
+            summary = job.result if job.stage == "config_mapping" else None
         try:
             store.finish(
                 job.id,
@@ -438,17 +539,74 @@ def _run_config_generation_job_impl(
     session = db.sessions.get_grading_session(session_id)
     if session is None or bool(int(session.get("is_deleted") or 0)):
         raise ValueError("grading session is unavailable")
+    config_root = _infer_data_root(Path(db.db_path))
+    resolved_data_root = data_root or config_root
     mode = str(context.payload.get("mode") or "").strip()
     if mode not in {"generate", "retry", "regenerate_questions"}:
         raise ValueError("unsupported config generation mode")
 
     existing_payload: dict[str, Any] | None = None
+    resume_step = "analysis"
+    local_only = bool(context.payload.get("local_only"))
+    resuming_targeted = False
     if mode in {"generate", "regenerate_questions"}:
         input_id = str(context.payload.get("input_id") or "")
     else:
         source_job_id = _required_int(context.payload, "source_job_id")
         source_job = context.store.get_job(source_job_id)
-        source_outcome = source_job.result.get("outcome") if source_job is not None else None
+        if (
+            source_job is None
+            or source_job.job_type != "config_generation"
+            or source_job.status not in {"succeeded", "failed", "cancelled"}
+            or _required_int(source_job.payload, "session_id") != session_id
+            or str(source_job.payload.get("generation_mode") or "batched") not in {"batched", "per_question"}
+        ):
+            raise ValueError("config generation source job is not retryable")
+        source_outcome = source_job.result.get("outcome")
+        resuming_targeted = (
+            source_job.payload.get("mode") == "regenerate_questions"
+            or source_job.payload.get("resume_regenerate_questions") is True
+        )
+        resume_step = _generation_resume_step(
+            upload_config_dir, source_job, session, None,
+            data_root=config_root,
+        )
+        if resume_step == "superseded":
+            raise ValueError("本场评分依据已变化，原任务停止收尾。")
+        if resume_step == "mapping":
+            with session_config_lock(upload_config_dir, session_id):
+                current = db.sessions.get_grading_session(session_id)
+                if not current or current.get("is_deleted") or _generation_resume_step(
+                    upload_config_dir, source_job, current, None,
+                    data_root=config_root,
+                ) != "mapping":
+                    raise ValueError("本场评分依据已变化，原任务停止收尾。")
+                summary = dict(source_job.result)
+                _refresh_mapping_and_finalize_job(
+                    db=db, session_id=session_id, store=context.store, job_id=source_job_id,
+                    mapping_output_dir=mapping_output_dir or resolved_data_root / "templates",
+                    summary=summary,
+                )
+                return summary
+        existing_payload = read_config_generation_draft(upload_config_dir, source_job_id)
+        ancestor = source_job
+        while existing_payload is None:
+            parent_id = ancestor.payload.get("source_job_id")
+            if not isinstance(parent_id, int) or not 0 < parent_id < ancestor.id:
+                break
+            parent = context.store.get_job(parent_id)
+            if (
+                parent is None or parent.job_type != "config_generation"
+                or parent.payload.get("session_id") != session_id
+                or parent.payload.get("input_id") != source_job.payload.get("input_id")
+            ):
+                break
+            existing_payload = read_config_generation_draft(upload_config_dir, parent.id)
+            ancestor = parent
+        resume_step = _generation_resume_step(
+            upload_config_dir, source_job, session, existing_payload,
+            data_root=config_root,
+        )
         # Keep accepting legacy partial checkpoints that predate structured
         # failed_batches. The public route still validates the exact selected
         # failure scope before creating a retry job.
@@ -463,11 +621,7 @@ def _run_config_generation_job_impl(
             )
             if str(item).strip()
         }
-        raw_source_uncertain_ids = (
-            source_job.result.get("uncertain_question_ids")
-            if source_job is not None
-            else None
-        )
+        raw_source_uncertain_ids = source_job.result.get("uncertain_question_ids")
         source_uncertain_ids = {
             str(item).strip()
             for item in (
@@ -479,48 +633,33 @@ def _run_config_generation_job_impl(
         }
         retry_uncertain_results = (
             source_outcome == "partial"
-            and source_job is not None
             and bool(context.payload.get("confirm_uncertain_retry"))
             and bool(source_uncertain_ids)
             and requested_retry_ids == source_uncertain_ids
         )
         retry_score_allocation = (
             source_outcome == "partial"
-            and source_job is not None
             and bool(source_job.result.get("score_allocation_pending"))
             and not bool(source_job.result.get("failed_batches"))
         )
         resume_complete_draft = (
             source_outcome == "complete"
-            and source_job is not None
             and source_job.status in {"failed", "cancelled"}
         )
-        if (
-            source_job is None
-            or source_job.job_type != "config_generation"
-            or source_job.status not in {"succeeded", "failed", "cancelled"}
-            or not (
-                retry_failed_batches
-                or retry_uncertain_results
-                or retry_score_allocation
-                or resume_complete_draft
-            )
-            or _required_int(source_job.payload, "session_id") != session_id
-            or str(source_job.payload.get("generation_mode") or "batched")
-            not in {"batched", "per_question"}
-        ):
+        if not (retry_failed_batches or retry_uncertain_results or retry_score_allocation or resume_complete_draft):
             raise ValueError("config generation source job is not retryable")
         input_id = str(source_job.payload.get("input_id") or "")
-        existing_payload = _read_json_object(_draft_path(upload_config_dir, source_job_id))
+        if existing_payload is None:
+            raise ValueError("config generation checkpoint is unavailable")
+        # Continuing a complete checkpoint is a local action even for an
+        # older request that did not send the local_only flag.
+        local_only = local_only or resume_complete_draft or retry_score_allocation
+        if resuming_targeted and (not local_only or context.payload.get("confirm_uncertain_retry")):
+            raise ValueError("所选题目的恢复只使用已保存的分析。")
 
     inputs = load_config_generation_input(upload_config_dir, input_id)
     if _required_int(inputs, "session_id") != session_id:
         raise ValueError("config generation input does not belong to session")
-    if mode == "regenerate_questions":
-        raw_existing_payload = inputs.get("existing_payload")
-        if not isinstance(raw_existing_payload, dict):
-            raise ValueError("targeted regeneration is missing the current configuration")
-        existing_payload = raw_existing_payload
     sync_to_question_bank = bool(
         context.payload.get("sync_to_question_bank")
         or inputs.get("sync_to_question_bank")
@@ -532,14 +671,10 @@ def _run_config_generation_job_impl(
     curriculum_volume_id = str(
         inputs.get("curriculum_volume_id") or ""
     ).strip()
-    if sync_to_question_bank:
-        persist_intake_required(db, session_id)
-        volume = curriculum_volume(volume_id=curriculum_volume_id)
-        if volume is None:
-            raise ValueError(
-                "curriculum volume must be confirmed before question analysis"
-            )
-        curriculum_volume_id = str(volume["id"])
+    volume = curriculum_volume(volume_id=curriculum_volume_id)
+    if volume is None:
+        raise ValueError("curriculum volume must be confirmed before question analysis")
+    curriculum_volume_id = str(volume["id"])
     expected_rubric_path = str(inputs.get("expected_rubric_path") or "")
     expected_answer_key_path = str(inputs.get("expected_answer_key_path") or "")
     if (
@@ -547,10 +682,42 @@ def _run_config_generation_job_impl(
         or str(session.get("answer_key_path") or "") != expected_answer_key_path
     ):
         raise ValueError("session config changed before generation started")
-    if mode == "regenerate_questions":
+    if resume_step == "publication":
+        assert existing_payload is not None
+        if question_bank_db_path is None:
+            raise ValueError("题库不可用，评分依据待发布。")
+        prepared = _prepared_generation_publication(existing_payload)
+        assert prepared is not None
+        artifact = _load_staged_generation_analysis(upload_config_dir, inputs, session_id)
+        if artifact is None or artifact.content_hash != prepared["artifact_hash"]:
+            raise ValueError("待发布评分依据的原分析资料已变化。")
+        bundle = artifact.bundle
+        targeted_refs = inputs.get("regenerate_question_ids")
+        if targeted_refs:
+            bundle = bundle.filtered(targeted_refs)
+        if bundle.status != "succeeded":
+            raise ValueError("待发布评分依据的原分析资料尚未完成。")
+        context.raise_if_cancelled()
+        with session_config_lock(upload_config_dir, session_id):
+            _write_json_atomic(_draft_path(upload_config_dir, context.job_id), existing_payload)
+        return _publish_config_generation(
+            context=context, db=db, upload_config_dir=upload_config_dir,
+            data_root=data_root, mapping_output_dir=mapping_output_dir,
+            question_bank_db_path=question_bank_db_path, session_id=session_id, inputs=inputs,
+            source_service=ConfigSourceService(upload_config_dir), source_id=str(inputs["source_id"]),
+            source_revision=str(inputs["source_revision"]), payload=existing_payload, bundle=bundle,
+        )
+    targeted_mode = mode == "regenerate_questions" or resuming_targeted
+    if targeted_mode:
+        raw_existing_payload = inputs.get("existing_payload")
+        if not isinstance(raw_existing_payload, dict):
+            raise ValueError("targeted regeneration is missing the current configuration")
+        existing_payload = raw_existing_payload
         loaded = load_editor_config(db, session_id)
         if loaded.revision != str(inputs.get("expected_revision") or ""):
             raise ValueError("session config changed before regeneration started")
+    if not targeted_mode:
+        persist_intake_required(db, session_id)
     generation_mode = str(
         context.payload.get("generation_mode")
         or inputs.get("generation_mode")
@@ -696,11 +863,9 @@ def _run_config_generation_job_impl(
         if check_cancel:
             context.raise_if_cancelled()
 
-    evidence_artifact_hash = ""
     analysis_artifact: DeferredAnalysisArtifact | None = None
     intake_classified: dict[str, Any] | None = None
     local_quality_retry_refs: tuple[str, ...] = ()
-    targeted_mode = mode == "regenerate_questions"
     targeted_source_refs: tuple[str, ...] = ()
     intake_artifact: DeferredAnalysisArtifact | None = None
     if (
@@ -729,18 +894,8 @@ def _run_config_generation_job_impl(
             curriculum_volume_id=curriculum_volume_id,
             current_job_id=int(context.job_id),
         )
-        if targeted_mode
-        else (
-            artifact_store.load(
-                analysis_artifact_id,
-                session_id=session_id,
-                source_id=source_id,
-                source_revision=source_revision,
-                curriculum_volume_id=curriculum_volume_id,
-            )
-            if artifact_store.exists(analysis_artifact_id)
-            else None
-        )
+        if targeted_mode and not resuming_targeted
+        else _load_staged_generation_analysis(upload_config_dir, inputs, session_id)
     )
     retry_source_refs = (
         _retry_source_refs(context.payload)
@@ -755,16 +910,15 @@ def _run_config_generation_job_impl(
         if mode == "retry"
         else ()
     )
-    local_only = bool(context.payload.get("local_only"))
     if local_only and (
-        mode != "retry" or previous_artifact is None or targeted_mode
+        mode != "retry" or previous_artifact is None
         or context.payload.get("confirm_uncertain_retry")
-        or previous_artifact.bundle.running_source_refs or local_quality_retry_refs
+        or (local_quality_retry_refs and not resuming_targeted)
     ):
         raise ValueError("本地恢复只处理已有分析结果；本次未调用模型。")
 
     def evidence_checkpoint(bundle: DeferredCombinedAnalysisBundle) -> None:
-        nonlocal evidence_artifact_hash, evidence_reported_count
+        nonlocal evidence_reported_count
         artifact = artifact_store.save(
             artifact_id=analysis_artifact_id,
             session_id=session_id,
@@ -773,8 +927,10 @@ def _run_config_generation_job_impl(
             curriculum_volume_id=curriculum_volume_id,
             bundle=bundle,
         )
-        evidence_artifact_hash = artifact.content_hash
-        draft = _deferred_analysis_draft(bundle, exam_title=str(session.get("name") or "待命名试卷"))
+        draft_bundle = bundle
+        if targeted_mode and targeted_source_refs:
+            draft_bundle = bundle.filtered(targeted_source_refs)
+        draft = _deferred_analysis_draft(draft_bundle, exam_title=str(session.get("name") or "待命名试卷"))
         checkpoint(draft, check_cancel=False)
         running_refs = set(bundle.running_source_refs)
         completed_refs = (
@@ -806,16 +962,11 @@ def _run_config_generation_job_impl(
                 ),
             )
 
-    if (
-        not targeted_mode
-        and previous_artifact is not None
+    if not resuming_targeted and not (
+        not targeted_mode and previous_artifact is not None
         and previous_artifact.bundle.status == "succeeded"
         and not local_quality_retry_refs
     ):
-        analysis_bundle = previous_artifact.bundle
-        evidence_artifact_hash = previous_artifact.content_hash
-        analysis_artifact = previous_artifact
-    else:
         tagging_service = tagging_ai_service_factory()
         sources = _config_analysis_sources(
             confirmed_blocks,
@@ -834,7 +985,14 @@ def _run_config_generation_job_impl(
             taxonomy_governance=taxonomy_governance,
             should_stop=context.is_cancel_requested,
         )
-    if targeted_mode:
+    if resuming_targeted:
+        if previous_artifact is None:
+            raise ValueError("所选题目的分析存档不可用。本次未调用模型。")
+        targeted_source_refs = tuple(inputs["regenerate_question_ids"])
+        if previous_artifact.bundle.filtered(targeted_source_refs).status != "succeeded":
+            raise ValueError("所选题目的分析尚未完整保存。本次未调用模型。")
+        analysis_bundle = previous_artifact.bundle
+    elif targeted_mode:
         targeted_source_refs = _targeted_source_refs(inputs, sources)
         targeted_ref_set = set(targeted_source_refs)
         selected_sources = tuple(
@@ -1051,6 +1209,8 @@ def _run_config_generation_job_impl(
             saved_response=JsonlDiagnosticJournal().saved_response,
             checkpoint=evidence_checkpoint,
         )
+    else:
+        analysis_bundle = previous_artifact.bundle
     context.raise_if_cancelled()
     artifact = artifact_store.save(
         artifact_id=analysis_artifact_id,
@@ -1060,7 +1220,6 @@ def _run_config_generation_job_impl(
         curriculum_volume_id=curriculum_volume_id,
         bundle=analysis_bundle,
     )
-    evidence_artifact_hash = artifact.content_hash
     analysis_artifact = artifact
     exam_title = str(session.get("name") or "待命名试卷")
     compose_bundle = analysis_bundle
@@ -1149,12 +1308,11 @@ def _run_config_generation_job_impl(
         else:
             intake_classified = _run_exam_paper_intake(
                 context=context,
-                db=db,
                 session_id=session_id,
                 analysis_artifact=intake_artifact,
                 source_record=source_record,
                 question_bank_db_path=question_bank_db_path,
-                data_root=data_root,
+                data_root=resolved_data_root,
                 tagging_ai_service_factory=tagging_ai_service_factory,
                 taxonomy_governance=taxonomy_governance,
                 question_bank_intake_runner=question_bank_intake_runner,
@@ -1165,6 +1323,8 @@ def _run_config_generation_job_impl(
                 type_overrides=_intake_type_overrides(confirmed_blocks),
                 confirmed_duplicates=_intake_confirmed_duplicates(decisions),
             )
+            if not targeted_mode:
+                persist_intake_result(db, session_id, intake_classified)
             if intake_classified is not None and not intake_classified["complete"]:
                 payload = (
                     merge_targeted_regeneration(
@@ -1256,7 +1416,10 @@ def _run_config_generation_job_impl(
     failed_ids = failed_grading_config_question_ids(payload)
     uncertain_ids = _deferred_uncertain_question_ids(payload)
     score_allocation = _score_allocation_summary(payload)
-    summary_blocks = confirmed_blocks
+    summary_blocks = (
+        [block for block in confirmed_blocks if block.get("question_id") in targeted_source_refs]
+        if targeted_mode else confirmed_blocks
+    )
     total_questions = _question_count(payload, summary_blocks)
     summary = _summary(
         session_id,
@@ -1384,7 +1547,8 @@ def _run_config_generation_job_impl(
                     classified = classify_intake_result(intake_result)
                     classified["intake_question_ids"] = (
                         _intake_question_ids_from_result(intake_result))
-                    persist_intake_result(db, session_id, classified)
+                    if not targeted_mode:
+                        persist_intake_result(db, session_id, classified)
                     imported_count = max(
                         0,
                         int(intake_result.get("imported_count") or 0),
@@ -1415,27 +1579,58 @@ def _run_config_generation_job_impl(
                             "question_bank_config_link_pending": True,
                         }
                     )
-        with session_config_lock(Path(upload_config_dir), session_id):
-            current_session = db.sessions.get_grading_session(session_id)
-            if (
-                current_session is None
-                or bool(int(current_session.get("is_deleted") or 0))
-                or str(current_session.get("rubric_path") or "") != expected_rubric_path
-                or str(current_session.get("answer_key_path") or "")
-                != expected_answer_key_path
-            ):
-                raise ValueError("session config changed while generation was running")
-            if source_service is not None:
-                source_service.load_for_generation(
-                    session_id=session_id,
-                    source_id=source_id,
-                    source_revision=source_revision,
-                )
-            context.raise_if_cancelled()
-            draft_path = _draft_path(upload_config_dir, context.job_id)
-            _write_json_atomic(draft_path, payload)
+        checkpoint(payload)
         return summary
 
+    if intake_classified is None or not intake_classified["complete"] or question_bank_db_path is None:
+        raise ValueError("本次入库尚未完成，无法发布评分依据。")
+
+    payload.setdefault("meta", {})["config_publication"] = {
+        "artifact_hash": artifact.content_hash,
+        "adopted": [
+            {
+                key: item[key]
+                for key in ("source_question_ref", "question_id", "evidence_status", "source_evidence_version_id")
+                if key in item
+            }
+            for item in intake_classified["adoption_results"]
+        ],
+        "summary": summary,
+    }
+    checkpoint(payload)
+    return _publish_config_generation(
+        context=context, db=db, upload_config_dir=upload_config_dir,
+        data_root=data_root, mapping_output_dir=mapping_output_dir,
+        question_bank_db_path=question_bank_db_path, session_id=session_id,
+        inputs=inputs, source_service=source_service, source_id=source_id,
+        source_revision=source_revision, payload=payload, bundle=compose_bundle,
+    )
+
+
+def _publish_config_generation(
+    *,
+    context: JobContext,
+    db: GradingRepositoryAccess,
+    upload_config_dir: Path,
+    data_root: Path | None,
+    mapping_output_dir: Path | None,
+    question_bank_db_path: Path,
+    session_id: int,
+    inputs: Mapping[str, Any],
+    source_service: ConfigSourceService | None,
+    source_id: str,
+    source_revision: str,
+    payload: dict[str, Any],
+    bundle: DeferredCombinedAnalysisBundle,
+) -> dict[str, object]:
+    prepared = _prepared_generation_publication(payload)
+    assert prepared is not None
+    summary = dict(prepared["summary"])
+    expected_rubric_path = str(inputs.get("expected_rubric_path") or "")
+    expected_answer_key_path = str(inputs.get("expected_answer_key_path") or "")
+    from backend.score_import.context import is_import_session_data_root
+    import_mode = is_import_session_data_root(data_root, session_id)
+    targeted_mode = bool(inputs.get("regenerate_question_ids"))
     publication: PublishedConfig | None = None
     archived: ArchivedSourcePaper | None = None
     resolved_data_root = (
@@ -1448,7 +1643,6 @@ def _run_config_generation_job_impl(
         if mapping_output_dir is not None
         else resolved_data_root / "templates"
     )
-    _set_mapping_result(summary, "reconfirm_required")
     with session_config_lock(Path(upload_config_dir), session_id):
         current_session = db.sessions.get_grading_session(session_id)
         if (
@@ -1460,6 +1654,9 @@ def _run_config_generation_job_impl(
             != expected_answer_key_path
         ):
             raise ValueError("session config changed while generation was running")
+        config_root = _infer_data_root(Path(db.db_path))
+        if targeted_mode and config_revision(current_session, data_root=config_root) != inputs.get("expected_revision"):
+            raise ValueError("session config changed before regeneration publication")
         final_source: ConfigSourceRecord | None = None
         if source_service is not None:
             final_source = source_service.load_for_generation(
@@ -1476,8 +1673,17 @@ def _run_config_generation_job_impl(
             if final_source is not None
             else nullcontext()
         )
+        link_service = SourceQuestionLinkService(Path(question_bank_db_path))
+        link_changes = []
+        bound = False
         with archive_guard:
             try:
+                previous_snapshot = load_snapshot(Path(upload_config_dir), session_id)
+                snapshot, versions, adopted_questions = _prepare_intake_publication(
+                    payload, prepared["adopted"], bundle,
+                    question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
+                    session_id=session_id, job_id=context.job_id, previous_snapshot=previous_snapshot,
+                )
                 if final_source is not None:
                     archived = archive_source_bytes(
                         filename=final_source.safe_filename,
@@ -1493,6 +1699,41 @@ def _run_config_generation_job_impl(
                     allow_unknown_scores=import_mode,
                 )
                 context.raise_if_cancelled()
+                revision = config_revision({
+                    "id": session_id, "rubric_path": str(publication.rubric_path),
+                    "answer_key_path": str(publication.answer_key_path),
+                }, data_root=_infer_data_root(Path(db.db_path)))
+                link_result = link_service.confirm_imported_questions_for_session(
+                    grading_session_id=session_id,
+                    source_questions=(
+                        {"question_id": ref, "bank_question_id": entry["bank_question_id"]}
+                        for ref, entry in adopted_questions.items()
+                    ),
+                    imported_bank_questions=({"id": entry["bank_question_id"]} for entry in adopted_questions.values()),
+                    sync_job_id=context.job_id,
+                    sync_config_revision=revision,
+                    preserve_existing_confirmed=True,
+                )
+                link_changes = link_result["_rollback_changes"]
+                confirmed_links = {
+                    str(link["source_question_id"]): int(link["bank_question_id"])
+                    for link in link_service.list_links(session_id) if link["status"] == "confirmed"
+                }
+                if any(confirmed_links.get(ref) != entry["bank_question_id"]
+                       for ref, entry in adopted_questions.items()):
+                    raise ValueError("本次入库题目与本场已确认的题库题不一致，评分依据未发布。")
+                linked_count = sum(
+                    question["question_id"] in confirmed_links
+                    for question in payload["rubric"]["questions"]
+                )
+                summary["question_bank_sync_state"] = "ready"
+                summary["question_bank_linked_count"] = linked_count
+                summary["question_bank_unresolved_question_ids"] = []
+                stage_snapshot_publication(
+                    Path(upload_config_dir), session_id, Path(db.db_path),
+                    previous=previous_snapshot, candidate=snapshot, versions=versions,
+                    operations={ref: f"generation:{context.job_id}" for ref in versions},
+                )
                 context.report(0.98, "config_generation", "binding")
                 context.raise_if_cancelled()
                 bound = context.store.finish_config_generation_and_bind(
@@ -1504,6 +1745,12 @@ def _run_config_generation_job_impl(
                     answer_key_path=str(publication.answer_key_path),
                     source_paper_path=(archived.stored_path if archived else None),
                     source_paper_sha256=(archived.sha256 if archived else None),
+                    question_bank_sync_details={
+                        INTAKE_REQUIRED_KEY: True, "intake_category": "complete",
+                        "job_id": context.job_id, "config_revision": revision,
+                        "source_paper_sha256": archived.sha256 if archived else "",
+                        "linked_count": linked_count, "unresolved_question_ids": [],
+                    },
                     result=summary,
                 )
                 if not bound:
@@ -1511,97 +1758,22 @@ def _run_config_generation_job_impl(
                     raise ValueError(
                         "session config changed while generation was running"
                     )
-                if sync_to_question_bank:
-                    if (
-                        intake_classified is not None
-                        and intake_classified["complete"]
-                    ):
-                        try:
-                            _confirm_intake_source_links(
-                                context=context,
-                                db=db,
-                                session_id=session_id,
-                                question_bank_db_path=question_bank_db_path,
-                                upload_config_dir=Path(upload_config_dir),
-                                data_root=Path(resolved_data_root),
-                                summary=summary,
-                            )
-                        except Exception:
-                            LOGGER.exception(
-                                "Failed to confirm intake source links "
-                                "for session_id=%s",
-                                session_id,
-                            )
-                            summary["question_bank_sync_state"] = "partial"
-                            summary["question_bank_sync_error"] = (
-                                "评分依据已发布、试卷已入库,但题库关联没有建立;"
-                                "知识结构页暂不显示本场数据,"
-                                "可在评分编辑页重新提交题库任务。"
-                            )
-                    else:
-                        sync_asset_overrides: list[dict[str, Any]] | None = None
-                        asset_overrides_blocked = False
-                        if (
-                            source_service is not None
-                            and final_source is not None
-                            and asset_decisions
-                        ):
-                            try:
-                                sync_asset_overrides = list(
-                                    source_service.resolve_asset_decision_overrides(
-                                        final_source,
-                                        asset_decisions,
-                                    )
-                                )
-                            except (ConfigSourceError, ValueError):
-                                LOGGER.exception(
-                                    "Failed to resolve asset decision overrides "
-                                    "for session_id=%s",
-                                    session_id,
-                                )
-                                asset_overrides_blocked = True
-                        if asset_overrides_blocked:
-                            summary["question_bank_sync_state"] = "blocked"
-                            summary["question_bank_sync_error"] = (
-                                "评分依据已发布，但图片归属决定已失效；"
-                                "题库任务没有启动，请回到复核页重新确认图片归属后"
-                                "在评分编辑页重新提交题库任务。"
-                            )
-                        else:
-                            _submit_automatic_question_bank_sync(
-                                context=context,
-                                db=db,
-                                session_id=session_id,
-                                source_paper_sha256=(
-                                    archived.sha256 if archived is not None else ""
-                                ),
-                                source_safe_filename=(
-                                    final_source.safe_filename
-                                    if final_source is not None
-                                    else ""
-                                ),
-                                curriculum_volume_id=curriculum_volume_id,
-                                analysis_artifact_id=(
-                                    str(inputs.get("analysis_artifact_id") or "")
-                                    if analysis_artifact is not None
-                                    else ""
-                                ),
-                                analysis_artifact_hash=evidence_artifact_hash,
-                                analysis_source_id=source_id if analysis_artifact is not None else "",
-                                analysis_source_revision=(
-                                    source_revision if analysis_artifact is not None else ""
-                                ),
-                                asset_overrides=sync_asset_overrides,
-                                summary=summary,
-                            )
                 _refresh_mapping_and_finalize_job(
-                    context=context,
                     db=db,
                     session_id=session_id,
+                    store=context.store,
+                    job_id=context.job_id,
                     mapping_output_dir=resolved_mapping_output_dir,
                     summary=summary,
                 )
             except BaseException:
+                if not bound and link_changes:
+                    try:
+                        link_service.rollback_imported_question_links(
+                            grading_session_id=session_id, sync_job_id=context.job_id, changes=link_changes,
+                        )
+                    except Exception:
+                        LOGGER.exception("Could not roll back intake links for session_id=%s", session_id)
                 if publication is not None:
                     created = {str(path): path for path in publication.created_paths}
                     referenced = context.store.referenced_config_paths(set(created))
@@ -1707,12 +1879,11 @@ def _intake_question_ids_from_result(
 def _run_exam_paper_intake(
     *,
     context: JobContext,
-    db: GradingRepositoryAccess,
     session_id: int,
     analysis_artifact: DeferredAnalysisArtifact | None,
     source_record: ConfigSourceRecord | None,
     question_bank_db_path: Path | None,
-    data_root: Path | None,
+    data_root: Path,
     tagging_ai_service_factory: Callable[[], Any] | None,
     taxonomy_governance: Any | None,
     question_bank_intake_runner: Callable[..., dict[str, object]] | None,
@@ -1737,11 +1908,8 @@ def _run_exam_paper_intake(
                 "retryable": True,
             }
         )
-        persist_intake_result(db, session_id, classified)
         return classified
-    resolved_data_root = (
-        Path(data_root) if data_root is not None else _infer_data_root(Path(db.db_path))
-    )
+    resolved_data_root = Path(data_root)
     try:
         asset_overrides = _resolve_intake_asset_overrides(
             source_service,
@@ -1764,7 +1932,6 @@ def _run_exam_paper_intake(
             "图片归属决定已失效，试卷未写入题库；"
             "请回到复核页重新确认图片归属后重新提交。"
         )
-        persist_intake_result(db, session_id, classified)
         return classified
     intake_runner = question_bank_intake_runner or run_deferred_question_bank_intake
     context.report(0.72, "question_bank_intake", "正在把分析结果写入题库判定点")
@@ -1794,7 +1961,6 @@ def _run_exam_paper_intake(
                 "retryable": True,
             }
         )
-        persist_intake_result(db, session_id, classified)
         return classified
     from backend.jobs.question_bank_repair import (
         intake_link_plan,
@@ -1816,6 +1982,48 @@ def _run_exam_paper_intake(
     link_outcome: dict[str, Any] | None = None
     link_attempted = False
     authorization = context.payload.get("link_authorization")
+    local_only = context.payload.get("local_only") is True
+    source_job_id = context.payload.get("source_job_id")
+    if local_only and isinstance(source_job_id, int) and source_job_id > 0 and link_ids:
+        from backend.jobs.knowledge_link_job import recover_knowledge_links
+        from question_bank.services.intake_classification import recover_completion
+        from question_bank.training_criteria.repository import AnalysisResponseArchive
+
+        archive = AnalysisResponseArchive(resolved_data_root)
+        source_job = context.store.get_job(source_job_id)
+        while (
+            link_ids and source_job is not None
+            and source_job.job_type == "config_generation"
+            and source_job.payload.get("session_id") == session_id
+            and source_job.payload.get("input_id") == context.payload.get("input_id")
+        ):
+            context.raise_if_cancelled()
+            try:
+                receipts = archive.link_requests(source_job.id)
+                if receipts:
+                    recover_knowledge_links(
+                        context=replace(context, payload={**context.payload, "question_ids": link_ids}),
+                        source_job_id=source_job.id, question_bank_db_path=Path(question_bank_db_path),
+                        data_root=resolved_data_root, taxonomy_governance=taxonomy_governance,
+                    )
+                    recover_completion(
+                        Path(question_bank_db_path), resolved_data_root, link_ids,
+                        source_job_id=source_job.id, taxonomy_governance=taxonomy_governance,
+                    )
+                    evaluated = _refresh_intake_link_completion(
+                        question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
+                        intake_result=intake_result, adoption_results=adoption_results,
+                    )
+                    link_items = evaluated["completion"]["items"]
+                    link_ids = missing_link_question_ids(link_items)
+            except JobCancellationRequested:
+                raise
+            except Exception:
+                LOGGER.exception("Could not receive saved intake links from job_id=%s", source_job.id)
+            parent_id = source_job.payload.get("source_job_id")
+            if not isinstance(parent_id, int) or not 0 < parent_id < source_job.id:
+                break
+            source_job = context.store.get_job(parent_id)
     if (
         link_ids
         and link_runner is not None
@@ -1851,35 +2059,15 @@ def _run_exam_paper_intake(
                 "knowledge-link step failed for session_id=%s", session_id
             )
         else:
-            evaluated = evaluate_intake_completion(
-                question_bank_db_path=Path(question_bank_db_path),
-                data_root=resolved_data_root,
-                adoption_results=adoption_results,
-                requested_count=int(intake_result.get("requested_count") or 0),
-                unresolved_link_count=len(
-                    intake_result.get("unresolved_question_ids") or []
-                ),
-                taxonomy_retry_ids=list(
-                    intake_result.get("taxonomy_retry_question_ids") or []
-                ),
-            )
-            intake_result.update(
-                successful_question_ids=evaluated["successful_question_ids"],
-                failed_question_ids=evaluated["failed_question_ids"],
-                failed_count=evaluated["failed_count"],
-                outcome=evaluated["outcome"],
-                retryable=evaluated["retryable"],
-                failures=[
-                    failure
-                    for failure in intake_result.get("failures") or []
-                    if failure.get("reason_code") != "required_analysis_incomplete"
-                ]
-                + evaluated["completeness_failures"],
+            evaluated = _refresh_intake_link_completion(
+                question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
+                intake_result=intake_result, adoption_results=adoption_results,
             )
             link_ids = missing_link_question_ids(
                 evaluated["completion"]["items"]
             )
     classified = classify_intake_result(intake_result)
+    classified["adoption_results"] = adoption_results
     classified["intake_question_ids"] = _intake_question_ids_from_result(
         intake_result)
     failed_bank_ids = {
@@ -1900,7 +2088,7 @@ def _run_exam_paper_intake(
             ]
         )
     )
-    if link_ids and str(context.payload.get("mode") or "") != "regenerate_questions":
+    if link_ids:
         classified["intake_link_question_ids"] = [
             int(qid) for qid in link_ids
         ]
@@ -1922,8 +2110,30 @@ def _run_exam_paper_intake(
             str(classified.get("message") or "")
             + f"补关联未全部完成（{stop_category or '处理失败'}），已保存资料保留。"
         )
-    persist_intake_result(db, session_id, classified)
     return classified
+
+
+def _refresh_intake_link_completion(
+    *, question_bank_db_path: Path, data_root: Path,
+    intake_result: dict[str, Any], adoption_results: list[dict[str, Any]],
+) -> dict[str, Any]:
+    evaluated = evaluate_intake_completion(
+        question_bank_db_path=question_bank_db_path, data_root=data_root,
+        adoption_results=adoption_results,
+        requested_count=int(intake_result.get("requested_count") or 0),
+        unresolved_link_count=len(intake_result.get("unresolved_question_ids") or []),
+        taxonomy_retry_ids=list(intake_result.get("taxonomy_retry_question_ids") or []),
+    )
+    intake_result.update(
+        {key: evaluated[key] for key in (
+            "successful_question_ids", "failed_question_ids", "failed_count", "outcome", "retryable",
+        )},
+        failures=[
+            failure for failure in intake_result.get("failures") or []
+            if failure.get("reason_code") != "required_analysis_incomplete"
+        ] + evaluated["completeness_failures"],
+    )
+    return evaluated
 
 
 def _apply_intake_summary(
@@ -1966,259 +2176,76 @@ def _apply_intake_summary(
         summary["question_bank_sync_error"] = str(classified.get("message") or "")
 
 
-def _set_mapping_result(
-    summary: dict[str, object],
-    status: Literal["not_present", "refreshed", "reconfirm_required"],
-) -> None:
-    result = refresh_mapping_after_config_save(lambda: status)
-    summary["mapping_status"] = result.mapping_status
-    summary["mapping_message"] = result.mapping_message
-
-
-def _confirm_intake_source_links(
+def _prepare_intake_publication(
+    payload: dict[str, Any],
+    adoption_results: Sequence[Mapping[str, Any]],
+    bundle: DeferredCombinedAnalysisBundle,
     *,
-    context: JobContext,
-    db: GradingRepositoryAccess,
-    session_id: int,
-    question_bank_db_path: Path | None,
-    upload_config_dir: Path,
+    question_bank_db_path: Path,
     data_root: Path,
-    summary: dict[str, object],
-) -> None:
-    """Confirm grading-source links for a completed intake.
-
-    The deferred intake imports and tags the paper without grading links; the
-    links are bound here against the just-published rubric.  This runs after
-    the session bind (which resets the persisted sync state), so the final
-    state is written back here as well.
-    """
-    if question_bank_db_path is None:
-        raise ValueError("question-bank intake requires a question bank path")
-    loaded = load_editor_config(db, session_id)
-    if not loaded.configured:
-        raise ValueError("published grading config is unavailable")
-    session = db.sessions.get_grading_session(int(session_id))
-    source_path_value = str((session or {}).get("source_paper_path") or "").strip()
-    rubric = (
-        loaded.payload.get("rubric")
-        if isinstance(loaded.payload, Mapping)
-        else None
-    )
-    source_questions = [
-        dict(item)
-        for item in (
-            rubric.get("questions") if isinstance(rubric, Mapping) else []
-        )
-        if isinstance(item, Mapping)
-    ]
-    candidates: list[dict[str, Any]] = []
-    if source_path_value:
-        with connect(Path(question_bank_db_path)) as conn:
-            rows = conn.execute(
-                """
-                SELECT id, question_number, question_text, source_file
-                FROM questions
-                WHERE COALESCE(is_deleted, 0) = 0 AND source_file = ?
-                UNION
-                SELECT occ.question_id AS id,
-                       occ.question_number AS question_number,
-                       q.question_text AS question_text,
-                       p.source_file AS source_file
-                FROM paper_question_occurrences occ
-                JOIN questions q ON q.id = occ.question_id
-                JOIN papers p ON p.id = occ.paper_id
-                WHERE COALESCE(q.is_deleted, 0) = 0
-                  AND COALESCE(p.import_status, '') <> 'deleted'
-                  AND p.source_file = ?
-                ORDER BY id
-                """,
-                (source_path_value, source_path_value),
-            ).fetchall()
-        candidates = [dict(row) for row in rows]
-    link_result = SourceQuestionLinkService(
-        Path(question_bank_db_path)
-    ).confirm_imported_questions_for_session(
-        grading_session_id=int(session_id),
-        source_questions=source_questions,
-        imported_bank_questions=candidates,
-        sync_job_id=context.job_id,
-        sync_config_revision=str(loaded.revision),
-        preserve_existing_confirmed=True,
-    )
-    from question_bank.solution_evidence.evidence_snapshot import (
-        freeze_session_evidence_snapshot,
-    )
-    freeze_session_evidence_snapshot(
-        Path(question_bank_db_path),
-        grading_session_id=int(session_id),
-        upload_config_dir=Path(upload_config_dir),
-        data_root=Path(data_root),
-        rubric_path=resolve_stored_file_path(
-            loaded.session.get("rubric_path"),
-            data_root=Path(data_root),
-            # The published rubric lives under upload_config_dir, which is a
-            # caller-supplied controlled root and is not required to nest
-            # inside data_root (deployments/tests may keep them separate).
-            search_roots=[Path(upload_config_dir)],
-        ),
-        answer_key=(
-            loaded.payload.get("answer_key")
-            if isinstance(loaded.payload, Mapping)
-            else None
-        ),
-    )
-    confirmed = max(0, int(link_result.get("confirmed") or 0))
-    unresolved_ids = [
-        str(item).strip()
-        for item in link_result.get("unresolved_question_ids", [])
-        if str(item).strip()
-    ]
-    ready = confirmed > 0 and not unresolved_ids
-    db.sessions.update_question_bank_sync_state(
-        int(session_id),
-        state="ready" if ready else "partial",
-        details={
-            INTAKE_REQUIRED_KEY: True,
-            "intake_category": "complete",
-            "job_id": context.job_id,
-            "config_revision": str(loaded.revision),
-            "source_paper_sha256": str(
-                (session or {}).get("source_paper_sha256") or ""
-            ),
-            "linked_count": confirmed,
-            "unresolved_question_ids": unresolved_ids,
-        },
-        error=(
-            None
-            if ready
-            else "题库关联未全部建立;知识结构页只显示已关联题目。"
-        ),
-    )
-    summary["question_bank_sync_state"] = "ready" if ready else "partial"
-    summary["question_bank_linked_count"] = confirmed
-    summary["question_bank_unresolved_question_ids"] = unresolved_ids
-    if not ready:
-        summary["question_bank_sync_error"] = (
-            "题库关联未全部建立;知识结构页只显示已关联题目。"
-        )
-
-
-def _submit_automatic_question_bank_sync(
-    *,
-    context: JobContext,
-    db: GradingRepositoryAccess,
     session_id: int,
-    source_paper_sha256: str,
-    summary: dict[str, object],
-    source_safe_filename: str = "",
-    curriculum_volume_id: str = "",
-    analysis_artifact_id: str = "",
-    analysis_artifact_hash: str = "",
-    analysis_source_id: str = "",
-    analysis_source_revision: str = "",
-    asset_overrides: list[dict[str, Any]] | None = None,
-) -> None:
-    source_sha = str(source_paper_sha256 or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", source_sha):
-        summary["question_bank_sync_state"] = "blocked"
-        summary["question_bank_sync_error"] = (
-            "评分依据已发布，但来源试卷尚未形成可核对指纹；"
-            "题库任务没有启动，可在评分编辑页重新提交。"
-        )
-        return
-    try:
-        loaded = load_editor_config(db, session_id)
-        if not loaded.configured:
-            raise ValueError("published grading config is unavailable")
-        volume = curriculum_volume(volume_id=curriculum_volume_id)
-        if volume is None and not str(curriculum_volume_id or "").strip():
-            volume = infer_curriculum_volume_from_text(
-                " ".join(
-                    item
-                    for item in (
-                        str(loaded.session.get("name") or ""),
-                        str(source_safe_filename or ""),
-                    )
-                    if item
-                )
-            )
-        if volume is None:
-            summary["question_bank_sync_state"] = "awaiting_metadata"
-            summary["question_bank_sync_error"] = (
-                "评分依据已发布；入库前需要老师确认年级和上下册，"
-                "确认前不会调用标签模型。"
-            )
-            return
-        identity = {
-            "session_id": int(session_id),
-            "mode": "sync",
-            "config_revision": str(loaded.revision),
-            "source_paper_sha256": source_sha,
-            "curriculum_volume_id": str(volume["id"]),
-        }
-        if context.payload.get("chapter_type_authorization"):
-            identity["chapter_type_authorization"] = context.payload["chapter_type_authorization"]
-        deferred_identity = (
-            str(analysis_artifact_id or "").strip().casefold(),
-            str(analysis_artifact_hash or "").strip().casefold(),
-            str(analysis_source_id or "").strip().casefold(),
-            str(analysis_source_revision or "").strip().casefold(),
-        )
-        if any(deferred_identity):
-            if not (
-                _INPUT_ID.fullmatch(deferred_identity[0])
-                and re.fullmatch(r"[0-9a-f]{64}", deferred_identity[1])
-                and _INPUT_ID.fullmatch(deferred_identity[2])
-                and re.fullmatch(r"[0-9a-f]{64}", deferred_identity[3])
-            ):
-                raise ValueError("deferred question analysis hand-off is invalid")
-            identity.update(
-                {
-                    "analysis_artifact_id": deferred_identity[0],
-                    "analysis_artifact_hash": deferred_identity[1],
-                    "analysis_source_id": deferred_identity[2],
-                    "analysis_source_revision": deferred_identity[3],
-                }
-            )
-        clean_filename = Path(str(source_safe_filename or "")).name
-        if clean_filename:
-            identity["source_safe_filename"] = clean_filename
-        if asset_overrides:
-            identity["asset_overrides"] = [dict(item) for item in asset_overrides]
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                identity,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-        token = hashlib.sha256(
-            (
-                f"config-generation:{context.job_id}:"
-                f"{loaded.revision}:{source_sha}"
-            ).encode("utf-8")
-        ).hexdigest()[:32]
-        job, _created = context.submit_question_bank_sync(
-            {
-                **identity,
-                "client_request_token": token,
-                "client_request_fingerprint": fingerprint,
-            }
-        )
-    except Exception:
-        summary["question_bank_sync_state"] = "submission_failed"
-        summary["question_bank_sync_error"] = (
-            "评分依据已发布，但题库任务没有成功进入队列；"
-            "评分依据不受影响，可在评分编辑页重新提交题库任务。"
-        )
-        return
-    summary["question_bank_sync_state"] = (
-        "queued" if job.status == "queued" else str(job.status)
+    job_id: int,
+    previous_snapshot: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, str], dict[str, Any]]:
+    adoption = {item["source_question_ref"]: item for item in adoption_results}
+    refs = {item.source_question_ref for item in bundle.items}
+    if not refs or adoption.keys() != refs:
+        raise ValueError("本次评分依据缺少对应的入库题目。")
+    stored_versions = {
+        ref: str(item.get("source_evidence_version_id") or "")
+        for ref, item in adoption.items() if item["evidence_status"] != "reused"
+    }
+    if not all(stored_versions.values()):
+        raise ValueError("本次评分依据缺少对应的入库判定版本。")
+    snapshot = build_session_snapshot(
+        question_bank_db_path, data_root=data_root,
+        source_to_bank={ref: int(item["question_id"]) for ref, item in adoption.items()},
+        source_versions=stored_versions,
     )
-    summary["question_bank_sync_job_id"] = int(job.id)
-    summary["config_revision"] = str(loaded.revision)
-    summary["source_paper_sha256"] = source_sha
+    updated = snapshot["questions"]
+    versions = {}
+    for item in bundle.items:
+        ref = item.source_question_ref
+        entry = updated[ref]
+        if not entry["usable"] or not _same_intake_obligations(
+            item.solution_evidence.to_dict(), entry["evidence"],
+        ):
+            raise ValueError(f"{ref} 的本次判定资料无法与评分依据对应。")
+        versions[ref] = entry["source_evidence_version_id"]
+
+    rubric = payload["rubric"]
+    changed_questions = [q for q in rubric["questions"] if q["question_id"] in refs]
+    scoped_rubric = {"questions": changed_questions}
+    annotate_rubric_payload(scoped_rubric, snapshot, session_id, answer_key=payload["answer_key"])
+    if len(changed_questions) != len(refs) or validate_rubric_evidence_coverage(scoped_rubric, snapshot):
+        raise ValueError("本次生成的评分步骤与入库判定点无法对应，评分依据未发布。")
+    for question in changed_questions:
+        question["evidence_edit_operation_id"] = f"generation:{job_id}"
+    for question in payload["answer_key"]["questions"]:
+        ref = question["question_id"]
+        if ref in versions:
+            question["source_evidence_version_id"] = versions[ref]
+
+    old_questions = (previous_snapshot or {}).get("questions") or {}
+    published_refs = {q["question_id"] for q in rubric["questions"]}
+    snapshot["questions"] = {
+        **{ref: entry for ref, entry in old_questions.items() if ref in published_refs},
+        **updated,
+    }
+    return snapshot, versions, updated
+
+
+def _same_intake_obligations(source: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    def without_links(evidence):
+        return [
+            {**part, "evidence_points": [
+                {key: value for key, value in point.items() if key != "fine_term_links"}
+                for point in part["evidence_points"]
+            ]}
+            for part in evidence["parts"]
+        ]
+
+    return without_links(source) == without_links(stored)
 
 
 def _reused_analysis_items(
@@ -2998,39 +3025,19 @@ def _refresh_quality_repair_state(
 
 def _refresh_mapping_and_finalize_job(
     *,
-    context: JobContext,
     db: GradingRepositoryAccess,
     session_id: int,
+    store: JobStore,
+    job_id: int,
     mapping_output_dir: Path,
     summary: dict[str, object],
 ) -> None:
-    escaped: BaseException | None = None
-    try:
-        result = refresh_mapping_after_config_save(
-            lambda: refresh_template_mapping_from_session(
-                db,
-                session_id,
-                output_root=mapping_output_dir,
-            )
-        )
-        summary["mapping_status"] = result.mapping_status
-        summary["mapping_message"] = result.mapping_message
-    except BaseException as exc:
-        _set_mapping_result(summary, "reconfirm_required")
-        escaped = exc
-    try:
-        finalized = context.store.finalize_bound_config_generation(
-            context.job_id,
-            summary,
-        )
-    except BaseException:
-        # The generic JobManager success path is the fallback.  The provisional
-        # committed result remains recoverable after a process restart.
-        return
-    if not finalized:
-        return
-    if escaped is not None:
-        raise escaped
+    result = refresh_mapping_after_config_save(
+        db, session_id,
+        lambda: refresh_template_mapping_from_session(db, session_id, output_root=mapping_output_dir),
+    )
+    summary.update(asdict(result))
+    store.finalize_bound_config_generation(job_id, summary)
 
 
 def _required_int(payload: dict[str, Any], field_name: str) -> int:
@@ -3277,6 +3284,9 @@ def _summary_from_batch_draft(
     session_id: int,
     payload: dict[str, Any],
 ) -> dict[str, object]:
+    publication = _prepared_generation_publication(payload)
+    if publication is not None:
+        return {**publication["summary"], "publication_pending": True}
     failed_ids = failed_grading_config_question_ids(payload)
     uncertain_ids = _deferred_uncertain_question_ids(payload)
     meta = payload.get("meta") if isinstance(payload, dict) else None

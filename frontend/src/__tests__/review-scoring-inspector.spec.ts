@@ -205,21 +205,21 @@ const panelWorkspace: RegionWorkspace = {
     regions_snapshot_pending: false,
   },
   formal_regions: [],
-  draft: { status: 'missing', revision: 0, regions: [] },
+  draft: { status: 'missing', revision: 0, regions: [], needs_template_check: false },
   automatic_candidates: [],
   manual_question_options: [],
   issues: [],
   template_ready: true,
 }
 
-async function mountPaperPanel(pinia: ReturnType<typeof createPinia>) {
+async function mountPaperPanel(pinia: ReturnType<typeof createPinia>, items = [panelItem]) {
   const host = document.createElement('div')
   const saved = vi.fn()
   const app = createApp(StudentPaperPanel, {
     sessionId: 7,
     results: panelResults,
     student: panelStudent,
-    items: [panelItem],
+    items,
     editable: true,
     onSaved: saved,
   })
@@ -261,6 +261,18 @@ async function mountInspector(items: ReviewItem[] = [item]) {
   return { app, host, pinia, confirmed }
 }
 
+function scoreInput(host: HTMLElement): HTMLInputElement {
+  return host.querySelector<HTMLInputElement>('[data-testid="teacher-score"]')!
+}
+
+async function submitScore(host: HTMLElement, value: string): Promise<void> {
+  const input = scoreInput(host)
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  host.querySelector<HTMLButtonElement>('[data-testid="confirm-single"]')!.click()
+}
+
 describe('review scoring inspector', () => {
 
   it('does not silently restore AI points when the teacher total differs', async () => {
@@ -291,10 +303,23 @@ describe('review scoring inspector', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     resetRegionWorkspaceCache()
+    const savedSteps = [
+      { part_id: 'Q2', step_id: 'S1', max_score: 3, score_awarded: 3 },
+      { part_id: 'Q2', step_id: 'S2', max_score: 3, score_awarded: 2, learning_impact: 'local' },
+    ]
+    const confirmedItem: ReviewItem = { ...panelReviewItem, revision: 5, needs_review: false,
+      score_status: 'teacher_final', score_awarded: 5, teacher_locked: true,
+      metadata: { teacher_review: { revision: 5, steps: savedSteps } },
+    }
+    let storedItem = panelReviewItem
     vi.mocked(fetchRegionWorkspace).mockResolvedValue(panelWorkspace)
-    vi.mocked(fetchReviewItems).mockResolvedValue([panelReviewItem])
+    vi.mocked(fetchReviewItems).mockImplementation(async (_, questionId) => questionId === 'Q2' ? [storedItem] : [])
     vi.mocked(fetchReviewRubric).mockResolvedValue(panelRubric)
-    const { app, host, saved } = await mountPaperPanel(pinia)
+    let resolveConfirmation: ((value: ReviewConfirmResponse) => void) | undefined
+    vi.mocked(confirmReviewItem).mockImplementationOnce(() => new Promise(resolve => { resolveConfirmation = resolve }))
+    const { app, host, saved } = await mountPaperPanel(pinia, [panelItem, {
+      ...panelItem, question_id: 'Q3', review_item_id: 'review-2',
+    }])
     host.querySelector<HTMLElement>('.paper-list__row')!.click()
     const stepInputs = await vi.waitFor(() => {
       const found = host.querySelectorAll<HTMLInputElement>('.paper-rubric-point__input input')
@@ -313,7 +338,7 @@ describe('review scoring inspector', () => {
       .find((button) => button.textContent?.trim() === '保存')!
     saveButton.click()
 
-    await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(confirmReviewItem).toHaveBeenCalledTimes(1))
     const calls = vi.mocked(confirmReviewItem).mock.calls
       .filter(([sessionId, questionId]) => sessionId === 7 && questionId === 'Q2')
     expect(calls).toHaveLength(1)
@@ -329,61 +354,81 @@ describe('review scoring inspector', () => {
         { part_id: 'Q2', step_id: 'S2', score_awarded: 2, teacher_note: null, carried_error_from: null, learning_impact: 'local' },
       ],
     })
+    const rows = host.querySelectorAll<HTMLButtonElement>('.paper-list__row')
+    rows[1]!.click()
+    await vi.waitFor(() => expect(fetchReviewItems).toHaveBeenCalledWith(7, 'Q3', { scope: 'all' }))
+    storedItem = confirmedItem
+    resolveConfirmation!({ updated_details: 1, updated_results: 1 })
+    await vi.waitFor(() => expect(drafts.drafts[draft.key]).toBeUndefined())
+    expect(saved).not.toHaveBeenCalled()
+    rows[0]!.click()
+    await vi.waitFor(() => {
+      const reopenedStep = host.querySelectorAll<HTMLInputElement>('.paper-rubric-point__input input')[1]
+      expect(reopenedStep?.value).toBe('2')
+      expect(drafts.drafts[draft.key]?.baseRevision).toBe(5)
+    })
     app.unmount()
     drafts.reset()
-    const reopened = drafts.ensureDraft({ ...panelReviewItem, revision: 5, teacher_locked: true,
-      metadata: { teacher_review: { revision: 5, steps: [
-        { part_id: 'Q2', step_id: 'S1', max_score: 3, score_awarded: 3 },
-        { part_id: 'Q2', step_id: 'S2', max_score: 3, score_awarded: 2, learning_impact: 'local' },
-      ] } } })
+    const reopened = drafts.ensureDraft(confirmedItem)
     expect(reopened.stepScores?.[1]?.learningImpact).toBe('local')
     drafts.updateStep(reopened.key, 1, { scoreText: '3' })
     drafts.updateStep(reopened.key, 1, { scoreText: '0' })
     expect(reopened.stepScores?.[1]?.learningImpact).toBeUndefined()
   })
 
-  it('does not override a teacher selection changed while confirmation is pending', async () => {
-    const second = { ...item, result_id: 12, detail_id: 22, student_code: 'S002', student_name: '学生乙' }
+  it('keeps the selected student and preserves newer edits during confirmation', async () => {
+    const second = { ...item, result_id: 12, detail_id: 22, student_code: 'S002', student_name: '学生乙', score_awarded: 1 }
     let resolveConfirmation: ((value: ReviewConfirmResponse) => void) | undefined
     vi.mocked(confirmReviewItem).mockImplementation(() => new Promise((resolve) => {
       resolveConfirmation = resolve
     }))
     const { app, host, pinia, confirmed } = await mountInspector([item, second])
     const queue = useReviewQueueStore(pinia)
-    const input = host.querySelector<HTMLInputElement>('[data-testid="teacher-score"]')!
-    input.value = '4'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    host.querySelector<HTMLButtonElement>('[data-testid="confirm-single"]')!.click()
-    await vi.waitFor(() => expect(confirmReviewItem).toHaveBeenCalledTimes(1))
+    const drafts = useReviewDraftStore(pinia)
+    const draftKey = 'review-item:7:Q1:21'
+    await submitScore(host, '4')
+    expect(confirmReviewItem).toHaveBeenCalledTimes(1)
 
     queue.selectDetail(22)
-    resolveConfirmation!({
-      updated_details: 1,
-      updated_results: 1,
-    })
+    await nextTick()
+    resolveConfirmation!({ updated_details: 1, updated_results: 1 })
 
     await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(1))
+    expect(confirmed.mock.calls[0]![1]()).toBe(false)
     expect(document.body.querySelectorAll('[data-testid="review-feedback-toast"]')).toHaveLength(0)
-    expect(useReviewDraftStore(pinia).drafts['review-item:7:Q1:21']).toBeUndefined()
+    expect(drafts.drafts[draftKey]).toBeUndefined()
     expect(queue.selectedDetailId).toBe(22)
+    expect(queue.currentItem).toMatchObject({ detail_id: 22, score_awarded: 1, needs_review: true })
+    expect(scoreInput(host).value).toBe('1')
     expect(fetchReviewItems).not.toHaveBeenCalled()
+
+    // Reopen the saved answer with its new revision and submit another edit.
+    queue.replaceItems([{ ...item, revision: 1, score_awarded: 4 }, second])
+    queue.selectDetail(21)
+    await nextTick()
+    await submitScore(host, '2')
+    expect(confirmReviewItem).toHaveBeenCalledTimes(2)
+    // A newer change in the shared draft can restore the pre-submit score.
+    drafts.updateScore(draftKey, '4')
+    resolveConfirmation!({ updated_details: 1, updated_results: 1 })
+
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(2))
+    expect(drafts.drafts[draftKey]).toMatchObject({ scoreText: '4', dirty: true })
+    expect(scoreInput(host).value).toBe('4')
     app.unmount()
   })
 
-  it('does not patch a new session item that reuses the submitted detail id', async () => {
+  it('keeps a reused detail unchanged and reopens an editable draft for the submitted answer', async () => {
     let resolveConfirmation: ((value: ReviewConfirmResponse) => void) | undefined
     vi.mocked(confirmReviewItem).mockImplementation(() => new Promise((resolve) => {
       resolveConfirmation = resolve
     }))
     const { app, host, pinia, confirmed } = await mountInspector()
     const queue = useReviewQueueStore(pinia)
-    const input = host.querySelector<HTMLInputElement>('[data-testid="teacher-score"]')!
-    input.value = '4'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    host.querySelector<HTMLButtonElement>('[data-testid="confirm-single"]')!.click()
-    await vi.waitFor(() => expect(confirmReviewItem).toHaveBeenCalledTimes(1))
+    const drafts = useReviewDraftStore(pinia)
+    const draftKey = 'review-item:7:Q1:21'
+    await submitScore(host, '4')
+    expect(confirmReviewItem).toHaveBeenCalledTimes(1)
 
     const reusedDetail = {
       ...item,
@@ -399,8 +444,9 @@ describe('review scoring inspector', () => {
     resolveConfirmation!({ updated_details: 1, updated_results: 1 })
 
     await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(1))
+    expect(confirmed.mock.calls[0]![1]()).toBe(false)
     expect(document.body.querySelectorAll('[data-testid="review-feedback-toast"]')).toHaveLength(0)
-    expect(useReviewDraftStore(pinia).drafts['review-item:7:Q1:21']).toBeUndefined()
+    expect(drafts.drafts[draftKey]).toBeUndefined()
     expect(queue.currentItem).toMatchObject({
       session_id: 8,
       question_id: 'Q2',
@@ -408,7 +454,40 @@ describe('review scoring inspector', () => {
       score_awarded: 1,
       needs_review: true,
     })
+    expect(scoreInput(host).value).toBe('1')
     expect(fetchReviewItems).not.toHaveBeenCalled()
+
+    const reopenedItem = { ...item, revision: 1, score_awarded: 4 }
+    queue.selectQuestion('Q1')
+    queue.replaceItems([reopenedItem], reopenedItem.detail_id)
+    await nextTick()
+    await submitScore(host, '5')
+    expect(confirmReviewItem).toHaveBeenCalledTimes(2)
+
+    queue.selectQuestion('Q2')
+    queue.replaceItems([reusedDetail], reusedDetail.detail_id)
+    await nextTick()
+    queue.selectQuestion('Q1')
+    queue.replaceItems([reopenedItem], reopenedItem.detail_id)
+    await nextTick()
+    resolveConfirmation!({ updated_details: 1, updated_results: 1 })
+
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(2))
+    expect(confirmed.mock.calls[1]![1]()).toBe(false)
+    const currentInput = scoreInput(host)
+    expect(currentInput.disabled).toBe(false)
+    currentInput.value = '2'
+    currentInput.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(drafts.drafts[draftKey]).toMatchObject({ scoreText: '2', dirty: true })
+
+    queue.selectQuestion('Q2')
+    queue.replaceItems([reusedDetail], reusedDetail.detail_id)
+    await nextTick()
+    queue.selectQuestion('Q1')
+    queue.replaceItems([reopenedItem], reopenedItem.detail_id)
+    await nextTick()
+    expect(scoreInput(host).value).toBe('2')
+    expect(confirmReviewItem).toHaveBeenCalledTimes(2)
     app.unmount()
   })
 

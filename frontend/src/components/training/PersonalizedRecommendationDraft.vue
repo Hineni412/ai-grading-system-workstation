@@ -83,6 +83,7 @@ const state = ref<RequestState>('idle')
 const draft = ref<PersonalizedRecommendationDraft | null>(null)
 const selectedDraftStudentId = ref('')
 const confirmDiscard = ref(false)
+const discardingDraft = ref(false)
 const errorMessage = ref('')
 const actionMessage = ref('')
 const paperInstances = ref<PersonalizedPaperInstance[]>([])
@@ -113,8 +114,8 @@ function returnStepStatus(id: (typeof RETURN_PHASE_ORDER)[number]): 'done' | 'in
   return 'todo'
 }
 const workspaceSteps = computed<StepProgressStep[]>(() => [
-  { id: 'review', label: '审核题目', status: paperInstances.value.length || handoutJob.value?.status === 'succeeded' ? 'done' : 'in_progress', available: true },
-  { id: 'print', label: isHandout.value ? '导出讲义' : '打印试卷', status: allPapersReady.value || handoutJob.value?.status === 'succeeded' ? 'done' : paperBatch.value || viewStep.value === 'print' ? 'in_progress' : 'todo', available: Boolean(draft.value) },
+  { id: 'review', label: '审核题目', status: paperInstances.value.length || handoutJob.value?.status === 'succeeded' ? 'done' : 'in_progress', available: !discardingDraft.value },
+  { id: 'print', label: isHandout.value ? '导出讲义' : '打印试卷', status: allPapersReady.value || handoutJob.value?.status === 'succeeded' ? 'done' : paperBatch.value || viewStep.value === 'print' ? 'in_progress' : 'todo', available: Boolean(draft.value) && !discardingDraft.value },
   ...(!isHandout.value ? [
     { id: 'scan', label: '回收批改', status: returnStepStatus('scan'), available: hasPrintablePapers.value },
     { id: 'judge', label: '判定复核', status: returnStepStatus('judge'), available: hasPrintablePapers.value },
@@ -122,6 +123,7 @@ const workspaceSteps = computed<StepProgressStep[]>(() => [
   ] : []),
 ])
 function selectWorkspaceStep(id: string): void {
+  if (discardingDraft.value) return
   if (id === 'review' || id === 'print') { viewStep.value = id; return }
   if ((id === 'scan' || id === 'judge' || id === 'publish') && hasPrintablePapers.value) {
     viewStep.value = 'scan'
@@ -157,11 +159,21 @@ const paperBusy = ref('')
 // 整卷体积上限对教师不可见：固定取最大档，硬上限（题量/判定点/图片/页数）仍会拦截。
 const PAPER_CONTEXT_WINDOW = 128000
 const paperBatch = ref<PersonalizedPaperBatch | null>(null)
+const settledPaperCount = computed(() => (paperBatch.value?.succeeded_count ?? 0) + (paperBatch.value?.failed_count ?? 0))
+const paperBatchNeedsContinuation = computed(() => !!paperBatch.value && !paperBatch.value.downloads.manifest)
+const paperBatchResumeLabel = computed(() => {
+  const batch = paperBatch.value
+  if (!batch) return ''
+  if (!paperBatchNeedsContinuation.value) return `只重试失败的 ${batch.failures.length} 人`
+  if (settledPaperCount.value < batch.requested_count) return '继续原批次'
+  return batch.succeeded_count ? '完成原批次打包' : '保存原批次结果'
+})
 const currentStep = computed(() => {
   if (viewStep.value !== 'scan') return viewStep.value
   if (scanSection.value) return scanSection.value
   if (props.initialFocus) return props.initialFocus === 'review' ? 'judge' : props.initialFocus
   const phase = scanProgress.value.phase
+  if (phase === 'done') return 'publish'
   if (phase === 'scan' || phase === 'judge' || phase === 'publish') return phase
   return 'scan'
 })
@@ -200,6 +212,7 @@ const canGenerate = computed(() => (
   && !props.disabled
   && state.value !== 'loading'
   && state.value !== 'editing'
+  && !discardingDraft.value
   && Number.isInteger(props.questionCount)
   && (props.purpose === 'handout' ? props.questionCount >= 1 : props.questionCount >= 8 && props.questionCount <= 12)
   && Number.isInteger(props.maxQuestionsPerSkill ?? 1) && (props.maxQuestionsPerSkill ?? 1) >= 1 && (props.maxQuestionsPerSkill ?? 1) <= props.questionCount
@@ -225,6 +238,7 @@ const workflowStage = computed<'diagnosis' | 'draft' | 'wps' | 'scan'>(() => {
 const canDiscardDraft = computed(() => (
   state.value !== 'loading'
   && state.value !== 'editing'
+  && !discardingDraft.value
   && !paperInstances.value.length
   && !paperBatch.value
   && !paperBusy.value
@@ -300,13 +314,25 @@ function uncoveredNames(student: { coverage?: { uncovered?: Array<{ display_name
 }
 
 async function discardDraft(): Promise<void> {
-  if (!canDiscardDraft.value) return
-  const draftId = draft.value?.draft_id
-  if (draftId) {
-    try {
-      await trainingApi.dismissPersonalizedDraft(draftId)
-    } catch { /* draft stays discarded locally either way */ }
+  const current = draft.value
+  if (!current || !canDiscardDraft.value) return
+  discardingDraft.value = true
+  errorMessage.value = ''
+  actionMessage.value = ''
+  try {
+    await trainingApi.dismissPersonalizedDraft(current.draft_id)
+  } catch (error) {
+    if (componentActive && draft.value?.draft_id === current.draft_id) {
+      errorMessage.value = error instanceof ApiError && error.code === 'training_paper_already_printed'
+        ? '这份训练卷已打印，草稿仍保留。'
+        : '暂未确认放弃草稿。草稿及恢复入口仍保留，可再试一次。'
+    }
+    return
+  } finally {
+    discardingDraft.value = false
   }
+  if (loadPaperDraftSession()?.draftId === current.draft_id) clearPaperDraftSession()
+  if (!componentActive || draft.value?.draft_id !== current.draft_id) return
   draft.value = null
   selectedDraftStudentId.value = ''
   confirmDiscard.value = false
@@ -319,7 +345,6 @@ async function discardDraft(): Promise<void> {
   state.value = 'idle'
   errorMessage.value = ''
   actionMessage.value = '已放弃该草稿，回到出卷设置；勾选与设置保持不变，可调整后重新生成。'
-  clearPaperDraftSession()
 }
 
 watch(workflowStage, (stage) => emit('stageChange', stage), { immediate: true })
@@ -514,7 +539,7 @@ function closePreview(): void {
 function safeError(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.code === 'personalized_recommendation_revision_conflict') {
-      return '草稿已在另一处发生变化，请重新生成后再调整。'
+      return '草稿已有新修订，请重新打开这份草稿后再调整。'
     }
     if (error.code === 'personalized_recommendation_source_changed') {
       return '题目、关系或判定点已经变化，请重新生成草稿。'
@@ -639,7 +664,7 @@ async function trackHandoutJob(job: JobResponse): Promise<void> {
 }
 
 async function exportHandout(format: 'docx' | 'pdf'): Promise<void> {
-  if (!draft.value || !isHandout.value || paperBusy.value) return
+  if (!draft.value || !isHandout.value || paperBusy.value || discardingDraft.value) return
   paperBusy.value = 'handout'
   errorMessage.value = ''
   actionMessage.value = ''
@@ -677,7 +702,7 @@ async function downloadHandout(): Promise<void> {
 }
 
 async function createPaperBatch(): Promise<void> {
-  if (!draft.value || paperBusy.value || isHandout.value) return
+  if (!draft.value || paperBusy.value || isHandout.value || discardingDraft.value) return
   const studentIds = draft.value.students
     .filter((student) => (
       student.items.length > 0
@@ -747,7 +772,7 @@ async function cancelPaperBatch(): Promise<void> {
     paperBatch.value = await trainingApi.cancelPaperBatch(
       paperBatch.value.batch_run_id,
     )
-    actionMessage.value = '已停止尚未开始的学生；已经生成的单人卷仍然保留。'
+    actionMessage.value = '已停止尚未开始的试卷。已开始的试卷收尾后会计入批次结果。'
   } catch {
     errorMessage.value = '批量停止请求暂时未生效；请稍后从批次记录重新检查。'
   } finally {
@@ -756,13 +781,18 @@ async function cancelPaperBatch(): Promise<void> {
 }
 
 async function retryFailedPaperBatch(): Promise<void> {
-  if (!paperBatch.value || paperBusy.value || !paperBatch.value.failures.length) return
+  const batch = paperBatch.value
+  const continueBatch = paperBatchNeedsContinuation.value
+  if (!batch || paperBusy.value || (!continueBatch && !batch.failures.length)) return
+  const finishPackaging = continueBatch && settledPaperCount.value === batch.requested_count
   paperBusy.value = 'batch-retry'
   errorMessage.value = ''
+  actionMessage.value = ''
   try {
     paperBatch.value = await trainingApi.retryPaperBatch(
-      paperBatch.value.batch_run_id,
-      paperBatch.value.failures.map((item) => item.student_id),
+      batch.batch_run_id,
+      continueBatch ? [] : batch.failures.map((item) => item.student_id),
+      continueBatch,
     )
     paperInstances.value = [
       ...paperBatch.value.items,
@@ -770,13 +800,17 @@ async function retryFailedPaperBatch(): Promise<void> {
         (item) => item.paper_instance_id === existing.paper_instance_id,
       )),
     ]
-    actionMessage.value = paperBatch.value.failed_count
+    actionMessage.value = finishPackaging
+      ? '原批次结果已保存。'
+      : paperBatch.value.failed_count
       ? !paperBatch.value.succeeded_count
         ? `重试后仍有 ${paperBatch.value.failed_count} 名学生没有生成成功，原因见下方。`
         : `已保留成功卷；仍有 ${paperBatch.value.failed_count} 名学生需要处理。`
       : '失败学生已补齐，成功卷没有重复生成。'
   } catch (error) {
-    errorMessage.value = safeError(error, '失败学生暂时无法重试；已完成卷保持不变。')
+    errorMessage.value = error instanceof ApiError && error.code === 'personalized_paper_batch_in_progress'
+      ? '原批次还有试卷正在收尾，请稍后刷新批次，再重试需要处理的学生。'
+      : safeError(error, '失败学生暂时无法重试；已完成卷保持不变。')
   } finally {
     paperBusy.value = ''
   }
@@ -789,6 +823,8 @@ const PAPER_FAILURE_REASONS: Record<string, string> = {
   PaperRevisionConflict: '草稿在生成过程中被修改。请刷新页面后重试。',
   PaperInvalid: '试卷内容不完整，无法出卷。',
   PaperInstanceNotFound: '草稿或试卷记录找不到了。请刷新页面。',
+  batch_cancelled: '停止时还没有开始制作，可重试。',
+  batch_interrupted: '制作中断，可从原批次继续。',
   student_not_in_draft: '这名学生不在当前草稿里。',
 }
 function paperFailureReason(errorCode: string | null | undefined): string {
@@ -848,29 +884,37 @@ async function editItem(
   item: PersonalizedRecommendationItem,
   action: 'lock' | 'unlock' | 'exclude' | 'replace',
 ): Promise<void> {
-  if (!draft.value || state.value === 'editing') return
+  const current = draft.value
+  if (!current || state.value === 'editing' || discardingDraft.value) return
   state.value = 'editing'
   errorMessage.value = ''
   actionMessage.value = ''
   try {
-    draft.value = await trainingApi.editPersonalizedDraft(
-      draft.value.draft_id,
+    const saved = await trainingApi.editPersonalizedDraft(
+      current.draft_id,
       {
-        expected_revision: draft.value.revision,
+        expected_revision: current.revision,
         action,
         student_id: studentId,
         item_id: item.item_id,
         reason: editReason.value.trim() || '教师调整推荐草稿',
       },
     )
+    if (!componentActive || draft.value?.draft_id !== current.draft_id) return
+    draft.value = saved
     state.value = 'ready'
+    if (saved.needs_update && saved.revision === current.revision) {
+      errorMessage.value = '题库资料暂不可用或已有变化，草稿仍保留。请核对题目来源后再调整。'
+      return
+    }
     actionMessage.value = {
       lock: '已锁定该题，替换或排除前需先解锁。',
       unlock: '已解锁该题。',
-      exclude: '已排除该题；空缺会保留，不会模糊补题。',
+      exclude: '已排除该题。草稿保留这个空缺。',
       replace: '已替换为下一道满足同一规则的题目，并保留原题历史。',
     }[action]
   } catch (error) {
+    if (!componentActive || draft.value?.draft_id !== current.draft_id) return
     state.value = 'error'
     errorMessage.value = safeError(
       error,
@@ -899,8 +943,15 @@ async function editItem(
           <strong>{{ effectivePaperMode === 'shared' ? `共同试题 · ${draft.students.length} 人` : `${draft.students.length} 份个人草稿` }}</strong>
           <AppHelpTooltip class="draft-data-notes" label="选题设置"><p>每卷 {{ draft.config.question_count ?? questionCount }} 题 · 难度 ≤ {{ draft.config.difficulty_max ?? difficultyMax }} 级 · 同{{ targetLabel }} ≤ {{ draft.config.max_questions_per_skill ?? maxQuestionsPerSkill ?? 1 }} 道 · 解答题 ≤ {{ draft.config.max_written_questions ?? maxWrittenQuestions ?? 2 }} 道 · 排除最近 {{ draft.config.recent_activity_count ?? recentActivityCount ?? 3 }} 次原题</p></AppHelpTooltip>
           <AppHelpTooltip v-if="draft.warnings.length" class="draft-data-notes" :label="`数据说明（${draft.warnings.length}）`"><ul><li v-for="warning in draft.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
-          <template v-if="canDiscardDraft"><AppButton v-if="!confirmDiscard" variant="ghost" data-testid="discard-paper-draft" @click="confirmDiscard = true">放弃草稿</AppButton><template v-else><span>放弃后不再自动恢复，出卷设置保留。</span><AppButton variant="secondary" data-testid="confirm-discard-paper-draft" @click="discardDraft">确认放弃</AppButton><AppButton variant="ghost" @click="confirmDiscard = false">取消</AppButton></template></template>
-          <AppButton variant="primary" :disabled="!eligiblePaperCount || Boolean(paperBusy)" @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
+          <template v-if="canDiscardDraft || discardingDraft">
+            <AppButton v-if="!confirmDiscard" variant="ghost" data-testid="discard-paper-draft" @click="confirmDiscard = true">放弃草稿</AppButton>
+            <template v-else>
+              <span>放弃后不再自动恢复，出卷设置保留。</span>
+              <AppButton variant="secondary" data-testid="confirm-discard-paper-draft" :disabled="discardingDraft" @click="discardDraft">{{ discardingDraft ? '正在放弃…' : '确认放弃' }}</AppButton>
+              <AppButton variant="ghost" :disabled="discardingDraft" @click="confirmDiscard = false">取消</AppButton>
+            </template>
+          </template>
+          <AppButton variant="primary" :disabled="!eligiblePaperCount || Boolean(paperBusy) || discardingDraft" @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
         </div>
         <details v-if="effectivePaperMode !== 'shared'" class="draft-edit-settings"><summary>调整原因</summary><label class="personalized-edit-reason">调整原因<input v-model="editReason" class="app-input" maxlength="500"></label></details>
         <div class="personalized-workbench" :class="{ 'is-shared': effectivePaperMode === 'shared' }">
@@ -921,7 +972,11 @@ async function editItem(
                 <div class="personalized-match__stem"><QuestionContentRenderer :fallback="item.question_text || '旧草稿未包含题干，请预览原题。'" /></div>
                 <div class="personalized-item-actions">
                   <AppButton variant="ghost" @click="openPreview(item.question_id, '推荐题预览')">预览</AppButton>
-                  <template v-if="effectivePaperMode !== 'shared'"><AppButton variant="ghost" :disabled="state === 'editing'" @click="editItem(student.student_id, item, item.locked ? 'unlock' : 'lock')">{{ item.locked ? '解锁' : '锁定' }}</AppButton><AppButton variant="ghost" :disabled="item.locked || state === 'editing'" @click="editItem(student.student_id, item, 'replace')">替换</AppButton><AppButton variant="ghost" :disabled="item.locked || state === 'editing'" @click="editItem(student.student_id, item, 'exclude')">排除</AppButton></template>
+                  <template v-if="effectivePaperMode !== 'shared'">
+                    <AppButton variant="ghost" :disabled="state === 'editing' || discardingDraft" @click="editItem(student.student_id, item, item.locked ? 'unlock' : 'lock')">{{ item.locked ? '解锁' : '锁定' }}</AppButton>
+                    <AppButton variant="ghost" :disabled="item.locked || state === 'editing' || discardingDraft" @click="editItem(student.student_id, item, 'replace')">替换</AppButton>
+                    <AppButton variant="ghost" :disabled="item.locked || state === 'editing' || discardingDraft" @click="editItem(student.student_id, item, 'exclude')">排除</AppButton>
+                  </template>
                   <details class="personalized-match__evidence"><summary>推荐依据与来源</summary><p>{{ item.reason }}</p><p>{{ item.matched_name }}</p><p>{{ item.source_paper }} · 原卷第 {{ item.question_number }} 题<span v-if="item.difficulty_band"> · {{ { starter: '起步练习', consolidation: '巩固练习', stretch: '少量突破' }[item.difficulty_band] }}</span></p><p v-if="item.part_assessment">小问难度（1–10）：{{ item.part_assessment.parts.map((part, index) => `${part.label || `(${index + 1})`} ${part.difficulty ?? '暂无'}${part.direct_keys.includes(item.matched_key) ? ' · 本次目标' : ''}`).join('；') }}。按整题出卷。</p><p v-if="item.relation">已确认{{ item.relation.relation_type === 'prerequisite' ? '先修' : '相关' }}关系：{{ item.relation.rationale }}</p>
                     <strong>{{ item.practice_purpose === 'new' ? '新练习依据' : item.practice_purpose === 'consolidation' ? '巩固依据' : item.selection_kind === 'supplement' ? '补充依据' : '错题依据' }}</strong>
                     <template v-if="evidenceDisplayFor(student.student_id, item).refs.length"><div v-for="evidence in evidenceDisplayFor(student.student_id, item).refs" :key="`${evidence.session_id}-${evidence.question_id}-${evidence.bank_question_id}`"><span>{{ evidenceRefLabel(evidence) }}</span><AppButton v-if="evidence.bank_question_id" variant="ghost" @click="openPreview(evidence.bank_question_id, '作答原题')">预览原题</AppButton></div></template><small v-else>{{ item.selection_kind === 'supplement' ? '范围内的新练习，不认定为已证实薄弱。' : !diagnosis ? '完整出卷依据尚未读取，请重试后查看逐题依据。' : '当前范围暂无逐题失分记录。' }}</small>
@@ -936,15 +991,25 @@ async function editItem(
       </section>
 
       <section v-show="viewStep === 'print'" class="personalized-print">
-        <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出"><div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>每名学生一份学生版和一份含答案版，打包为 ZIP。讲义只打印，不回收、不更新掌握度。</p></div><AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="exportHandout('pdf')">{{ paperBusy === 'handout' ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton><AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton><p v-if="handoutJob && ['queued', 'running'].includes(handoutJob.status)" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p><AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 ZIP</AppButton></section>
+        <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出">
+          <div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>每名学生一份学生版和一份含答案版，打包为 ZIP。讲义只打印，不回收、不更新掌握度。</p></div>
+          <AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="exportHandout('pdf')">{{ paperBusy === 'handout' ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton>
+          <AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton>
+          <p v-if="handoutJob && ['queued', 'running'].includes(handoutJob.status)" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p>
+          <AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 ZIP</AppButton>
+        </section>
         <section v-else class="personalized-batch-panel" aria-labelledby="personalized-batch-title">
           <div><h3 id="personalized-batch-title">{{ hasPrintablePapers ? `${paperBatch?.succeeded_count ?? paperInstances.filter(item => item.status === 'frozen').length} 份 PDF 试卷已就绪` : effectivePaperMode === 'shared' ? `生成 ${draft.students.length} 份实名同题卷` : `生成 ${draft.students.length} 份个人训练卷` }}</h3></div>
-          <AppButton v-if="!hasPrintablePapers" variant="primary" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '生成全部 PDF 试卷（可直接打印）' }}</AppButton>
+          <AppButton v-if="!hasPrintablePapers" variant="primary" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '生成全部 PDF 试卷（可直接打印）' }}</AppButton>
           <AppButton v-if="paperBatch?.downloads.frozen_bundle" variant="primary" :disabled="Boolean(paperBusy)" @click="downloadBatch('frozen_bundle')">下载试卷 PDF ZIP</AppButton>
           <AppButton v-if="hasPrintablePapers" variant="secondary" @click="viewStep = 'scan'">回收答卷并批改</AppButton>
           <AppButton v-if="paperBatch?.status === 'creating'" variant="secondary" :disabled="paperCancelBusy" @click="cancelPaperBatch">{{ paperCancelBusy ? '正在停止…' : '停止未开始学生' }}</AppButton>
-          <div v-if="paperBatch" class="personalized-batch-result"><span>成功 {{ paperBatch.succeeded_count }} / {{ paperBatch.requested_count }} 人</span><AppButton v-if="paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)" @click="retryFailedPaperBatch">{{ paperBusy === 'batch-retry' ? '正在重试失败学生…' : `只重试失败的 ${paperBatch.failures.length} 人` }}</AppButton><ul v-if="paperBatch.failures.length"><li v-for="failure in paperBatch.failures" :key="failure.student_id">{{ draft.students.find(student => student.student_id === failure.student_id)?.student_name || failure.student_id }}：{{ paperFailureReason(failure.error_code) }}</li></ul></div>
-          <details v-if="hasPrintablePapers" class="print-more"><summary>其他导出与重新出卷</summary><AppButton v-if="paperBatch?.downloads.bundle" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadBatch('bundle')">下载 DOCX 版 ZIP</AppButton><AppButton variant="secondary" :disabled="Boolean(paperBusy) || !eligiblePaperCount" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '重新生成全部 PDF' }}</AppButton></details>
+          <div v-if="paperBatch" class="personalized-batch-result">
+            <span>成功 {{ paperBatch.succeeded_count }} / {{ paperBatch.requested_count }} 人</span>
+            <AppButton v-if="paperBatchNeedsContinuation || paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)" @click="retryFailedPaperBatch">{{ paperBusy === 'batch-retry' ? '正在处理原批次…' : paperBatchResumeLabel }}</AppButton>
+            <ul v-if="paperBatch.failures.length"><li v-for="failure in paperBatch.failures" :key="failure.student_id">{{ draft.students.find(student => student.student_id === failure.student_id)?.student_name || failure.student_id }}：{{ paperFailureReason(failure.error_code) }}</li></ul>
+          </div>
+          <details v-if="hasPrintablePapers" class="print-more"><summary>其他导出与重新出卷</summary><AppButton v-if="paperBatch?.downloads.bundle" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadBatch('bundle')">下载 DOCX 版 ZIP</AppButton><AppButton variant="secondary" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '重新生成全部 PDF' }}</AppButton></details>
         </section>
         <div v-if="!isHandout && paperInstances.length" class="paper-download-list"><header><strong>学生试卷</strong></header><template v-for="student in draft.students" :key="student.student_id"><article v-for="instance in instancesForStudent(student.student_id)" :key="instance.paper_instance_id"><div><strong>{{ student.student_name || student.student_code || student.student_id }}</strong><span>{{ instance.created_at?.slice(0, 10) || '已保存' }} · {{ instance.question_count }} 题 · {{ instance.pages.length }} 页</span></div><StatusBadge :tone="instance.status === 'frozen' ? 'success' : 'warning'" :label="instance.status === 'frozen' ? '可打印' : '待生成 PDF'" /><AppButton v-if="instance.downloads.frozen_pdf" variant="ghost" :disabled="Boolean(paperBusy)" @click="downloadPaper(instance, 'frozen_pdf')">下载 PDF 试卷</AppButton><AppButton v-if="instance.downloads.review_docx" variant="ghost" :disabled="Boolean(paperBusy)" @click="downloadPaper(instance, 'review_docx')">下载 DOCX</AppButton><p v-if="instance.formula_fallbacks?.length" class="formula-note">{{ instance.formula_fallbacks.length }} 处公式已保留原式或题图，打印前请预览核对。</p></article></template></div>
         <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />

@@ -101,6 +101,7 @@ class ResultsCenterService:
             session,
             scope="all",
             manual_context=manual_context,
+            include_evidence=False,
         )
         public_items = [_public_item(item) for item in items]
 

@@ -13,8 +13,10 @@ const FILTERS = [
   { id: 'todo', label: '待我处理' }, { id: 'active', label: '进行中' },
   { id: 'done', label: '已完成' }, { id: 'all', label: '全部' },
 ] as const
-const fState = ref<(typeof FILTERS)[number]['id']>('active')
-const kState = ref<'all' | 'training' | 'handout'>('all')
+type StatusFilter = (typeof FILTERS)[number]['id']
+type KindFilter = 'all' | TrainingPaperSummary['kind']
+const fState = ref<StatusFilter>('active')
+const kState = ref<KindFilter>('all')
 const GROUP_ORDER: TrainingPaperGroup[] = ['needs_you', 'waiting', 'done', 'older']
 const GROUP_TITLES: Record<TrainingPaperGroup, string> = {
   needs_you: '需要你处理', waiting: '等学生交卷', done: '已完成', older: '更早的训练卷',
@@ -35,6 +37,22 @@ watch([() => props.selectedId, () => props.items], () => {
 const groups = computed(() => GROUP_ORDER.map(g => ({
   key: g, title: GROUP_TITLES[g], items: props.items.filter(p => p.group === g && visible(p)),
 })))
+
+function reconcileSelection() {
+  const visibleItems = groups.value.flatMap(g => g.items)
+  if (visibleItems.some(p => p.draft_id === props.selectedId)) return
+  const firstId = visibleItems[0]?.draft_id ?? ''
+  if (firstId !== props.selectedId) emit('select', firstId)
+}
+function changeStatusFilter(value: StatusFilter) {
+  fState.value = value
+  reconcileSelection()
+}
+function changeKindFilter(value: KindFilter) {
+  kState.value = value
+  reconcileSelection()
+}
+
 const KIND_LABEL = { training: '训练卷', handout: '讲义' } as const
 const dotStates = (p: TrainingPaperSummary) => {
   const idx = paperStepIndex(p.stage, p.kind)
@@ -50,9 +68,10 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
     <div class="tpl__filters">
       <div class="app-segmented" role="group" aria-label="状态筛选">
         <button v-for="f in FILTERS" :key="f.id" type="button"
-          :aria-pressed="fState === f.id" @click="fState = f.id">{{ f.label }}</button>
+          :aria-pressed="fState === f.id" @click="changeStatusFilter(f.id)">{{ f.label }}</button>
       </div>
-      <TSelect v-select-input v-model="kState" class="app-select tpl__kind" aria-label="用途筛选">
+      <TSelect v-select-input :value="kState" class="app-select tpl__kind" aria-label="用途筛选"
+        @change="changeKindFilter($event as KindFilter)">
         <TOption value="all" label="全部用途" />
         <TOption value="training" label="训练卷" />
         <TOption value="handout" label="讲义" />
@@ -75,7 +94,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
             </div>
           </div>
         </section>
-        <details v-else-if="g.items.length" class="tpl__older">
+        <details v-else-if="g.items.length" class="tpl__older" :open="g.items.some(p => p.draft_id === selectedId)">
           <summary>{{ g.title }}（{{ g.items.length }}）</summary>
           <div v-for="p in g.items" :key="p.draft_id" class="tpl__item"
             :class="{ 'is-selected': p.draft_id === selectedId }" @click="emit('select', p.draft_id)">

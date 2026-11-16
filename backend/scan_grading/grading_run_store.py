@@ -29,6 +29,10 @@ FINISHED_RUN_STATES = ("completed", "failed")
 RunEnd = Literal["paused", "completed", "failed", "cancelled"]
 
 
+def scan_batch_setting_key(session_id: int) -> str:
+    return f"scan_batch:{int(session_id)}"
+
+
 def grading_run_outcome(state: str, summary: dict) -> str | None:
     if state != "completed":
         return None
@@ -67,15 +71,22 @@ def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]
         rows = conn.execute(
             """
             WITH requested AS (SELECT value AS id FROM json_each(?)),
+            current_batches AS (
+                SELECT q.id, a.setting_value AS batch
+                FROM requested q JOIN app_settings a ON a.setting_key = 'scan_batch:' || q.id
+            ),
             latest_jobs AS (
-                SELECT json_extract(payload_json, '$.session_id') AS session_id, MAX(id) AS id
-                FROM jobs
-                WHERE job_type = 'grading_run'
-                  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.session_id') END
-                      IN (SELECT id FROM requested)
-                GROUP BY session_id
+                SELECT q.id AS session_id, MAX(j.id) AS id
+                FROM requested q
+                JOIN jobs j ON j.job_type = 'grading_run'
+                  AND CASE WHEN json_valid(j.payload_json) THEN json_extract(j.payload_json, '$.session_id') END = q.id
+                LEFT JOIN current_batches b ON b.id = q.id
+                WHERE b.batch IS NULL
+                   OR json_extract(j.payload_json, '$.scan_batch_id') = json_extract(b.batch, '$.batch_id')
+                GROUP BY q.id
             )
-            SELECT s.id, s.status AS session_status, r.id AS run_id, r.state AS run_state,
+            SELECT s.id, s.status AS session_status, b.batch IS NOT NULL AS current_batch,
+                   r.id AS run_id, r.state AS run_state,
                    j.status AS job_status, j.cancel_requested,
                    json_extract(j.result_json, '$.state') AS job_state,
                    json_extract(j.result_json, '$.outcome') AS outcome,
@@ -88,12 +99,14 @@ def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]
                    json_extract(j.result_json, '$.summary.review') AS review,
                    json_extract(j.result_json, '$.cancelled_run_id') AS cancelled_run_id
             FROM requested q JOIN grading_sessions s ON s.id = q.id
+            LEFT JOIN current_batches b ON b.id = q.id
             LEFT JOIN grading_runs r ON r.id = (
                 SELECT MAX(id) FROM grading_runs WHERE session_id = s.id
+                    AND id > COALESCE(json_extract(b.batch, '$.run_floor_id'), 0)
             )
             LEFT JOIN latest_jobs l ON l.session_id = s.id
             LEFT JOIN jobs j ON j.id = l.id
-            WHERE r.id IS NOT NULL OR j.id IS NOT NULL OR s.status = 'running'
+            WHERE r.id IS NOT NULL OR j.id IS NOT NULL OR b.batch IS NOT NULL OR s.status = 'running'
             """,
             (json.dumps(session_ids),),
         )
@@ -110,8 +123,11 @@ def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]
             if state in {"completed", "finished"} and row["job_status"] == "succeeded":
                 if row["outcome"] != "complete":
                     state = row["outcome"] or grading_run_outcome(row["job_state"], dict(row)) or state
-            if state is None and row["session_status"] == "running":
-                state = "interrupted"
+            if state is None:
+                if row["current_batch"]:
+                    state = "created"
+                elif row["session_status"] == "running":
+                    state = "interrupted"
             if state is not None:
                 states[row["id"]] = state
         return states

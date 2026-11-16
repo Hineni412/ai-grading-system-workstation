@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
-import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
-import TSelect from '../design-system/AppSelect.vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 
 import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
-  fetchConfigEditor,
   fetchConfigGenerationPreview,
   fetchConfigGenerationJobByToken,
   fetchConfigGenerationQuestionStates,
   retryConfigGeneration,
   submitConfigGeneration,
-  type ConfigEditorResponse,
   type ConfigGenerationRequest,
   type GenerationMode,
 } from '../../api/config-workspace'
@@ -22,11 +18,11 @@ import { isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../../api/e
 import {
   chapterTypeCostNote,
   type CurriculumCatalog,
-  type CurriculumVolume,
   type KnowledgeLinkAuthorization,
 } from '../../api/question-bank'
-import { inferCurriculumVolumeId } from '../../domain/curriculum-volume-selection'
 import {
+  generationConfigSaved,
+  publishedGenerationId,
   useConfigWorkspaceStore,
   type ConfigGenerationSummary,
 } from '../../stores/config-workspace'
@@ -39,9 +35,11 @@ import { taskDetail } from '../shell/task-center-format'
 import { Info, Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
 
 const props = withDefaults(defineProps<{
-  sessionName?: string
   curriculumVolumeId?: string | null
   importLayout?: boolean
+  templateNotice?: string
+  editorRefreshing?: boolean
+  editorLoadError?: boolean
   submitter?: (sessionId: number, request: ConfigGenerationRequest) => Promise<JobResponse>
   retryer?: (
     sessionId: number,
@@ -52,21 +50,19 @@ const props = withDefaults(defineProps<{
     localOnly?: boolean,
     linkAuthorization?: KnowledgeLinkAuthorization,
   ) => Promise<JobResponse>
-  editorLoader?: (sessionId: number) => Promise<ConfigEditorResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
   requestAbandoner?: (sessionId: number, requestToken: string) => Promise<void>
   curriculumLoader?: () => Promise<CurriculumCatalog>
 }>(), {
-  sessionName: '',
   submitter: submitConfigGeneration,
   retryer: retryConfigGeneration,
-  editorLoader: fetchConfigEditor,
   generationLoader: fetchConfigGenerationJobByToken,
   requestAbandoner: abandonConfigGenerationRequest,
 })
 const emit = defineEmits<{
   continue: []
   review: [questionId: string]
+  reloadEditor: []
 }>()
 
 const configStore = useConfigWorkspaceStore()
@@ -75,24 +71,24 @@ const curriculumScope = useCurriculumScopeStore()
 const { confirm } = useConfirm()
 const submitting = ref(false)
 const requestError = ref('')
-const editorError = ref('')
 const selectedFailed = ref<string[]>([])
-const curriculum = computed(() => curriculumScope.catalog)
-const selectedVolumeId = ref('')
-const volumeManuallyChanged = ref(false)
 const curriculumLoading = computed(() => ['idle', 'loading'].includes(curriculumScope.loadState))
 const curriculumError = computed(() => curriculumScope.loadState === 'error'
   ? '教材目录暂时无法读取，请重试。当前不会调用题目分析模型。' : '')
-const volumeTeleportTarget = ref<HTMLElement | null>(null)
+const consoleTeleportTarget = ref<HTMLElement | null>(null)
 const intakeTeleportTarget = ref<HTMLElement | null>(null)
 const actionSlotTarget = ref<HTMLElement | null>(null)
-const editorLoads = new Set<number>()
 const submissionUnknown = computed(() => configStore.pendingJobRequestToken !== null)
 const workspacePending = computed(() => configStore.hasPendingSubmission)
 const generationAvailable = computed(() => configStore.canGenerate)
-const selectedVolume = computed<CurriculumVolume | null>(() =>
-  curriculum.value?.volumes.find((item) => item.id === selectedVolumeId.value) ?? null)
+const analysisVolumeId = computed(() => curriculumScope.volumes.find(
+  volume => volume.id === props.curriculumVolumeId,
+)?.id ?? null)
+const missingVolumeMessage = '请在上方选择并保存「所属教学学期」。'
 const generationBlockReason = computed(() => {
+  if (configStore.hasPendingEditorSave) {
+    return `请先回到${props.importLayout ? '原卷分值核对' : '本场赋分'}处理评分依据保存。`
+  }
   if (workspacePending.value) return '正在核对上一项请求，请稍候。'
   const source = configStore.source
   if (source === null || source.questions.length === 0) return '请先上传并完成试卷拆题。'
@@ -105,62 +101,21 @@ const generationBlockReason = computed(() => {
   if (unresolved > 0) return `还有 ${unresolved} 张黄色图片没有归属，请先拖到题目或答案区域。`
   if (curriculumLoading.value) return '正在读取教材目录。'
   if (curriculumError.value) return curriculumError.value
-  if (selectedVolume.value === null) return '请先选择这份试卷对应的教材册别。'
+  if (analysisVolumeId.value === null) return missingVolumeMessage
   if (!generationAvailable.value) return '拆题结果尚未达到整卷生成条件。'
   return ''
 })
 
-// 默认册别：优先顶部全局教学学期（需在已加载目录中），全局未选时再按考试名推断。
-function resolveDefaultVolumeId(sessionName: string): string {
-  if (props.importLayout && curriculum.value?.volumes.some(item => item.id === props.curriculumVolumeId)) {
-    return props.curriculumVolumeId!
-  }
-  const globalId = curriculumScope.selectedVolumeId
-  if (globalId !== null && curriculum.value?.volumes.some((item) => item.id === globalId)) {
-    return globalId
-  }
-  return inferCurriculumVolumeId(sessionName, curriculum.value?.volumes ?? []) || ''
-}
-
-async function loadCurriculum(): Promise<void> {
-  await curriculumScope.initialize(props.curriculumLoader)
-  if (!volumeManuallyChanged.value) {
-    selectedVolumeId.value = resolveDefaultVolumeId(props.sessionName)
-  }
+function loadCurriculum(): Promise<void> {
+  return curriculumScope.initialize(props.curriculumLoader)
 }
 
 onMounted(() => {
-  volumeTeleportTarget.value = document.querySelector<HTMLElement>('#config-curriculum-volume-slot')
+  consoleTeleportTarget.value = document.querySelector<HTMLElement>('#config-generation-actions-slot')
   intakeTeleportTarget.value = document.querySelector<HTMLElement>('#config-intake-status-slot')
   actionSlotTarget.value = document.querySelector<HTMLElement>('#import-action-slot')
   void loadCurriculum()
 })
-
-// 未在本面板手动改过册别时，跟随顶部全局教学学期。
-watch(
-  () => curriculumScope.selectedVolumeId,
-  (volumeId) => {
-    if (volumeManuallyChanged.value) return
-    if (volumeId === null) {
-      selectedVolumeId.value = ''
-      return
-    }
-    if (curriculum.value?.volumes.some((item) => item.id === volumeId)) {
-      selectedVolumeId.value = volumeId
-    }
-  },
-)
-
-// 切换考试时按挂载时的既有逻辑重新推断册别，并恢复跟随全局学期。
-watch(
-  () => props.sessionName,
-  (sessionName) => {
-    volumeManuallyChanged.value = false
-    if (curriculum.value !== null) {
-      selectedVolumeId.value = resolveDefaultVolumeId(sessionName)
-    }
-  },
-)
 
 const job = computed(() => configStore.jobId === null ? null : jobStore.jobs[configStore.jobId] ?? null)
 const syncError = computed(() => configStore.jobId === null
@@ -177,8 +132,10 @@ const questionStates = computed(() => {
 })
 const passedStateCount = computed(() => questionStates.value.filter((item) => item.state === 'passed').length)
 const redStateCount = computed(() => questionStates.value.filter((item) => ['blocked', 'failed'].includes(item.state)).length)
-const outcome = computed(() => job.value?.result.outcome === 'partial'
-  ? 'partial' : job.value?.result.outcome === 'complete' ? 'complete' : '')
+const outcome = computed(() => {
+  const result = job.value?.result.outcome
+  return result === 'partial' || result === 'complete' || result === 'stale' ? result : ''
+})
 interface FailedBatch {
   batch_id: string
   question_ids: string[]
@@ -261,12 +218,11 @@ const scoreAllocationFailureCategory = computed(() => {
   return typeof value === 'string' ? value : ''
 })
 const retryable = computed(() => (
-  job.value?.result.retryable === true
-  || (
+  outcome.value !== 'stale' && (job.value?.result.retryable === true || (
     job.value?.result.retryable !== false
     && failedBatches.value.length > 0
     && job.value?.payload.generation_mode !== 'whole_document'
-  )
+  ))
 ))
 const questionBankSyncRequested = computed(
   () => job.value?.payload.sync_to_question_bank === true
@@ -402,8 +358,9 @@ const terminal = computed(() => job.value !== null
   && ['succeeded', 'failed', 'cancelled'].includes(job.value.status))
 const waitingForCancel = computed(() => job.value?.cancel_requested === true
   && (job.value.status === 'queued' || job.value.status === 'running'))
-const completeSuccess = computed(() => job.value !== null
-  && job.value.status === 'succeeded' && outcome.value === 'complete')
+const completeSuccess = computed(() => publishedGenerationId(job.value) !== null)
+const publicationPending = computed(() => !completeSuccess.value && outcome.value === 'complete'
+  && (job.value?.status === 'failed' || job.value?.status === 'cancelled'))
 const publishedConfigPresent = computed(() => configStore.editor?.configured === true)
 const sourceDiffersFromPublishedConfig = computed(() => {
   if (!publishedConfigPresent.value || configStore.source === null) return false
@@ -448,7 +405,7 @@ async function completeIntakeMaterials(): Promise<void> {
 const importDetailsVisible = computed(() => {
   if (job.value === null) {
     return publishedConfigPresent.value
-      || !!syncError.value || !!editorError.value || !!requestError.value || submissionUnknown.value
+      || !!syncError.value || props.editorLoadError || !!requestError.value || submissionUnknown.value
   }
   const status = job.value.status
   const terminalStatuses = ['succeeded', 'failed', 'cancelled'].includes(status)
@@ -463,27 +420,14 @@ const importDetailsVisible = computed(() => {
     || (terminal.value && outcome.value === 'partial' && uncertainQuestionIds.value.length > 0)
     || (terminalStatuses && outcome.value === 'partial' && failedBatches.value.length > 0)
     || (terminalStatuses && outcome.value === 'partial' && failedBatches.value.length === 0 && scoreAllocationPending.value && !intakeBlocked.value)
-    || (['failed', 'cancelled'].includes(status) && outcome.value === 'complete')
-    || (status === 'failed' && outcome.value !== 'partial' && outcome.value !== 'complete')
-    || !!syncError.value || !!editorError.value || !!requestError.value || submissionUnknown.value
+    || publicationPending.value
+    || (status === 'failed' && !outcome.value)
+    || !!syncError.value || props.editorLoadError || !!requestError.value || submissionUnknown.value
   )
 })
 function scrollToGeneration(): void {
   document.getElementById('config-generation-stage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-const mappingNotice = computed(() => {
-  if (job.value?.status !== 'succeeded' || outcome.value !== 'complete') return ''
-  if (job.value.result.mapping_status === 'refreshed') {
-    return '样卷映射已刷新。'
-  }
-  if (job.value.result.mapping_status === 'reconfirm_required') {
-    return '样卷映射需要回到旧入口重新确认。'
-  }
-  if (job.value.result.mapping_status === 'not_present') {
-    return '当前考试没有样卷映射。'
-  }
-  return ''
-})
 
 function safeCount(value: unknown): number {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0
@@ -502,11 +446,13 @@ function failureCategoryCopy(category: string): string {
 }
 
 function statusCopy(value: JobResponse): string {
+  if (value.result.outcome === 'stale') return '本场评分依据已更新，原任务已结束'
   if (value.cancel_requested && (value.status === 'queued' || value.status === 'running')) {
     return '已请求取消'
   }
   if (value.status === 'queued') return '等待开始'
   if (value.status === 'running') {
+    if (generationConfigSaved(value)) return '评分依据已保存，正在处理样卷题框'
     if (value.stage === 'question_bank_links' || value.stage === 'knowledge_link') return '正在补齐入库资料'
     if (['question_bank_intake', 'question_bank_analysis_adoption'].includes(value.stage)) return '正在保存入库资料'
     if (value.stage === 'question_analysis') return '正在分析题目'
@@ -524,7 +470,8 @@ function statusCopy(value: JobResponse): string {
 }
 
 function continueToEditor(): void {
-  emit('continue')
+  if (completeSuccess.value && publishedConfigPresent.value && !props.editorRefreshing && !props.editorLoadError
+    && !configStore.hasPendingEditorSave) emit('continue')
 }
 
 const { requestQuestionFocus } = useConfigQuestionFocus()
@@ -565,7 +512,6 @@ function prepareFreshGeneration(): void {
   if (current === null || !terminal.value || workspacePending.value) return
   configStore.detachJob(current.id)
   requestError.value = ''
-  editorError.value = ''
   selectedFailed.value = []
 }
 
@@ -586,8 +532,9 @@ async function abandonMissingRequest(
 async function startGeneration(requestedMode: GenerationMode = 'batched'): Promise<void> {
   if (!configStore.canGenerate || submitting.value || active.value || workspacePending.value
     || configStore.sessionId === null) return
-  if (selectedVolume.value === null) {
-    requestError.value = '请先选择这份试卷对应的年级和上下册；选择前不会调用模型。'
+  const volumeId = analysisVolumeId.value
+  if (volumeId === null) {
+    requestError.value = missingVolumeMessage
     return
   }
   if (configStore.hasDirtyEditor && !await confirm({
@@ -598,9 +545,10 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   })) return
   const context = configStore.captureGenerationContext()
   const sessionId = configStore.sessionId
+  const editorContext = configStore.captureEditorContext()
   const requestToken = createClientRequestToken()
   const request: ConfigGenerationRequest = {
-    ...configStore.sourceRequest(requestedMode, true, selectedVolume.value.id),
+    ...configStore.sourceRequest(requestedMode, true, volumeId),
     client_request_token: requestToken,
   }
   submitting.value = true
@@ -612,8 +560,8 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
     if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
   } catch { requestError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
   finally { submitting.value = false }
-  if (configStore.captureGenerationContext() !== context || configStore.sessionId !== sessionId) return
-  if (!configStore.markJobSubmissionPending(requestToken, 'generate', requestedMode)) return
+  if (configStore.captureGenerationContext() !== context || !configStore.isEditorContextCurrent(editorContext)) return
+  if (!configStore.markJobSubmissionPending(requestToken, 'generate', requestedMode, undefined, editorContext)) return
   submitting.value = true
   requestError.value = ''
   try {
@@ -737,26 +685,10 @@ async function retrySelected(
   }
 }
 
-async function reloadEditor(current: JobResponse): Promise<void> {
-  if (editorLoads.has(current.id)) return
-  editorLoads.add(current.id)
-  editorError.value = ''
-  const context = configStore.captureGenerationContext()
-  try {
-    await configStore.reloadEditorForGeneration(context, props.editorLoader)
-  } catch {
-    editorLoads.delete(current.id)
-    editorError.value = '评分依据已生成，但暂时无法读取。生成结果仍保留，可以重新读取。'
-  }
-}
-
 const chapterTypeSummary = computed(() => chapterTypeJobSummary(job.value, jobStore.jobs))
 
 watch(job, (current, previous) => {
   if (current?.id !== previous?.id) selectedFailed.value = []
-  if (current?.status === 'succeeded' && current.result.outcome === 'complete') {
-    void reloadEditor(current)
-  }
 }, { immediate: true })
 watch(
   () => job.value === null ? '' : `${job.value.id}:${job.value.status}:${job.value.updated_at}`,
@@ -769,7 +701,7 @@ watch(
   <section class="config-generation" :class="{ 'import-generation': importLayout, 'config-generation--has-job': job !== null }" aria-labelledby="config-generation-title">
     <header class="config-generation__header">
       <h2 id="config-generation-title" :class="{ 'sr-only': importLayout || completeSuccess }">分析并入库</h2>
-      <span v-if="importLayout && job !== null && !completeSuccess" class="config-generation__scope">{{ selectedVolume?.label }} · {{ totalQuestionCount || includedSourceQuestionCount }} 题</span>
+      <span v-if="importLayout && job !== null && !completeSuccess" class="config-generation__scope">{{ totalQuestionCount || includedSourceQuestionCount }} 题</span>
     </header>
 
     <div v-if="!importLayout || importDetailsVisible" class="config-generation__body" :class="{ 'import-details-panel': importLayout }">
@@ -789,25 +721,17 @@ watch(
       <span>系统会按题分析标签和详细判定点并写入题库。只有全部题目入库成功后，才会给本场考试挂分。入库失败时会留下失败类别和题号。</span>
     </div>
 
-    <Teleport v-if="!importLayout" :to="volumeTeleportTarget ?? 'body'" :disabled="volumeTeleportTarget === null">
+    <Teleport v-if="!importLayout" :to="consoleTeleportTarget ?? 'body'" :disabled="consoleTeleportTarget === null">
       <div
-        v-if="!importLayout || job === null || (terminal && redStateCount > 0 && retryable && !canResumeIntake)"
         class="config-generation__console"
         role="group"
-        aria-labelledby="config-generation-volume-title"
+        aria-label="分析并入库操作"
       >
-        <label v-if="!importLayout || job === null" class="config-generation__console-volume">
-          <span id="config-generation-volume-title">选择教材册别</span>
-          <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading || active" @change="requestError = ''; volumeManuallyChanged = true">
-            <TOption value="" label="请选择" />
-            <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="volume.label" :title="[volume.label, volume.textbook_version].filter(Boolean).join(' · ')" />
-          </TSelect>
-        </label>
         <span v-if="curriculumError" role="alert">
           {{ curriculumError }}
           <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
         </span>
-        <span v-if="!importLayout" class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
+        <span class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"
@@ -817,7 +741,7 @@ watch(
           name="开始生成"
           variant="primary"
           class="config-generation__primary"
-          :disabled="!generationAvailable || curriculumLoading || selectedVolume === null || submitting || workspacePending"
+          :disabled="!generationAvailable || curriculumLoading || analysisVolumeId === null || submitting || workspacePending"
           @click="startGeneration()"
         >{{ submitting ? '正在提交…' : '开始分析并入库' }}</AppButton>
         <AppButton
@@ -852,12 +776,13 @@ watch(
       <div v-if="completeSuccess" class="config-generation__success" role="status">
         <Check class="config-generation__success-icon" aria-hidden="true" />
         <span class="config-generation__success-copy">
-          评分依据已生成<template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template> · {{ passedStateCount }} 通过 · {{ redStateCount }} 需处理
+          评分依据已保存<template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template> · {{ passedStateCount }} 通过 · {{ redStateCount }} 需处理
         </span>
         <AppButton
           name="进入评分标准编辑"
           variant="primary"
           class="config-generation__primary"
+          :disabled="!publishedConfigPresent || editorRefreshing || editorLoadError || configStore.hasPendingEditorSave"
           @click="continueToEditor"
         >检查本场赋分</AppButton>
       </div>
@@ -916,7 +841,7 @@ watch(
         </template>
       </div>
       </Teleport>
-      <p v-if="mappingNotice && !importLayout" class="config-generation__mapping" role="status">{{ mappingNotice }}</p>
+      <p v-if="completeSuccess && templateNotice && !importLayout" class="config-generation__mapping" role="status">{{ templateNotice }}</p>
       <p v-if="localJsonRepairs.length > 0" class="config-generation__retained" role="status">
         本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
       </p>
@@ -936,14 +861,6 @@ watch(
       >
         其中 {{ taxonomyReviewCount }} 道题的知识标签需要稍后重试或人工归并；评分依据不受影响，未知词尚未写入正式标签。
       </p>
-      <AppButton
-        v-if="terminal && outcome === 'complete' && !completeSuccess && !importLayout"
-        name="进入评分标准编辑"
-        variant="primary"
-        class="config-generation__primary"
-        @click="continueToEditor"
-      >{{ importLayout ? '导入成绩' : '检查本场赋分' }}</AppButton>
-
       <div
         v-if="terminal && outcome === 'partial' && uncertainQuestionIds.length > 0"
         class="config-generation__partial"
@@ -1012,14 +929,14 @@ watch(
         </AppButton>
       </div>
 
-      <div v-if="['failed', 'cancelled'].includes(job.status) && outcome === 'complete'" class="config-generation__partial">
-        <p>全部批次已保存，继续时只在本地配分，不调用模型。</p>
-        <AppButton name="继续统一配分" variant="primary" :disabled="submitting || workspacePending" @click="retrySelected(true)">
-          继续统一配分
+      <div v-if="publicationPending && !importLayout" class="config-generation__partial">
+        <p>分析结果已保存。本场评分依据待发布，可继续完成本地发布。</p>
+        <AppButton name="继续发布评分依据" variant="primary" :disabled="submitting || workspacePending" @click="retrySelected(true)">
+          继续发布评分依据
         </AppButton>
       </div>
       <p
-        v-if="job.status === 'failed' && outcome !== 'partial' && outcome !== 'complete'"
+        v-if="job.status === 'failed' && !completeSuccess && !outcome"
         class="config-generation__error"
         role="alert"
       >
@@ -1029,7 +946,7 @@ watch(
       </p>
 
       <AppButton
-        v-if="job.status === 'failed' && outcome !== 'partial' && outcome !== 'complete'"
+        v-if="job.status === 'failed' && !completeSuccess && !outcome"
         name="重新生成"
         variant="primary"
         class="config-generation__primary"
@@ -1043,9 +960,9 @@ watch(
       <span>任务状态暂时无法更新，已保留上次进度。</span>
       <AppButton name="重新同步" variant="secondary" @click="configStore.jobId !== null && jobStore.refresh(configStore.jobId)">重新同步</AppButton>
     </div>
-    <div v-if="editorError" class="config-generation__warning" role="alert">
-      <span>{{ editorError }}</span>
-      <AppButton v-if="job" name="重新读取评分依据" variant="secondary" @click="reloadEditor(job)">重新读取评分依据</AppButton>
+    <div v-if="editorLoadError" class="config-generation__warning" role="alert">
+      <span>评分依据已保存，暂时无法读取。</span>
+      <AppButton name="重新读取评分依据" variant="secondary" @click="emit('reloadEditor')">重新读取评分依据</AppButton>
     </div>
     <div v-if="requestError || submissionUnknown" class="config-generation__error" role="alert">
       <span>{{ requestError || '有一次生成类请求的结果尚未确认。' }}</span>
@@ -1066,13 +983,6 @@ watch(
         <template v-if="job === null">
           <p class="import-sticky-bar__status">
             <span class="import-scope-row__count"><strong>{{ includedSourceQuestionCount }}</strong> 道题</span>
-            <label class="import-scope-row__volume">
-              <span>教材册别</span>
-              <TSelect v-select-input class="app-select" v-model="selectedVolumeId" :disabled="curriculumLoading || active" @change="requestError = ''; volumeManuallyChanged = true">
-                <TOption value="" label="请选择" />
-                <TOption v-for="volume in curriculum?.volumes ?? []" :key="volume.id" :value="volume.id" :label="volume.label" :title="[volume.label, volume.textbook_version].filter(Boolean).join(' · ')" />
-              </TSelect>
-            </label>
             <span v-if="reusablePreviewCount > 0" class="import-scope-row__reuse">{{ reusablePreviewCount }} 题复用题库分析</span>
             <span v-if="curriculumError" role="alert">{{ curriculumError }}
               <AppButton variant="secondary" size="small" @click="loadCurriculum">重试读取教材</AppButton>
@@ -1098,13 +1008,17 @@ watch(
             <a href="" @click.prevent="scrollToGeneration">查看原因</a>
           </p>
         </template>
-        <template v-else-if="completeSuccess || (terminal && outcome === 'complete')">
+        <template v-else-if="completeSuccess">
           <p class="import-sticky-bar__status is-success">
             <CircleCheck aria-hidden="true" />
             <span>{{ totalQuestionCount }} 道题已分析并入库 · 判定依据已生成</span>
           </p>
           <p class="import-sticky-bar__sub">分析通过 {{ passedStateCount }} · 已入库 {{ safeCount(job.result.question_bank_imported_count) }} · 复用分析 {{ analysisReusedIds.length }} · 需处理 {{ redStateCount }}</p>
         </template>
+        <p v-else-if="publicationPending" class="import-sticky-bar__status is-warning">
+          <CircleAlert aria-hidden="true" />分析结果已保存，本场评分依据待发布
+        </p>
+        <p v-else-if="outcome === 'stale'" class="import-sticky-bar__status">{{ statusCopy(job) }}</p>
         <template v-else>
           <p class="import-sticky-bar__status is-warning">
             <CircleAlert aria-hidden="true" />
@@ -1119,7 +1033,7 @@ watch(
           v-if="job === null"
           name="开始生成"
           variant="primary"
-          :disabled="!generationAvailable || curriculumLoading || selectedVolume === null || submitting || workspacePending"
+          :disabled="!generationAvailable || curriculumLoading || analysisVolumeId === null || submitting || workspacePending"
           :loading="submitting"
           @click="startGeneration()"
         >开始分析并入库</AppButton>
@@ -1138,11 +1052,19 @@ watch(
           @click="retrySelected(true)"
         >继续保存入库资料</AppButton>
         <AppButton
-          v-else-if="!intakeBlocked && (completeSuccess || (terminal && outcome === 'complete'))"
+          v-else-if="completeSuccess"
           name="进入评分标准编辑"
           variant="primary"
+          :disabled="!publishedConfigPresent || editorRefreshing || editorLoadError || configStore.hasPendingEditorSave"
           @click="continueToEditor"
         >下一步：导入成绩</AppButton>
+        <AppButton
+          v-else-if="publicationPending"
+          name="继续发布评分依据"
+          variant="primary"
+          :disabled="submitting || workspacePending"
+          @click="retrySelected(true)"
+        >继续发布评分依据</AppButton>
         <AppButton
           v-else-if="terminal && redStateCount > 0 && retryable"
           variant="primary"
@@ -1164,12 +1086,8 @@ watch(
 .config-generation__flow { display: grid; gap: 2px; margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__flow strong { color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
 .config-generation__blocking-reason { margin: var(--space-2) 0 0; color: var(--color-warning); font-size: var(--font-size-caption); }
-.config-generation__volume,
 .config-generation__metadata { margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--card); }
-.config-generation__volume { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); color: var(--color-text-secondary); }
 .config-generation__metadata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 0.65fr) auto; align-items: end; gap: var(--space-3); }
-.config-generation__metadata--volume { margin-block: var(--space-4); }
-.config-generation__volume-ready { align-self: end; padding-block: var(--space-2); color: var(--color-success); font-weight: var(--font-weight-medium); }
 .config-generation__metadata p { margin: var(--space-1) 0 0; color: var(--color-text-secondary); }
 .config-generation__metadata label { display: grid; gap: var(--space-1); }
 .config-generation__metadata .app-select { --app-control-height: var(--control-height-default); }
@@ -1199,10 +1117,8 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__success-icon { width: 20px; height: 20px; flex: none; color: var(--color-success); }
 .config-generation__success-copy { flex: 1 1 12rem; color: var(--color-text-primary); font-size: var(--font-size-dense); }
 .config-generation__success .config-generation__primary { flex-shrink: 0; margin-inline-start: auto; }
-.config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-start: var(--space-3); padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
-.config-generation__console-volume { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
-.config-generation__console-volume .app-select { --app-control-height: var(--control-height-default); max-width: 180px; }
-.config-generation__console-count { margin-inline-start: auto; color: var(--color-text-secondary); font-size: var(--font-size-caption); white-space: nowrap; }
+.config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; inline-size: fit-content; max-inline-size: 100%; gap: var(--space-2); margin-block-start: var(--space-3); margin-inline-start: auto; padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
+.config-generation__console-count { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__console-reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
 .config-generation__job .config-generation__retained { padding: var(--space-3); border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-text-primary); }

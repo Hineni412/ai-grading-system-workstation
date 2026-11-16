@@ -382,6 +382,41 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
     return False
 
 
+def current_evidence_rows(connection, question_ids: Sequence[int], *, all_versions: bool = False):
+    """Read eligible evidence in priority order for the requested questions."""
+    if not question_ids:
+        return []
+    marks = ",".join("?" for _ in question_ids)
+    rank_filter = "" if all_versions else "WHERE preferred.position = 1"
+    approval_order = "preferred.matches_approved_head DESC," if all_versions else ""
+    return connection.execute(
+        f"""
+        WITH candidates AS (
+            SELECT v.rowid AS evidence_rowid, v.question_id, v.created_at,
+                   CASE WHEN v.status = 'proposed' AND c.status IN ('approved', 'rejected', 'superseded')
+                        THEN c.status ELSE v.status END AS evidence_status,
+                   COALESCE(h.approved_version_id = v.evidence_version_id, 0) AS matches_approved_head
+            FROM question_solution_evidence_versions v
+            JOIN questions q ON q.id = v.question_id AND q.is_deleted = 0
+            LEFT JOIN training_criterion_versions c ON c.version_id = v.evidence_version_id
+            LEFT JOIN training_criterion_heads h ON h.question_id = v.question_id
+            WHERE v.question_id IN ({marks}) AND v.status IN ('proposed', 'approved')
+        ), preferred AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY
+                evidence_status = 'approved' DESC, matches_approved_head DESC,
+                created_at DESC, evidence_rowid DESC) AS position
+            FROM candidates WHERE evidence_status IN ('proposed', 'approved')
+        )
+        SELECT v.*, preferred.evidence_status, preferred.evidence_rowid
+        FROM preferred JOIN question_solution_evidence_versions v ON v.rowid = preferred.evidence_rowid
+        {rank_filter}
+        ORDER BY preferred.evidence_status = 'approved' DESC, {approval_order}
+                 v.created_at DESC, preferred.evidence_rowid DESC
+        """,
+        tuple(question_ids),
+    ).fetchall()
+
+
 class SolutionEvidenceRepository:
     """Store one current model result while preserving adopted evidence."""
 
@@ -427,7 +462,7 @@ class SolutionEvidenceRepository:
             existing_reference = connection.execute(
                 """
                 SELECT evidence_version_id, content_hash, source_content_hash,
-                       graph_release_id
+                       graph_release_id, status
                 FROM question_solution_evidence_versions
                 WHERE question_id = ? AND source_kind = ? AND source_reference = ?
                 """,
@@ -442,10 +477,12 @@ class SolutionEvidenceRepository:
                     != str(graph_id or "")
                 ):
                     raise RuntimeError("solution evidence source reference was reused")
+                if existing_reference["status"] == "stale":
+                    self._restore_matching_evidence(connection, evidence, str(existing_reference["evidence_version_id"]))
                 return str(existing_reference["evidence_version_id"])
             existing_version = connection.execute(
                 """
-                SELECT content_hash FROM question_solution_evidence_versions
+                SELECT content_hash, status FROM question_solution_evidence_versions
                 WHERE evidence_version_id = ?
                 """,
                 (storage_version_id,),
@@ -453,6 +490,8 @@ class SolutionEvidenceRepository:
             if existing_version is not None:
                 if str(existing_version["content_hash"]) != evidence.content_hash:
                     raise RuntimeError("solution evidence version collision")
+                if existing_version["status"] == "stale":
+                    self._restore_matching_evidence(connection, evidence, storage_version_id)
                 return storage_version_id
             replacement = None
             if source in {"combined_model", "backfill"}:
@@ -507,6 +546,27 @@ class SolutionEvidenceRepository:
             refresh_question_scope_summary(connection, evidence.question_id)
         return storage_version_id
 
+    def _restore_matching_evidence(self, connection, evidence: QuestionSolutionEvidence, version_id: str) -> None:
+        from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
+        from question_bank.solution_evidence.part_assessments import current_inputs, source_alias
+
+        question = current_inputs(self.db_path, [evidence.question_id], connection, data_root=self.data_root,
+                                  load_failures={}).get(evidence.question_id)
+        if question is None or source_alias(question, evidence.source_content_hash) is None:
+            return
+        changed = connection.execute(
+            """
+            UPDATE question_solution_evidence_versions
+            SET status=CASE WHEN decision_by IS NULL THEN 'proposed' ELSE 'approved' END
+            WHERE evidence_version_id=? AND status='stale'
+              AND NOT EXISTS (SELECT 1 FROM training_criterion_versions c
+                              WHERE c.version_id=? AND c.status IN ('rejected','superseded'))
+            """,
+            (version_id, version_id),
+        ).rowcount
+        if changed:
+            refresh_question_scope_summary(connection, evidence.question_id, db_path=self.db_path, data_root=self.data_root)
+
     def adopt_editor_revision(
         self, evidence: QuestionSolutionEvidence, *, source_reference: str,
         graph_release_id: str | None, connection: Any,
@@ -522,11 +582,6 @@ class SolutionEvidenceRepository:
         ).fetchone()
         if head and str(head["current_version_id"]) == version and str(head["approved_version_id"]) == version:
             return version
-        connection.execute(
-            "UPDATE question_solution_evidence_versions SET status='approved',decision_by='teacher',"
-            "decision_note='考试评分步骤中人工确认',decided_at=datetime('now','localtime'),"
-            "updated_at=datetime('now','localtime') WHERE evidence_version_id=?", (version,),
-        )
         from question_bank.solution_evidence.part_assessments import current_inputs
         from question_bank.training_criteria.versioning import (
             _event, _store_projection_for_decision, _version_from_profile,
@@ -543,6 +598,9 @@ class SolutionEvidenceRepository:
         }, verify_source=False)
         if projection["quality_status"] != "passed":
             raise ValueError("训练判定资料无效：" + "、".join(projection["quality_codes"]))
+        self.record_review(connection, question_id=evidence.question_id, version_id=version,
+                           status="approved", actor="teacher", reason="考试评分步骤中人工确认",
+                           refresh_scope=False)
         _store_projection_for_decision(connection, projection)
         connection.execute(
             "UPDATE training_criterion_versions SET status='approved',decision_by='teacher',"
@@ -563,6 +621,30 @@ class SolutionEvidenceRepository:
                from_status="proposed", to_status="approved", revision=revision)
         return version
 
+    def record_review(
+        self, connection, *, question_id: int, version_id: str, status: str,
+        actor: str, reason: str, refresh_scope: bool = True,
+    ) -> None:
+        changed = connection.execute(
+            """
+            UPDATE question_solution_evidence_versions
+            SET status=?, decision_by=?, decision_note=?, decided_at=datetime('now','localtime'),
+                updated_at=datetime('now','localtime')
+            WHERE question_id=? AND evidence_version_id=? AND status='proposed'
+            """,
+            (status, actor, reason, question_id, version_id),
+        ).rowcount
+        if changed and status == "approved":
+            connection.execute(
+                "UPDATE question_solution_evidence_versions SET status='superseded' "
+                "WHERE question_id=? AND status='approved' AND evidence_version_id<>?",
+                (question_id, version_id),
+            )
+        if changed and refresh_scope:
+            from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
+
+            refresh_question_scope_summary(connection, question_id, db_path=self.db_path, data_root=self.data_root)
+
     def has_current(self, question_id: int, source_content_hash: str) -> bool:
         with connect(self.db_path) as connection:
             row = connection.execute(
@@ -576,6 +658,18 @@ class SolutionEvidenceRepository:
             ).fetchone()
         return row is not None
 
+    def invalidate_source(
+        self, question_id: int, *, compatible_hashes: Sequence[str], connection,
+    ) -> bool:
+        marks = ",".join("?" for _ in compatible_hashes)
+        cursor = connection.execute(
+            "UPDATE question_solution_evidence_versions SET status='stale' "
+            "WHERE question_id=? AND status IN ('proposed','approved') "
+            f"AND source_content_hash NOT IN ({marks})",
+            (question_id, *compatible_hashes),
+        )
+        return cursor.rowcount > 0
+
     def latest(
         self,
         question_id: int,
@@ -585,17 +679,17 @@ class SolutionEvidenceRepository:
     ) -> dict[str, Any] | None:
         from question_bank.solution_evidence.part_assessments import reading
         with reading(self.db_path) as connection:
-            rows = connection.execute(
+            row = connection.execute(
                 """
                 SELECT v.* FROM question_solution_evidence_versions v
                 WHERE v.question_id = ?
                 ORDER BY v.status='approved' DESC,v.created_at DESC,v.rowid DESC
+                LIMIT 1
                 """,
                 (int(question_id),),
-            ).fetchall()
-        if not rows:
+            ).fetchone()
+        if row is None:
             return None
-        row = rows[0]
         evidence_payload = load_stored_json(row["evidence_json"])
         evidence_payload["whole_question_classification"] = (
             _classification_from_evidence_payload(evidence_payload)
@@ -610,6 +704,23 @@ class SolutionEvidenceRepository:
             "graph_release_id": str(row["graph_release_id"] or ""),
             "evidence": evidence_payload,
         }
+
+    def historical_status(self, question_id: int) -> tuple[str, str] | None:
+        from question_bank.solution_evidence.part_assessments import reading
+
+        with reading(self.db_path) as connection:
+            row = connection.execute(
+                """
+                SELECT v.evidence_version_id, CASE WHEN v.status = 'proposed' THEN c.status ELSE v.status END
+                FROM question_solution_evidence_versions v
+                LEFT JOIN training_criterion_versions c ON c.version_id = v.evidence_version_id
+                WHERE v.question_id = ? AND (v.status IN ('stale', 'rejected', 'superseded')
+                    OR (v.status = 'proposed' AND c.status IN ('rejected', 'superseded')))
+                ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1
+                """,
+                (question_id,),
+            ).fetchone()
+        return (str(row[0]), str(row[1])) if row else None
 
     def load_current(
         self,
@@ -626,24 +737,16 @@ class SolutionEvidenceRepository:
         passing the payload back through the strict model contract.
         """
 
-        compatible: frozenset[str] = frozenset()
-        from question_bank.solution_evidence.part_assessments import current_inputs, reading
-        from question_bank.training_criteria.analysis import compatible_source_content_hashes
+        from question_bank.solution_evidence.part_assessments import current_inputs, reading, source_alias
+
         with reading(self.db_path) as connection:
             inputs = current_inputs(self.db_path, [int(question_id)], connection, load_failures={})
-        current = inputs.get(int(question_id))
-        if current is not None and current.criterion_source_content_hash == source_content_hash:
-            compatible = compatible_source_content_hashes(current, kind="solution_evidence")
-        sources = tuple(dict.fromkeys((str(source_content_hash), *compatible)))
-        marks = ",".join("?" for _ in sources)
-        with reading(self.db_path) as connection:
-            row = connection.execute(
-                f"""SELECT evidence_json FROM question_solution_evidence_versions
-                    WHERE question_id=? AND source_content_hash IN ({marks})
-                      AND status IN ('proposed', 'approved')
-                    ORDER BY status='approved' DESC,created_at DESC,rowid DESC LIMIT 1""",
-                (int(question_id), *sources),
-            ).fetchone()
+            current = inputs.get(int(question_id))
+            if current is not None and current.criterion_source_content_hash != source_content_hash:
+                current = None
+            row = next((item for item in current_evidence_rows(connection, [int(question_id)], all_versions=True)
+                        if item["source_content_hash"] == source_content_hash
+                        or (current is not None and source_alias(current, item["source_content_hash"]) is not None)), None)
         if row is None:
             return None
         payload = load_stored_json(row["evidence_json"])
@@ -695,7 +798,7 @@ class SolutionEvidenceProjectionWriter:
             resolver=self.mapping_repository,
         )
 
-    def write(
+    def prepare(
         self,
         question: QuestionAnalysisInput,
         payload: Mapping[str, Any],
@@ -762,6 +865,12 @@ class SolutionEvidenceProjectionWriter:
             question.taxonomy_snapshot,
             additional_allowed_term_ids=additional_allowed,
         )
+        return evidence
+
+    def save_prepared(
+        self, question: QuestionAnalysisInput, evidence: QuestionSolutionEvidence, *,
+        model_name: str, operation_id: str,
+    ) -> None:
         requested_graph_release_id = (
             question.taxonomy_snapshot.knowledge_graph_release_id
         )
@@ -781,6 +890,14 @@ class SolutionEvidenceProjectionWriter:
                 else None
             ),
         )
+
+    def write(
+        self, question: QuestionAnalysisInput, payload: Mapping[str, Any], *,
+        model_name: str, operation_id: str, objective_response_shape: str | None = None,
+    ) -> QuestionSolutionEvidence:
+        evidence = self.prepare(question, payload, model_name=model_name, operation_id=operation_id,
+                                objective_response_shape=objective_response_shape)
+        self.save_prepared(question, evidence, model_name=model_name, operation_id=operation_id)
         return evidence
 
     def criterion_review_required(
@@ -863,36 +980,16 @@ def load_evidence_parts_for_tagging(
     *,
     connection: Any = None,
 ) -> dict[int, list[dict[str, Any]]]:
-    """每题最新可用判定点版本的小问清单（供整题打标签的 part_features 定位）。
-
-    返回 {question_id: [{"part_id", "part_label", "evidence_point_ids"}]}；
-    与写侧派生归属使用同一"最新 proposed/approved 版本"口径。
-    """
+    """Use the same saved evidence version as the question card."""
 
     ids = sorted({int(question_id) for question_id in question_ids if question_id})
     result: dict[int, list[dict[str, Any]]] = {qid: [] for qid in ids}
     if not ids:
         return result
-    placeholders = ",".join("?" for _ in ids)
-    query = f"""
-        SELECT v.question_id, v.evidence_json
-        FROM question_solution_evidence_versions v
-        JOIN (
-            SELECT question_id, MAX(created_at) AS max_created
-            FROM question_solution_evidence_versions
-            WHERE status IN ('proposed', 'approved')
-            GROUP BY question_id
-        ) m
-          ON m.question_id = v.question_id
-         AND m.max_created = v.created_at
-        WHERE v.question_id IN ({placeholders})
-          AND v.status IN ('proposed', 'approved')
-        """
-    if connection is not None:
-        rows = connection.execute(query, tuple(ids)).fetchall()
-    else:
-        with connect(Path(db_path)) as conn:
-            rows = conn.execute(query, tuple(ids)).fetchall()
+    from question_bank.solution_evidence.part_assessments import reading
+
+    with reading(Path(db_path), connection) as conn:
+        rows = current_evidence_rows(conn, ids)
     for row in rows:
         try:
             payload = load_stored_json(row["evidence_json"] or "{}")

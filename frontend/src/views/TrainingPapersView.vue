@@ -49,8 +49,8 @@ async function loadList(keepSelection = false) {
 async function fetchDetail(id: string) {
   detail.value = null
   detailError.value = false
+  detailLoading.value = Boolean(id)
   if (!id) return
-  detailLoading.value = true
   try {
     const result = await trainingApi.getTrainingPaper(id)
     if (selectedId.value === id) detail.value = result
@@ -66,7 +66,8 @@ watch(() => route.query.item, v => {
 })
 function select(id: string) {
   selectedId.value = id
-  if (route.query.item !== id) router.replace({ query: { ...route.query, item: id } })
+  const item = id || undefined
+  if (route.query.item !== item) router.replace({ query: { ...route.query, item } })
 }
 function openSelected() {
   if (selected.value) router.push(paperOpenPath(selected.value))
@@ -116,7 +117,7 @@ onMounted(() => { void loadList(true) })
         <div v-else-if="detailError" class="tps__hint"><p>这份训练卷暂时读不出来</p><AppButton variant="secondary" @click="fetchDetail(selectedId)">重试</AppButton></div>
         <p v-else-if="loading" class="tps__hint">正在加载训练卷…</p>
         <p v-else-if="!items.length" class="tps__hint">还没有训练卷。点右上角「新建训练卷」开始。</p>
-        <p v-else class="tps__hint">在左侧选择一份训练卷。</p>
+        <p v-else class="tps__hint">当前筛选没有训练卷。</p>
       </section>
     </div>
   </section>

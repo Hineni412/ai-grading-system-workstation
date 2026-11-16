@@ -120,32 +120,6 @@ function isSafeApiPath(path: string): boolean {
   }
 }
 
-let inFlightApiRequests = 0
-const apiIdleWaiters = new Set<() => void>()
-
-function trackApiRequest(): () => void {
-  inFlightApiRequests += 1
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    inFlightApiRequests -= 1
-    if (inFlightApiRequests === 0) {
-      const waiters = [...apiIdleWaiters]
-      apiIdleWaiters.clear()
-      for (const waiter of waiters) waiter()
-    }
-  }
-}
-
-/* 页面自身请求全部结束后再通知；空闲预取靠它让路，避免与页面请求争抢进程。 */
-export function whenApiRequestsIdle(): Promise<void> {
-  if (inFlightApiRequests === 0) return Promise.resolve()
-  return new Promise((resolve) => {
-    apiIdleWaiters.add(resolve)
-  })
-}
-
 export function createApiClient(
   overrides: Partial<ApiClientDependencies> = {},
 ): ApiClient {
@@ -192,7 +166,6 @@ export function createApiClient(
       const onCallerAbort = () => controller.abort()
       options.signal?.addEventListener('abort', onCallerAbort, { once: true })
       if (options.signal?.aborted) controller.abort()
-      const releaseInFlight = trackApiRequest()
 
       const headers: Record<string, string> = {
         accept: 'application/json',
@@ -298,7 +271,6 @@ export function createApiClient(
         }
         throw networkError(requestId)
       } finally {
-        releaseInFlight()
         clearTimeout(timeoutHandle)
         options.signal?.removeEventListener('abort', onCallerAbort)
       }

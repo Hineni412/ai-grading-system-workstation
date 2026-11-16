@@ -120,6 +120,7 @@ export interface FetchReviewQuestionsOptions {
 export interface FetchReviewItemsOptions {
   scope?: ReviewScope
   needsReviewOnly?: boolean
+  studentId?: number
   signal?: AbortSignal
 }
 
@@ -418,9 +419,10 @@ export async function fetchReviewItems(
   options: FetchReviewItemsOptions = {},
 ): Promise<ReviewItemLike[]> {
   const encodedQuestion = encodeURIComponent(questionId)
-  const query = options.scope === undefined
-    ? `needs_review_only=${String(options.needsReviewOnly ?? true)}`
-    : `scope=${encodeURIComponent(options.scope)}`
+  const query = new URLSearchParams(options.scope === undefined
+    ? { needs_review_only: String(options.needsReviewOnly ?? true) }
+    : { scope: options.scope })
+  if (options.studentId !== undefined) query.set('student_id', String(options.studentId))
   const payload = await apiClient.request(
     `/api/sessions/${sessionId}/review/questions/${encodedQuestion}/items?${query}`,
     {

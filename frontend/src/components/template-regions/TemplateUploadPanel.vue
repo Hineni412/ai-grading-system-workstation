@@ -9,10 +9,13 @@ const props = withDefaults(defineProps<{
   template: TemplateSummary | null
   status: 'idle' | 'uploading' | 'error'
   assignmentStatus?: 'idle' | 'saving' | 'error'
+  draftSyncPending?: boolean
+  assignmentNeedsRetry?: boolean
+  snapshotPending?: boolean
 }>(), { assignmentStatus: 'idle' })
 const emit = defineEmits<{
   upload: [file: File, firstPageRole: PageRole]
-  assign: [firstPageRole: PageRole]
+  assign: []
 }>()
 const file = ref<File | null>(null)
 const firstPageRole = ref<PageRole>('front')
@@ -28,16 +31,17 @@ const currentAssignmentCopy = computed(() => {
   const second = currentSecondPageRole.value === 'front' ? '正面' : '反面'
   return `PDF 第 1 页 → ${first}；第 2 页 → ${second}`
 })
+const assignmentLabel = computed(() => {
+  if (props.assignmentStatus === 'saving') return '正在处理页序…'
+  if (props.draftSyncPending) return '继续同步草稿'
+  return props.assignmentNeedsRetry ? '继续核对页序' : '交换当前正反面'
+})
 
 function choose(event: Event): void {
   file.value = (event.target as HTMLInputElement).files?.[0] ?? null
 }
 function submit(): void {
   if (file.value) emit('upload', file.value, firstPageRole.value)
-}
-function assignCurrent(): void {
-  const current = props.template?.first_page_role
-  if (current) emit('assign', current === 'front' ? 'back' : 'front')
 }
 </script>
 
@@ -55,11 +59,11 @@ function assignCurrent(): void {
       <AppButton
         type="button" variant="secondary"
         data-action="swap-current-pages"
-        aria-label="交换当前正反面。题框坐标保持不变，已确认题框会回到待确认状态"
-        :disabled="assignmentStatus === 'saving' || status === 'uploading'"
-        @click="assignCurrent"
+        :aria-label="assignmentNeedsRetry ? assignmentLabel : '交换当前正反面。题框坐标保持不变，已确认题框会回到待确认状态'"
+        :disabled="assignmentStatus === 'saving' || status === 'uploading' || snapshotPending"
+        @click="emit('assign')"
       >
-        {{ assignmentStatus === 'saving' ? '正在交换…' : '交换当前正反面' }}
+        {{ assignmentLabel }}
       </AppButton>
       <details class="template-upload__replacement">
         <summary>
@@ -93,7 +97,7 @@ function assignCurrent(): void {
               <output class="template-upload__assignment" aria-live="polite">{{ assignmentCopy }}</output>
               <small>该选择只作用于这次新上传的 PDF。</small>
             </fieldset>
-            <AppButton type="submit" :disabled="!file || status === 'uploading'" variant="primary">
+            <AppButton type="submit" :disabled="!file || status === 'uploading' || assignmentStatus === 'saving' || assignmentNeedsRetry || snapshotPending" variant="primary">
               {{ status === 'uploading' ? '正在上传…' : '确认更换样卷' }}
             </AppButton>
           </form>

@@ -371,12 +371,19 @@ class SkillCandidateService:
         """Saved pre-unification drafts only; never generate suggestions here."""
         with _STATE_LOCK:
             state = self._read_state_unlocked()
-            volumes = {}
+            volumes: dict[str, int] = {}
             for suggestion in state['suggestions'].values():
-                if isinstance(suggestion, Mapping) and suggestion.get('status') == 'pending':
-                    volume = str(suggestion.get('curriculum_volume_id') or '')
-                    volumes[volume] = volumes.get(volume, 0) + 1
-            return [{'volume_id': volume, 'proposal_count': count} for volume, count in volumes.items() if volume]
+                if not isinstance(suggestion, Mapping):
+                    continue
+                volume = str(suggestion.get('curriculum_volume_id') or '')
+                volumes[volume] = volumes.get(volume, 0) + int(suggestion.get('status') == 'pending')
+            for skill in state['approved_skills'].values():
+                if isinstance(skill, Mapping):
+                    volumes.setdefault(str(skill.get('curriculum_volume_id') or ''), 0)
+            return [
+                {'volume_id': volume, 'proposal_count': count}
+                for volume, count in volumes.items() if volume
+            ]
 
     def summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         volume = self._volume(curriculum_volume_id)

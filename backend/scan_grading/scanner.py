@@ -313,6 +313,7 @@ class Scanner:
         name_region: dict[str, Any] | None = None,
         front_page_parity: str | None = None,
         delete_source_pdfs: bool = False,
+        source_names: set[str] | None = None,
     ) -> None:
         self.exams_dir = exams_dir
         self.llm_client = llm_client
@@ -336,6 +337,7 @@ class Scanner:
         self.name_region = dict(name_region or {}) if name_region else None
         self.front_page_parity = _normalize_front_page_parity(front_page_parity)
         self.delete_source_pdfs = delete_source_pdfs
+        self.source_names = source_names
         self.render_dir = self.exams_dir / "_pdf_pages"
         self.enhanced_dir = self.exams_dir / "_enhanced"
         self._detected_classes: dict[str, str] = {}
@@ -354,9 +356,14 @@ class Scanner:
         report: ScanProgressCallback | None = None,
     ) -> ScanAnalysis:
         student_lookup = _build_student_lookup(students or [])
-        pdf_files = self._collect_pdfs()
-        image_files = self._collect_images()
-        rendered_page_sets = [] if pdf_files else self._collect_rendered_pdf_page_sets()
+        sources = self._source_files()
+        pdf_files = [path for path in sources if path.suffix.lower() == ".pdf"]
+        image_files = [path for path in sources if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}]
+        missing_pdfs = None if self.source_names is None else {
+            name for name in self.source_names if Path(name).suffix.lower() == ".pdf"
+        } - {path.name for path in pdf_files}
+        needs_rendered_pages = bool(missing_pdfs) if missing_pdfs is not None else not pdf_files
+        rendered_page_sets = self._collect_rendered_pdf_page_sets(missing_pdfs) if needs_rendered_pages else []
         if not image_files and not pdf_files and not rendered_page_sets:
             raise FileNotFoundError(f"试卷目录为空: {self.exams_dir}")
 
@@ -525,38 +532,27 @@ class Scanner:
 
         return analysis
 
-    def _collect_images(self) -> list[Path]:
+    def _source_files(self) -> list[Path]:
         if not self.exams_dir.exists():
             raise FileNotFoundError(f"试卷目录不存在: {self.exams_dir}")
-        return sorted(
-            [
-                path
-                for path in self.exams_dir.iterdir()
-                if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
-            ],
-            key=lambda p: p.name,
-        )
+        paths = (self.exams_dir.iterdir() if self.source_names is None
+                 else (self.exams_dir / name for name in self.source_names))
+        return sorted((path for path in paths if path.is_file()), key=lambda p: p.name)
 
-    def _collect_pdfs(self) -> list[Path]:
-        if not self.exams_dir.exists():
-            raise FileNotFoundError(f"试卷目录不存在: {self.exams_dir}")
-        return sorted(
-            [path for path in self.exams_dir.iterdir() if path.is_file() and path.suffix.lower() == ".pdf"],
-            key=lambda p: p.name,
-        )
-
-    def _collect_rendered_pdf_page_sets(self) -> list[tuple[str, list[PageRecord]]]:
+    def _collect_rendered_pdf_page_sets(self, source_names: set[str] | None = None) -> list[tuple[str, list[PageRecord]]]:
         if not self.render_dir.exists() or not self.render_dir.is_dir():
             return []
 
         result: list[tuple[str, list[PageRecord]]] = []
         page_dirs = sorted((item for item in self.render_dir.iterdir() if item.is_dir()), key=lambda p: p.name)
         for page_dir in page_dirs:
+            manifest = _read_standard_page_manifest(page_dir)
+            source_name = str(manifest.get("source_pdf_name") or page_dir.name)
+            if source_names is not None and source_name not in source_names:
+                continue
             image_paths = sorted(page_dir.glob("page_*.jpg"), key=lambda p: p.name)
             if not image_paths:
                 continue
-            manifest = _read_standard_page_manifest(page_dir)
-            source_name = str(manifest.get("source_pdf_name") or page_dir.name)
             is_enhanced = bool(manifest.get("enhance_images"))
             if is_enhanced and not self.enhance_images:
                 raise ValueError("旧批次标准页已增强，请提供原始 PDF 后重新建立批次。")

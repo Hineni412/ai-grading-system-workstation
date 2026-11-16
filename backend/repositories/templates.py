@@ -782,12 +782,16 @@ class TemplateRegionRepositoryGateway:
                     confirmed,
                 )
 
-    def is_template_ready(self, session_id: int) -> bool:
+    def is_template_ready(
+        self, session_id: int, *, include_pending_snapshot: bool = False
+    ) -> bool:
         with self._sessions.session(read_only=True) as session:
             template = TemplateRepository(session).get_session_template(
                 session_id
             )
             if template is None or int(template["is_confirmed"]) != 1:
+                return False
+            if template["regions_snapshot_pending"] and not include_pending_snapshot:
                 return False
             total, confirmed = RegionRepository(session).readiness_counts(
                 session_id

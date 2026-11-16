@@ -280,6 +280,10 @@ def load_session_score_type_maps(
         rubric = canonicalize_question_document(rubric)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, QuestionIdContractError):
         rubric = {}
+    return score_type_maps_from_rubric(rubric)
+
+
+def score_type_maps_from_rubric(rubric: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
     score_map: dict[str, float] = {}
     type_map: dict[str, str] = {}
     questions = rubric.get("questions") if isinstance(rubric, dict) else []

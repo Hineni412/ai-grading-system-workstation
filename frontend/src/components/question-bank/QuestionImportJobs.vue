@@ -23,6 +23,7 @@ import { CURRICULUM_SCOPE_STORAGE_KEY } from '../../stores/curriculum-scope'
 import { useJobStore } from '../../stores/jobs'
 import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
+import { questionImportOutcome } from '../shell/task-center-format'
 
 const props = withDefaults(defineProps<{
   pendingTaxonomyCount?: number
@@ -159,12 +160,6 @@ function duplicatePapers(result: Record<string, unknown>): DuplicatePaper[] {
   })).filter((item) => item.paperId > 0)
 }
 
-function hasImportDetail(result: Record<string, unknown>): boolean {
-  return exactDuplicates(result).length > 0
-    || nearDuplicateHints(result).length > 0
-    || duplicatePapers(result).length > 0
-}
-
 function importDetailSummary(result: Record<string, unknown>): string {
   const parts: string[] = []
   const exact = exactDuplicates(result).length
@@ -176,9 +171,17 @@ function importDetailSummary(result: Record<string, unknown>): string {
   return parts.length ? parts.join(' · ') : '查看导入明细'
 }
 
-function questionImportCompletionNote(result: Record<string, unknown>): string {
-  const note = '试卷已入库，尚未执行标签与判定点分析。'
-  return hasImportDetail(result) ? `${note}（明细见下方展开）` : note
+function importFileCounts(file: Record<string, unknown>): string {
+  const questions = safeCount(file, 'question_count')
+  return questions > 0
+    ? `${questions} 题 · 已对应答案 ${safeCount(file, 'answer_match_count')} 题 · 待核对 ${safeCount(file, 'questions_needing_review')} 题`
+    : ''
+}
+
+function importReviewReasons(file: Record<string, unknown>): string[] {
+  return Array.isArray(file.review_reasons)
+    ? file.review_reasons.filter((reason): reason is string => typeof reason === 'string')
+    : []
 }
 
 const previewQuestionId = ref<number | null>(null)
@@ -201,11 +204,9 @@ function matchedLabel(entry: ImportMatchEntry): string {
 function jobCompletionNote(job: JobResponse): string {
   if (job.payload.recover_of_job_id) return job.detail || '本地恢复已有返回，不调用模型；关联完整度另见待处理清单。'
   if (!TERMINAL_JOB_STATUSES.has(job.status)) return job.detail || job.stage || '任务等待服务处理'
-  if (job.status === 'failed') return job.job_type === 'question_import'
-    ? '试卷没有完成入库。'
-    : '标签或判定点没有完成；已保存结果不会撤销。'
+  if (job.job_type === 'question_import') return questionImportOutcome(job).note
+  if (job.status === 'failed') return '标签或判定点没有完成；已保存结果不会撤销。'
   if (job.status === 'cancelled') return '任务已取消；已保存结果不会撤销。'
-  if (job.job_type === 'question_import') return questionImportCompletionNote(job.result)
   const reviewCount = safeCount(job.result, 'criteria_needs_review_count')
   if (reviewCount > 0) return `${reviewCount} 道题的判定点需要审核，本任务不计为分析成功。`
   if (job.result.outcome === 'complete') return '基础分析已保存。完整状态见“处理结果”，明确无匹配的分类不算失败。'
@@ -400,7 +401,9 @@ function downloadFailures(job: JobResponse): void {
           <header>
             <div>
               <strong>{{ job.payload.recover_of_job_id ? '本地恢复' : jobTypeLabels[job.job_type] }} #{{ job.id }}</strong>
-              <span>{{ statusLabels[job.status] || job.status }} · {{ Math.round(job.progress * 100) }}%</span>
+              <span>{{ job.job_type === 'question_import' && TERMINAL_JOB_STATUSES.has(job.status)
+                ? questionImportOutcome(job).label
+                : statusLabels[job.status] || job.status }} · {{ Math.round(job.progress * 100) }}%</span>
             </div>
             <progress :value="job.progress" max="1">{{ Math.round(job.progress * 100) }}%</progress>
           </header>
@@ -416,6 +419,11 @@ function downloadFailures(job: JobResponse): void {
             <p v-else-if="summary" role="status">{{ summary.note }}</p>
           </template>
           <template v-if="job.job_type === 'question_import' && TERMINAL_JOB_STATUSES.has(job.status)">
+            <div v-for="(file, index) in recordList(job.result.files)" :key="index">
+              <strong v-if="typeof file.filename === 'string'">{{ file.filename }}</strong>
+              <p v-if="importFileCounts(file)">{{ importFileCounts(file) }}</p>
+              <p v-for="(reason, reasonIndex) in importReviewReasons(file)" :key="reasonIndex">{{ reason }}</p>
+            </div>
             <FeedbackBanner v-for="dup in duplicatePapers(job.result)" :key="`dup-${dup.paperId}`" tone="warning">
               这份试卷已在题库中（《{{ dup.title }}》），本次未重复入库。
             </FeedbackBanner>
@@ -486,7 +494,7 @@ function downloadFailures(job: JobResponse): void {
             本地恢复：本次补写结果 {{ safeCount(job.result, 'recovered_count') }} 道，
             仍无法恢复 {{ Array.isArray(job.result.failed_question_ids) ? job.result.failed_question_ids.length : 0 }} 道；模型请求 0 次。关联是否齐全另见待处理清单。
           </FeedbackBanner>
-          <FeedbackBanner v-else-if="job.result.outcome === 'partial'" tone="warning">
+          <FeedbackBanner v-else-if="job.job_type !== 'question_import' && job.result.outcome === 'partial'" tone="warning">
             部分完成：成功
             {{ safeCount(job.result, 'tagged_count') || safeCount(job.result, 'question_count') }}，
             跳过 {{ safeCount(job.result, 'skipped_complete_count') }}，
@@ -497,7 +505,7 @@ function downloadFailures(job: JobResponse): void {
             审核通过前不会显示为成功。
           </FeedbackBanner>
           <FeedbackBanner v-if="job.job_type === 'question_import' && job.result.restore_required === true" tone="warning" description="这是旧版删除流程留下的任务记录。无需恢复旧试卷；重新上传时会按当前流程全新入库。" />
-          <FeedbackBanner v-if="job.error" tone="error" :description="job.error" />
+          <FeedbackBanner v-if="job.error && !(job.job_type === 'question_import' && job.error === 'question import request is unavailable')" tone="error" :description="job.error" />
           <details v-if="job.payload.recover_of_job_id && questionJobFailures(job.result).length">
             <summary>尚未恢复的原因</summary>
             <ul><li v-for="failure in questionJobFailures(job.result)" :key="failure.question_id">
@@ -532,15 +540,12 @@ function downloadFailures(job: JobResponse): void {
             <AppButton
               v-if="
                 TERMINAL_JOB_STATUSES.has(job.status) &&
-                (
-                  job.job_type === 'question_import' ||
-                  questionJobRetryIds(job).length > 0
-                ) &&
-                (
-                  job.status !== 'succeeded' ||
-                  job.result.outcome === 'partial' ||
-                  job.result.restore_required === true
-                ) && job.result.restore_required !== true
+                (job.job_type === 'question_import'
+                  ? job.result.restore_required !== true && (
+                    job.status === 'cancelled' || job.result.retryable === true ||
+                    (job.status === 'failed' && job.error !== 'question import request is unavailable'))
+                  : questionJobRetryIds(job).length > 0 &&
+                    (job.status !== 'succeeded' || job.result.outcome === 'partial'))
               "
               type="button"
              

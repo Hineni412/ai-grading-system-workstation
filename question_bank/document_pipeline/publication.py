@@ -56,7 +56,11 @@ class QuestionBankPublicationAdapter:
         if snapshot.snapshot_revision != command.expected_snapshot_revision:
             raise DocumentPipelineConflict("publish snapshot revision is stale")
         self._assert_schema_available()
-        existing = self._existing_receipt(snapshot)
+        manifest_path = self._manifest_path(snapshot.operation_id)
+        with connect(self.db_path, data_root=self.data_root) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._publication(conn, snapshot.operation_id)
+            existing = self._resume_publication(conn, snapshot, manifest_path, row)
         if existing is not None:
             self._reuse_duplicate_analysis(existing)
             return existing
@@ -75,24 +79,17 @@ class QuestionBankPublicationAdapter:
                 ],
             }
         )
-        manifest_path = self._manifest_path(snapshot.operation_id)
-        if manifest_path.is_file():
-            self.reconcile(snapshot.operation_id)
-            existing = self._existing_receipt(snapshot)
-            if existing is not None:
-                return existing
         staging_root = self._staging_root(snapshot.operation_id)
         staging_manifest: dict[str, object] | None = None
         owned_sidecars: list[str] = []
-        moved_assets: list[str] = []
-        moved_sidecars: list[str] = []
+        moved: list[str] = []
         receipt: PublishReceipt | None = None
         with connect(self.db_path, data_root=self.data_root) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                concurrent = self._existing_receipt_in_connection(conn, snapshot)
+                row = self._publication(conn, snapshot.operation_id)
+                concurrent = self._resume_publication(conn, snapshot, manifest_path, row) if row else None
                 if concurrent is not None:
-                    conn.rollback()
                     return concurrent
 
                 self._remove_staging_tree(snapshot.operation_id)
@@ -287,9 +284,7 @@ class QuestionBankPublicationAdapter:
                 staging_manifest["staged_files"] = staged_files
                 staging_manifest["state"] = "publishing"
                 self._write_validated_manifest(manifest_path, staging_manifest)
-                moved = self._publish_staged_files(staged_files)
-                moved_sidecars = [item for item in moved if item in owned_sidecars]
-                moved_assets = [item for item in moved if item not in owned_sidecars]
+                self._publish_staged_files(staged_files, moved=moved)
                 from question_bank.services.duplicate_analysis_copy_service import (
                     exact_identity_map,
                     link_new_question_duplicate,
@@ -300,9 +295,17 @@ class QuestionBankPublicationAdapter:
                                                 data_root=self.data_root, identities=identities)
                 conn.commit()
             except BaseException:
+                transaction_open = conn.in_transaction
                 conn.rollback()
-                self._remove_owned_sidecars(snapshot.operation_id, moved_sidecars)
-                self._remove_owned_assets(snapshot.operation_id, moved_assets)
+                if receipt is not None and not transaction_open:
+                    # An uncertain commit leaves its manifest for reconciliation.
+                    raise
+                self._remove_owned_sidecars(
+                    snapshot.operation_id, (item for item in moved if item in owned_sidecars),
+                )
+                self._remove_owned_assets(
+                    snapshot.operation_id, (item for item in moved if item not in owned_sidecars),
+                )
                 try:
                     self._remove_staging_tree(snapshot.operation_id)
                 except OSError:
@@ -353,127 +356,130 @@ class QuestionBankPublicationAdapter:
         """Reconcile one explicitly named publication; never scans unrelated files."""
 
         manifest_path = self._manifest_path(operation_id)
+        self._assert_schema_available()
+        with connect(self.db_path, data_root=self.data_root) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not manifest_path.is_file():
+                if self._staging_root(operation_id).exists():
+                    self._remove_staging_tree(operation_id)
+                    return "rolled_back"
+                return "missing_manifest"
+            manifest = self._read_json(manifest_path)
+            row = self._publication(conn, operation_id)
+            return self._reconcile(conn, operation_id, manifest_path, manifest, row)
+
+    def _resume_publication(
+        self, conn: sqlite3.Connection, snapshot: DocumentSnapshot, manifest_path: Path,
+        row: sqlite3.Row | None,
+    ) -> PublishReceipt | None:
+        if row is not None:
+            self._assert_publication_revision(row, snapshot)
         if not manifest_path.is_file():
-            staging_root = self._staging_root(operation_id)
-            if staging_root.exists():
-                self._remove_staging_tree(operation_id)
-                return "rolled_back"
-            return "missing_manifest"
+            return self._publication_receipt(row)
         manifest = self._read_json(manifest_path)
+        if row is not None and row["state"] == "published" and manifest.get("state") == "published":
+            return self._publication_receipt(row)
+        phase = self._reconcile(conn, snapshot.operation_id, manifest_path, manifest, row)
+        if phase == "recovery_required":
+            # Preserve the recovery marker when the caller reports the failure.
+            conn.commit()
+            raise DocumentPipelineValidationError("publication requires reconciliation")
+        return self._publication_receipt(self._publication(conn, snapshot.operation_id))
+
+    def _reconcile(
+        self, conn: sqlite3.Connection, operation_id: str, manifest_path: Path,
+        manifest: dict[str, object], row: sqlite3.Row | None,
+    ) -> str:
         if manifest.get("operation_id") != operation_id:
             raise DocumentPipelineConflict("publication manifest operation mismatch")
         self._validate_manifest(manifest)
-        self._assert_schema_available()
-        with connect(self.db_path, data_root=self.data_root) as conn:
-            row = conn.execute(
+        if row is None:
+            self._remove_owned_sidecars(
+                operation_id,
+                tuple(str(item) for item in manifest.get("owned_sidecars") or ()),
+            )
+            self._remove_owned_assets(
+                operation_id,
+                tuple(str(item) for item in manifest.get("owned_assets") or ()),
+            )
+            self._remove_staging_tree(operation_id)
+            manifest["state"] = "rolled_back"
+            manifest["owned_sidecars"] = []
+            manifest["owned_assets"] = []
+            manifest["staged_files"] = []
+            self._write_validated_manifest(manifest_path, manifest)
+            return "rolled_back"
+
+        if any(str(manifest[key]) != str(row[key])
+               for key in ("source_revision", "snapshot_revision", "manifest_sha256")):
+            raise DocumentPipelineConflict("publication manifest revision mismatch")
+        if not row["receipt_json"]:
+            raise DocumentPipelineValidationError("publication receipt is missing")
+        receipt = self._receipt_from_payload(json.loads(str(row["receipt_json"])))
+        required = receipt.asset_paths
+        staged_files = manifest.get("staged_files")
+        if isinstance(staged_files, list) and staged_files:
+            self._publish_staged_files(
+                [dict(item) for item in staged_files if isinstance(item, Mapping)],
+                allow_missing=True,
+            )
+        missing = [item for item in required if not self._resolve_data_path(item).is_file()]
+        if missing:
+            conn.execute(
                 """
-                SELECT state, source_revision, snapshot_revision, receipt_json
-                FROM question_document_publications
+                UPDATE question_document_publications
+                SET state = 'recovery_required', updated_at = datetime('now','localtime')
                 WHERE operation_id = ?
                 """,
                 (operation_id,),
-            ).fetchone()
-            if row is None:
-                self._remove_owned_sidecars(
-                    operation_id,
-                    tuple(str(item) for item in manifest.get("owned_sidecars") or ()),
-                )
-                self._remove_owned_assets(
-                    operation_id,
-                    tuple(str(item) for item in manifest.get("owned_assets") or ()),
-                )
-                self._remove_staging_tree(operation_id)
-                manifest["state"] = "rolled_back"
-                manifest["owned_sidecars"] = []
-                manifest["owned_assets"] = []
-                manifest["staged_files"] = []
-                self._write_validated_manifest(manifest_path, manifest)
-                return "rolled_back"
-
-            if row["receipt_json"]:
-                receipt = self._receipt_from_payload(
-                    json.loads(str(row["receipt_json"]))
-                )
-                required = tuple(receipt.asset_paths)
-            else:
-                receipt = None
-                required = tuple(
-                    str(item) for item in manifest.get("required_files") or ()
-                )
-            staged_files = manifest.get("staged_files")
-            if isinstance(staged_files, list) and staged_files:
-                self._publish_staged_files(
-                    [dict(item) for item in staged_files if isinstance(item, Mapping)],
-                    allow_missing=True,
-                )
-            missing = [item for item in required if not self._resolve_data_path(item).is_file()]
-            if missing:
-                conn.execute(
-                    """
-                    UPDATE question_document_publications
-                    SET state = 'recovery_required', updated_at = datetime('now','localtime')
-                    WHERE operation_id = ?
-                    """,
-                    (operation_id,),
-                )
-                conn.execute(
-                    """
-                    UPDATE question_document_items
-                    SET state = 'recovery_required', updated_at = datetime('now','localtime')
-                    WHERE operation_id = ?
-                    """,
-                    (operation_id,),
-                )
-                manifest["state"] = "recovery_required"
-                manifest["missing_files"] = missing
-                self._write_validated_manifest(manifest_path, manifest)
-                return "recovery_required"
-
-            if str(row["state"]) == "recovery_required":
-                conn.execute(
-                    """
-                    UPDATE question_document_publications
-                    SET state = 'published', updated_at = datetime('now','localtime')
-                    WHERE operation_id = ?
-                    """,
-                    (operation_id,),
-                )
-                conn.execute(
-                    """
-                    UPDATE question_document_items
-                    SET state = 'published', updated_at = datetime('now','localtime')
-                    WHERE operation_id = ?
-                    """,
-                    (operation_id,),
-                )
-            self._remove_staging_tree(operation_id)
-            if receipt is not None:
-                manifest = self._completed_manifest(receipt)
-            else:
-                manifest["state"] = "published"
-                manifest.pop("missing_files", None)
+            )
+            conn.execute(
+                """
+                UPDATE question_document_items
+                SET state = 'recovery_required', updated_at = datetime('now','localtime')
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            )
+            manifest["state"] = "recovery_required"
+            manifest["missing_files"] = missing
             self._write_validated_manifest(manifest_path, manifest)
-            return "published"
+            return "recovery_required"
 
-    def _existing_receipt(self, snapshot: DocumentSnapshot) -> PublishReceipt | None:
-        with connect(self.db_path, data_root=self.data_root) as conn:
-            return self._existing_receipt_in_connection(conn, snapshot)
+        if str(row["state"]) != "published":
+            conn.execute(
+                """
+                UPDATE question_document_publications
+                SET state = 'published', updated_at = datetime('now','localtime')
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            )
+            conn.execute(
+                """
+                UPDATE question_document_items
+                SET state = 'published', updated_at = datetime('now','localtime')
+                WHERE operation_id = ?
+                """,
+                (operation_id,),
+            )
+        self._remove_staging_tree(operation_id)
+        self._write_validated_manifest(manifest_path, self._completed_manifest(receipt))
+        return "published"
 
-    def _existing_receipt_in_connection(
-        self,
-        conn: sqlite3.Connection,
-        snapshot: DocumentSnapshot,
-    ) -> PublishReceipt | None:
-        row = conn.execute(
+    @staticmethod
+    def _publication(conn: sqlite3.Connection, operation_id: str) -> sqlite3.Row | None:
+        return conn.execute(
             """
-            SELECT source_revision, snapshot_revision, state, receipt_json
+            SELECT source_revision, snapshot_revision, manifest_sha256, state, receipt_json
             FROM question_document_publications
             WHERE operation_id = ?
             """,
-            (snapshot.operation_id,),
+            (operation_id,),
         ).fetchone()
-        if row is None:
-            return None
+
+    @staticmethod
+    def _assert_publication_revision(row: sqlite3.Row, snapshot: DocumentSnapshot) -> None:
         if (
             str(row["source_revision"]) != snapshot.source_revision
             or str(row["snapshot_revision"]) != snapshot.snapshot_revision
@@ -481,6 +487,10 @@ class QuestionBankPublicationAdapter:
             raise DocumentPipelineConflict(
                 "operation_id is already published from a different document revision"
             )
+
+    def _publication_receipt(self, row: sqlite3.Row | None) -> PublishReceipt | None:
+        if row is None:
+            return None
         if str(row["state"]) != "published" or not row["receipt_json"]:
             raise DocumentPipelineValidationError("publication requires reconciliation")
         return self._receipt_from_payload(json.loads(str(row["receipt_json"])))
@@ -564,8 +574,8 @@ class QuestionBankPublicationAdapter:
         staged_files: list[dict[str, str]],
         *,
         allow_missing: bool = False,
-    ) -> list[str]:
-        moved: list[str] = []
+        moved: list[str] | None = None,
+    ) -> None:
         for item in staged_files:
             staged_relative = str(item.get("staged_path") or "")
             final_relative = str(item.get("final_path") or "")
@@ -596,12 +606,12 @@ class QuestionBankPublicationAdapter:
             from backend.files.storage_ledger import track_storage_files
             with track_storage_files(staged, final):
                 os.replace(staged, final)
+                if moved is not None:
+                    moved.append(final_relative)
             if sha256_bytes(final.read_bytes()) != expected_hash:
                 raise DocumentPipelineValidationError(
                     "published asset failed hash validation"
                 )
-            moved.append(final_relative)
-        return moved
 
     def _sidecar_payload(
         self,

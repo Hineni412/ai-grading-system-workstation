@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import copy
 import json
-import os
+import sqlite3
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,11 @@ from backend.config_workspace.evidence_edits import (
 from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect
 from question_bank.solution_evidence.evidence_snapshot import (
-    annotate_rubric_payload, load_snapshot, snapshot_path, validate_rubric_evidence_coverage,
+    annotate_rubric_payload, load_snapshot, snapshot_path, stage_snapshot_publication,
+    validate_rubric_evidence_coverage,
 )
 from question_bank.solution_evidence.knowledge_links import replace_point_links, refresh_question_scope_summary
+from question_bank.solution_evidence.part_assessments import reading
 from question_bank.solution_evidence.repository import SolutionEvidenceRepository
 
 
@@ -47,6 +50,8 @@ def _save_bank_plans(bank_db_path: Path, plans: list[dict[str, Any]]) -> None:
     with connect(bank_db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         for plan in plans:
+            if plan["version_id"] != plan["expected_version"] and _bank_plan_committed(conn, plan):
+                continue
             latest = conn.execute(
                 "SELECT evidence_version_id FROM question_solution_evidence_versions WHERE question_id=? "
                 "AND status IN ('approved','proposed') ORDER BY status='approved' DESC,created_at DESC,rowid DESC LIMIT 1",
@@ -86,17 +91,76 @@ def _save_bank_plans(bank_db_path: Path, plans: list[dict[str, Any]]) -> None:
             refresh_derived_ownership_tags(conn, plan["question_id"])
 
 
-def _stage_snapshot(upload_config_dir: Path, session_id: int, receipt: dict[str, Any], db_path: Path) -> None:
-    # One old snapshot plus one prepared snapshot bounds the envelope across
-    # repeated edits. Old bank versions and other sessions stay independent.
-    envelope = copy.deepcopy(receipt["old_snapshot"])
-    envelope["editor_grading_db_path"] = os.path.relpath(db_path.resolve(), upload_config_dir.resolve())
-    envelope["editor_publications"] = [{
-        "versions": {plan["question_ref"]: plan["version_id"] for plan in receipt["plans"]},
-        "operations": {plan["question_ref"]: plan["operation_id"] for plan in receipt["plans"]},
-        "snapshot": receipt["snapshot"],
-    }]
-    write_json_atomic(snapshot_path(upload_config_dir, session_id), envelope)
+def _bank_plan_committed(conn: sqlite3.Connection, plan: Mapping[str, Any]) -> bool:
+    if plan["version_id"] == plan["expected_version"]:
+        return True
+    return conn.execute(
+        """
+        SELECT 1 FROM question_solution_evidence_versions
+        WHERE question_id=? AND evidence_version_id=? AND source_kind='teacher_manual'
+          AND source_reference=? AND decision_by='teacher'
+        """,
+        (plan["question_id"], plan["version_id"], plan["source_reference"]),
+    ).fetchone() is not None
+
+
+def _receipt_bound(session: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    publication = receipt.get("publication")
+    return bool(publication and all(
+        str(session.get(key) or "") == publication[key]
+        for key in ("rubric_path", "answer_key_path")
+    ))
+
+
+def _read_receipt(path: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def _bank_saved(bank_db_path: Path, receipt: Mapping[str, Any]) -> bool:
+    if receipt.get("bank_saved"):
+        return True
+    if not bank_db_path.is_file():
+        return False
+    with reading(bank_db_path) as conn:
+        return all(_bank_plan_committed(conn, plan) for plan in receipt["plans"])
+
+
+def evidence_editor_save_status(
+    upload_config_dir: Path, session: Mapping[str, Any], operation_id: str, bank_db_path: Path,
+) -> dict[str, Any]:
+    receipt = _read_receipt(upload_config_dir / f"evidence-edit-{session['id']}-{operation_id}.json")
+    if receipt is None or receipt.get("bank_db_path") != str(bank_db_path.resolve()):
+        return {"bank_saved": False, "config_saved": False}
+    bound = bool(receipt.get("completed")) or _receipt_bound(session, receipt)
+    original = receipt["request"]
+    edits = []
+    for stored_edit in original["edits"]:
+        edit = {key: value for key, value in stored_edit.items() if value is not None}
+        if edit.pop("answer_only_max_score_provided", False):
+            edit["answer_only_max_score"] = stored_edit["answer_only_max_score"]
+        edits.append(edit)
+    return {
+        "bank_saved": bound or _bank_saved(bank_db_path, receipt),
+        "config_saved": bound,
+        "request": {**original, "edits": edits},
+    }
+
+
+def _snapshot_staged(
+    upload_config_dir: Path, session_id: int,
+    versions: dict[str, str], operations: dict[str, str],
+) -> bool:
+    try:
+        payload = json.loads(snapshot_path(upload_config_dir, session_id).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
+    return any(
+        item.get("versions") == versions and item.get("operations") == operations
+        for item in payload.get("editor_publications", [])
+    )
 
 
 def _prepare_publication(upload_config_dir: Path, receipt: dict[str, Any]) -> dict[str, str]:
@@ -122,7 +186,7 @@ def _prepare_publication(upload_config_dir: Path, receipt: dict[str, Any]) -> di
 def save_evidence_editor_config(
     db: Any, upload_config_dir: Path, *, session_id: int, expected_revision: str,
     edits: tuple[Any, ...], commands: tuple[Any, ...], job_store: Any, bank_db_path: Path | None,
-) -> tuple[Any, bool]:
+) -> tuple[Any, bool, bool]:
     from backend.config_workspace.publish import (
         ConfigRevisionConflict, _require_revision, load_editor_config,
     )
@@ -138,18 +202,16 @@ def save_evidence_editor_config(
     request = json.loads(json.dumps({"revision": expected_revision,
         "edits": [asdict(edit) for edit in edits], "commands": [asdict(command) for command in commands]}))
     current = load_editor_config(db, session_id)
-    if receipt_path.is_file():
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt = _read_receipt(receipt_path)
+    if receipt is not None:
         if receipt["request"] != request or receipt["bank_db_path"] != str(bank_db_path):
             raise invalid_evidence("这次保存编号已经用于其他内容，请重新打开步骤编辑器。")
         if receipt.get("completed"):
-            return current, True
-        published = receipt.get("publication")
-        if published and all(str(current.session.get(key) or "") == published[key]
-                             for key in ("rubric_path", "answer_key_path")):
+            return current, True, False
+        if _receipt_bound(current.session, receipt):
             receipt["completed"] = True
             write_json_atomic(receipt_path, receipt)
-            return current, True
+            return current, True, False
         _require_revision(expected_revision, current)
     else:
         _require_revision(expected_revision, current)
@@ -180,10 +242,18 @@ def save_evidence_editor_config(
     if not receipt.get("publication"):
         receipt["publication"] = _prepare_publication(upload_config_dir, receipt)
         write_json_atomic(receipt_path, receipt)
-    _save_bank_plans(bank_db_path, receipt["plans"])
-    _stage_snapshot(upload_config_dir, session_id, receipt, Path(db.db_path))
-    before_bind = load_editor_config(db, session_id)
-    _require_revision(expected_revision, before_bind)
+    if not receipt.get("bank_saved"):
+        _save_bank_plans(bank_db_path, receipt["plans"])
+        receipt["bank_saved"] = True
+        write_json_atomic(receipt_path, receipt)
+    versions = {plan["question_ref"]: plan["version_id"] for plan in receipt["plans"]}
+    operations = {plan["question_ref"]: plan["operation_id"] for plan in receipt["plans"]}
+    if not _snapshot_staged(upload_config_dir, session_id, versions, operations):
+        stage_snapshot_publication(
+            upload_config_dir, session_id, Path(db.db_path),
+            previous=receipt["old_snapshot"], candidate=receipt["snapshot"],
+            versions=versions, operations=operations,
+        )
     bind = job_store.update_session_config_if_idle if job_store is not None else db.sessions.publish_grading_session_config
     bound = bind(
         session_id, **receipt["publication"],
@@ -195,4 +265,4 @@ def save_evidence_editor_config(
         raise ConfigRevisionConflict("config binding changed")
     receipt["completed"] = True
     write_json_atomic(receipt_path, receipt)
-    return load_editor_config(db, session_id), True
+    return load_editor_config(db, session_id), True, True

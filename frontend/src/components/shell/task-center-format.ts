@@ -44,7 +44,47 @@ function mapping(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {}
 }
 
+const questionBankSyncSteps = new Map([
+  ['questions', '题目记录'], ['tags', '标签'], ['evidence', '解题证据'], ['criteria', '判定点'],
+  ['links', '本场题目与题库的关联'], ['snapshot', '本场冻结资料'],
+  ['knowledge_points', '细项知识点关联'], ['skills', '关键步骤关联'],
+])
+
 export interface TaskOutcome { label: string; tone: 'neutral' | 'success' | 'warning' | 'error'; note: string }
+
+export function questionImportOutcome(job: JobResponse): TaskOutcome {
+  if (job.status === 'cancelled') {
+    return { label: '已取消', tone: 'neutral', note: '试卷导入已取消，已保存的题目仍可查看。' }
+  }
+  const result = job.result
+  const file = mapping(Array.isArray(result.files) ? result.files[0] : null)
+  const status = file.status
+  if (result.outcome === 'partial') {
+    return { label: '部分完成', tone: 'warning', note: '部分试卷已入库。请在导入记录查看各文件结果。' }
+  }
+  if (status === 'needs_ocr') {
+    return { label: '待文字识别', tone: 'warning', note: '试卷尚未入库。可上传带文字层的 PDF。' }
+  }
+  if (status === 'no_questions') {
+    return { label: '未提取到题目', tone: 'warning', note: '试卷尚未入库。请核对文件中的题干和题号。' }
+  }
+  if (job.status === 'failed' || result.outcome === 'failed') {
+    return { label: '未完成', tone: 'error', note: job.error === 'question import request is unavailable'
+      ? '找不到本次上传文件，请重新上传。' : '试卷没有完成入库。' }
+  }
+  if (status === 'duplicate' || items(result.duplicate_papers) > 0) {
+    return { label: '重复已跳过', tone: 'neutral', note: '已匹配题库中的试卷，保留原卷和已有资料。' }
+  }
+  const note = '题目记录已入库。标签和判定点分析另行处理。'
+  if (status === 'needs_review') {
+    return { label: '等待教师核对', tone: 'warning', note }
+  }
+  if (status === 'imported' || (count(result.imported_papers) > 0
+    && items(result.imported_paper_ids) > 0 && count(result.question_count) > 0)) {
+    return { label: '已入库', tone: 'success', note }
+  }
+  return { label: '待核对导入结果', tone: 'warning', note: '这条导入记录没有可确认的入库结果。' }
+}
 
 export function taskOutcome(job: JobResponse): TaskOutcome {
   if (job.job_type === 'grading_run' && count(job.result.cancelled_run_id)) {
@@ -53,11 +93,31 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
   if (job.cancel_requested && !TERMINAL_JOB_STATUSES.has(job.status)) {
     return { label: '正在取消', tone: 'neutral', note: '已请求取消，等待当前处理阶段停止。' }
   }
+  const result = job.result
+  if (job.job_type === 'question_import' && TERMINAL_JOB_STATUSES.has(job.status)) {
+    return questionImportOutcome(job)
+  }
+  if (job.job_type === 'config_generation' && result.outcome === 'stale' && TERMINAL_JOB_STATUSES.has(job.status)) {
+    return { label: '已结束', tone: 'neutral', note: '本场评分依据已变化，原任务停止处理题框。' }
+  }
+  if (job.job_type === 'question_bank_sync' && TERMINAL_JOB_STATUSES.has(job.status)) {
+    if (result.outcome === 'stale') {
+      return { label: '任务已失效', tone: 'neutral', note: result.reason === 'intake_already_complete'
+        ? '本场试题已完整入库。' : '考试来源或同步任务已变化，请查看当前入库进度。' }
+    }
+    const steps = Array.isArray(result.missing_steps) ? result.missing_steps : []
+    const labels = [...questionBankSyncSteps].filter(([step]) => steps.includes(step)).map(([, label]) => label)
+    const missing = labels.length > 0 ? `仍需处理${labels.join('、')}。` : ''
+    if (result.outcome === 'partial' || result.outcome === 'failed') {
+      const partial = result.outcome === 'partial'
+      return { label: partial ? '部分完成' : '未完成', tone: partial ? 'warning' : 'error',
+        note: `${partial ? '已保存的资料仍可使用。' : '本次入库未完成。'}${missing}请返回考试配置查看。` }
+    }
+  }
   if (job.status !== 'succeeded') {
     const label = { queued: '等待中', running: '进行中', paused: '已暂停', failed: '未完成', cancelled: '已取消' }[job.status]
     return { label, tone: job.status === 'failed' ? 'error' : 'neutral', note: '' }
   }
-  const result = job.result
   if (job.job_type === 'grading_run') {
     const summary = { ...mapping(result.summary), ...mapping(result.remaining) }
     return gradingOutcome(String(result.outcome === 'complete' ? 'completed' : result.outcome ?? result.state ?? 'finished'), {
@@ -142,7 +202,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
   if (result.outcome === 'prepared_restart_required') {
     return { label: '等待重启完成', tone: 'warning', note: '准备工作已完成，请回到数据与空间查看后续步骤。' }
   }
-  if (['question_import', 'tagging_sync', 'config_generation', 'question_bank_sync', 'question_bank_repair'].includes(job.job_type)
+  if (['tagging_sync', 'config_generation', 'question_bank_sync', 'question_bank_repair'].includes(job.job_type)
     && result.outcome !== 'complete') {
     return { label: '处理已结束', tone: 'neutral', note: '任务记录缺少完整业务结果，请返回原操作页面核对。' }
   }
@@ -209,7 +269,7 @@ export function taskScope(job: JobResponse, examNames: Map<number, string>, pape
 
 export function needsAttention(job: JobResponse): boolean {
   return TERMINAL_JOB_STATUSES.has(job.status)
-    && ['部分完成', '等待教师核对', '未完成', '已安全暂停'].includes(taskOutcome(job).label)
+    && ['部分完成', '等待教师核对', '未完成', '已安全暂停', '待文字识别', '未提取到题目', '待核对导入结果'].includes(taskOutcome(job).label)
 }
 
 export interface TaskTarget {

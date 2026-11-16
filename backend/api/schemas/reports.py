@@ -174,11 +174,12 @@ class ReportPipelineRequest(BaseModel):
 
 
 class ReportPipelineCausesStatus(BaseModel):
-    """错因整理待补情况；call_count/estimated_tokens 按手动口径（含失败重试与旧版升级）预估。"""
+    """本次错因整理范围与调用预估。"""
 
     model_config = ConfigDict(extra="forbid")
 
     pending_questions: int = Field(ge=0)
+    pending_question_ids: list[str]
     total_questions: int = Field(ge=0)
     call_count: int = Field(ge=0)
     estimated_tokens: int = Field(ge=0)

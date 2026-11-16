@@ -7,6 +7,7 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { questionBankApi } from '../../api/question-bank'
 import { exportsApi } from '../../api/exports'
+import { saveReviewLessonBeforeSwitch } from '../../composables/useSessionSwitch'
 import { useJobStore } from '../../stores/jobs'
 import { useSessionStore } from '../../stores/session'
 import AppButton from '../design-system/AppButton.vue'
@@ -182,6 +183,13 @@ async function viewJob(job: JobResponse): Promise<void> {
   if (!target) return
   try {
     if (target.sessionId !== null) {
+      const currentSessionId = sessions.selectedSessionId
+      const saveLesson = target.sessionId !== currentSessionId ? saveReviewLessonBeforeSwitch() : undefined
+      if (saveLesson && !await saveLesson) {
+        navigationError.value = { id: job.id, message: '请先保存课堂讲评稿，再查看该任务。' }
+        return
+      }
+      if (sessions.selectedSessionId !== currentSessionId) return
       sessions.selectSession(target.sessionId)
       await nextTick()
       if (sessions.selectedSessionId !== target.sessionId) {

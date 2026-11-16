@@ -178,6 +178,7 @@ def submit_job(
         "chapter_type_organize",
         "classification_organize",
         "classification_publish",
+        "criterion_backfill",
         "question_entrance_trends",
         "semester_mastery_update",
         "question_bank_sync",
@@ -232,6 +233,13 @@ def cancel_job(
     job_id: int,
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
-    _require_job(manager, job_id)
+    job = _require_job(manager, job_id)
     manager.cancel(int(job_id))
+    if job.job_type == "criterion_backfill" and job.status == "queued":
+        from backend.api.dependencies import get_question_bank_db_path
+        from backend.jobs.criterion_backfill import settle_interrupted_criterion_backfill
+
+        current = _require_job(manager, job_id)
+        if current.status == "cancelled" and not current.result:
+            settle_interrupted_criterion_backfill(manager.store, get_question_bank_db_path(), current)
     return _job_response(_require_job(manager, job_id))

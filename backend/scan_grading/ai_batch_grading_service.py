@@ -17,6 +17,7 @@ from backend.scan_grading.ai_grader import (
 from backend.scan_grading.answer_normalizer import SCORE_BAIT_REVIEW_REASON, grading_item_bait_status
 from backend.scan_grading.answer_key_utils import answer_material_without_scores
 from backend.domain_models import ExamPaperGroup, GradingResult, QuestionGradingDetail
+from backend.grading_workflow import NON_SUBJECTIVE_GRADING_TYPES
 from backend.scan_grading.grading_completeness import audit_grading_details, details_require_review
 from backend.scan_grading.objective_batch_recognition_service import (
     OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE,
@@ -44,7 +45,7 @@ from backend.llm.usage_logger import extract_usage_fields
 from backend.llm.errors import LLMRequestDeferred
 from backend.llm.llm_client import LLMClient
 
-OBJECTIVE_TYPES = {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}
+OBJECTIVE_TYPES = NON_SUBJECTIVE_GRADING_TYPES
 
 
 def _without_embedded_image_data(value: Any) -> Any:
