@@ -1738,13 +1738,12 @@ class ScanGradingWorkspace:
             raw_path = item.get(f"enhanced_{side}_image") or item.get(f"{side}_image")
             if not raw_path:
                 raise ScanGradingWorkspaceError("preflight media was not found")
-            path = Path(str(raw_path)).resolve()
+            path = Path(str(raw_path))
+            if self.data_root is not None:
+                from backend.files.page_archive import resolve_archived_page_path
+                path = resolve_archived_page_path(self.data_root, raw_path)
+            path = path.resolve()
             allowed_root = self.frozen_scan_dir(session_id).parent.resolve()
-            if not path.is_file() and self.data_root is not None:
-                from backend.files.page_archive import archived_page_path
-                alias = archived_page_path(self.data_root, raw_path)
-                if alias is not None:
-                    path = alias.resolve()
             if not path.is_file() or not path.is_relative_to(allowed_root):
                 raise ScanGradingWorkspaceError("preflight media is outside the frozen batch")
             return path

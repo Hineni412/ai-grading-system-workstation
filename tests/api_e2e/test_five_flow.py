@@ -61,9 +61,8 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     )
     assert q1["needs_review_count"] == 1
 
-    items_response = api_e2e.client.get(
-        f"/api/sessions/{session_id}/review/questions/Q1/items"
-    )
+    items_url = f"/api/sessions/{session_id}/review/questions/Q1/items"
+    items_response = api_e2e.client.get(items_url)
     assert items_response.status_code == 200
     first = next(
         item
@@ -73,6 +72,36 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert first["score_awarded"] == 12.0
     assert first["max_score"] == 17.0
     assert first["needs_review"] is True
+
+    import json
+
+    # Reopen the already-scored paper after the installation directory moved.
+    media_keys = ("original_front_url", "original_back_url", "crop_url")
+    originals = [api_e2e.client.get(first["media"][key]) for key in media_keys]
+    assert all(response.status_code == 200 and response.headers["content-type"].startswith("image/")
+               for response in originals)
+    data_root = api_e2e.paths.data_root
+    old_root = Path(data_root.anchor) / "TEST-previous-installation" / "user_data"
+    scan_snapshot = api_e2e.paths.templates_dir / f"session_{session_id}" / "scan_analysis_latest.json"
+    saved_snapshot = scan_snapshot.read_bytes()
+    moved_snapshot = json.loads(saved_snapshot)
+    for group in moved_snapshot["groups"]:
+        for field in ("front_image", "back_image"):
+            group[field] = str(old_root / Path(group[field]).relative_to(data_root))
+    try:
+        scan_snapshot.write_text(json.dumps(moved_snapshot), encoding="utf-8")
+        reopened_items = api_e2e.client.get(
+            items_url, params={"scope": "all", "student_id": first["student_id"]}
+        )
+        assert reopened_items.status_code == 200
+        [item] = reopened_items.json()["items"]
+        assert item["result_id"] == first["result_id"]
+        for key, expected in zip(media_keys, originals, strict=True):
+            reopened = api_e2e.client.get(item["media"][key])
+            assert reopened.status_code == 200
+            assert reopened.content == expected.content
+    finally:
+        scan_snapshot.write_bytes(saved_snapshot)
 
     confirmed = api_e2e.client.post(
         f"/api/sessions/{session_id}/review/questions/Q1/confirm",
@@ -196,7 +225,6 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
 
     # Continue the saved-score lifecycle: a wrong owner can be removed after
     # review/export, then the same evidence can be claimed without regrading.
-    import json
     from backend.api.dependencies import get_scan_grading_workspace
     from backend.report_results import PersonalReportStore
     from backend.personal_reports import personal_report_states, render_personal_report
