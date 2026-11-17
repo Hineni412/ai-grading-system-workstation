@@ -968,7 +968,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       <template #actions>
         <ReportPipelineButton
           :key="assignmentRefresh"
-          v-if="sessionStore.selectedSessionId !== null && activeTab !== 'lesson'"
+          v-if="sessionStore.selectedSessionId !== null"
           :session-id="sessionStore.selectedSessionId"
           :active-job="pipelineJob"
           :import-session="isImportSession"
