@@ -1,6 +1,7 @@
 """One explicitly authorized pass over imported originals, with no score writes."""
 from pathlib import Path
 
+from backend.files.page_archive import resolve_original_page_path
 from backend.jobs.manager import JobCancellationRequested
 from backend.llm.errors import LLMErrorCategory, LLMRequestDeferred, classify_transport_error
 from backend.llm.diagnostics import response_text
@@ -93,7 +94,7 @@ def _diagnose_question(context, repository, task, data_root, rubric, client_fact
     try:
         maximum = float(task['question'].get('max_score') or 3) if task['question_type'] in FILL_TYPES else None
         not_sent_reason = '无法读取原卷图片'
-        images = [(Path(data_root) / page['image_path']).read_bytes() for page in task['sources']]
+        images = [resolve_original_page_path(data_root, page['image_path']).read_bytes() for page in task['sources']]
         not_sent_reason = '本机模型请求准备失败'
         payload = request_diagnosis(task, images, client_factory(), request_id=request_id, record_attempt=record_attempt,
                                     should_stop=context.is_cancel_requested, save_response=save_response)

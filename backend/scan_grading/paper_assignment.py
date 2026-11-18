@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+from backend.file_access import ControlledFileForbidden, stored_file_location
 from path_manager import resolve_stored_file_path
 
 
@@ -29,9 +30,23 @@ def assignment_revision(conn) -> int:
     return int(row[0]) if row else 0
 
 
-def corrected_scan_decisions(analysis: dict, decisions: list[dict], assignments: list[dict]) -> list[dict]:
+def corrected_scan_decisions(
+    analysis: dict, decisions: list[dict], assignments: list[dict], *, data_root: Path,
+) -> list[dict]:
     """Keep the DB owner authoritative when old OCR/manual snapshots are reused."""
-    key = lambda path: os.path.normcase(os.path.normpath(str(path or "")))
+    if not assignments:
+        return list(decisions)
+    root = data_root.resolve()
+
+    def key(path: object) -> str:
+        if not path:
+            return ""
+        try:
+            path = stored_file_location(path, root=root, data_root=root)
+        except ControlledFileForbidden:
+            pass
+        return os.path.normcase(os.path.normpath(str(path)))
+
     # Imported scores have no paper images; an empty path is not a paper identity.
     by_front = {key(row["front_image"]): row for row in assignments
                 if str(row.get("front_image") or "").strip()}
@@ -73,7 +88,9 @@ def overlay_graded_assignments(workspace, session_id: int, analysis: dict, paylo
     from backend.repositories.grading_database import open_grading_repositories
     db = open_grading_repositories(workspace.grading_db_path)
     assignments = graded_paper_assignments(db, session_id)
-    decisions = corrected_scan_decisions(analysis, [], assignments)
+    decisions = corrected_scan_decisions(
+        analysis, [], assignments, data_root=workspace.data_root or workspace.exams_root.parent,
+    )
     public = {(d["target_type"], d["target_id"]): d for d in payload["decisions"]}
     student_names = {}
     for paper in assignments:

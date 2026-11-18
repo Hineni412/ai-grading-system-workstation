@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from question_bank.database.paths import project_data_root
 from question_bank.services.file_cache import (
     cached_asset_resolution,
@@ -56,30 +57,20 @@ def _resolve_asset_path(
         raise UncontrolledQuestionBankAssetPathError(
             "question-bank asset path cannot traverse outside the data root"
         )
-    resolved_stored = _resolve_existing_file(stored) if text and stored.is_absolute() else None
-    if resolved_stored is not None:
-        if is_within(resolved_stored, root):
-            return resolved_stored, "direct", (stored,)
+    try:
+        candidate = resolve_controlled_path(text, root=root, data_root=root) if text else root
+    except ControlledFileForbidden:
+        candidate = None
+    exact = _resolve_existing_file(candidate) if candidate is not None else None
+    if exact is not None and is_within(exact, root):
+        return exact, "direct", (candidate,)
+    absolute_reference = PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()
+    if (absolute_reference and candidate is not None) or (
+        stored.is_absolute() and _resolve_existing_file(stored) is not None
+    ):
         raise UncontrolledQuestionBankAssetPathError(
-            "question-bank asset path is outside the data root"
+            "question-bank asset has no exact file in the data root"
         )
-
-    candidates: list[Path] = []
-    if text and not stored.is_absolute():
-        candidates.append(root / stored)
-    parts = stored.parts
-    lowered = [part.lower() for part in parts]
-    for marker in ("user_data", "data"):
-        if marker in lowered:
-            index = lowered.index(marker)
-            if index + 1 < len(parts):
-                candidates.append(root.joinpath(*parts[index + 1 :]))
-
-    exact = _unique_existing_files(candidates, root=root)
-    if len(exact) == 1:
-        return exact[0], "direct", tuple(candidates)
-    if len(exact) > 1:
-        raise AmbiguousQuestionBankAssetPathError(text)
 
     filename = stored.name
     fallback: list[Path] = []
@@ -94,14 +85,14 @@ def _resolve_asset_path(
                 fallback.extend(search_root.rglob(filename))
     matches = _unique_existing_files(fallback, root=root)
     if len(matches) == 1:
-        return matches[0], "fallback", tuple(candidates)
+        return matches[0], "fallback", (candidate,) if candidate is not None else ()
     if len(matches) > 1:
         raise AmbiguousQuestionBankAssetPathError(text)
-    if stored.is_absolute():
+    if absolute_reference or candidate is None:
         raise UncontrolledQuestionBankAssetPathError(
             "question-bank asset path could not be remapped inside the data root"
         )
-    return (root / stored).resolve(strict=False), "none", tuple(candidates)
+    return candidate, "none", (candidate,)
 
 
 def _resolve_existing_file(value: Path) -> Path | None:

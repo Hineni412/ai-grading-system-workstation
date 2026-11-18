@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from question_bank.atomic_files import replace_with_retry
 
 import hashlib
@@ -842,10 +843,8 @@ def _add_question_images(
     for image in _mappings(question.get("images")):
         if image.get("role") != "question":
             continue
-        relative = Path(str(image.get("asset_path") or ""))
-        resolved = (data_root / relative).resolve()
-        root = data_root.resolve()
-        if root not in resolved.parents or not resolved.is_file():
+        resolved = _controlled_asset_path(data_root, str(image.get("asset_path") or ""))
+        if resolved is None:
             raise PaperRenderError("frozen question image is missing")
         if str(resolved) in (skip_assets or set()):
             continue
@@ -1048,12 +1047,11 @@ def _mapping(value: object) -> dict[str, Any]:
 
 
 def _controlled_asset_path(data_root: Path, value: str) -> Path | None:
-    candidate = Path(str(value or ""))
-    if candidate.is_absolute() or ".." in candidate.parts:
+    if not value:
         return None
-    root = Path(data_root).resolve()
-    resolved = (root / candidate).resolve()
-    if root != resolved and root not in resolved.parents:
+    try:
+        resolved = resolve_controlled_path(value, root=data_root, data_root=data_root)
+    except ControlledFileForbidden:
         return None
     return resolved if resolved.is_file() else None
 

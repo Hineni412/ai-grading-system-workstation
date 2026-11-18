@@ -7,8 +7,8 @@ import shutil
 import tempfile
 import threading
 import uuid
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 
@@ -268,17 +268,25 @@ class OpsOperationJournal:
             manifest = OpsOperationManifest(**manifest_payload)
         except (TypeError, ValueError) as exc:
             raise OpsJournalInvalid("operation manifest is invalid") from exc
-        self._validate_manifest_values(manifest)
         status_payload = _read_json(status_path)
         try:
-            return OpsOperationRecord(
+            status = str(status_payload["status"])
+            record = OpsOperationRecord(
                 manifest=manifest,
-                status=str(status_payload["status"]),
+                status=status,
                 result_code=str(status_payload["result_code"]),
                 updated_at=str(status_payload["updated_at"]),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise OpsJournalInvalid("operation status is invalid") from exc
+        if status in {"applied", "rolled_back", "cancelled", "failed"}:
+            # Finished operations are identified by their own directory. Their
+            # staging files can have been pruned or copied with the installation.
+            stored = PureWindowsPath(manifest.staging_root)
+            if stored.parts[-3:] == ("operations", operation_id, "staging") and ".." not in stored.parts:
+                record = replace(record, manifest=replace(manifest, staging_root=str(operation_root / "staging")))
+        self._validate_manifest_values(record.manifest)
+        return record
 
     def _read_pending_id(self) -> str:
         if not self.pending_path.is_file():
@@ -317,7 +325,7 @@ class OpsOperationJournal:
         if not str(manifest.resource_fingerprint).strip():
             raise OpsJournalInvalid("operation source version is invalid")
         self._controlled_staging(manifest)
-        if not Path(manifest.preparation_backup).name.lower().endswith(".zip"):
+        if not PureWindowsPath(manifest.preparation_backup).name.lower().endswith(".zip"):
             raise OpsJournalInvalid("preparation backup is invalid")
 
     @staticmethod
@@ -347,10 +355,10 @@ class OpsOperationJournal:
         apply_path = (
             Path(record.manifest.staging_root).parent / "apply.json"
         )
-        backup_filename = Path(record.manifest.preparation_backup).name
+        backup_filename = PureWindowsPath(record.manifest.preparation_backup).name
         if apply_path.is_file():
             try:
-                backup_filename = Path(str(_read_json(apply_path)["backup_path"])).name
+                backup_filename = PureWindowsPath(str(_read_json(apply_path)["backup_path"])).name
             except (KeyError, OpsJournalInvalid):
                 pass
         return {

@@ -777,7 +777,17 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     ] == [1, 2]
     assert all(page["state"] == "assigned" for page in batch["pages"])
     assert any(page["rotation_degrees"] != 0 for page in batch["pages"])
+    page_id = str(batch["pages"][0]["scan_page_id"])
+    page_path = module.page_artifact_path(page_id)
+    old_root = Path(data_root.anchor) / "TEST-former-installation" / "user_data"
+    with connect(db_path) as connection:
+        connection.execute(
+            "UPDATE training_submission_pages SET image_path=? WHERE scan_page_id=?",
+            (str(old_root / page_path.relative_to(data_root)), page_id),
+        )
+        connection.commit()
     restarted = TrainingSubmissionModule(db_path=db_path, data_root=data_root)
+    assert restarted.page_artifact_path(page_id) == page_path
     history = restarted.list_batches(str(batch["paper_batch_id"]))
     assert [item["batch_id"] for item in history] == [batch["batch_id"]]
     assert history[0]["submission_count"] == 1

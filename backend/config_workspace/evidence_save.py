@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from backend.config_workspace.editor import (
     ReplaceQuestionStructureCommand, apply_config_editor_changes, validate_config_editor_candidate,
 )
@@ -104,12 +105,34 @@ def _bank_plan_committed(conn: sqlite3.Connection, plan: Mapping[str, Any]) -> b
     ).fetchone() is not None
 
 
-def _receipt_bound(session: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+def _receipt_bound(
+    session: Mapping[str, Any], receipt: Mapping[str, Any], upload_config_dir: Path,
+) -> bool:
     publication = receipt.get("publication")
-    return bool(publication and all(
-        str(session.get(key) or "") == publication[key]
-        for key in ("rubric_path", "answer_key_path")
-    ))
+    if not publication:
+        return False
+    root = upload_config_dir.parent.parent
+    try:
+        return all(
+            session.get(key) and resolve_controlled_path(
+                session[key], root=upload_config_dir, data_root=root,
+            ) == resolve_controlled_path(publication[key], root=upload_config_dir, data_root=root)
+            for key in ("rubric_path", "answer_key_path")
+        )
+    except (ControlledFileForbidden, KeyError, TypeError):
+        return False
+
+
+def _receipt_bank_matches(receipt: Mapping[str, Any], bank_db_path: Path, upload_config_dir: Path) -> bool:
+    saved_path = receipt.get("bank_db_path")
+    current = bank_db_path.resolve()
+    if saved_path == str(current):
+        return True
+    root = upload_config_dir.parent.parent
+    try:
+        return bool(saved_path) and resolve_controlled_path(saved_path, root=root, data_root=root) == current
+    except ControlledFileForbidden:
+        return False
 
 
 def _read_receipt(path: Path) -> dict[str, Any] | None:
@@ -132,9 +155,9 @@ def evidence_editor_save_status(
     upload_config_dir: Path, session: Mapping[str, Any], operation_id: str, bank_db_path: Path,
 ) -> dict[str, Any]:
     receipt = _read_receipt(upload_config_dir / f"evidence-edit-{session['id']}-{operation_id}.json")
-    if receipt is None or receipt.get("bank_db_path") != str(bank_db_path.resolve()):
+    if receipt is None or not _receipt_bank_matches(receipt, bank_db_path, upload_config_dir):
         return {"bank_saved": False, "config_saved": False}
-    bound = bool(receipt.get("completed")) or _receipt_bound(session, receipt)
+    bound = bool(receipt.get("completed")) or _receipt_bound(session, receipt, upload_config_dir)
     original = receipt["request"]
     edits = []
     for stored_edit in original["edits"]:
@@ -204,11 +227,11 @@ def save_evidence_editor_config(
     current = load_editor_config(db, session_id)
     receipt = _read_receipt(receipt_path)
     if receipt is not None:
-        if receipt["request"] != request or receipt["bank_db_path"] != str(bank_db_path):
+        if receipt["request"] != request or not _receipt_bank_matches(receipt, bank_db_path, upload_config_dir):
             raise invalid_evidence("这次保存编号已经用于其他内容，请重新打开步骤编辑器。")
         if receipt.get("completed"):
             return current, True, False
-        if _receipt_bound(current.session, receipt):
+        if _receipt_bound(current.session, receipt, upload_config_dir):
             receipt["completed"] = True
             write_json_atomic(receipt_path, receipt)
             return current, True, False
@@ -232,15 +255,18 @@ def save_evidence_editor_config(
             raise invalid_evidence("评分步骤与新的题库判定点没有完整对应，本次没有修改考试。")
         allow_unknown = candidate["rubric"].get("import_score_version") == 2
         validate_config_editor_candidate(candidate, allow_unknown_scores=allow_unknown)
-        receipt = {"request": request, "bank_db_path": str(bank_db_path), "token": uuid.uuid4().hex,
+        root = upload_config_dir.parent.parent.resolve()
+        bank_reference = bank_db_path.relative_to(root).as_posix() if bank_db_path.is_relative_to(root) else str(bank_db_path)
+        receipt = {"request": request, "bank_db_path": bank_reference, "token": uuid.uuid4().hex,
                    "plans": plans, "candidate": candidate, "old_snapshot": snapshot,
                    "snapshot": next_snapshot, "completed": False}
         write_json_atomic(receipt_path, receipt)
     _assert_ungraded(db, session_id, {command.question_id for command in synced})
     if job_store is not None:
         job_store.assert_config_session_idle(session_id)
+    publication = _prepare_publication(upload_config_dir, receipt)
     if not receipt.get("publication"):
-        receipt["publication"] = _prepare_publication(upload_config_dir, receipt)
+        receipt["publication"] = {key: Path(path).name for key, path in publication.items()}
         write_json_atomic(receipt_path, receipt)
     if not receipt.get("bank_saved"):
         _save_bank_plans(bank_db_path, receipt["plans"])
@@ -256,7 +282,7 @@ def save_evidence_editor_config(
         )
     bind = job_store.update_session_config_if_idle if job_store is not None else db.sessions.publish_grading_session_config
     bound = bind(
-        session_id, **receipt["publication"],
+        session_id, **publication,
         expected_rubric_path=str(current.session.get("rubric_path") or ""),
         expected_answer_key_path=str(current.session.get("answer_key_path") or ""),
         preserve_question_bank_sync=True,

@@ -15,6 +15,7 @@ import re
 from collections import deque
 from pathlib import Path
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from backend.reporting.analysis_report_exporter import _report_inline_math
 from backend.students.wrong_question_parts import _keep, _layout
 from question_bank.document_pipeline.legacy_exports import (
@@ -31,10 +32,9 @@ _MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 
 def _image_data_uri(entry: dict, path: str) -> str:
-    p = Path(path)
-    if not p.is_absolute() and entry.get("data_root"):
-        p = Path(entry["data_root"]) / path
     try:
+        root = entry.get("data_root")
+        p = resolve_controlled_path(path, root=root, data_root=root) if root is not None else Path(path)
         if not p.is_file():
             return ""
         mime = _MIMES.get(p.suffix.lower())
@@ -42,7 +42,7 @@ def _image_data_uri(entry: dict, path: str) -> str:
             return ""
         return "data:" + mime + ";base64," + \
             base64.b64encode(p.read_bytes()).decode("ascii")
-    except OSError:
+    except (ControlledFileForbidden, OSError):
         return ""
 
 

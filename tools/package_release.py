@@ -53,6 +53,29 @@ def _copy_file(source: Path, target: Path) -> None:
     shutil.copy2(source, target)
 
 
+def _copy_tree(source: Path, target: Path, *, ignore=_IGNORE) -> None:
+    if os.name != "nt":
+        shutil.copytree(source, target, ignore=ignore)
+        return
+
+    def extended(path: Path) -> Path:
+        absolute = str(path.resolve())
+        if absolute.startswith("\\\\?\\"):
+            return Path(absolute)
+        if absolute.startswith("\\\\"):
+            return Path("\\\\?\\UNC\\" + absolute[2:])
+        return Path("\\\\?\\" + absolute)
+
+    source = source.resolve()
+    source_long = extended(source)
+
+    def ignored(directory: str, names: list[str]):
+        relative = Path(directory).relative_to(source_long)
+        return ignore(str(source / relative), names)
+
+    shutil.copytree(source_long, extended(target), ignore=ignored)
+
+
 def copy_frontend_dist(root: Path, target: Path) -> None:
     if (root / "frontend" / "package.json").is_file():
         node = shutil.which("node")
@@ -67,17 +90,17 @@ def copy_frontend_dist(root: Path, target: Path) -> None:
     source = root / "frontend" / "dist"
     if not (source / "index.html").is_file() or not any((source / "assets").glob("*.js")):
         raise RuntimeError("frontend/dist 不完整，请先完成前端构建")
-    shutil.copytree(source, target / "frontend" / "dist", ignore=_IGNORE)
+    _copy_tree(source, target / "frontend" / "dist")
 
 
 def copy_sources(root: Path, target: Path, version: str) -> None:
     for name in ROOT_FILES:
         _copy_file(root / name, target / name)
     for name in PRODUCTION_DIRS:
-        shutil.copytree(root / name, target / name, ignore=_IGNORE)
+        _copy_tree(root / name, target / name)
     for name in DOCUMENTS:
         if (root / "docs" / name).is_dir():
-            shutil.copytree(root / "docs" / name, target / "docs" / name, ignore=_IGNORE)
+            _copy_tree(root / "docs" / name, target / "docs" / name)
     for name in MAINTENANCE_DOCS:
         _copy_file(root / "docs" / "maintenance" / name, target / "docs" / "maintenance" / name)
     for name in TOOLS:
@@ -93,7 +116,7 @@ def copy_sources(root: Path, target: Path, version: str) -> None:
         "OPS_STATE_DIR: user_data/runtime_state/ops\n", encoding="utf-8")
     copy_frontend_dist(root, target)
     if (root / "frontend" / "third-party").is_dir():
-        shutil.copytree(root / "frontend" / "third-party", target / "frontend" / "third-party", ignore=_IGNORE)
+        _copy_tree(root / "frontend" / "third-party", target / "frontend" / "third-party")
     (target / "VERSION").write_text(version + "\n", encoding="utf-8")
 
 
@@ -109,7 +132,7 @@ def copy_runtime_extras(root: Path, target: Path) -> list[str]:
             source = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "PowerShell" / "7"
         if not source.is_dir() or not any(source.iterdir()):
             raise RuntimeError(f"随包资源缺失：runtime/{name}")
-        shutil.copytree(source, target / "runtime" / name, ignore=_IGNORE)
+        _copy_tree(source, target / "runtime" / name)
     return list(RUNTIME_EXTRAS)
 
 
@@ -117,7 +140,7 @@ def copy_runtime(source: Path, target: Path) -> None:
     if not (source / "python.exe").is_file():
         raise RuntimeError("缺少已准备好的 runtime/python/python.exe；打包不自动下载依赖")
     destination = target / "runtime" / "python"
-    shutil.copytree(source, destination, ignore=_IGNORE)
+    _copy_tree(source, destination)
     # Embed Python resolves these paths relative to its own executable.
     for pth in destination.glob("python*._pth"):
         archive = pth.stem + ".zip"
@@ -186,7 +209,7 @@ def copy_private_data(root: Path, target: Path, *, include_api: bool, data_dir: 
             result.update(name for name in names if name.startswith("api_profiles.json"))
         return result
     if data.exists():
-        shutil.copytree(data, target / "user_data", ignore=ignore)
+        _copy_tree(data, target / "user_data", ignore=ignore)
     else:
         (target / "user_data").mkdir()
     if include_api:

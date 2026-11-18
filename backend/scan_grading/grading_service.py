@@ -495,7 +495,9 @@ class GradingService:
                 analysis = scan_analysis
             else:
                 analysis = scanner.analyze(students)
-            current_decisions = corrected_scan_decisions(analysis.to_dict(), manual_decisions or [], saved_assignments)
+            current_decisions = corrected_scan_decisions(
+                analysis.to_dict(), manual_decisions or [], saved_assignments, data_root=page_data_root,
+            )
             scanned_groups = _apply_manual_decisions(analysis, current_decisions, students)
             self._record_attendance(session_id, students, scanned_groups, analysis.issues)
 

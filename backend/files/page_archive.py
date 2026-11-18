@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from PIL import Image
 
-from backend.file_access import ControlledFileForbidden, _controlled_candidate
+from backend.file_access import ControlledFileForbidden, stored_file_location
 from backend.files.data_transfer_service import ensure_controlled_path
 from backend.files.session_cleanup import session_lifecycle_guard, _resolve_stored_candidate
 from backend.repositories.access import as_grading_repositories
@@ -279,9 +279,9 @@ def _page_parts(path_value: object, resolved_root: Path) -> tuple[Path | None, s
         return None, None
     for root in (resolved_root.parent, resolved_root):
         try:
-            resolved = _controlled_candidate(
+            resolved = stored_file_location(
                 text, root=root, data_root=resolved_root,
-            )
+            ).resolve(strict=False)
             return resolved, resolved.relative_to(resolved_root).as_posix()
         except (OSError, ValueError, ControlledFileForbidden):
             continue

@@ -16,7 +16,7 @@ import os
 import re
 import stat
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
@@ -422,39 +422,29 @@ def resolve_stored_file_path(
         raise UncontrolledStoredFilePathError(
             "stored file path cannot traverse outside its controlled root"
         )
-    existing_outside = False
-    if path.exists():
-        try:
-            return _require_controlled_file(path, controlled_roots)
-        except UncontrolledStoredFilePathError:
-            # Another installation may still exist on this computer. Only an
-            # exact data-relative counterpart in this installation can replace it.
-            existing_outside = True
-
     candidates: list[Path] = []
-
-    if not path.is_absolute():
-        candidates.extend([root / path, data / path])
-
-    parts = path.parts
-    lowered = [part.lower() for part in parts]
-    for marker in ("user_data", "data"):
-        if marker in lowered:
-            idx = lowered.index(marker)
-            if idx + 1 < len(parts):
-                candidates.append(data.joinpath(*parts[idx + 1:]))
+    windows = PureWindowsPath(text)
+    native = windows if windows.drive or "\\" in text else PurePosixPath(text)
+    absolute = native.is_absolute() or path.is_absolute()
+    if path.is_absolute() and _is_below_any_root(path, controlled_roots) and path.exists():
+        return _require_controlled_file(path, controlled_roots)
+    if not absolute:
+        candidates.append(root / path)
+    from backend.file_access import ControlledFileForbidden, stored_file_location
+    try:
+        candidates.append(stored_file_location(text, root=data, data_root=data))
+    except ControlledFileForbidden:
+        pass
 
     exact = _unique_controlled_existing_files(candidates, controlled_roots)
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
         raise AmbiguousStoredFilePathError(text)
-    if existing_outside:
-        raise UncontrolledStoredFilePathError(
-            "existing stored file has no exact counterpart in the current data root"
-        )
+    if path.exists():
+        return _require_controlled_file(path, controlled_roots)
 
-    filename = path.name
+    filename = native.name
     fallback: list[Path] = []
     if filename:
         fallback_roots = _unique_paths(

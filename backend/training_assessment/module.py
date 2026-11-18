@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from backend.llm.diagnostics import JsonlDiagnosticJournal, _call_id
 from backend.llm.errors import LLMErrorCategory, LLMRequestDeferred, classify_transport_error
 from backend.llm.json_repair import parse_json_object_locally
@@ -1362,19 +1363,14 @@ class TrainingAssessmentModule:
         return items
 
     def _load_pages(self, rows: Sequence[Mapping[str, Any]]) -> tuple[AssessmentPage, ...]:
-        root = self.artifact_root.resolve()
         pages: list[AssessmentPage] = []
         total_bytes = 0
         for row in rows:
-            relative = Path(str(row["image_path"] or ""))
-            if relative.is_absolute():
-                raise AssessmentInputInvalid(
-                    "submission page path is not controlled"
-                )
-            path = (root / relative).resolve()
             try:
-                path.relative_to(root)
-            except ValueError:
+                path = resolve_controlled_path(
+                    row["image_path"], root=self.artifact_root, data_root=self.data_root,
+                )
+            except ControlledFileForbidden:
                 raise AssessmentInputInvalid(
                     "submission page path escapes the controlled directory"
                 ) from None

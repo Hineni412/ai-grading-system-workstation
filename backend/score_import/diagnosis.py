@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 
+from backend.files.page_archive import resolve_original_page_path
 from backend.llm import is_truncation_finish_reason
 from backend.llm.diagnostics import JsonlDiagnosticJournal, _call_id
 from backend.llm.llm_client import _parse_single_request_json
@@ -78,7 +79,7 @@ def diagnosis_plan(db, session_id, data_root, upload_config_dir, student_ids=Non
             if not sources:
                 blocked.append({'student_id': student_id, 'question_id': qid, 'reason': '尚未确认本题题区'})
                 continue
-            missing = [p for p in sources if not (Path(data_root) / p['image_path']).is_file()]
+            missing = [p for p in sources if not resolve_original_page_path(data_root, p['image_path']).is_file()]
             if missing:
                 from backend.files.page_archive import archived_page_path
                 if any(archived_page_path(data_root, p['image_path']) is not None for p in missing):

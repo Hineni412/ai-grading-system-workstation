@@ -107,10 +107,13 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert (private / "user_data/databases/grading_system.db").read_text(encoding="utf-8") == "x"
     assert profile.read_text(encoding="utf-8") == "TEST-private-config"
     from path_manager import resolve_stored_file_path
+    from question_bank.services.asset_path_service import resolve_question_bank_asset_path
+    old_paper = data_root / "question_bank/raw_papers/paper.docx"
     relocated = resolve_stored_file_path(
-        data_root / "question_bank/raw_papers/paper.docx",
+        old_paper,
         data_root=private / "user_data", project_root=private)
     assert relocated == private / "user_data/question_bank/raw_papers/paper.docx"
+    assert resolve_question_bank_asset_path(old_paper, data_root=private / "user_data") == relocated
 
 
     # The storage panel cleans whole categories through the real API.
@@ -493,6 +496,13 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     assert public["status"] == "applied"
     assert str(public["recovery"]["backup_filename"]).endswith(".zip")
     assert "apply" in str(public["recovery"]["backup_filename"])
+    from shutil import copy2
+    moved_state = tmp_path / "TEST-moved-ops"
+    moved_operation = moved_state / "operations" / OPERATION_ID
+    moved_operation.mkdir(parents=True)
+    for filename in ("manifest.json", "status.json", "apply.json"):
+        copy2(paths.ops_state_dir / "operations" / OPERATION_ID / filename, moved_operation / filename)
+    assert OpsOperationJournal(moved_state).load_public(OPERATION_ID) == public
 
     # A historical safety restore point must retain originals after the live
     # receipt is restored and its former backup is deleted.

@@ -49,21 +49,7 @@ def resolve_controlled_file(
     allowed_suffixes: Iterable[str],
 ) -> ResolvedFile:
     allowed = {str(suffix).lower() for suffix in allowed_suffixes}
-    controlled_root = Path(root)
-    controlled_data_root = Path(data_root)
-    try:
-        root_resolved = controlled_root.resolve(strict=False)
-        data_root_resolved = controlled_data_root.resolve(strict=False)
-        candidate_resolved = _controlled_candidate(
-            path_value,
-            root=root_resolved,
-            data_root=data_root_resolved,
-        )
-        candidate_resolved.relative_to(root_resolved)
-    except (OSError, ValueError) as exc:
-        raise ControlledFileForbidden(
-            "Stored file is outside the allowed root."
-        ) from exc
+    candidate_resolved = resolve_controlled_path(path_value, root=root, data_root=data_root)
 
     suffix = candidate_resolved.suffix.lower()
     if suffix not in allowed or suffix not in MEDIA_TYPES:
@@ -76,18 +62,34 @@ def resolve_controlled_file(
     if not available:
         raise ControlledFileExpired("Stored file is no longer available.")
 
-    return ResolvedFile(
-        path=candidate_resolved,
-        media_type=MEDIA_TYPES[suffix],
-    )
+    return ResolvedFile(path=candidate_resolved, media_type=MEDIA_TYPES[suffix])
 
 
-def _controlled_candidate(
+def resolve_controlled_path(path_value: object, *, root: Path, data_root: Path) -> Path:
+    """Return the exact path under the current root, including for legacy references."""
+    try:
+        root_resolved = Path(root).resolve(strict=False)
+        data_root_resolved = root_resolved if data_root == root else Path(data_root).resolve(strict=False)
+        candidate_resolved = stored_file_location(
+            path_value,
+            root=root_resolved,
+            data_root=data_root_resolved,
+        ).resolve(strict=False)
+        candidate_resolved.relative_to(root_resolved)
+    except (OSError, ValueError) as exc:
+        raise ControlledFileForbidden(
+            "Stored file is outside the allowed root."
+        ) from exc
+    return candidate_resolved
+
+
+def stored_file_location(
     path_value: object,
     *,
     root: Path,
     data_root: Path,
 ) -> Path:
+    """Map a saved locator to its intended path without following links."""
     text = str(path_value or "").strip()
     if not text:
         return root / "__missing__"
@@ -125,31 +127,29 @@ def _controlled_candidate(
         normalized_parts,
     )
     if syntax_absolute:
-        if native_path.is_absolute():
-            native_resolved = native_path.resolve(strict=False)
-            try:
-                native_resolved.relative_to(root)
-            except ValueError:
-                pass
-            else:
-                return native_resolved
+        if native_path.is_absolute() and native_path.is_relative_to(root):
+            return native_path
         if legacy_relative is None:
             raise ControlledFileForbidden(
                 "Stored file is outside the allowed root."
             )
-        return data_root.joinpath(*legacy_relative).resolve(strict=False)
+        return data_root.joinpath(*legacy_relative)
 
-    if legacy_relative is not None:
-        return data_root.joinpath(*legacy_relative).resolve(strict=False)
+    if legacy_relative is not None and normalized_parts[0] in {"user_data", "data"}:
+        return data_root.joinpath(*legacy_relative)
 
     clean_parts = tuple(
         part
         for part in parsed_parts
         if str(part).strip("\\/") not in {"", "."}
     )
-    if clean_parts and normalized_parts[0] == root.name.casefold():
-        return data_root.joinpath(*clean_parts).resolve(strict=False)
-    return root.joinpath(*clean_parts).resolve(strict=False)
+    if root.is_relative_to(data_root) and root != data_root:
+        prefix = tuple(part.casefold() for part in root.relative_to(data_root).parts)
+        if normalized_parts[:len(prefix)] == prefix:
+            return data_root.joinpath(*clean_parts)
+        if clean_parts and normalized_parts[0] == root.name.casefold():
+            return root.parent.joinpath(*clean_parts)
+    return root.joinpath(*clean_parts)
 
 
 def _legacy_data_relative_parts(

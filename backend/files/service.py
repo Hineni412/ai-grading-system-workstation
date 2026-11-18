@@ -9,6 +9,7 @@ from backend.file_access import (
     ControlledFileExpired,
     ResolvedFile,
     resolve_controlled_file,
+    stored_file_location,
 )
 from backend.files.data_transfer_service import ensure_controlled_path
 from backend.jobs.store import JobRecord, JobStore
@@ -199,15 +200,9 @@ class JobFileService:
         self, job: JobRecord, path: Path, *, modified_ns: int | None = None
     ) -> bool:
         try:
-            candidate = Path(str(job.result["file_path"]))
-            if not candidate.is_absolute():
-                root = (
-                    self.reports_dir.parent
-                    if candidate.parts[0] == self.reports_dir.name
-                    else self.reports_dir
-                )
-                candidate = root / candidate
-            ensure_controlled_path(candidate, self.reports_dir.parent)
+            root = self.reports_dir.absolute()
+            candidate = stored_file_location(job.result["file_path"], root=root, data_root=root.parent)
+            ensure_controlled_path(candidate, root.parent)
             if candidate.resolve() != path:
                 return False
             if modified_ns is not None and path.stat().st_mtime_ns != modified_ns:
@@ -218,7 +213,7 @@ class JobFileService:
             return True
         except FileNotFoundError:
             return True
-        except (OSError, ValueError):
+        except (ControlledFileError, OSError, ValueError):
             return False
 
 

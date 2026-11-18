@@ -17,6 +17,7 @@ import fitz
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from question_bank.canonical_hash import canonical_hash
 from question_bank.database.schema import connect, initialize_database
 from question_bank.personalized_papers import (
@@ -793,14 +794,11 @@ class TrainingSubmissionModule:
             and str(row["batch_id"]) != clean_batch_id
         ):
             raise SubmissionNotFound(clean_id)
-        relative = Path(str(row["image_path"]))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise SubmissionNotFound(clean_id)
-        root = self.artifact_root.resolve()
-        path = (root / relative).resolve()
         try:
-            path.relative_to(root)
-        except ValueError as exc:
+            path = resolve_controlled_path(
+                row["image_path"], root=self.artifact_root, data_root=self.data_root,
+            )
+        except ControlledFileForbidden as exc:
             raise SubmissionNotFound(clean_id) from exc
         if not path.is_file():
             raise SubmissionNotFound(clean_id)

@@ -168,6 +168,12 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     original_path.write_bytes(b"synthetic original paper")
     outside = store.create_job("report_export", {})
     store.finish(outside.id, "succeeded", result={"file_path": str(original_path)})
+    legacy_export_path = old_root / export_path.relative_to(api_e2e.paths.data_root)
+    with store._connect() as conn:
+        conn.execute(
+            "UPDATE jobs SET result_json=json_set(result_json, '$.file_path', ?) WHERE id=?",
+            (str(legacy_export_path), report_job["id"]),
+        )
     cutoff = time.time() - 7 * 24 * 60 * 60
     assert files.reclaim_expired_files(store, cutoff=cutoff) == 0
     assert export_path.is_file()
@@ -191,7 +197,7 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
         busy.setattr(Path, "unlink", busy_export)
         assert files.reclaim_expired_files(store, cutoff=cutoff) == 0
     assert export_path.is_file()
-    assert store.get_job(report_job["id"]).result["file_path"] == str(export_path)
+    assert store.get_job(report_job["id"]).result["file_path"] == str(legacy_export_path)
     assert files.reclaim_expired_files(store, cutoff=cutoff) == 1
     assert not export_path.exists()
     assert retained_path.read_text(encoding="utf-8") == "synthetic paid report"
@@ -981,6 +987,16 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         for qid in ('Q3', 'Q4', 'Q5', 'Q6')}
     frozen = (exam[0], exam[1], snapshots)
     data_root = api_e2e.paths.data_root
+    old_root = Path(data_root.anchor) / "TEST-former-installation" / "user_data"
+    with api_e2e.db._connect() as connection:
+        card_id, image_path = connection.execute(
+            "SELECT id, image_path FROM import_answer_pages WHERE id=?",
+            (cards[0]["id"],),
+        ).fetchone()
+        connection.execute(
+            "UPDATE import_answer_pages SET image_path=? WHERE id=?",
+            (str(old_root / image_path), card_id),
+        )
     upload_config = api_e2e.paths.upload_config_dir
     store = api_e2e.manager.store
     api_base = f'/api/sessions/{session_id}/score-import/diagnosis'

@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+from backend.file_access import ControlledFileForbidden, resolve_controlled_path
 from backend.files.data_transfer_service import ensure_controlled_path
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline import build_math_expression
@@ -2294,14 +2295,10 @@ class PersonalizedPaperModule:
         return relative.as_posix()
 
     def _absolute_artifact(self, relative: str) -> Path:
-        value = Path(relative)
-        if value.is_absolute() or ".." in value.parts:
-            raise PaperArtifactNotFound("artifact path is invalid")
-        root = self.data_root.resolve()
-        resolved = (root / value).resolve()
-        if root not in resolved.parents:
-            raise PaperArtifactNotFound("artifact is outside data root")
-        return resolved
+        try:
+            return resolve_controlled_path(relative, root=self.data_root, data_root=self.data_root)
+        except ControlledFileForbidden as exc:
+            raise PaperArtifactNotFound("artifact is outside data root") from exc
 
     def _remove_unreferenced(
         self,
