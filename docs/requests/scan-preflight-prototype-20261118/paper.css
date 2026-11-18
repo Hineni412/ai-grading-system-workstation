@@ -1,0 +1,250 @@
+.preview {
+  min-height: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.preview-head {
+  height: 45px;
+  flex: none;
+  background: white;
+  border-block: 1px solid var(--color-border-subtle);
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.viewer-label {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.preview-controls {
+  gap: 8px;
+}
+
+.seg {
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-bg-subtle);
+  padding: 2px;
+  display: flex;
+}
+
+.seg .btn {
+  font-size: 13px;
+  min-height: 24px;
+  padding: 1px 10px;
+  color: var(--color-text-secondary);
+  border-radius: 4px;
+}
+
+.seg .btn.on {
+  color: var(--color-accent-active);
+  background: white;
+  border: 1px solid var(--color-border-default);
+}
+
+.desk,.reader-desk {
+  overflow: auto;
+  min-height: 0;
+  padding: 16px 28px 24px;
+  background: #edeef3;
+  flex: 1;
+  scrollbar-gutter: stable both-edges;
+}
+
+.paper-sheet {
+  margin: auto;
+  max-width: 1080px;
+  min-height: 390px;
+  background: #fff;
+  padding: 20px 4% 15px;
+  color: #393a40;
+  border: 1px solid #d6d8e0;
+  box-shadow: 0 2px 5px #292c4110;
+  font: 15px/1.65 "SimSun","STSong",serif;
+}
+
+.paper-meta,.sheet-foot {
+  display: flex;
+  justify-content: space-between;
+  color: #6a6d72;
+  font: 12px/1.5 var(--font-family-sans);
+  letter-spacing: .06em;
+}
+
+.paper-meta {
+  border-bottom: 1px solid #c3c5c9;
+  padding-bottom: 5px;
+}
+
+.paper-sheet h3 {
+  text-align: center;
+  font: 700 24px/1.5 "SimSun",serif;
+  letter-spacing: .12em;
+  margin-top: 8px;
+}
+
+.exam-fields {
+  text-align: center;
+  font-size: 13px;
+  padding: 3px 0 12px;
+  border-bottom: 1px solid #a9abb1;
+}
+
+.sheet-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4%;
+  padding: 15px 0 8px;
+}
+
+.sheet-cols section+section {
+  border-left: 1px dashed #c8c9ce;
+  padding-left: 8%;
+}
+
+.sheet-cols h4 {
+  font-size: 16px;
+  margin-bottom: 6px;
+}
+
+.sheet-cols h4 small {
+  font-weight: normal;
+  font-size: 13px;
+}
+
+.paper-sheet p {
+  font-size: 14px;
+  margin: 5px 0;
+}
+
+.sheet-cols .formula {
+  font: italic 18px/1.7 Georgia,"Times New Roman",serif;
+  padding: 4px 0;
+}
+
+.sheet-cols .pencil {
+  font: italic 17px/1.8 "KaiTi","STKaiti",serif;
+  color: #66696f;
+  transform: rotate(-2deg);
+  margin: 7px 0;
+}
+
+.answer-lines {
+  height: 32px;
+  border-bottom: 1px solid #d7d8db;
+}
+
+.sheet-foot {
+  justify-content: center;
+  border-top: 1px solid #d2d4d8;
+  padding-top: 6px;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.graph {
+  width: 136px;
+  height: 85px;
+  position: relative;
+  margin: 10px 0 0 20px;
+  font: italic 13px Georgia,serif;
+  color: #56595e;
+}
+
+.graph i,.graph b {
+  position: absolute;
+}
+
+.axis-y {
+  left: 22px;
+  top: 3px;
+  bottom: 5px;
+  border-left: 1px solid;
+}
+
+.axis-x {
+  left: 4px;
+  right: 2px;
+  bottom: 16px;
+  border-bottom: 1px solid;
+}
+
+.axis-x:after,.axis-y:after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border: solid #56595e;
+  border-width: 1px 1px 0 0;
+}
+
+.axis-x:after {
+  right: 0;
+  top: -2px;
+  transform: rotate(45deg);
+}
+
+.axis-y:after {
+  top: 0;
+  left: -3px;
+  transform: rotate(-45deg);
+}
+
+.slope {
+  height: 1px;
+  width: 108px;
+  background: #56595e;
+  top: 15px;
+  left: 13px;
+  transform: rotate(37deg);
+  transform-origin: left;
+}
+
+.lab-a {
+  left: 10px;
+  top: 18px;
+}
+
+.lab-b {
+  left: 82px;
+  bottom: 0;
+}
+
+.lab-o {
+  left: 10px;
+  bottom: 0;
+}
+
+#reader {
+  width: min(1200px,96vw);
+  max-height: 94dvh;
+}
+
+.reader-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 18px;
+}
+
+.reader-desk {
+  min-height: 0;
+}
+
+.reader-desk .paper-sheet {
+  max-width: none;
+  min-height: 420px;
+}
+
+.focus-mode .preview-head {
+  border-top: 0;
+}

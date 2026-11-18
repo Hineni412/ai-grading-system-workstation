@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>答卷与预检 · 交互原型</title>
+  <link rel="stylesheet" href="../../../frontend/src/styles/tokens.css">
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="paper.css">
+  <script defer src="icons.js"></script>
+  <script defer src="sample.js"></script>
+  <script defer src="views.js"></script>
+  <script defer src="details.js"></script>
+  <script defer src="prototype.js"></script>
+</head>
+<body>
+  <aside id="rail" aria-label="应用导航"></aside>
+  <div class="shell">
+    <header id="header" class="page-head"></header>
+    <main id="main"></main>
+  </div>
+  <dialog id="overlay" aria-labelledby="overlay-title"></dialog>
+  <dialog id="reader" aria-label="完整原卷"></dialog>
+  <footer id="switcher" aria-label="原型演示工具"></footer>
+  <div class="sr-only" id="announce" role="status"></div>
+</body>
+</html>
