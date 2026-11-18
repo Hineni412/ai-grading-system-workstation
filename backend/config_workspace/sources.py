@@ -838,7 +838,7 @@ class ConfigSourceService:
         )
 
     def load_active_public(self, *, session_id: int) -> dict[str, Any]:
-        metadata = self._load_active_metadata(session_id)
+        metadata = self._load_active_metadata(session_id, recheck_active=False)
         return metadata.public_snapshot(
             source_bytes=self._snapshot_source_bytes(metadata),
         )
@@ -868,7 +868,7 @@ class ConfigSourceService:
         )[0]
 
     def _load_active_metadata(
-        self, session_id: int, *, include_media: bool = True,
+        self, session_id: int, *, include_media: bool = True, recheck_active: bool = True,
     ) -> _ConfigSourceMetadata:
         clean_session_id = _positive_session_id(session_id)
         try:
@@ -876,7 +876,7 @@ class ConfigSourceService:
             metadata = self._load_metadata(
                 session_id=clean_session_id,
                 source_id=source_id,
-                require_active=True,
+                require_active=recheck_active,
                 include_media=include_media,
             )
         except ConfigSourceError:

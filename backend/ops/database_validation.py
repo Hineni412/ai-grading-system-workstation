@@ -50,14 +50,6 @@ def validate_database_file(
     uri = candidate.resolve().as_uri() + "?mode=ro"
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:
-            quick = connection.execute("PRAGMA quick_check").fetchone()
-            integrity = connection.execute("PRAGMA integrity_check").fetchone()
-            if str(quick[0] if quick else "").casefold() != "ok":
-                raise OpsDatabaseInvalid("database quick check failed")
-            if str(integrity[0] if integrity else "").casefold() != "ok":
-                raise OpsDatabaseInvalid("database integrity check failed")
-            if connection.execute("PRAGMA foreign_key_check").fetchall():
-                raise OpsDatabaseInvalid("database foreign key check failed")
             tables = {
                 str(row[0])
                 for row in connection.execute(
@@ -73,11 +65,10 @@ def validate_database_file(
             str(target),
             candidate,
             migrations_dir=migrations_dir,
+            force_full_check=True,
         )
     except SchemaVersionError as exc:
-        raise OpsDatabaseInvalid(
-            "database migration history or schema is incompatible"
-        ) from exc
+        raise OpsDatabaseInvalid(str(exc)) from exc
 
 
 def validate_archive_databases(

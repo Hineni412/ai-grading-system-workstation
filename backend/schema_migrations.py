@@ -53,14 +53,14 @@ class _QuietMigrationLogger:
 _SCHEMA_SIGNATURE_CACHE: dict[tuple[object, ...], dict[str, object]] = {}
 _SCHEMA_SIGNATURE_LOCK = threading.Lock()
 
-# inspect_schema_version runs the expensive PRAGMA integrity_check and
+# By default, inspect_schema_version runs the expensive PRAGMA integrity_check and
 # foreign_key_check only on the first successful inspection per process per
 # database file identity (resolved path + st_dev + st_ino); a restored or
 # replaced file gets a new identity and is fully checked again. Later
 # inspections still verify the schema signature and migration history, and
 # that verification is itself memoized by (path, file identity,
 # PRAGMA schema_version, manifest stamp, history) so ordinary data writes do
-# not repeat it. Operational backup/restore paths keep their own full checks.
+# not repeat it. Backup and restore validation request a fresh full check.
 _SCHEMA_INSPECT_CACHE: dict[tuple[object, ...], SchemaGateResult] = {}
 _SCHEMA_INSPECT_LOCK = threading.Lock()
 _SCHEMA_INSPECT_CACHE_LIMIT = 32
@@ -196,11 +196,13 @@ def inspect_schema_version(
     db_path: Path,
     *,
     migrations_dir: Path | None = None,
+    force_full_check: bool = False,
 ) -> SchemaGateResult:
     """Validate one existing database without changing it.
 
     Complete databases match the current contract. Historical databases must
     match an exact checksum-verified prefix of the conversion SQL manifest.
+    Protected maintenance can require a fresh integrity and foreign-key check.
     """
 
     migration_root = (
@@ -212,6 +214,14 @@ def inspect_schema_version(
     if not database.is_file() or database.is_symlink():
         raise SchemaVersionError("database candidate is missing")
     contract = _current_contract(target)
+    if force_full_check:
+        return _inspect_schema_version_uncached(
+            target,
+            database,
+            migration_root=migration_root,
+            contract=contract,
+            full_check=True,
+        )
     memo_key = _inspect_memo_key(target, database, migration_root, contract=contract)
     if memo_key is not None:
         with _SCHEMA_INSPECT_LOCK:

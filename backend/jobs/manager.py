@@ -203,23 +203,6 @@ class JobManager:
         self._watch_completion(job.id, future)
         return job
 
-    def submit_idempotent_export(self, job_type: str, payload: dict[str, Any]) -> tuple[JobRecord, bool]:
-        if job_type not in self._handlers:
-            raise UnsupportedJobTypeError(f"unsupported job type: {job_type}")
-        with self._lock:
-            if self._shutdown:
-                raise RuntimeError("JobManager has shut down")
-            job, created = self.store.create_idempotent_export_job(job_type, payload)
-        if created:
-            try:
-                self.start_existing(job.id)
-            except Exception:
-                current = self.store.get_job(job.id)
-                if current is not None and current.status == "queued":
-                    self.store.finish(job.id, "failed", "job scheduling failed")
-                raise
-        return job, created
-
     def submit_unique_active(
         self,
         job_type: str,

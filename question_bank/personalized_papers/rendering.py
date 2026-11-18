@@ -403,7 +403,7 @@ def stamp_frozen_pdf(
     class_id: str,
     layout_version: str = LAYOUT_VERSION,
     identity_font_buffer: bytes | None = None,
-) -> tuple[dict[str, Any], ...]:
+) -> tuple[str, tuple[dict[str, Any], ...]]:
     source = fitz.open(source_pdf)
     try:
         if source.page_count <= 0:
@@ -513,7 +513,7 @@ def stamp_frozen_pdf(
                     "pdf_sha256": pdf_sha256,
                 }
             )
-    return tuple(finalized)
+    return pdf_sha256, tuple(finalized)
 
 
 def _visible_identity_font() -> Path | None:

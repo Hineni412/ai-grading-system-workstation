@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -72,13 +71,7 @@ def submit_wrong_question_books(
     body: WrongQuestionBookSubmitRequest,
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
-    # Replay the exact submitted scope even if marks/roster changed after submission.
-    payload = body.model_dump()
-    payload["client_request_token"] = uuid.uuid4().hex
-    try:
-        job, _created = manager.submit_idempotent_export("wrong_question_export", payload)
-    except ValueError as exc:
-        raise ApiError(409, "wrong_question_request_conflict", str(exc)) from exc
+    job = manager.submit("wrong_question_export", body.model_dump())
     return _job_response(job)
 
 

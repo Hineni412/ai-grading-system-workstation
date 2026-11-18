@@ -541,7 +541,7 @@ class PersonalizedPaperModule:
                     raise PaperBudgetExceeded(final_budget)
                 stamped = temporary_path / "frozen.pdf"
                 with _PDF_FINALIZE_LOCK:
-                    page_rows = stamp_frozen_pdf(
+                    pdf_hash, page_rows = stamp_frozen_pdf(
                         converted,
                         stamped,
                         paper_instance_id=clean_id,
@@ -552,7 +552,6 @@ class PersonalizedPaperModule:
                         layout_version=str(row["layout_version"]),
                         identity_font_buffer=identity_font_buffer,
                     )
-                pdf_hash = _file_sha256(stamped)
                 pdf_relative = self._relative_artifact(
                     clean_id,
                     f"frozen-v{int(row['series_version'])}-{pdf_hash[:12]}.pdf",

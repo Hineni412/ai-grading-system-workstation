@@ -1342,11 +1342,10 @@ def export_personalized_handout(
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     payload = {"draft_id": draft_id, "expected_revision": body.expected_revision,
-               "format": body.format,
-               "client_request_token": uuid.uuid4().hex}
+               "format": body.format}
     try:
         checked_handout_draft(module, draft_id, body.expected_revision)
-        job, _created = manager.submit_idempotent_export("personalized_handout_export", payload)
+        job = manager.submit("personalized_handout_export", payload)
     except RecommendationDraftNotFound as exc:
         raise ApiError(404, "personalized_recommendation_not_found", "讲义草稿不存在。") from exc
     except RecommendationRevisionConflict as exc:
