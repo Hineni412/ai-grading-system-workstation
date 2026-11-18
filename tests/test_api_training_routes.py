@@ -480,14 +480,36 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
             module.review(CriterionReviewCommand(6, later["current_version"]["version_id"],
                 later["revision"], "approve", "TEST-teacher", "请求发出后批准"), question=inputs[6])
             writer.replace_reference_answers({7: "x=8"}, expected_revisions={7: writer.get_revision(7)})
-        results = []
-        for qid in planned_returns[ids]:
-            if qid in {10, 11}:
-                evidence = solution_evidence_semantics__evidence_payload(qid)
-                evidence["parts"][0]["evidence_points"][0]["fine_term_links"] = []
-                results.append({"question_id": qid, "solution_evidence": evidence})
-            else:
-                results.append({"question_id": qid, "training_criteria": _draft(inputs[qid]).to_dict()})
+        # A new request returns solution evidence in the provider format.
+        # The application derives criterion IDs and the training draft when saving.
+        results = [
+            {
+                "question_id": qid,
+                "question_type_suggestion": {"question_type": "解答题", "reason": "", "essay_subtype": None},
+                "reference_assessment": "consistent",
+                "reference_assessment_reason": "与参考答案一致",
+                "solution_evidence": {
+                    "parts": [{
+                        "label": "第1问", "response_mode": "process_required",
+                        "canonical_answer": "", "accepted_forms": [],
+                        "full_answer": f"等式两边同减 1，得 x={qid - 1}。",
+                        "proof_obligations": [], "visual_requirements": [],
+                        "deduction_policy": ["等式变形错误时该步骤未达成"],
+                        "allow_alternative_methods": True,
+                        "evidence_points": [{
+                            "target": "正确移项并求出未知数", "answer_kind": "fixed",
+                            "justification": "等式两边同减 1",
+                            "answer_anchor": f"x={qid - 1}",
+                            "observable_evidence": f"写出 x={qid}-1={qid - 1}",
+                            "depends_on": [], "equivalent_rules": [], "counterexamples": [],
+                            "fine_term_links": [],
+                        }],
+                    }],
+                    "auxiliary_rules": [], "rationale": "核对等式变形", "confidence": 0.95,
+                },
+            }
+            for qid in planned_returns[ids]
+        ]
         raw = json.dumps({"results": results}, ensure_ascii=False)
         if ids == (8,):
             return SimpleNamespace(output_text=raw, status="incomplete",
@@ -544,12 +566,15 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
 
         batch_path, original_id = start([3, 4, 5], "a")
         before = client.get(batch_path).json()
-        first_version = before["items"][0]["version_id"]
-        assert first_version and before["items"][0]["status"] == "succeeded"
+        first = module.freeze([inputs[3]])[0]
+        assert before["items"][0]["status"] == "succeeded"
+        assert before["items"][0]["version_id"] is None
+        assert first["source_reference"] == f"analysis:criterion-backfill:{original_id}:3"
         assert before["items"][1]["error_category"] == "version_save"
         resumed = recover(batch_path, "b")
         assert [row["error_category"] for row in resumed["items"]] == ["", "", "missing_result"]
-        assert resumed["items"][0]["version_id"] == first_version
+        assert resumed["items"][0] == before["items"][0]
+        assert module.freeze([inputs[3]])[0] == first
         assert resumed["items"][1]["status"] == "succeeded"
         current = client.get("/api/question-bank/criteria/questions/4").json()
         assert current["current_version"]["status"] == "proposed"
