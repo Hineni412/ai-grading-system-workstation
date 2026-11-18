@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 
 from backend.repositories.access import GradingRepositoryAccess
@@ -69,3 +70,61 @@ def student_exam_evidence(
     return [dict(row, bank_question_id=lookup_bank_question_id(
         links, int(row["session_id"]), str(row.get("question_id") or ""),
     )) for row in rows]
+
+
+def student_key_step_pages(service, volume_id, students, assessment_rows, *, projections=None):
+    """Format one student's page or a semester publication from the same exam records."""
+    from backend.step_diagnosis import (
+        build_session_step_diagnosis, collect_student_key_step_repeats, collect_student_stuck_chains,
+    )
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+
+    by_session = defaultdict(list)
+    evidence = {}
+    for row in assessment_rows:
+        session_id = int(row["session_id"])
+        by_session[session_id].append(row)
+        evidence[int(row["student_id"]), session_id, str(row["question_id"])] = row
+    links = confirmed_bank_question_links(service.question_bank_db_path, sorted(by_session))
+    diagnoses = [
+        build_session_step_diagnosis(
+            service.db, session_id, student_ids=sorted({int(row["student_id"]) for row in rows}),
+            question_bank_path=service.question_bank_db_path, assessment_rows=rows,
+            question_projection=projections.get(session_id) if projections is not None else None,
+            use_saved_step_history=True,
+        )
+        for session_id, rows in sorted(by_session.items())
+    ]
+    volume = curriculum_volume(volume_id=volume_id) if volume_id else None
+    volume_order = int(volume["order"]) if volume else None
+    for student in students:
+        sid = int(student["id"])
+        repeats = collect_student_key_step_repeats(diagnoses, sid)
+        chains = collect_student_stuck_chains(diagnoses, sid, volume_order)
+        detail = {**repeats, "chains": chains}
+        for item in _key_step_items(detail):
+            exam, qid = item["session_id"], item["question_id"]
+            row = evidence.get((sid, exam, qid))
+            if row is not None:
+                item["bank_question_id"] = lookup_bank_question_id(links, exam, qid)
+                item["evidence_url"] = row.get("diagnosis_evidence_url") or (
+                    f"/api/sessions/{exam}/results/{int(row['result_id'])}/details/{int(row['detail_id'])}/crop")
+        yield sid, {"student": student, **detail}
+
+
+def _key_step_items(detail):
+    for group in (detail["repeated"], detail["singles"], detail["chains"]["nodes"]):
+        for entry in group:
+            yield from entry["items"]
+
+
+def apply_original_availability(detail, data_root):
+    """Original pages may have been cleared since the diagnosis was published."""
+    from backend.files.session_originals import originals_state
+
+    sessions = {item["session_id"] for item in _key_step_items(detail) if item.get("evidence_url")}
+    cleared = {sid for sid in sessions if originals_state(data_root, sid) in {"clearing", "cleared"}}
+    if cleared:
+        for item in _key_step_items(detail):
+            if item["session_id"] in cleared:
+                item["evidence_url"] = None

@@ -179,7 +179,14 @@ class SemesterMasteryUpdates:
                 # Format pages from this same prepared publication, before any
                 # compression or write. No fresh profile reads or second publish.
                 from backend.api.routers.training import semester_page_responses
+                from backend.students.exam_evidence import student_key_step_pages
                 rows = []
+                for sid, detail in student_key_step_pages(
+                        service, volume, resolved.students, assessment_rows, projections=projections):
+                    context.raise_if_cancelled()
+                    if self._stop.is_set():
+                        return {"published_semesters": completed, "interrupted": True}
+                    rows.append((f"student-key-steps:{sid}", "", pickle.dumps(detail, pickle.HIGHEST_PROTOCOL)))
                 page_inputs = {"diagnosis": profile, "overview": overview, "mastery": values,
                                "resolver": resolver, "key_steps": key_step_data}
                 del prepared, assessment_rows, overview_rows, exam_observations

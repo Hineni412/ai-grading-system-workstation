@@ -315,7 +315,7 @@ def _match_saved_steps(earlier, current) -> dict[str, str]:
             if len(choices) == 1 and usage[choices[0]] == 1}
 
 
-def _graded_rubric_paths(grading, session_id, before_edit, root):
+def _graded_rubric_paths(grading, session_id, before_edit, root, result_groups):
     """Use the rubric from the grading job when available, with the legacy generation fallback."""
     receipts = dict(grading.execute(
         "SELECT json_extract(result_json, '$.last_event.run_id'), "
@@ -351,9 +351,14 @@ def _graded_rubric_paths(grading, session_id, before_edit, root):
         if run_id in receipt_paths:
             sources[result_id] = (receipt_paths[run_id], started_at)
 
-    legacy = [result_id for result_id, (run_id, _, _) in batches.items() if run_id not in receipts]
-    fingerprints = {batches[result_id][2] for result_id in legacy}
-    if legacy and len(fingerprints) <= 1:
+    # A batch of individual pages must use each student's own legacy cutoff.
+    legacy_groups = defaultdict(list)
+    for result_id, (run_id, _, _) in batches.items():
+        if run_id not in receipts:
+            legacy_groups[result_groups.get(result_id)].append(result_id)
+    for legacy in legacy_groups.values():
+        if len({batches[r][2] for r in legacy}) != 1:
+            continue
         first_batch = min(batches[r][1] for r in legacy)
         job = grading.execute(
             "SELECT id FROM jobs WHERE job_type='config_generation' AND status='succeeded' "
@@ -414,7 +419,7 @@ def _saved_item_points(bank, session_id, cutoff, item, question, old_part):
              for step in steps])
 
 
-def _saved_step_history(grading, bank, session, root, rubric, items, rows):
+def _saved_step_history(grading, bank, session, root, rubric, items, rows, *, individual_pages):
     """Recover legacy scan step identities for the on-screen diagnosis."""
     raw_path = session.get("rubric_path")
     if not raw_path:
@@ -440,7 +445,8 @@ def _saved_step_history(grading, bank, session, root, rubric, items, rows):
         return {}
 
     session_id = int(session["id"])
-    sources = _graded_rubric_paths(grading, session_id, before_edit, root)
+    groups = {int(row["result_id"]): row["student_id"] for row in rows} if individual_pages else {}
+    sources = _graded_rubric_paths(grading, session_id, before_edit, root, groups)
     current_parts = {ref: (parent, part) for ref, parent, _, part in iter_effective_rubric_item_refs(rubric)}
     by_source = defaultdict(list)
     for result_id, source in sources.items():
@@ -655,7 +661,8 @@ def _build_session_step_diagnosis_uncached(
                     "WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(locked_details),),
                 )
             } if locked_details else {}
-            history = (_saved_step_history(grading, bank, session, root, rubric, items, rows)
+            history = (_saved_step_history(grading, bank, session, root, rubric, items, rows,
+                                           individual_pages=assessment_rows is not None)
                        if use_saved_step_history else {})
         result.changed_step_questions = {ref for _, ref in history}
         buckets = defaultdict(lambda: defaultdict(set))

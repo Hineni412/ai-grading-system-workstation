@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import pickle
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from backend.files.session_originals import originals_state
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
+    get_diagnosis_profile_service,
     get_grading_db,
     get_question_bank_db_path,
     get_student_repository,
@@ -42,7 +44,8 @@ from backend.students import (
     StudentRosterModule,
     StudentRosterNotFound,
 )
-from backend.students.exam_evidence import student_exam_evidence
+from backend.students.exam_evidence import apply_original_availability, student_key_step_pages
+from integration.diagnosis_profile_service import DiagnosisProfileService
 from backend.students.wrong_question_book import build_wrong_question_books
 from backend.jobs.manager import JobManager
 from backend.api.schemas.jobs import JobResponse
@@ -277,62 +280,30 @@ def update_student(
 def get_student_key_step_repeats(
     student_id: int,
     curriculum_volume_id: str | None = Query(default=None, max_length=100),
-    db: GradingRepositoryAccess = Depends(get_grading_db),
-    students: StudentRepositoryGateway = Depends(get_student_repository),
-    question_bank_db_path: Path = Depends(get_question_bank_db_path),
+    service: DiagnosisProfileService = Depends(get_diagnosis_profile_service),
 ) -> StudentKeyStepRepeatsResponse:
-    student_row = next(
-        (row for row in students.list_students() if int(row["id"]) == int(student_id)),
-        None,
-    )
-    if student_row is None:
-        raise ApiError(404, "student_not_found", "Student not found", {"student_id": int(student_id)})
-    rows = student_exam_evidence(db, question_bank_db_path, [int(student_id)], curriculum_volume_id)
-    session_ids = sorted({int(row["session_id"]) for row in rows})
-    evidence_by_item = {
-        (int(row["session_id"]), str(row.get("question_id") or "")): row
-        for row in rows
-    }
-    originals = {
-        session_id: originals_state(db.db_path.parent.parent, session_id)
-        for session_id in session_ids
-    }
-    from backend.step_diagnosis import (
-        build_session_step_diagnosis,
-        collect_student_key_step_repeats,
-        collect_student_stuck_chains,
-    )
-    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-    diagnoses = [
-        build_session_step_diagnosis(
-            db, session_id, student_ids=[int(student_id)],
-            question_bank_path=question_bank_db_path, use_saved_step_history=True,
+    saved = None
+    if curriculum_volume_id and service.question_bank_db_path.is_file():
+        saved = service._read_semester_publication(
+            lambda store, revision: store.read_response(
+                curriculum_volume_id, f"student-key-steps:{student_id}", revision,
+                datetime.now(UTC), allow_stale=False),
+            volume_id=curriculum_volume_id,
         )
-        for session_id in session_ids
-    ]
-    repeats = collect_student_key_step_repeats(diagnoses, int(student_id))
-    volume = curriculum_volume(volume_id=curriculum_volume_id) if curriculum_volume_id else None
-    chains = collect_student_stuck_chains(
-        diagnoses, int(student_id), int(volume["order"]) if volume else None,
-    )
-    for entries in (repeats["repeated"], repeats["singles"], chains["nodes"]):
-        for entry in entries:
-            for item in entry["items"]:
-                row = evidence_by_item.get((int(item["session_id"]), str(item["question_id"])))
-                if row is None:
-                    item["evidence_url"] = None
-                    item["bank_question_id"] = None
-                    continue
-                item["bank_question_id"] = row.get("bank_question_id")
-                item["evidence_url"] = (
-                    row.get("diagnosis_evidence_url") or (
-                        f"/api/sessions/{int(row['session_id'])}/results/{int(row['result_id'])}"
-                        f"/details/{int(row['detail_id'])}/crop"
-                    )
-                ) if originals.get(int(item["session_id"])) not in {"clearing", "cleared"} else None
-    return StudentKeyStepRepeatsResponse(
-        student=_student_response(student_row), **repeats, chains=chains,
-    )
+    if saved is not None:
+        detail = pickle.loads(saved[0])
+    else:
+        db = service.db
+        student = next((row for row in db.students.list_students() if row["id"] == student_id), None)
+        if student is None:
+            raise ApiError(404, "student_not_found", "Student not found", {"student_id": student_id})
+        sessions = [row["id"] for row in db.sessions.list_grading_sessions()
+                    if curriculum_volume_id is None or row.get("curriculum_volume_id") == curriculum_volume_id]
+        rows = db.results.get_active_assessment_evidence(
+            student_ids=[student_id], session_ids=sessions) if sessions else []
+        _, detail = next(student_key_step_pages(service, curriculum_volume_id, [student], rows))
+    apply_original_availability(detail, service.db.db_path.parent.parent)
+    return StudentKeyStepRepeatsResponse.model_validate(detail)
 
 
 @router.get(
