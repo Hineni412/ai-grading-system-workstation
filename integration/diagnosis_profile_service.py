@@ -1463,11 +1463,12 @@ class DiagnosisProfileService:
                     "target_kind": chapter_target_kind(resolver, volume_id),
                     "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
         ids = [int(s["id"]) for s in sessions]
+        rubrics = {sid: self.db.results._load_session_rubric(sid) for sid in ids}
+        refs_by_session = {sid: list(iter_effective_rubric_item_refs(rubric)) for sid, rubric in rubrics.items()}
         sources = published[0][2] if published is not None and not published[1] else {}
         projections = {}
         for sid in ids:
-            rubric = self.db.results._load_session_rubric(sid)
-            refs = list(iter_effective_rubric_item_refs(rubric))
+            refs = refs_by_session[sid]
             saved = sources.get(str(sid), {})
             if all(saved.get(qid, {}).get("direct_keys")
                    for qid, _parent, _question, _item in refs):
@@ -1477,7 +1478,7 @@ class DiagnosisProfileService:
                         tags={"knowledge_point": tuple(saved[qid]["direct_keys"])})
                     for qid, parent, _question, _item in refs))
             else:
-                projections.update(self._tag_projections([sid]))
+                projections.update(self._tag_projections([sid], rubrics=rubrics))
         if self.materialized_mastery:
             cause_availability, causes = published[0][:2]
         else:
@@ -1486,7 +1487,8 @@ class DiagnosisProfileService:
         rows = self.db.results.get_active_assessment_rows(
             student_ids=[int(s) for s in students], session_ids=ids,
             include_diagnostics=False, include_assessment_state=False)
-        score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid)['score'] for sid in ids}
+        score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid, rubric=rubrics[sid])["score"]
+                      for sid in ids}
         by_item: dict[tuple[int, str], dict[str, Any]] = {}
         for row in rows:
             if row.get("score_awarded") is not None:
@@ -1539,7 +1541,7 @@ class DiagnosisProfileService:
             questions = []
             participants: set[str] = set()
             totals: dict[str, float] = {}
-            sid_rubric = self.db.results._load_session_rubric(sid)
+            sid_rubric = rubrics[sid]
             sid_rubric_doc = (
                 sid_rubric.get("rubric")
                 if isinstance(sid_rubric, dict) and isinstance(sid_rubric.get("rubric"), dict)
@@ -1550,7 +1552,7 @@ class DiagnosisProfileService:
                 for group in combined_scoring_groups(sid_rubric_doc)
                 for member in group["question_ids"]
             }
-            for qid, _parent, question, item in iter_effective_rubric_item_refs(sid_rubric):
+            for qid, _parent, question, item in refs_by_session[sid]:
                 scored = by_item.get((sid, qid), {})
                 if qid in member_group:
                     # 合并给分组成员不展示单独得分率（只用极端学生会高估）；
@@ -1820,6 +1822,8 @@ class DiagnosisProfileService:
     def _tag_projections(
         self,
         session_ids: Iterable[int],
+        *,
+        rubrics: Mapping[int, dict[str, Any]] | None = None,
     ) -> dict[int, QuestionTagProjection]:
         service = QuestionTagProjectionService(
             self.question_bank_db_path,
@@ -1827,10 +1831,10 @@ class DiagnosisProfileService:
             data_root=self.data_root,
         )
         projections: dict[int, QuestionTagProjection] = {}
-        for session_id in session_ids:
-            rubric = self.db.results._load_session_rubric(int(session_id))
-            projections[int(session_id)] = service.project_session(
-                grading_session_id=int(session_id),
+        for session_id in map(int, session_ids):
+            rubric = rubrics[session_id] if rubrics is not None else self.db.results._load_session_rubric(session_id)
+            projections[session_id] = service.project_session(
+                grading_session_id=session_id,
                 rubric=rubric,
             )
         return projections

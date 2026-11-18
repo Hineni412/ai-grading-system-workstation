@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import pickle
 import sqlite3
 from contextlib import ExitStack, closing
@@ -71,15 +72,18 @@ def _profile_header(result):
 def _code_identity() -> str:
     root = Path(__file__).resolve().parents[1]
     items = []
-    for name in ("backend", "integration", "question_bank"):
-        for path in sorted((root / name).rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            if path.suffix not in {".py", ".json"}:
-                continue
-            stat = path.stat()
-            items.append((path.relative_to(root).as_posix(), stat.st_size,
-                          stat.st_mtime_ns))
+    directories = [root / name for name in ("backend", "integration", "question_bank")]
+    while directories:
+        with os.scandir(directories.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False) and entry.name != "__pycache__":
+                    directories.append(entry.path)
+                elif entry.name.endswith((".py", ".json")) and entry.is_file():
+                    path = Path(entry.path)
+                    if not path.suffix:
+                        continue
+                    stat = entry.stat()
+                    items.append((path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns))
     digest = blake2b(digest_size=16)
     for item in sorted(items):
         digest.update(json.dumps(item).encode())

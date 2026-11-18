@@ -145,7 +145,11 @@ const title=computed(()=>assembly.draft.title&&!assembly.draft.assembly_context?
 const questionMap=computed(()=>new Map([...assistant.questions,...relativeQuestions.value].map(q=>[q.id,q])))
 const originalDifficulty=computed(()=>original.value?.difficulty?Number(original.value.difficulty):currentOriginal.value?.difficulty??undefined)
 function difficultyRelation(d:number|null|undefined){const b=originalDifficulty.value;return !b||d==null?'':d<b-.8?'更基础':d>b+.8?'更难':'相当'}
-const candidatePool=computed(()=>(assistant.result?.candidates??[]).filter(c=>!relative.value||difficultyRelation(c.difficulty)===relative.value))
+const candidatePool=computed(()=>{
+ const result=assistant.result
+ if(!result||(assistant.selectedKey&&!result.selected_target_keys.includes(assistant.selectedKey)))return []
+ return result.candidates.filter(c=>!relative.value||difficultyRelation(c.difficulty)===relative.value)
+})
 const candidates=computed(()=>candidatePool.value.slice(0,relative.value?relativeLimit.value:assistant.visibleCount).flatMap(c=>{const question=questionMap.value.get(c.question_id);return question?[{...c,question}]:[]}))
 let relativeSerial=0
 async function loadRelative(){const n=++relativeSerial;relativeLoading.value=true;try{const items=await assistant.previewsFor(candidatePool.value.slice(0,relativeLimit.value).map(c=>c.question_id),pageController.signal);if(n===relativeSerial)relativeQuestions.value=items}catch{if(n===relativeSerial)actionMessage.value='筛选题目暂时无法读取，请重试。'}finally{if(n===relativeSerial)relativeLoading.value=false}}
@@ -154,6 +158,8 @@ async function moreCandidates(){if(relative.value){relativeLimit.value+=12;await
 const hasMore=computed(()=>relative.value?relativeLimit.value<candidatePool.value.length:assistant.hasMore)
 const busy=computed(()=>assistant.state==='loading'||assistant.waiting||assistant.isStale||assistant.examState==='loading'||relativeLoading.value)
 const canAct=computed(()=>!busy.value&&assistant.state!=='error'&&assistant.examState!=='error'&&rosterReady.value&&assembly.loadState!=='loading'&&assembly.loadState!=='error'&&!quickBusy.value)
+const canQuickDraft=computed(()=>canAct.value&&!assistant.refreshing&&!assistant.refreshMessage
+ && failingQs.value.length>0&&assembly.selectedQuestionCount<rules.value.question_count)
 const sources=computed(()=>assembly.draft.assembly_context?.sources??{})
 function questionSkills(q:AssemblyQuestion){return q.skill_keys??sources.value[q.id]?.skill_keys??[]}
 const coveredSkills=computed(()=>new Set(assembly.orderedQuestions.flatMap(questionSkills)))
@@ -219,55 +225,83 @@ function needRatio(item:SkillItem){const evidence=item.evidence??0
 async function changeClasses(ids:string[]){if(!ids.length)return;assistant.changeScope({class_ids:ids});scopeMessage.value='试卷保留；覆盖情况按新依据重算';await assistant.loadExams()}
 function toggleClass(n:string){void changeClasses(selectedClasses.value.includes(n)?selectedClasses.value.filter(v=>v!==n):[...selectedClasses.value,n])}
 function selectAllClasses(checked:boolean){void changeClasses(checked?[...classes.value]:selectedClasses.value.slice(0,1))}
-async function chooseFirst(){const first=needFlat.value[0];if(first)await selectItem(first);else if(assistant.canSearch)await assistant.search()}
-watch(()=>assistant.examState,s=>{if(s==='ready'&&!assistant.result)void chooseFirst()})
-watch([needFlat,()=>assistant.result],()=>{if(!assistant.result||!needFlat.value.length||assistant.state==='loading')return;const ids=needFlat.value.map(itemId);if(!ids.includes(selectedId.value)){void selectItem(needFlat.value[0]!);return}const sel=needFlat.value.find(i=>itemId(i)===selectedId.value);if(sel?.kind==='skill'&&!activeOriginalKey.value)activeOriginalKey.value=sel.item.related[0]?.key??''},{immediate:true})
+watch([selectedClasses,()=>assistant.filters.curriculum_volume_id],()=>{
+ selectedNoSkillKey.value='';selectedOutSkillKey.value='';activeOriginalKey.value=''
+ replacingId.value=null;relative.value='';originalExpanded.value=false
+})
+watch([rosterReady,()=>assistant.examState,()=>assistant.examResult],([roster,state,evidence])=>{
+ if(!roster||state!=='ready'||!evidence)return
+ const first=needFlat.value[0]
+ const stillSelected=selectedNoSkillKey.value?selectedNoSkill.value:activeItem.value
+ if(first&&!stillSelected){void selectItem(first);return}
+ const item=activeItem.value
+ if(item&&!item.related.some(q=>q.key===activeOriginalKey.value))activeOriginalKey.value=item.related[0]?.key??''
+ if(!selectedNoSkill.value&&!activeOutOfVolume.value&&assistant.canSearch&&!assistant.waiting
+  &&(!assistant.result||assistant.isStale))void assistant.search(true)
+})
+watch([needFlat,()=>assistant.result,()=>assistant.state],()=>{
+ if(assistant.examState!=='ready'||!assistant.result||assistant.state==='loading')return
+ const first=needFlat.value[0]
+ if(first&&!needFlat.value.some(item=>itemId(item)===selectedId.value))void selectItem(first)
+})
 watch(()=>[rules.value.recent_activity_count,rules.value.difficulty_max,rules.value.purpose],()=>{Object.assign(assistant.filters,{recent_activity_count:rules.value.recent_activity_count,difficulty_max:rules.value.difficulty_max,purpose:rules.value.purpose});assistant.scheduleSearch()},{immediate:true})
 watch(()=>assistant.filters.question_type,()=>assistant.scheduleSearch())
-let originalSerial=0
-watch([currentOriginal,busy],async ([q,loading])=>{
- const n=++originalSerial;original.value=null
- if(loading)return
- if(q?.bank_question_id)try{const items=await assistant.previewsFor([q.bank_question_id]);if(n===originalSerial)original.value=items[0]??null}
- catch{if(n===originalSerial)original.value=null}
+watch(()=>currentOriginal.value?.bank_question_id,async (id,_previous,onCleanup)=>{
+ original.value=null
+ if(!id)return
+ const controller=new AbortController()
+ onCleanup(()=>controller.abort())
+ try{
+  const items=await assistant.previewsFor([id],controller.signal)
+  if(!controller.signal.aborted)original.value=items[0]??null
+ }catch{/* Keep the text from the exam evidence. */}
 },{immediate:true})
 let appliedSkill=''
 watch(()=>assistant.result,r=>{if(props.initialSkill&&r&&appliedSkill!==props.initialSkill){appliedSkill=props.initialSkill;if(r.weaknesses.some(p=>p.knowledge_key===props.initialSkill)||skillItems.value.some(i=>i.key===props.initialSkill))void assistant.selectSkill(props.initialSkill);else actionMessage.value=targetLabel.value+'不在当前班级与章节结果中，当前选择已保留。'}})
 watch(()=>curriculum.selectedVolumeId,id=>{if(assistant.filters.curriculum_volume_id!==(id??'')){assistant.changeScope({curriculum_volume_id:id??''});if(rosterReady.value)void assistant.loadExams()}},{immediate:true})
 async function quickDraft(){
- quickBusy.value=true;actionMessage.value='正在为还没配题的失分题起草…';await assembly.whenSaved();const revision=assembly.draft.revision, basis=JSON.stringify([assistant.filters,rules.value,assistant.threshold])
+ if(!canQuickDraft.value)return
+ quickBusy.value=true;actionMessage.value='正在为还没配题的失分题起草…'
+ const signal=pageController.signal, evidence=assistant.examResult
+ const scope=()=>JSON.stringify([assistant.filters,rules.value,assistant.threshold])
+ const basis=scope()
+ const isCurrent=()=>!signal.aborted&&assistant.examState==='ready'&&!assistant.refreshing&&!assistant.refreshMessage
+  &&assistant.examResult===evidence&&scope()===basis
  try{
+  await assembly.whenSaved()
+  if(!isCurrent()){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
+  const revision=assembly.draft.revision
   // 后端只识别 'loss'：快速起草始终按全部失分题的最低得分率先配，与左侧章节筛选、只看未配题、排序无关
-  const r=await fetchAssemblyQuickDraft({...assistant.filters,question_ids:[...assembly.draft.order_ids],rules:{...rules.value},threshold:assistant.threshold,sort:'loss'})
-  if(assembly.draft.revision!==revision||basis!==JSON.stringify([assistant.filters,rules.value,assistant.threshold])){actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
+  const r=await fetchAssemblyQuickDraft({...assistant.filters,question_ids:[...assembly.draft.order_ids],rules:{...rules.value},threshold:assistant.threshold,sort:'loss'},signal)
+  if(!isCurrent()||assembly.draft.revision!==revision){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
   const next=context()
   for(const a of r.additions)next.sources[a.question_id]={key:a.source.key,label:examTitle(a.source.session_id)+'·'+a.source.question_id,skill_keys:a.source.skill_keys}
   const ids=[...assembly.draft.order_ids,...r.question_ids]
   const ok=!r.question_ids.length||await assembly.save({...assembly.draft,practice_rules:{...rules.value},assembly_context:next,title:title.value,basket_ids:ids,order_ids:ids})
   const labels:Record<string,string>={skill:`同${targetLabel.value}已配`,written:'解答题已满',difficulty:'难度超限',similar:'相似',unavailable:'无可配题'}
   actionMessage.value=ok?'已起草 '+r.question_ids.length+' 题，试卷共 '+ids.length+' / '+rules.value.question_count+' 题。'+Object.entries(r.skipped).filter(([,n])=>n>0).map(([k,n])=>labels[k]+' '+n).join('；'):assembly.message
- }catch{actionMessage.value='起草暂时失败，原试卷保留，请重试。'}finally{quickBusy.value=false}
+ }catch{if(!signal.aborted)actionMessage.value='起草暂时失败，原试卷保留，请重试。'}finally{quickBusy.value=false}
 }
 async function proceed(){actionMessage.value='';const ok=await assembly.save({...assembly.draft,practice_rules:{...rules.value},assembly_context:context(),title:title.value});if(ok)emit('edit');else actionMessage.value=assembly.message}
 function switchSource(id:number){const source=sources.value[id]
  if(!source){actionMessage.value=`来源不在本学期依据中，请核对教学学期或${targetLabel.value}。`;return}
  if(source.key.startsWith('skill:')){const key=source.key.slice(6),out=outSkills.value.find(i=>i.key===key);selectedNoSkillKey.value='';replacingId.value=null
   if(out){outOpen.value=true;selectedOutSkillKey.value=key;activeOriginalKey.value=out.related[0]?.key??'';return}
-  selectedOutSkillKey.value='';activeOriginalKey.value='';void assistant.selectSkill(key).then(()=>{replacingId.value=id});return}
+  selectedOutSkillKey.value='';activeOriginalKey.value='';void assistant.selectSkill(key);replacingId.value=id;return}
  const q=examQs.value.find(q=>q.key===source.key)
  if(!q){actionMessage.value=`来源不在本学期依据中，请核对教学学期或${targetLabel.value}。`;return}
  const key=q.skill_keys[0]
- if(!key){void selectItem({kind:'question',q}).then(()=>{replacingId.value=id});return}
+ if(!key){void selectItem({kind:'question',q});replacingId.value=id;return}
  const item=skillItems.value.find(i=>i.key===key)??extraSkills.value.find(i=>i.key===key)
- if(item)void selectItem({kind:'skill',item}).then(()=>{activeOriginalKey.value=q.key;replacingId.value=id})
+ if(item){void selectItem({kind:'skill',item});activeOriginalKey.value=q.key;replacingId.value=id}
  else{selectedNoSkillKey.value='';activeOriginalKey.value=q.key;replacingId.value=null
   if(q.skills.find(s=>s.key===key)?.in_volume===false){selectedOutSkillKey.value=key;return}
-  selectedOutSkillKey.value='';void assistant.selectSkill(key).then(()=>{replacingId.value=id})}
+  selectedOutSkillKey.value='';void assistant.selectSkill(key);replacingId.value=id}
 }
 function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more[open]').forEach(d=>{if(!(d instanceof HTMLElement))return;d.removeAttribute('open')})}
 function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
 async function keys(e:KeyboardEvent){if(e.key==='Escape'){closePops();return}if(e.ctrlKey||e.metaKey||e.altKey||(e.target instanceof Element&&e.target.closest('input,select,textarea,[contenteditable]')))return;if(e.key.toLowerCase()==='b'){basketOpen.value=!basketOpen.value;return}const d=e.key.toLowerCase()==='w'?-1:e.key.toLowerCase()==='s'?1:0;if(!d)return;e.preventDefault();const list=needFlat.value;const i=list.findIndex(item=>itemId(item)===selectedId.value);const item=list[Math.max(0,Math.min(list.length-1,i+d))];if(item)await selectItem(item);await nextTick();leftList.value?.querySelector('.is-selected')?.scrollIntoView?.({block:'nearest'})}
-onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{const students=await fetchStudents(pageController.signal);if(pageController.signal.aborted)return;classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult||assistant.examState!=='ready')await assistant.loadExams();if(!pageController.signal.aborted&&assistant.result&&assistant.isStale)await assistant.search(true)}catch{if(!pageController.signal.aborted)actionMessage.value='班级名册暂时无法读取，请重试。'}})
+onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{const students=await fetchStudents(pageController.signal);if(pageController.signal.aborted)return;classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult||assistant.examState!=='ready')await assistant.loadExams()}catch{if(!pageController.signal.aborted)actionMessage.value='班级名册暂时无法读取，请重试。'}})
 onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;relativeSerial++;window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
 </script>
 
@@ -290,7 +324,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
  </div>
  <p v-if="scopeMessage" class="ca-scope-note" role="status">{{scopeMessage}}</p>
  <div class="ca-columns">
-  <section class="ca-panel ca-needs"><header class="ca-head"><h2>要补的点</h2><AppButton :disabled="!canAct||assistant.refreshing||!failingQs.length||assembly.selectedQuestionCount>=rules.question_count" :title="assistant.refreshing?'正在更新数据，请稍候':'按全部失分题的最低得分率先配题；章节筛选、只看未配题和排序不影响起草'" variant="secondary" @click="quickDraft">{{quickBusy?'起草中…':'快速起草'}}</AppButton></header><div class="ca-body">
+  <section class="ca-panel ca-needs"><header class="ca-head"><h2>要补的点</h2><AppButton :disabled="!canQuickDraft" :title="assistant.refreshing||assistant.refreshMessage?'正在更新数据，请稍候':'按全部失分题的最低得分率先配题；章节筛选、只看未配题和排序不影响起草'" variant="secondary" @click="quickDraft">{{quickBusy?'起草中…':'快速起草'}}</AppButton></header><div class="ca-body">
     <div class="need-filters">
      <div v-if="chapterOptions.length" class="nf-row"><span class="nf-label">章节</span><div class="nf-opts nf-opts--wrap"><button type="button" :aria-pressed="!needChapters.length" @click="needChapters=[]">全部</button><button v-for="c in chapterOptions" :key="c" type="button" :aria-pressed="needChapters.includes(c)" @click="toggleChapter(c)">{{c}}</button></div></div>
      <div class="nf-row"><span class="nf-label">排序</span><div class="app-segmented" role="group" :aria-label="`${targetLabel}排序`"><button type="button" :aria-pressed="assistant.sort==='weak'" @click="assistant.sort='weak'">薄弱人数</button><button type="button" :aria-pressed="assistant.sort==='rate'" @click="assistant.sort='rate'">原题得分率</button></div></div>

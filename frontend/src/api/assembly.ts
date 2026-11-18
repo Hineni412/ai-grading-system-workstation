@@ -510,8 +510,8 @@ function publicDraftPayload(draft: AssemblyDraft) {
   return payload
 }
 
-export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; threshold: number; sort: string }): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
-  return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, timeoutMs: 120_000,
+export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; threshold: number; sort: string }, signal?: AbortSignal): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
+  return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, signal, timeoutMs: 120_000,
     decode: value => { if (!isRecord(value) || !Array.isArray(value.additions) || !value.additions.every(a=>isRecord(a)&&isPositiveInteger(a.question_id)&&isExamQuestion(a.source)) || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)) throw new Error('Invalid quick draft'); return value as unknown as { question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> } },
   })
 }

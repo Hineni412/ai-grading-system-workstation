@@ -1147,7 +1147,8 @@ class QuestionBankReadService:
         from question_bank.services.question_projection import analysis_states
         return analysis_states(conn, self.db_path, self.data_root, question_ids)
 
-    def _display_page_tags(self, conn: sqlite3.Connection, question_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    def _display_page_tags(self, conn: sqlite3.Connection, question_ids: list[int], *,
+                           allow_legacy: bool = False) -> dict[int, list[dict[str, Any]]]:
         """Only the page's already-normalized display names; paid inputs keep their source reader."""
         from question_bank.services.question_projection import attach_projection
         attach_projection(conn, self.db_path, self.data_root)
@@ -1156,9 +1157,13 @@ class QuestionBankReadService:
         rows = conn.execute("SELECT question_id,json_extract(payload,'$.public_tags') "
             'FROM proj.question_projection WHERE question_id IN (SELECT value FROM json_each(?))',
             (json.dumps(question_ids),)).fetchall()
-        if len(rows) != len(set(question_ids)) or any(row[1] is None for row in rows):
-            raise QuestionBankSnapshotUnavailable('题目标签展示资料尚未整理，请先完成题库资料维护。')
-        return {int(qid): json.loads(value) for qid, value in rows}
+        tags = {int(qid): json.loads(value) for qid, value in rows if value is not None}
+        missing = [qid for qid in question_ids if qid not in tags]
+        if missing:
+            if not allow_legacy:
+                raise QuestionBankSnapshotUnavailable('题目标签展示资料尚未整理，请先完成题库资料维护。')
+            tags.update(_load_page_tags(conn, missing, current_knowledge=self.current_knowledge))
+        return tags
 
     def _criteria_needs_review_ids(
         self, conn: sqlite3.Connection, question_ids: Iterable[int],
@@ -3028,9 +3033,10 @@ class QuestionBankReadService:
                     return _analysis_from_question(candidate)
         return None
 
-    def get_questions(self, question_ids: Iterable[int], *, include_analysis: bool = True) -> list[dict[str, Any]]:
+    def get_questions(self, question_ids: Iterable[int], *, include_analysis: bool = True,
+                      display_tags: bool = False) -> list[dict[str, Any]]:
         return self._get_questions_by_id(question_ids, include_storage_fields=False,
-                                         include_analysis=include_analysis)
+                                         include_analysis=include_analysis, display_tags=display_tags)
 
     def task_papers(
         self, *, question_ids: Iterable[int] = (), paper_ids: Iterable[int] = (),
@@ -3106,6 +3112,7 @@ class QuestionBankReadService:
         *,
         include_storage_fields: bool,
         include_analysis: bool = True,
+        display_tags: bool = False,
     ) -> list[dict[str, Any]]:
         # An empty/invalid id list must not require a database connection;
         # the dedupe keeps parity with _load_questions_by_id's own guard.
@@ -3118,11 +3125,11 @@ class QuestionBankReadService:
             return []
         with _read_connection(self.db_path):
             return self._load_questions_by_id(ordered_ids, include_storage_fields=include_storage_fields,
-                                              include_analysis=include_analysis)
+                                              include_analysis=include_analysis, display_tags=display_tags)
 
     def _load_questions_by_id(
         self, question_ids: Iterable[int], *, include_storage_fields: bool,
-        include_analysis: bool = True,
+        include_analysis: bool = True, display_tags: bool = False,
     ) -> list[dict[str, Any]]:
         ordered_ids: list[int] = []
         for value in question_ids:
@@ -3174,13 +3181,13 @@ class QuestionBankReadService:
                 ordered_ids,
             ).fetchall()
             rows_by_id = {int(row["id"]): row for row in rows}
-            tags_by_question = _load_page_tags(
-                conn,
-                list(rows_by_id),
-                current_knowledge=self.current_knowledge,
-            )
-            revisions = question_revisions(conn, list(rows_by_id))
-            review_ids = self._criteria_needs_review_ids(conn, list(rows_by_id)) if include_analysis else set()
+            found_ids = list(rows_by_id)
+            if display_tags and found_ids:
+                tags_by_question = self._display_page_tags(conn, found_ids, allow_legacy=True)
+            else:
+                tags_by_question = _load_page_tags(conn, found_ids, current_knowledge=self.current_knowledge)
+            revisions = question_revisions(conn, found_ids)
+            review_ids = self._criteria_needs_review_ids(conn, found_ids) if include_analysis else set()
 
         items: list[dict[str, Any]] = []
         for question_id in ordered_ids:

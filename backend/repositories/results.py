@@ -1875,35 +1875,25 @@ class ResultRepositoryGateway:
             ),
         )
 
-    def _load_rubric_maps_for_session(self, session_id: int) -> dict[str, dict[str, Any]]:
-        if session_id in self._rubric_map_cache:
+    def _load_rubric_maps_for_session(self, session_id: int, *,
+                                      rubric: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+        if rubric is None and session_id in self._rubric_map_cache:
             return self._rubric_map_cache[session_id]
 
-        session = self._get_grading_session_row(session_id)
         score_map: dict[str, float] = {}
         label_map: dict[str, str] = {}
         knowledge_map: dict[str, list[str]] = {}
         result = {"score": score_map, "label": label_map, "knowledge": knowledge_map}
 
-        if not session:
-            self._rubric_map_cache[session_id] = result
-            return result
+        if rubric is None:
+            rubric = self._read_session_rubric(session_id)
+            if rubric is None:
+                self._rubric_map_cache[session_id] = result
+                return result
 
-        raw_rubric_path = str(session.get("rubric_path") or "").strip()
-        if not raw_rubric_path:
-            self._rubric_map_cache[session_id] = result
-            return result
-        rubric_path = self._resolve_stored_file_path(raw_rubric_path)
-        if not rubric_path.exists():
-            raise RubricUnreadableError(f"评分依据文件不存在: {rubric_path.name}")
-        try:
-            rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            raise RubricUnreadableError(f"评分依据文件无法读取: {rubric_path.name}") from exc
-
-        questions = rubric.get("questions") if isinstance(rubric, dict) else []
+        questions = rubric.get("questions")
         if not isinstance(questions, list):
-            return {"score": score_map, "label": label_map, "knowledge": knowledge_map}
+            return result
         for question in questions:
             if not isinstance(question, dict):
                 continue
@@ -1934,15 +1924,16 @@ class ResultRepositoryGateway:
                             label_map.setdefault(kid, lbl)
                             if kid == "UNKNOWN" and pid:
                                 label_map[f"{pid}_UNKNOWN"] = lbl
-        return {"score": score_map, "label": label_map, "knowledge": knowledge_map}
+        return result
 
     def _load_session_rubric(self, session_id: int) -> dict[str, Any]:
+        return self._read_session_rubric(session_id) or {}
+
+    def _read_session_rubric(self, session_id: int) -> dict[str, Any] | None:
         session = self._get_grading_session_row(session_id)
-        if not session:
-            return {}
-        raw_rubric_path = str(session.get("rubric_path") or "").strip()
+        raw_rubric_path = str((session or {}).get("rubric_path") or "").strip()
         if not raw_rubric_path:
-            return {}
+            return None
         rubric_path = self._resolve_stored_file_path(raw_rubric_path)
         if not rubric_path.exists():
             raise RubricUnreadableError(f"评分依据文件不存在: {rubric_path.name}")

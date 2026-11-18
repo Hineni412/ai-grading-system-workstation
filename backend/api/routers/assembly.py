@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.read_connections import RequestReadContextCleanupError
@@ -17,6 +17,7 @@ from backend.api.dependencies import (
     get_question_bank_db_path,
     get_question_bank_read_service,
     get_request_diagnosis_profile_service,
+    get_request_personalized_recommendation_module,
 )
 from backend.api.routers.jobs import _job_response
 from backend.api.schemas.assembly import (
@@ -80,48 +81,8 @@ def _uploaded_generation(service) -> tuple:
     return _dir_generation(Path(data_root) / "config" / "uploaded") if data_root else ()
 
 
-def json_bytes(payload: Any) -> bytes:
-    """Encode a payload exactly like FastAPI's JSONResponse."""
-    from fastapi.encoders import jsonable_encoder
-    import json
-
-    return json.dumps(
-        jsonable_encoder(payload),
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-
-
-def _display_response(content: bytes, refreshing: bool) -> Response:
-    headers = {"X-Data-Refreshing": "1"} if refreshing else None
-    return Response(content=content, media_type="application/json", headers=headers)
-
-
-def _candidates_response(body: AssemblyAssistantRequest, *,
-                         diagnosis_service: DiagnosisProfileService,
-                         read_service: QuestionBankReadService,
-                         recommendations: PersonalizedRecommendationModule,
-                         workspace: AssemblyWorkspaceService) -> dict:
-    return compute_assistant_candidates(
-        diagnosis_service=diagnosis_service,
-        read_service=read_service,
-        recommendations=recommendations,
-        workspace=workspace,
-        class_id=body.class_id,
-        class_ids=body.class_ids,
-        session_ids=body.session_ids,
-        curriculum_volume_id=body.curriculum_volume_id,
-        chapter_id=body.chapter_id,
-        teaching_progress_chapter_id=body.teaching_progress_chapter_id,
-        target_keys=body.target_keys,
-        question_type=body.question_type,
-        difficulty_min=body.difficulty_min,
-        difficulty_max=body.difficulty_max,
-        exclude_exam_originals=body.exclude_exam_originals,
-        exclude_recent=body.exclude_recent,
-        recent_activity_count=body.recent_activity_count, purpose=body.purpose,
-    )
+def _refresh_headers(refreshing: bool) -> dict[str, str] | None:
+    return {"X-Data-Refreshing": "1"} if refreshing else None
 
 
 @router.post("/assistant/candidates", response_model=AssemblyAssistantResponse)
@@ -129,23 +90,9 @@ def get_assistant_candidates(
     body: AssemblyAssistantRequest,
     diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
     read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
-    recommendations: PersonalizedRecommendationModule = Depends(get_personalized_recommendation_module),
+    recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
     workspace: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
 ) -> AssemblyAssistantResponse | Response:
-    if isinstance(diagnosis_service, DiagnosisProfileService):
-        try:
-            result = _candidates_response(
-                body, diagnosis_service=diagnosis_service,
-                read_service=read_service, recommendations=recommendations,
-                workspace=workspace,
-            )
-        except ValueError as exc:
-            raise ApiError(422, "assembly_assistant_scope_invalid", "Class evidence or candidate filters changed") from exc
-        except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
-            raise ApiError(503, "assembly_assistant_unavailable", "Class evidence or question bank is temporarily unavailable") from exc
-        return _display_response(
-            json_bytes(AssemblyAssistantResponse.model_validate(result)),
-            getattr(diagnosis_service, 'stale_semester_publication', False))
     try:
         result = compute_assistant_candidates(
             diagnosis_service=diagnosis_service,
@@ -168,9 +115,13 @@ def get_assistant_candidates(
         )
     except ValueError as exc:
         raise ApiError(422, "assembly_assistant_scope_invalid", "Class evidence or candidate filters changed") from exc
-    except (OSError, sqlite3.Error, QuestionBankSnapshotError) as exc:
+    except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
         raise ApiError(503, "assembly_assistant_unavailable", "Class evidence or question bank is temporarily unavailable") from exc
-    return AssemblyAssistantResponse.model_validate(result)
+    response = AssemblyAssistantResponse.model_validate(result)
+    if isinstance(diagnosis_service, DiagnosisProfileService):
+        return Response(response.model_dump_json(), media_type="application/json",
+                        headers=_refresh_headers(diagnosis_service.stale_semester_publication))
+    return response
 
 
 def compute_assistant_candidates(
@@ -239,7 +190,20 @@ def compute_assistant_candidates(
 
     if not callable(key_fn):
         return _compute()
-    return _ASSISTANT_CACHE.get_or_compute(
+
+    def _compute_for_cache() -> tuple[dict, bool]:
+        # Quick draft can already have used stale exam evidence in this request.
+        # The cached header belongs only to the candidate calculation.
+        previously_stale = getattr(diagnosis_service, "stale_semester_publication", False)
+        if previously_stale:
+            diagnosis_service.stale_semester_publication = False
+        try:
+            return _compute(), getattr(diagnosis_service, "stale_semester_publication", False)
+        finally:
+            if previously_stale:
+                diagnosis_service.stale_semester_publication = True
+
+    result, stale = _ASSISTANT_CACHE.get_or_compute(
         (
             "assistant-shortlist",
             str(read_service.db_path.resolve(strict=False)),
@@ -259,8 +223,11 @@ def compute_assistant_candidates(
             difficulty_max,
             recent_activity_count, purpose,
         ),
-        _compute,
+        _compute_for_cache,
     )
+    if stale:
+        diagnosis_service.stale_semester_publication = True
+    return result
 
 
 @router.post("/assistant/exam-questions")
@@ -292,9 +259,7 @@ def get_assistant_exam_questions(
             raise ApiError(503, "assembly_assistant_unavailable", "考试依据暂时无法读取") from exc
         if stale:
             service.stale_semester_publication = True
-        return _display_response(
-            json_bytes(result),
-            getattr(service, 'stale_semester_publication', False))
+        return JSONResponse(result, headers=_refresh_headers(service.stale_semester_publication))
     try:
         return service.assembly_exam_questions(class_ids=classes, volume_id=body.curriculum_volume_id)
     except ValueError as exc:
@@ -308,7 +273,7 @@ def quick_draft(
     body: AssemblyQuickDraftRequest,
     diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
     read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
-    recommendations: PersonalizedRecommendationModule = Depends(get_personalized_recommendation_module),
+    recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
     workspace: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
 ) -> dict:
     rules = body.rules.model_dump()
@@ -630,7 +595,7 @@ def resolve_assembly_questions(
         if question_id not in ordered_ids:
             ordered_ids.append(question_id)
     try:
-        rows = service.get_questions(ordered_ids, include_analysis=False)
+        rows = service.get_questions(ordered_ids, include_analysis=False, display_tags=True)
     except QuestionBankSnapshotError as exc:
         raise ApiError(
             503,

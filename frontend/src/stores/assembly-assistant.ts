@@ -2,7 +2,7 @@ import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion } from '../api/assembly'
 import { ApiError } from '../api/errors'
-import { requestWithRefresh } from '../api/display-refresh'
+import { displayRefreshDelay, requestWithRefresh } from '../api/display-refresh'
 
 const STORAGE_KEY = 'ai-grading:assembly-assistant-filters:v1'
 const INITIAL_PAGE_SIZE = 4
@@ -24,8 +24,11 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const examState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   // 服务端按上次结果先返回并在后台重算；重算期间加入、换一题、排序、移出
   // 保持可用（保存时服务端复查组卷规则），只有快速起草等重算完成。
-  const refreshing = ref(false)
-  const refreshMessage = ref('')
+  const examRefresh = reactive({ active: false, exhausted: false })
+  const candidateRefresh = reactive({ active: false, exhausted: false })
+  const refreshing = computed(() => examRefresh.active || candidateRefresh.active)
+  const refreshMessage = computed(() => examRefresh.exhausted || candidateRefresh.exhausted
+    ? '仍在后台计算，可稍后刷新页面' : '')
   const threshold = ref(70)
   const sort = ref<'weak' | 'rate'>('weak')
   let examController: AbortController | null = null
@@ -44,39 +47,42 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   let controller: AbortController | null = null
   const requestKey = computed(() => JSON.stringify(filters))
   const isStale = computed(() => Boolean(result.value) && appliedKey.value !== requestKey.value)
-  const canSearch = computed(() => Boolean((filters.class_ids?.length || filters.class_id) && filters.curriculum_volume_id) && state.value !== 'loading')
+  const canSearch = computed(() => examState.value === 'ready' && state.value !== 'loading')
   const hasMore = computed(() => visibleCount.value < (result.value?.candidates.length ?? 0))
   const selectedKey = computed(() => filters.target_keys?.[0] ?? result.value?.selected_target_keys[0] ?? '')
 
-  function cancelScheduled(): void { clearTimeout(scheduled); waiting.value = false }
-  function stopReading(): void {
-    if (state.value === 'loading' || waiting.value || refreshing.value) appliedKey.value = ''
-    cancelScheduled()
+  function cancelCandidateRead(): void {
+    clearTimeout(scheduled)
+    waiting.value = false
     serial += 1
-    examSerial += 1
     controller?.abort()
-    examController?.abort()
-    if (examState.value === 'loading') examState.value = 'idle'
-    state.value = result.value ? 'ready' : 'idle'
     loadingMore.value = false
-    refreshing.value = false
-    refreshMessage.value = ''
+    Object.assign(candidateRefresh, { active: false, exhausted: false })
+  }
+
+  function cancelExamRead(): void {
+    examSerial += 1
+    examController?.abort()
+    Object.assign(examRefresh, { active: false, exhausted: false })
+  }
+
+  function stopReading(): void {
+    if (state.value !== 'ready' || waiting.value || refreshing.value || refreshMessage.value) appliedKey.value = ''
+    if (examState.value === 'loading' || examRefresh.active || examRefresh.exhausted) examState.value = 'idle'
+    cancelCandidateRead()
+    cancelExamRead()
+    state.value = result.value ? 'ready' : 'idle'
   }
   onScopeDispose(stopReading)
 
   function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(filters[key as keyof AssemblyAssistantRequest]) === JSON.stringify(value))) return
     if (patch.class_ids !== undefined || patch.class_id !== undefined || patch.curriculum_volume_id !== undefined) {
-      examSerial += 1
-      examController?.abort()
+      cancelExamRead()
       examResult.value = null
       examState.value = 'idle'
     }
-    controller?.abort()
-    cancelScheduled()
-    serial += 1
-    refreshing.value = false
-    refreshMessage.value = ''
+    cancelCandidateRead()
     Object.assign(filters, patch, { target_keys: null })
     if (patch.class_ids) filters.class_id = patch.class_ids[0] ?? ''
     else if (patch.class_id !== undefined) filters.class_ids = patch.class_id ? [patch.class_id] : []
@@ -84,7 +90,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     questions.value = []
     previewCache.clear()
     resultCache.clear()
-    loadingMore.value = false
     state.value = 'idle'
     message.value = ''
   }
@@ -114,56 +119,20 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     while (resultCache.size > 80) resultCache.delete(resultCache.keys().next().value!)
   }
 
-  async function applyCached(next: AssemblyAssistantResult): Promise<void> {
-    cancelScheduled()
-    controller?.abort()
-    refreshing.value = false
-    refreshMessage.value = ''
-    const token = ++serial
-    controller = new AbortController()
-    const ids = next.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id)
-    const resolved = await resolvePreviews(ids, controller.signal)
-    if (token !== serial) return
-    result.value = next
-    questions.value = resolved
-    visibleCount.value = INITIAL_PAGE_SIZE
-    appliedKey.value = requestKey.value
-    state.value = 'ready'
-    loadingMore.value = false
-    message.value = resolved.length < ids.length ? '部分候选题已不可用，可更新候选题重新筛选。' : ''
-  }
-
   async function selectSkill(key: string): Promise<void> {
-    if (selectedKey.value === key && (filters.target_keys ?? result.value?.selected_target_keys ?? []).length === 1) return
+    if (selectedKey.value === key && filters.target_keys?.length === 1
+      && (state.value === 'loading' || (result.value && !isStale.value && state.value === 'ready'))) return
     filters.target_keys = [key]
-    const cached = resultCache.get(`${cacheSignature(filters)}|${key}`)
-    if (cached) await applyCached(cached)
-    else await search(true)
+    const cached = refreshing.value || refreshMessage.value ? undefined : resultCache.get(`${cacheSignature(filters)}|${key}`)
+    await search(true, cached)
   }
 
   function scheduleSearch(delay = 250): void {
-    if (!result.value) return
-    cancelScheduled()
-    controller?.abort()
-    serial += 1
-    state.value = 'ready'
-    loadingMore.value = false
+    if (examState.value !== 'ready' || (!result.value && state.value !== 'loading' && !waiting.value)) return
+    cancelCandidateRead()
+    state.value = result.value ? 'ready' : 'idle'
     waiting.value = true
-    refreshing.value = false
-    refreshMessage.value = ''
     scheduled = setTimeout(() => void search(true), delay)
-  }
-
-  async function resolvePreviews(ids: number[], signal: AbortSignal): Promise<AssemblyQuestion[]> {
-    const missing = ids.filter(id => !previewCache.has(id))
-    if (missing.length) {
-      const resolved = await assemblyApi.resolveQuestions(missing, signal)
-      if (signal.aborted) return []
-      resolved.items.forEach(item => previewCache.set(item.id, item))
-      // Bound in-memory rich content while navigating a large candidate pool.
-      while (previewCache.size > 480) previewCache.delete(previewCache.keys().next().value!)
-    }
-    return ids.flatMap(id => previewCache.get(id) ?? [])
   }
 
   async function previewsFor(ids: number[], signal?: AbortSignal): Promise<AssemblyQuestion[]> {
@@ -177,66 +146,60 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     return ids.flatMap(id => previewCache.get(id) ?? [])
   }
 
-  async function search(reusePreviews = false): Promise<void> {
-    if (!(filters.class_ids?.length || filters.class_id) || !filters.curriculum_volume_id) return
-    cancelScheduled()
-    const token = ++serial
-    controller?.abort()
+  async function search(reusePreviews = false, cached?: AssemblyAssistantResult): Promise<void> {
+    if (examState.value !== 'ready') return
+    cancelCandidateRead()
+    const token = serial
     controller = new AbortController()
     const signal = controller.signal
     if (!reusePreviews) {
       previewCache.clear()
       resultCache.clear()
     }
-    loadingMore.value = false
     const body = requestSnapshot()
-    const key = JSON.stringify(body)
+    let key = requestKey.value
     state.value = 'loading'
     message.value = ''
-    refreshing.value = false
-    refreshMessage.value = ''
-    const refreshAborted = () => signal.aborted || token !== serial
-    let resolved: AssemblyQuestion[] = []
+    const refreshAborted = () => signal.aborted || token !== serial || key !== requestKey.value
+    let appliedWhileRefreshing = false
+    const apply = async (value: AssemblyAssistantResult, marked: boolean) => {
+      if (marked) {
+        candidateRefresh.active = true
+        resultCache.clear()
+        if (appliedWhileRefreshing) return
+        appliedWhileRefreshing = true
+      }
+      const count = appliedKey.value === key ? visibleCount.value : INITIAL_PAGE_SIZE
+      const ids = value.candidates.slice(0, count).map(item => item.question_id)
+      const resolved = await previewsFor(ids, signal)
+      if (refreshAborted()) return
+      if (!marked) rememberResult(body, value)
+      body.target_keys = filters.target_keys = [...value.selected_target_keys]
+      key = appliedKey.value = requestKey.value
+      result.value = value
+      questions.value = resolved
+      visibleCount.value = count
+      state.value = 'ready'
+      message.value = resolved.length < ids.length ? '部分候选题已不可用，可更新候选题重新筛选。' : ''
+    }
     try {
-      const next = await requestWithRefresh(
+      if (cached) await apply(cached, false)
+      else await requestWithRefresh(
         onRefreshing => fetchAssemblyCandidates(body, signal, onRefreshing),
         {
-          apply: async value => {
-            if (refreshAborted()) return
-            rememberResult(body, value)
-            result.value = value
-            visibleCount.value = INITIAL_PAGE_SIZE
-            state.value = 'ready'
-            resolved = await resolvePreviews(
-              value.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id), signal)
-            if (!refreshAborted()) questions.value = resolved
-          },
+          apply,
           report: (value, exhausted) => {
-            if (token !== serial) return
-            refreshing.value = value
-            refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
+            candidateRefresh.active = value && !exhausted
+            candidateRefresh.exhausted = exhausted
           },
           aborted: refreshAborted,
         },
       )
-      if (signal.aborted) return
-      rememberResult(body, next)
-      if (token !== serial) return
-      const ids = next.candidates.slice(0, INITIAL_PAGE_SIZE).map(item => item.question_id)
-      if (token !== serial || key !== requestKey.value) {
-        if (token === serial) state.value = result.value ? 'ready' : 'idle'
-        return
-      }
-      result.value = next
-      questions.value = resolved
-      visibleCount.value = INITIAL_PAGE_SIZE
-      filters.target_keys = [...next.selected_target_keys]
-      appliedKey.value = requestKey.value
-      state.value = 'ready'
-      if (resolved.length < ids.length) message.value = '部分候选题已不可用，可更新候选题重新筛选。'
+      if (refreshAborted()) return
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, class_ids: filters.class_ids })) } catch { /* In-memory results remain usable. */ }
     } catch (error) {
-      if (token !== serial) return
+      if (refreshAborted()) return
+      candidateRefresh.active = false
       state.value = 'error'
       message.value = error instanceof ApiError && error.code === 'assembly_assistant_scope_invalid'
         ? '请确认已学到的章节或专项范围，再重新查看班级学情。'
@@ -251,12 +214,13 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     if (!controller || controller.signal.aborted) controller = new AbortController()
     const signal = controller.signal
     const nextCount = visibleCount.value + PAGE_SIZE
-    const ids = result.value!.candidates.slice(visibleCount.value, nextCount).map(item => item.question_id)
+    const current = result.value!
+    const ids = current.candidates.slice(visibleCount.value, nextCount).map(item => item.question_id)
     loadingMore.value = true
     message.value = ''
     try {
-      const next = await resolvePreviews(ids, signal)
-      if (token !== serial || key !== requestKey.value || signal.aborted) return
+      const next = await previewsFor(ids, signal)
+      if (token !== serial || key !== requestKey.value || signal.aborted || result.value !== current) return
       questions.value = [...questions.value, ...next]
       visibleCount.value = nextCount
       if (next.length < ids.length) message.value = '部分候选题已不可用，可更新候选题重新筛选。'
@@ -265,38 +229,45 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   async function loadExams(): Promise<void> {
-    const token = ++examSerial
-    examController?.abort()
-    controller?.abort()
-    examController = new AbortController()
-    const signal = examController.signal
+    cancelExamRead()
     const classIds = [...(filters.class_ids ?? [])]
     const volumeId = filters.curriculum_volume_id
-    examResult.value = null
-    if (!filters.class_ids?.length || !filters.curriculum_volume_id) { examState.value = 'idle'; return }
-    examState.value = 'loading'
-    refreshing.value = false
-    refreshMessage.value = ''
+    if (!classIds.length || !volumeId) { examState.value = 'idle'; return }
+    const token = examSerial
+    examController = new AbortController()
+    const signal = examController.signal
+    const examAborted = () => signal.aborted || token !== examSerial
+    examRefresh.active = Boolean(examResult.value)
+    examState.value = examResult.value ? 'ready' : 'loading'
+    resultCache.clear()
+    let appliedWhileRefreshing = false
     try {
-      const examAborted = () => signal.aborted || token !== examSerial
-      const next = await requestWithRefresh(
+      await requestWithRefresh(
         onRefreshing => fetchAssemblyExams(classIds, volumeId, signal, onRefreshing),
         {
-          // 只先放数据；examState 仍在末尾置 ready，保持 changeScope 先于
-          // 面板“依据就绪即取候选”的联动顺序。
-          apply: value => { if (!examAborted()) examResult.value = value },
+          apply: (value, marked) => {
+            if (marked) {
+              examRefresh.active = true
+              if (!value.exams.length || appliedWhileRefreshing) return
+              appliedWhileRefreshing = true
+            }
+            examResult.value = value
+            examState.value = 'ready'
+          },
           report: (value, exhausted) => {
-            if (token !== examSerial) return
-            refreshing.value = value
-            refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
+            examRefresh.active = value && !exhausted
+            examRefresh.exhausted = exhausted
+            if (exhausted && !examResult.value) examState.value = 'error'
           },
           aborted: examAborted,
         },
+        delay => displayRefreshDelay(examResult.value ? Math.max(delay, 750) : delay),
       )
-      if (token !== examSerial) return
-      examResult.value = next
-      examState.value = 'ready'
-    } catch { if (token === examSerial) { examState.value = 'error'; message.value = '考试依据暂时无法读取，请重试。' } }
+    } catch {
+      if (examAborted()) return
+      examState.value = 'error'
+      examRefresh.active = false
+    }
   }
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, scheduleSearch, search, loadMore, previewsFor,

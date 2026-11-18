@@ -350,6 +350,16 @@ def get_personalized_recommendation_module(
     )
 
 
+def get_request_personalized_recommendation_module(
+    diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
+) -> PersonalizedRecommendationModule:
+    return PersonalizedRecommendationModule(
+        db_path=diagnosis_service.question_bank_db_path,
+        data_root=diagnosis_service.data_root,
+        semester_mastery=diagnosis_service.semester_mastery,
+    )
+
+
 def get_personalized_paper_module() -> PersonalizedPaperModule:
     paths = get_path_manager()
     return PersonalizedPaperModule(
