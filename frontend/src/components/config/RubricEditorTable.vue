@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChevronRight } from '@lucide/vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -58,6 +59,11 @@ defineSlots<{
 const root = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
 const toolbarHeight = ref(0)
+const detailPanel = ref<HTMLElement | null>(null)
+const detailHeading = ref<HTMLElement | null>(null)
+const detailBody = ref<HTMLElement | null>(null)
+const detailSelection = ref<{ groupKey: string; rowId: string | null } | null>(null)
+const detailEditing = ref(false)
 const scrollParent = computed(() => root.value?.closest<HTMLElement>('.main-workspace') ?? null)
 const scoreErrors = ref<Record<string, string>>({})
 const scoreDrafts = ref<Record<string, string>>({})
@@ -70,16 +76,6 @@ watch(() => props.rows, () => {
     if (!scoreErrors.value[`${rowId}:goal`]) delete goalDrafts.value[rowId]
   }
 }, { deep: true })
-const editingRowId = ref<string | null>(null)
-const openedEditors = ref(new Set<string>())
-const openReferences = ref(new Set<string>())
-function toggleReference(key: string, event: Event): void {
-  if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLDetailsElement)) return
-  const next = new Set(openReferences.value)
-  if (event.currentTarget.open) next.add(key)
-  else next.delete(key)
-  openReferences.value = next
-}
 const choiceScore = ref<number | null>(null)
 const fillQuestionScore = ref<number | null>(null)
 const blockingIssues = computed(() => props.issues.filter((issue) => issue.severity === 'error'))
@@ -258,10 +254,6 @@ function firstStructureGroupKey(questionId: string): string | null {
   return solutionGroups.value.get(questionId) ?? null
 }
 
-function isFirstStructureGroup(group: { key: string; reference: ConfigEditorRow }): boolean {
-  return firstStructureGroupKey(group.reference.question_id) === group.key
-}
-
 const structureModeKey = computed(() => (
   props.structureQuestion ? firstStructureGroupKey(props.structureQuestion) : null
 ))
@@ -323,14 +315,70 @@ function quickScoreEditable(row: ConfigEditorRow): boolean {
     && !structureCommandQuestionIds.value.has(row.question_id)
 }
 
-function rulesFoldSummary(row: ConfigEditorRow): string {
-  const segments = ['达成规则']
-  const equivalent = row.equivalent_rules?.length ?? 0
-  const deduction = row.deduction_rules.length
-  if (equivalent > 0) segments.push(`也算达成 ${equivalent} 条`)
-  if (deduction > 0) segments.push(`不算达成 ${deduction} 条`)
-  return segments.join(' · ')
-}
+const detail = computed(() => {
+  const selection = detailSelection.value
+  if (!selection) return null
+  const group = scoringGroups.value.find(candidate => candidate.key === selection.groupKey)
+  if (!group || group.key === structureModeKey.value || groupSuppressedByStructure(group) || previewCommandForGroup(group)) return null
+  if (selection.rowId === null) return { group, row: null }
+  const row = group.rows.find(candidate => candidate.row_id === selection.rowId)
+  return row ? { group, row } : null
+})
+
+const detailTitle = computed(() => {
+  const selected = detail.value
+  if (!selected) return '规则详情'
+  const { group, row } = selected
+  if (!row) return group.title
+  const title = group.objective ? partTitle(row) : group.title
+  return row.step_id === '整题' ? title : `${title} · ${row.step_id}`
+})
+
+const detailWritable = computed(() => {
+  const selected = detail.value
+  return Boolean(selected && (selected.row ? !scoreLocked(selected.row) : !groupLocked(selected.group)))
+})
+
+const commonDetailRow = computed(() => {
+  const selected = detail.value
+  if (!selected) return null
+  if (!selected.row) return selected.group.reference
+  return selected.group.objective && firstRowIds.value.has(selected.row.row_id) ? selected.row : null
+})
+
+const detailUsesConditions = computed(() => {
+  const selected = detail.value
+  return selected?.row ? selected.row.answer_kind === 'conditions'
+    : selected?.group.rows.some(row => row.answer_kind === 'conditions') ?? false
+})
+
+const detailRules = computed(() => {
+  const common = commonDetailRow.value
+  const row = detail.value?.row
+  const sections: { label: string; items: string[] }[] = []
+  if (common) {
+    sections.push(
+      { label: detailUsesConditions.value ? '参考解答与示例答案' : '参考解答', items: [common.standard_answer ?? ''] },
+      { label: '等价答案', items: common.accepted_answers },
+      { label: '小问统一扣分规则', items: common.part_deduction_rules },
+      { label: '最终答案规则', items: common.require_final_answer ? [common.final_answer_rule ?? ''] : [] },
+    )
+  }
+  if (row) {
+    sections.push(
+      { label: detailUsesConditions.value ? '判对条件' : '怎样算达成', items: row.required_elements },
+      { label: '也算达成', items: row.equivalent_rules ?? [] },
+      { label: '不算达成', items: row.deduction_rules },
+    )
+  }
+  return sections.filter(section => section.items.some(item => item.trim()))
+})
+
+watch(detail, (selected) => {
+  if (selected) return
+  detailSelection.value = null
+  detailEditing.value = false
+})
 
 function blurQuickScore(event: Event): void {
   (event.currentTarget as HTMLInputElement).blur()
@@ -362,50 +410,58 @@ function rowCard(rowId: string): HTMLElement | undefined {
     .find((candidate) => candidate.dataset.rowId === rowId)
 }
 
-function openEditor(rowId: string): void {
-  openedEditors.value.add(rowId)
-  editingRowId.value = rowId
+function detailSelected(groupKey: string, rowId: string | null): boolean {
+  return detailSelection.value?.groupKey === groupKey && detailSelection.value.rowId === rowId
+}
+
+function finishDetailField(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLElement && detailBody.value?.contains(active) && active.matches('input, textarea')) {
+    active.blur()
+  }
+}
+
+function selectDetail(groupKey: string, rowId: string | null, editing = false): void {
+  finishDetailField()
+  detailSelection.value = { groupKey, rowId }
+  detailEditing.value = editing
   void nextTick(() => {
-    const card = rowCard(rowId)
-    const target = card?.querySelector<HTMLElement>('[data-edit-field="core_goal"]')
-      ?? card?.querySelector<HTMLElement>('[data-edit-field="score"]')
-    target?.focus()
-    if (target instanceof HTMLTextAreaElement) {
-      target.setSelectionRange(target.value.length, target.value.length)
-    }
+    if (detailBody.value) detailBody.value.scrollTop = 0
   })
 }
 
-function closeEditor(rowId: string): void {
-  const row = rowCard(rowId)
-  const activeElement = document.activeElement
-  if (activeElement instanceof HTMLElement && row?.contains(activeElement)) activeElement.blur()
-  editingRowId.value = null
-  void nextTick(() => row?.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')?.focus())
+async function toggleDetail(groupKey: string, rowId: string | null, event: MouseEvent): Promise<void> {
+  if (detailSelected(groupKey, rowId)) {
+    closeDetail()
+    return
+  }
+  selectDetail(groupKey, rowId)
+  if (event.detail === 0) {
+    await nextTick()
+    detailHeading.value?.focus({ preventScroll: true })
+  }
 }
 
-const EDITOR_CONTROL_SELECTOR = 'input, textarea, select, button, a, [contenteditable]'
-let editorPointerDownInControl = false
-
-function editorPointerDown(event: PointerEvent): void {
-  editorPointerDownInControl = event.target instanceof HTMLElement
-    && event.target.closest(EDITOR_CONTROL_SELECTOR) !== null
+function closeDetail(restoreFocus = false): void {
+  const selection = detailSelection.value
+  if (!selection) return
+  finishDetailField()
+  detailSelection.value = null
+  detailEditing.value = false
+  if (restoreFocus) {
+    const trigger = selection.rowId === null
+      ? partElement(selection.groupKey)?.querySelector<HTMLElement>('.rubric-part__reference')
+      : rowCard(selection.rowId)?.querySelector<HTMLElement>('.rubric-unit-card__preview')
+    trigger?.focus({ preventScroll: true })
+  }
 }
 
-function editorBlankClick(rowId: string, event: MouseEvent): void {
-  const startedInControl = editorPointerDownInControl
-  editorPointerDownInControl = false
-  if (!(event.target instanceof HTMLElement)) return
-  if (event.target.closest(EDITOR_CONTROL_SELECTOR)) return
-  const label = event.target.closest('label')
-  if (label?.querySelector('input[type="checkbox"], input[type="radio"]')) return
-  if (startedInControl || window.getSelection()?.toString()) return
-  event.preventDefault()
-  closeEditor(rowId)
-}
-
-function editorId(index: string): string {
-  return `rubric-unit-editor-${index}`
+async function toggleDetailEditing(): Promise<void> {
+  finishDetailField()
+  detailEditing.value = !detailEditing.value
+  if (!detailEditing.value) return
+  await nextTick()
+  detailBody.value?.querySelector('textarea')?.focus()
 }
 
 function validateScore(row: ConfigEditorRow, event: Event): number | null {
@@ -535,12 +591,26 @@ function partElements(): HTMLElement[] {
   return [...(root.value?.querySelectorAll<HTMLElement>('[data-part-key]') ?? [])]
 }
 
+function partElement(key: string): HTMLElement | undefined {
+  return partElements().find(element => element.dataset.partKey === key)
+}
+
 function scrollToGroup(key: string): void {
-  const target = partElements().find((el) => el.dataset.partKey === key)
+  const target = partElement(key)
   if (!target) return
   outlineTargetKey = key
   activePartKey.value = key
   target.scrollIntoView({ behavior: 'instant', block: 'start' })
+}
+
+async function openQuestionStructure(questionId: string): Promise<void> {
+  finishDetailField()
+  emit('update:structureQuestion', questionId)
+  await nextTick()
+  const key = structureModeKey.value
+  if (key === null) return
+  scrollToGroup(key)
+  partElement(key)?.querySelector<HTMLElement>('.rubric-part__heading h3')?.focus({ preventScroll: true })
 }
 
 function groupHasIssue(group: { rows: ConfigEditorRow[] }): boolean {
@@ -600,25 +670,23 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
   const field = fieldForIssue(issue)
   if (field === null) return
   const issueRow = props.rows.find((candidate) => candidate.row_id === issue.row_id)
-  const targetRowId = firstRowFields.has(field) && issueRow && !firstRowIds.value.has(issue.row_id)
+  if (!issueRow) return
+  const partField = firstRowFields.has(field)
+  const targetRow = partField && !firstRowIds.value.has(issueRow.row_id)
     ? props.rows.find((candidate) => candidate.question_id === issueRow.question_id
-      && candidate.part_id === issueRow.part_id)?.row_id ?? issue.row_id
-    : issue.row_id
-  openedEditors.value.add(targetRowId)
-  editingRowId.value = targetRowId
-  await nextTick()
-  const common = firstRowFields.has(field)
-    ? [...(root.value?.querySelectorAll<HTMLElement>('[data-common-row-id]') ?? [])]
-      .find((candidate) => candidate.dataset.commonRowId === targetRowId)
-    : undefined
-  const row = common ?? [...(root.value?.querySelectorAll<HTMLElement>('[data-row-id]') ?? [])]
-    .find((candidate) => candidate.dataset.rowId === targetRowId)
-  const target = [...(row?.querySelectorAll<HTMLElement>('[data-edit-field]') ?? [])]
-    .find((candidate) => candidate.dataset.editField === field)
-  for (let parent = target?.parentElement; parent; parent = parent.parentElement) {
-    if (parent instanceof HTMLDetailsElement) parent.open = true
+      && candidate.part_id === issueRow.part_id) ?? issueRow
+    : issueRow
+  const group = scoringGroups.value.find(candidate => candidate.rows.includes(targetRow))
+  if (!group) return
+  scrollToGroup(outlineScrollKey(group))
+  if (field !== 'score') {
+    const referenceField = partField && !group.objective
+    selectDetail(group.key, referenceField ? null : targetRow.row_id, !scoreLocked(targetRow))
   }
-  releaseOutlineTarget()
+  await nextTick()
+  const scope = field === 'score' ? rowCard(targetRow.row_id) : detailPanel.value
+  const control = scope?.querySelector<HTMLElement>(`[data-edit-field="${field}"]`)
+  const target = control?.querySelector('input') ?? control
   target?.focus()
   target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 }
@@ -733,11 +801,12 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
       </div>
     </div>
 
+    <div class="rubric-ledger__review">
     <div class="rubric-ledger__cards" aria-label="评分依据评分点卡片">
       <section v-for="group in scoringGroups" :key="group.key" class="rubric-part" :class="{ 'rubric-part--objective': group.objective, 'rubric-part--structure': structureModeKey === group.key || Boolean(previewCommandForGroup(group)) }" :aria-label="`${group.title}评分标准`" :data-part-key="group.key" v-show="!groupSuppressedByStructure(group)">
         <template v-if="structureModeKey === group.key">
           <header class="rubric-part__heading">
-            <h3>{{ structureQuestion }}</h3>
+            <h3 tabindex="-1">{{ structureQuestion }}</h3>
             <span v-if="reviewStructureQuestionIds.has(structureQuestion)" class="rubric-part__review-tag">需重新确认结构</span>
           </header>
           <slot name="structure" :question-id="structureQuestion" />
@@ -767,7 +836,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               variant="secondary"
               :disabled="structureButtonState(group).disabled"
               :title="structureButtonState(group).reason || undefined"
-              @click="emit('update:structureQuestion', group.reference.question_id)"
+              @click="openQuestionStructure(group.reference.question_id)"
             >继续调整</AppButton>
             <AppButton
               type="button"
@@ -787,118 +856,36 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             {{ requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
           </span>
           <AppButton
-            v-if="structureEditable && isFirstStructureGroup(group)"
+            v-if="structureEditable && solutionQuestionTypes.has(group.reference.question_type)"
             type="button"
             size="small"
-            variant="ghost"
+            variant="secondary"
             class="rubric-part__structure-button"
+            :aria-label="`${group.title} 调整结构`"
             :disabled="structureButtonState(group).disabled"
             :title="structureButtonState(group).reason || undefined"
-            @click="emit('update:structureQuestion', group.reference.question_id)"
-          >调整 {{ group.reference.question_id }} 结构</AppButton>
+            @click="openQuestionStructure(group.reference.question_id)"
+          >调整结构</AppButton>
           <span
-            v-if="structureEditable && isFirstStructureGroup(group) && blockedStructureQuestionIds.has(group.reference.question_id)"
+            v-if="structureEditable && solutionQuestionTypes.has(group.reference.question_type) && blockedStructureQuestionIds.has(group.reference.question_id)"
             class="rubric-part__structure-reason"
           >{{ structureBlockedReason }}</span>
         </header>
         <div v-if="group.objective" class="rubric-part__rules">
           <strong>答对得满分，答错得 0 分</strong><span>接受等价答案，不要求过程。</span>
         </div>
-        <details v-else class="rubric-part__reference" @toggle="toggleReference(group.key, $event)">
-          <summary>参考解答与补充规则</summary>
-          <div v-if="!groupLocked(group)" class="rubric-part__rules">
-            <template v-if="requiresProcess(group.reference)">
-              <strong>按完成程度给整数分</strong>
-              <span>完整或等价完成得本块满分；部分完成保留有效成果，同一错误不重复扣分。</span>
-              <span class="rubric-part__answer-cap">本小问只有正确答案、无有效过程：{{ group.reference.answer_only_max_score ?? 1 }} 分</span>
-              <span>有有效过程或已完成的独立求值目标时，按对应块给分。</span>
-            </template>
-            <template v-else><strong>{{ group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong><span>不套用“仅答案 1 分”的过程题规则。</span></template>
-            <span>{{ group.rows.every(row => row.allow_alternative_methods !== false) ? '允许其他正确解法。' : '部分评分块限定方法，同一方法的等价表达仍可得分。' }}</span>
-          </div>
-          <template v-if="openReferences.has(group.key)">
-            <div v-if="group.reference.standard_answer"><strong>{{ group.rows.some(item => item.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</strong><QuestionHtmlBlock :text="group.reference.standard_answer" /></div>
-            <QuestionHtmlBlock v-for="rule in group.reference.part_deduction_rules" :key="rule" :text="rule" />
-            <QuestionHtmlBlock v-if="group.reference.require_final_answer" :text="group.reference.final_answer_rule ?? ''" />
-          </template>
-          <details v-if="!groupLocked(group)" class="rubric-part__common-editor" :data-common-row-id="group.reference.row_id">
-            <summary>编辑参考解答与小问规则</summary>
-            <div class="rubric-unit-card__fields">
-              <label>
-                <span>{{ group.rows.some(item => item.answer_kind === 'conditions') ? '参考解答与示例答案' : '标准答案' }}</span>
-                <textarea class="app-input"
-                  rows="3"
-                  data-edit-field="standard_answer"
-                  :aria-label="`${identity(group.reference)} 标准答案`"
-                  :value="group.reference.standard_answer"
-                  :disabled="disabled"
-                  @input="textEdit(group.reference, 'standard_answer', $event)"
-                  @change="textEdit(group.reference, 'standard_answer', $event)"
-                />
-              </label>
-              <label>
-                <span>等价答案（每行一个）</span>
-                <textarea class="app-input"
-                  rows="3"
-                  data-edit-field="accepted_answers"
-                  :aria-label="`${identity(group.reference)} 等价答案`"
-                  :value="group.reference.accepted_answers.join('\n')"
-                  :disabled="disabled"
-                  @change="acceptedEdit(group.reference, $event)"
-                />
-              </label>
-              <label>
-                <span>小问统一扣分规则</span>
-                <textarea class="app-input"
-                  rows="3"
-                  data-edit-field="part_deduction_rules"
-                  :aria-label="`${group.reference.question_id} ${group.reference.part_id} 小问统一扣分规则`"
-                  :value="group.reference.part_deduction_rules.join('\n')"
-                  :disabled="disabled"
-                  @change="listEdit(group.reference, 'part_deduction_rules', $event)"
-                />
-              </label>
-            </div>
-            <div class="rubric-ledger__policy">
-              <div class="rubric-ledger__policy-heading">
-                <strong>评分单元策略</strong>
-                <span>{{ isObjective(group.reference) ? '客观判定 · 答案正确得满分' : requiresProcess(group.reference) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
-                <span v-if="group.reference.match_rule">{{ group.reference.match_rule }}</span>
-              </div>
-              <TCheckbox class="rubric-ledger__policy-check" data-edit-field="require_final_answer" :aria-label="`${group.reference.question_id} ${group.reference.part_id} 要求最终答案`" :checked="group.reference.require_final_answer === true" :disabled="disabled" @change="checked => policyRequiredEdit(group.reference, checked)">
-
-                要求最终答案
-              </TCheckbox>
-              <label v-if="requiresProcess(group.reference)">
-                <span>仅答案最高分</span>
-                <input class="app-input"
-                  type="number"
-                  step="any"
-                  data-edit-field="answer_only_max_score"
-                  :aria-label="`${group.reference.question_id} ${group.reference.part_id} 仅答案最高分`"
-                  :value="group.reference.answer_only_max_score ?? ''"
-                  :aria-invalid="scoreErrors[`${group.reference.row_id}:policy`] ? 'true' : 'false'"
-                  :disabled="disabled"
-                  @change="policyNumberEdit(group.reference, $event)"
-                >
-                <small v-if="scoreErrors[`${group.reference.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
-                  {{ scoreErrors[`${group.reference.row_id}:policy`] }}
-                </small>
-              </label>
-              <label class="rubric-ledger__policy-rule">
-                <span>最终答案规则</span>
-                <textarea class="app-input"
-                  rows="2"
-                  data-edit-field="final_answer_rule"
-                  :aria-label="`${group.reference.question_id} ${group.reference.part_id} 最终答案规则`"
-                  :value="group.reference.final_answer_rule"
-                  :disabled="disabled"
-                  @change="policyRuleEdit(group.reference, $event)"
-                />
-              </label>
-            </div>
-          </details>
-        </details>
+        <button
+          v-else
+          type="button"
+          class="rubric-part__reference"
+          aria-controls="rubric-detail"
+          :aria-expanded="detailSelected(group.key, null)"
+          @click="toggleDetail(group.key, null, $event)"
+          @keydown.esc.stop="closeDetail()"
+        >
+          <ChevronRight class="rubric-detail-chevron" :size="14" aria-hidden="true" />
+          参考解答与补充规则
+        </button>
         <div class="rubric-part__steps">
       <div class="rubric-part__col-head" aria-hidden="true">
         <span>{{ group.objective ? '题号' : '步骤' }}</span>
@@ -906,44 +893,29 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         <span v-if="group.objective">标准答案</span>
         <span v-if="group.objective">接受答案</span>
         <span v-if="group.objective">也算达成</span>
-        <span v-if="!groupLocked(group)">分值</span>
+        <span v-if="!groupLocked(group)" class="rubric-part__score-label">分值</span>
       </div>
       <article
         v-for="row in group.rows"
         :key="row.row_id"
         class="rubric-unit-card"
-        :class="{
-          'rubric-unit-card--objective': isObjective(row),
-          'rubric-unit-card--editing': editingRowId === row.row_id,
-        }"
+        :class="{ 'rubric-unit-card--editing': detailEditing && detailSelected(group.key, row.row_id) }"
         :data-row-id="row.row_id"
       >
-        <div v-show="editingRowId !== row.row_id" class="rubric-unit-card__preview-wrap">
         <button
           type="button"
           class="rubric-unit-card__preview"
-          :aria-controls="editorId(row.row_id)"
-          aria-expanded="false"
-          :aria-label="`${identity(row)}，${row.score === null ? '分值待确定' : `${row.score} 分`}，${disabled || scoreLocked(row) ? '点击查看' : '点击编辑'}`"
-          @click="openEditor(row.row_id)"
+          aria-controls="rubric-detail"
+          :aria-expanded="detailSelected(group.key, row.row_id)"
+          :aria-label="`${identity(row)} ${compactPreview(row.core_goal, '未提供评分点')}`"
+          @click="toggleDetail(group.key, row.row_id, $event)"
+          @keydown.esc.stop="closeDetail()"
         >
-          <span class="rubric-unit-card__preview-header">
-            <span class="rubric-unit-card__identity">
-              <strong>{{ group.objective ? row.question_id : row.step_id }}</strong>
-            </span>
-            <span class="rubric-unit-card__goal" :title="compactPreview(row.core_goal, '未提供评分点')">
-              <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
-            </span>
+          <ChevronRight class="rubric-detail-chevron" :size="14" aria-hidden="true" />
+          <strong class="rubric-unit-card__identity">{{ group.objective ? row.question_id : row.step_id }}</strong>
+          <span class="rubric-unit-card__goal" :title="compactPreview(row.core_goal, '未提供评分点')">
+            <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
             <span v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-kind">按条件判对</span>
-            <span
-              v-if="!group.objective && row.required_elements.length"
-              class="rubric-unit-card__preview-conditions"
-              :title="compactPreview(row.required_elements)"
-            >{{ row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成' }}：<QuestionHtmlBlock :text="compactPreview(row.required_elements)" inline /></span>
-            <span
-              v-if="!group.objective && ((row.equivalent_rules?.length ?? 0) > 0 || row.deduction_rules.length > 0)"
-              class="rubric-unit-card__preview-counts"
-            ><span v-if="row.equivalent_rules?.length">也算达成 {{ row.equivalent_rules.length }} 条</span><span v-if="row.deduction_rules.length">不算达成 {{ row.deduction_rules.length }} 条</span></span>
           </span>
           <span v-if="group.objective" class="rubric-unit-card__preview-fields">
             <span
@@ -954,7 +926,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
               <QuestionHtmlBlock :title="compactPreview(row.standard_answer)" :text="compactPreview(row.standard_answer)" inline />
             </span>
             <span class="rubric-unit-card__preview-field rubric-field--required">
-              <span class="sr-only">{{ group.objective ? '接受答案' : '得分依据' }}</span>
+              <span class="sr-only">接受答案</span>
               <span :title="compactPreview(row.required_elements)">
                 <QuestionHtmlBlock :text="compactPreview(row.required_elements)" inline />
               </span>
@@ -970,214 +942,219 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
             </span>
           </span>
         </button>
-        <span v-if="quickScoreEditable(row)" class="rubric-unit-card__quick-score">
-          <span v-if="!group.objective" class="rubric-unit-card__quick-score-max">最高</span>
-          <span class="rubric-unit-card__quick-score-field">
-            <input class="app-input"
-              type="number"
-              step="any"
-              :aria-label="`${identity(row)} 分值（快速修改）`"
-              :value="scoreDrafts[row.row_id] ?? row.score"
-              :aria-invalid="scoreErrors[row.row_id] ? 'true' : 'false'"
-              @input="numberEdit(row, $event)"
-              @change="numberEdit(row, $event)"
-              @keydown.enter.prevent="blurQuickScore"
-            >
-            <small v-if="scoreErrors[row.row_id]" class="rubric-ledger__field-error" role="alert">
-              {{ scoreErrors[row.row_id] }}
-            </small>
-          </span>
-        </span>
-        <strong v-else-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${group.objective ? '' : '最高 '}${row.score} 分` }}</strong>
-        </div>
-
-        <section
-          v-show="editingRowId === row.row_id"
-          :id="editorId(row.row_id)"
-          class="rubric-unit-card__editor"
-          :aria-label="`${identity(row)} 编辑区`"
-          @keydown.esc.stop="closeEditor(row.row_id)"
-          @pointerdown="editorPointerDown"
-          @click="editorBlankClick(row.row_id, $event)"
+        <input v-if="quickScoreEditable(row)" class="app-input rubric-unit-card__score"
+          type="number"
+          step="any"
+          data-edit-field="score"
+          :aria-label="`${identity(row)} 分值（快速修改）`"
+          :value="scoreDrafts[row.row_id] ?? row.score"
+          :aria-invalid="scoreErrors[row.row_id] ? 'true' : 'false'"
+          :aria-describedby="scoreErrors[row.row_id] ? `rubric-score-error-${row.row_id}` : undefined"
+          @input="numberEdit(row, $event)"
+          @change="numberEdit(row, $event)"
+          @keydown.enter.prevent="blurQuickScore"
         >
-          <template v-if="openedEditors.has(row.row_id)">
-          <header class="rubric-unit-card__editor-header">
-            <span class="rubric-unit-card__identity">
-              <strong>{{ group.objective ? row.question_id : row.step_id }}</strong>
-              <span>{{ row.part_label }}</span>
-            </span>
-            <label v-if="goalEditable(row)" class="rubric-unit-card__goal rubric-unit-card__goal--edit">
-              <span class="sr-only">评分点</span>
-              <textarea class="app-input"
-                rows="1"
-                data-edit-field="core_goal"
-                :aria-label="`${identity(row)} 评分点`"
-                :value="goalDrafts[row.row_id] ?? row.core_goal"
-                :aria-invalid="scoreErrors[`${row.row_id}:goal`] ? 'true' : 'false'"
-                :disabled="disabled || scoreLocked(row)"
-                @input="goalEdit(row, $event)"
-                @change="goalEdit(row, $event)"
-              />
-              <small v-if="scoreErrors[`${row.row_id}:goal`]" class="rubric-ledger__field-error" role="alert">
-                {{ scoreErrors[`${row.row_id}:goal`] }}
-              </small>
-            </label>
-            <span v-else class="rubric-unit-card__goal" :title="compactPreview(row.core_goal, '未提供评分点')">
-              <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
-            </span>
-            <label v-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score">
-              <span>分值</span>
-              <input class="app-input"
-                type="number"
-                step="any"
-                data-edit-field="score"
-                :aria-label="`${identity(row)} 分值`"
-                :value="scoreDrafts[row.row_id] ?? row.score"
-                :aria-invalid="scoreErrors[row.row_id] ? 'true' : 'false'"
-                :disabled="disabled || scoreLocked(row)"
-                @input="numberEdit(row, $event)"
-                @change="numberEdit(row, $event)"
-              >
-              <small v-if="scoreErrors[row.row_id]" class="rubric-ledger__field-error" role="alert">
-                {{ scoreErrors[row.row_id] }}
-              </small>
-            </label>
-            <span class="rubric-unit-card__collapse-hint" aria-hidden="true">点击空白处收起 · Esc</span>
-          </header>
-
-          <p v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-note">按条件判对，参考答案只是示例。满足全部条件即可得分。</p>
-          <div class="rubric-unit-card__fields">
-            <label v-if="group.objective && firstRowIds.has(row.row_id)">
-              <span>{{ row.answer_kind === 'conditions' ? '参考答案示例' : '标准答案' }}</span>
-              <textarea class="app-input"
-                rows="3"
-                data-edit-field="standard_answer"
-                :aria-label="`${identity(row)} 标准答案`"
-                :value="row.standard_answer"
-                :disabled="disabled || scoreLocked(row)"
-                @input="textEdit(row, 'standard_answer', $event)"
-                @change="textEdit(row, 'standard_answer', $event)"
-              />
-            </label>
-            <component
-              :is="isObjective(row) ? 'div' : 'details'"
-              class="rubric-unit-card__rules-fold"
-              :class="{ 'rubric-unit-card__rules-fold--flat': isObjective(row) }"
-            >
-              <summary v-if="!isObjective(row)">{{ rulesFoldSummary(row) }}</summary>
-            <label>
-              <span>{{ row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成' }}</span>
-              <textarea class="app-input"
-                rows="2"
-                data-edit-field="required_elements"
-                :aria-label="`${identity(row)} ${row.answer_kind === 'conditions' ? '判对条件' : '怎样算达成'}`"
-                placeholder="卷面上写出什么就算做到这一步"
-                :value="row.required_elements.join('\n')"
-                :disabled="disabled || scoreLocked(row)"
-                @change="listEdit(row, 'required_elements', $event)"
-              />
-            </label>
-            <label>
-              <span>也算达成</span>
-              <textarea class="app-input"
-                rows="2"
-                data-edit-field="equivalent_rules"
-                :aria-label="`${identity(row)} 也算达成`"
-                placeholder="其他也给分的写法，每行一条"
-                :value="(row.equivalent_rules ?? []).join('\n')"
-                :disabled="disabled || scoreLocked(row)"
-                @change="listEdit(row, 'equivalent_rules', $event)"
-              />
-            </label>
-            <label>
-              <span>不算达成</span>
-              <textarea class="app-input"
-                rows="2"
-                data-edit-field="deduction_rules"
-                :aria-label="`${identity(row)} 不算达成`"
-                placeholder="看起来像但不给分的写法，每行一条"
-                :value="row.deduction_rules.join('\n')"
-                :disabled="disabled || scoreLocked(row)"
-                @change="listEdit(row, 'deduction_rules', $event)"
-              />
-            </label>
-            </component>
-            <label v-if="group.objective && firstRowIds.has(row.row_id)">
-              <span>等价答案（每行一个）</span>
-              <textarea class="app-input"
-                rows="3"
-                data-edit-field="accepted_answers"
-                :aria-label="`${identity(row)} 等价答案`"
-                :value="row.accepted_answers.join('\n')"
-                :disabled="disabled || scoreLocked(row)"
-                @change="acceptedEdit(row, $event)"
-              />
-            </label>
-            <label v-if="group.objective && firstRowIds.has(row.row_id)">
-              <span>小问统一扣分规则</span>
-              <textarea class="app-input"
-                rows="3"
-                data-edit-field="part_deduction_rules"
-                :aria-label="`${row.question_id} ${row.part_id} 小问统一扣分规则`"
-                :value="row.part_deduction_rules.join('\n')"
-                :disabled="disabled || scoreLocked(row)"
-                @change="listEdit(row, 'part_deduction_rules', $event)"
-              />
-            </label>
-          </div>
-
-          <div v-if="group.objective && firstRowIds.has(row.row_id)" class="rubric-ledger__policy">
-            <div class="rubric-ledger__policy-heading">
-              <strong>评分单元策略</strong>
-              <span>{{ isObjective(row) ? '客观判定 · 答案正确得满分' : requiresProcess(row) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
-              <span v-if="row.match_rule">{{ row.match_rule }}</span>
-            </div>
-            <TCheckbox class="rubric-ledger__policy-check" data-edit-field="require_final_answer" :aria-label="`${row.question_id} ${row.part_id} 要求最终答案`" :checked="row.require_final_answer === true" :disabled="disabled || scoreLocked(row)" @change="checked => policyRequiredEdit(row, checked)">
-
-              要求最终答案
-            </TCheckbox>
-            <label v-if="requiresProcess(row)">
-              <span>仅答案最高分</span>
-              <input class="app-input"
-                type="number"
-                step="any"
-                data-edit-field="answer_only_max_score"
-                :aria-label="`${row.question_id} ${row.part_id} 仅答案最高分`"
-                :value="row.answer_only_max_score ?? ''"
-                :aria-invalid="scoreErrors[`${row.row_id}:policy`] ? 'true' : 'false'"
-                :disabled="disabled || scoreLocked(row)"
-                @change="policyNumberEdit(row, $event)"
-              >
-              <small v-if="scoreErrors[`${row.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
-                {{ scoreErrors[`${row.row_id}:policy`] }}
-              </small>
-            </label>
-            <label class="rubric-ledger__policy-rule">
-              <span>最终答案规则</span>
-              <textarea class="app-input"
-                rows="2"
-                data-edit-field="final_answer_rule"
-                :aria-label="`${row.question_id} ${row.part_id} 最终答案规则`"
-                :value="row.final_answer_rule"
-                :disabled="disabled || scoreLocked(row)"
-                @change="policyRuleEdit(row, $event)"
-              />
-            </label>
-          </div>
-          </template>
-        </section>
+        <strong v-else-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${row.score} 分` }}</strong>
+        <small v-if="quickScoreEditable(row) && scoreErrors[row.row_id]" class="rubric-ledger__field-error rubric-unit-card__error"
+          :id="`rubric-score-error-${row.row_id}`" role="alert"
+        >{{ scoreErrors[row.row_id] }}</small>
       </article>
         </div>
         </template>
       </section>
     </div>
+
+    <aside
+      id="rubric-detail"
+      ref="detailPanel"
+      class="rubric-ledger__detail"
+      aria-labelledby="rubric-detail-title"
+      @keydown.esc.stop="closeDetail(true)"
+    >
+      <header class="rubric-detail__header">
+        <h3 id="rubric-detail-title" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
+        <AppButton v-if="detail" type="button" size="small" variant="ghost" @click="closeDetail(true)">收起</AppButton>
+      </header>
+      <p v-if="!detail" class="rubric-detail__empty">选择参考解答或评分点查看。</p>
+      <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">
+        <QuestionHtmlBlock
+          v-if="detail.row && (!detailEditing || !goalEditable(detail.row))"
+          class="rubric-detail__goal"
+          :text="detail.row.core_goal || '未提供评分点'"
+          typeset-text
+        />
+        <div class="rubric-detail__subheading">
+          <h4>{{ detail.row ? '达成规则' : '参考解答与补充规则' }}</h4>
+          <AppButton
+            v-if="detailWritable"
+            type="button"
+            size="small"
+            variant="ghost"
+            :aria-label="detailEditing ? '完成编辑' : detail.row ? '编辑评分点与达成规则' : '编辑参考解答与小问规则'"
+            :disabled="disabled && !detailEditing"
+            @click="toggleDetailEditing"
+          >{{ detailEditing ? '完成编辑' : '编辑' }}</AppButton>
+        </div>
+        <p v-if="detail.row && detailUsesConditions" class="rubric-detail__condition">
+          按条件判对，参考答案只是示例。满足全部条件即可得分。
+        </p>
+
+        <div v-if="detailEditing && detailWritable" class="rubric-detail__fields">
+          <label v-if="detail.row && goalEditable(detail.row)">
+            <span>评分点</span>
+            <textarea class="app-input" rows="2"
+              data-edit-field="core_goal"
+              :aria-label="`${identity(detail.row)} 评分点`"
+              :value="goalDrafts[detail.row.row_id] ?? detail.row.core_goal"
+              :aria-invalid="scoreErrors[`${detail.row.row_id}:goal`] ? 'true' : 'false'"
+              :disabled="disabled"
+              @input="goalEdit(detail.row, $event)"
+              @change="goalEdit(detail.row, $event)"
+            />
+            <small v-if="scoreErrors[`${detail.row.row_id}:goal`]" class="rubric-ledger__field-error" role="alert">
+              {{ scoreErrors[`${detail.row.row_id}:goal`] }}
+            </small>
+          </label>
+          <label v-if="commonDetailRow">
+            <span>{{ detailUsesConditions ? '参考解答与示例答案' : '标准答案' }}</span>
+            <textarea class="app-input" rows="3"
+              data-edit-field="standard_answer"
+              :aria-label="`${identity(commonDetailRow)} 标准答案`"
+              :value="commonDetailRow.standard_answer"
+              :disabled="disabled"
+              @input="textEdit(commonDetailRow, 'standard_answer', $event)"
+              @change="textEdit(commonDetailRow, 'standard_answer', $event)"
+            />
+          </label>
+          <template v-if="detail.row">
+            <label>
+              <span>{{ detailUsesConditions ? '判对条件' : '怎样算达成' }}</span>
+              <textarea class="app-input" rows="2"
+                data-edit-field="required_elements"
+                :aria-label="`${identity(detail.row)} ${detailUsesConditions ? '判对条件' : '怎样算达成'}`"
+                placeholder="卷面上写出什么就算做到这一步"
+                :value="detail.row.required_elements.join('\n')"
+                :disabled="disabled"
+                @change="listEdit(detail.row, 'required_elements', $event)"
+              />
+            </label>
+            <label>
+              <span>也算达成</span>
+              <textarea class="app-input" rows="2"
+                data-edit-field="equivalent_rules"
+                :aria-label="`${identity(detail.row)} 也算达成`"
+                placeholder="其他也给分的写法，每行一条"
+                :value="(detail.row.equivalent_rules ?? []).join('\n')"
+                :disabled="disabled"
+                @change="listEdit(detail.row, 'equivalent_rules', $event)"
+              />
+            </label>
+            <label>
+              <span>不算达成</span>
+              <textarea class="app-input" rows="2"
+                data-edit-field="deduction_rules"
+                :aria-label="`${identity(detail.row)} 不算达成`"
+                placeholder="看起来像但不给分的写法，每行一条"
+                :value="detail.row.deduction_rules.join('\n')"
+                :disabled="disabled"
+                @change="listEdit(detail.row, 'deduction_rules', $event)"
+              />
+            </label>
+          </template>
+          <template v-if="commonDetailRow">
+            <label>
+              <span>等价答案（每行一个）</span>
+              <textarea class="app-input" rows="3"
+                data-edit-field="accepted_answers"
+                :aria-label="`${identity(commonDetailRow)} 等价答案`"
+                :value="commonDetailRow.accepted_answers.join('\n')"
+                :disabled="disabled"
+                @change="acceptedEdit(commonDetailRow, $event)"
+              />
+            </label>
+            <label>
+              <span>小问统一扣分规则</span>
+              <textarea class="app-input" rows="3"
+                data-edit-field="part_deduction_rules"
+                :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 小问统一扣分规则`"
+                :value="commonDetailRow.part_deduction_rules.join('\n')"
+                :disabled="disabled"
+                @change="listEdit(commonDetailRow, 'part_deduction_rules', $event)"
+              />
+            </label>
+            <div class="rubric-ledger__policy">
+              <div class="rubric-ledger__policy-heading">
+                <strong>评分单元策略</strong>
+                <span>{{ isObjective(commonDetailRow) ? '客观判定 · 答案正确得满分' : requiresProcess(commonDetailRow) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
+                <span v-if="commonDetailRow.match_rule">{{ commonDetailRow.match_rule }}</span>
+              </div>
+              <TCheckbox
+                class="rubric-ledger__policy-check"
+                data-edit-field="require_final_answer"
+                :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 要求最终答案`"
+                :checked="commonDetailRow.require_final_answer === true"
+                :disabled="disabled"
+                @change="checked => policyRequiredEdit(commonDetailRow!, checked)"
+              >要求最终答案</TCheckbox>
+              <label v-if="requiresProcess(commonDetailRow)">
+                <span>仅答案最高分</span>
+                <input class="app-input" type="number" step="any"
+                  data-edit-field="answer_only_max_score"
+                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 仅答案最高分`"
+                  :value="commonDetailRow.answer_only_max_score ?? ''"
+                  :aria-invalid="scoreErrors[`${commonDetailRow.row_id}:policy`] ? 'true' : 'false'"
+                  :disabled="disabled"
+                  @change="policyNumberEdit(commonDetailRow, $event)"
+                >
+                <small v-if="scoreErrors[`${commonDetailRow.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
+                  {{ scoreErrors[`${commonDetailRow.row_id}:policy`] }}
+                </small>
+              </label>
+              <label>
+                <span>最终答案规则</span>
+                <textarea class="app-input" rows="2"
+                  data-edit-field="final_answer_rule"
+                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 最终答案规则`"
+                  :value="commonDetailRow.final_answer_rule"
+                  :disabled="disabled"
+                  @change="policyRuleEdit(commonDetailRow, $event)"
+                />
+              </label>
+            </div>
+          </template>
+        </div>
+        <template v-else>
+          <dl v-if="detailRules.length" class="rubric-detail__rules">
+            <div v-for="section in detailRules" :key="section.label">
+              <dt>{{ section.label }}</dt>
+              <dd>
+                <QuestionHtmlBlock v-if="section.items.length === 1" :text="section.items[0]!" />
+                <ul v-else>
+                  <li v-for="(item, index) in section.items" :key="index">
+                    <QuestionHtmlBlock :text="item" />
+                  </li>
+                </ul>
+              </dd>
+            </div>
+          </dl>
+          <div v-if="!detail.row && !groupLocked(detail.group)" class="rubric-detail__policy-summary">
+            <template v-if="requiresProcess(detail.group.reference)">
+              <strong>按完成程度给整数分</strong>
+              <p>完整或等价完成得本块满分。部分完成保留有效成果，同一错误不重复扣分。</p>
+              <p class="rubric-part__answer-cap">只有正确答案、无有效过程给 {{ detail.group.reference.answer_only_max_score ?? 1 }} 分。</p>
+              <p>有有效过程或已完成的独立求值目标时，按对应块给分。</p>
+            </template>
+            <template v-else>
+              <strong>{{ detail.group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong>
+              <p>不套用“仅答案 1 分”的过程题规则。</p>
+            </template>
+            <p>{{ detail.group.rows.every(row => row.allow_alternative_methods !== false) ? '允许其他正确解法。' : '部分评分块限定方法，同一方法的等价表达仍可得分。' }}</p>
+          </div>
+        </template>
+      </div>
+    </aside>
+    </div>
       </div>
     </div>
   </section>
 </template>
-
-<style scoped>
-.rubric-part__reference summary {
-  scroll-margin-block-start: calc(var(--config-page-header-height, 0px) + var(--rubric-toolbar-height, 0px) + var(--space-3));
-}
-</style>

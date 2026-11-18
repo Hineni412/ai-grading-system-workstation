@@ -126,7 +126,9 @@ describe('ConfigSaveResult', () => {
     await settle()
     expect(loader).toHaveBeenCalledExactlyOnceWith(7)
 
-    mounted.host.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')!.click()
+    mounted.host.querySelector<HTMLButtonElement>('.rubric-part__reference')!.click()
+    await nextTick()
+    mounted.host.querySelector<HTMLButtonElement>('button[aria-label="编辑参考解答与小问规则"]')!.click()
     await nextTick()
     const answer = mounted.host.querySelector<HTMLTextAreaElement>('[aria-label="Q12 P1 S1 标准答案"]')!
     answer.focus()
@@ -164,6 +166,8 @@ describe('ConfigSaveResult', () => {
     const mounted = await mountView({ saver, loader,
       initialEditor: unknown, originalScores: true })
     mounted.host.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')!.click()
+    await nextTick()
+    mounted.host.querySelector<HTMLButtonElement>('button[aria-label="编辑评分点与达成规则"]')!.click()
     await nextTick()
     const answer = mounted.host.querySelector<HTMLTextAreaElement>('[aria-label="Q12 P1 S1 标准答案"]')!
     answer.value = '本地答案'
