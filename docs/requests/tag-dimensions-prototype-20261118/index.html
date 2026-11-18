@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>题库按标签与班级选择 · 桌面原型</title>
+  <link rel="stylesheet" href="../../../frontend/src/styles/tokens.css">
+  <link rel="stylesheet" href="../../../frontend/src/styles/base.css">
+  <link rel="stylesheet" href="preview.css">
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <main>
+    <header class="page-heading">
+      <h1><span>题库管理</span><i aria-hidden="true">/</i>按标签</h1>
+      <div class="meta">桌面原型 · 示例数据 <a href="#compare">看班级选择对照 ↓</a></div>
+    </header>
+    <section class="workspace" aria-label="题库按标签">
+      <aside>
+        <div class="scope">
+          <p>本学期 6 场考试 + 已发布训练</p>
+          <div class="class-field"><span>班级</span><div class="app-segmented single" role="radiogroup" aria-label="章节学情班级"></div></div>
+          <div class="legend"><span>明显薄弱</span><span>还不稳</span><span>较稳定</span><span>证据不足</span></div>
+        </div>
+        <div class="chapter-heading"><b>章节</b><small>题库题数</small></div>
+        <div id="chapters"></div>
+        <div class="mastery"><span>本章需关注</span><b id="attention"></b></div>
+      </aside>
+      <section class="bank">
+        <div class="tag-layout">
+          <div class="dimensions" role="tablist" aria-label="标签维度"></div>
+          <section id="tags" role="tabpanel" tabindex="0">
+            <div class="tag-tools">
+              <button id="clear-dim" class="all-chip" type="button">全部</button>
+              <small id="range-hint"></small>
+              <input type="search" id="search" aria-label="搜索标签">
+            </div>
+            <div id="tag-list"></div>
+          </section>
+        </div>
+        <div class="selected-row" id="selection" hidden></div>
+        <section class="matches" aria-label="筛选结果">
+          <header><h2>筛选结果</h2><span id="total" role="status"></span></header>
+          <ol id="questions"></ol>
+        </section>
+      </section>
+    </section>
+
+    <section id="compare" aria-labelledby="compare-title">
+      <header class="section-heading"><h2 id="compare-title">班级选择对照</h2><small>两处操作分别试选</small></header>
+      <div class="comparison">
+        <section>
+          <h3>题库 · 查看学情</h3>
+          <div class="class-field"><span>班级</span><div class="app-segmented single" role="radiogroup" aria-label="对照示例的学情班级"></div></div>
+          <p id="single-result"></p>
+        </section>
+        <section>
+          <h3>班级组卷</h3>
+          <div class="class-field multi"><span>班级（可多选）</span>
+            <div role="group" aria-label="组卷班级">
+              <label><input type="checkbox" id="all-classes">全选</label>
+              <label><input type="checkbox" value="9班">9班</label>
+              <label><input type="checkbox" value="10班">10班</label>
+            </div>
+          </div>
+          <p><strong id="multi-result" role="status"></strong><span class="rule">至少保留一个班</span></p>
+        </section>
+      </div>
+    </section>
+  </main>
+  <nav class="switcher" aria-label="原型方案">
+    <span>原型方案</span>
+    <button type="button" data-variant="A">A 直线页签</button>
+    <button type="button" data-variant="B">B 浅底色块</button>
+    <button type="button" data-variant="C">C 左侧目录</button>
+  </nav>
+</body>
+</html>
