@@ -178,9 +178,12 @@ class SemesterMasteryUpdates:
                     service, profile, assessment_rows=assessment_rows, volume_id=volume)
                 # Format pages from this same prepared publication, before any
                 # compression or write. No fresh profile reads or second publish.
+                from backend.api.routers.assembly import semester_assembly_responses
                 from backend.api.routers.training import semester_page_responses
                 from backend.students.exam_evidence import student_key_step_pages
-                rows = []
+                rows = list(semester_assembly_responses(
+                    service, volume, profile=profile, mastery=values,
+                    projections=projections, causes=assembly_data))
                 for sid, detail in student_key_step_pages(
                         service, volume, resolved.students, assessment_rows, projections=projections):
                     context.raise_if_cancelled()

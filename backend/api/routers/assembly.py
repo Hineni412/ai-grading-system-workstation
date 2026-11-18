@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import pickle
 import re
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -67,6 +70,9 @@ _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 # question-bank commit generation, stored as pickle bytes with single-flight.
 _ASSISTANT_CACHE = ResultCache(limit=16)
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8)
+_PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v1"
+_PUBLISHED_DEFAULT_CANDIDATES = "assembly-default-candidates-v1"
+_DEFAULT_ASSEMBLY_SELECTION = (1, 8, 3, "handout")
 
 
 def _uploaded_generation(service) -> tuple:
@@ -85,24 +91,59 @@ def _refresh_headers(refreshing: bool) -> dict[str, str] | None:
     return {"X-Data-Refreshing": "1"} if refreshing else None
 
 
+def _assembly_publication(service, volume_id: str, expected: str | None):
+    identity = publication_identity(
+        service.question_bank_db_path, volume_id,
+        read_connection=getattr(service, "question_bank_connection", None),
+    )
+    if expected is not None and (identity is None or expected != identity[-1]):
+        raise ApiError(409, "assembly_publication_changed", "学情已发布新版本，请刷新考试依据。")
+    return identity
+
+
+def _exam_basis_key(service, classes, volume):
+    return (
+        service.tag_profile_cache_key(
+            scope={"mode": "class", "class_ids": classes, "use_historical_fallback": False},
+            exam_scope={"mode": "semester", "curriculum_volume_id": volume}),
+        _uploaded_generation(service),
+    )
+
+
+def _candidate_data_version(db_path):
+    return data_version_token(db_path, "materials", "training_records", "training_ops") or commit_generation(db_path)
+
+
+def _default_candidates_key(classes):
+    return f"{_PUBLISHED_DEFAULT_CANDIDATES}:{json.dumps(classes)}"
+
+
+def _read_prepared_assembly(service, volume, key, basis_key):
+    if not service.materialized_mastery:
+        return None
+    saved = service._read_semester_publication(lambda store, revision: store.read_response(
+        volume, key, revision, datetime.now(UTC), validity=json.dumps(basis_key),
+    ), volume_id=volume)
+    return None if saved is None else pickle.loads(saved[0])
+
+
 @router.post("/assistant/candidates", response_model=AssemblyAssistantResponse)
 def get_assistant_candidates(
     body: AssemblyAssistantRequest,
     diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
     read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
     recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
-    workspace: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
 ) -> AssemblyAssistantResponse | Response:
     try:
         result = compute_assistant_candidates(
             diagnosis_service=diagnosis_service,
             read_service=read_service,
             recommendations=recommendations,
-            workspace=workspace,
             class_id=body.class_id,
             class_ids=body.class_ids,
             session_ids=body.session_ids,
             curriculum_volume_id=body.curriculum_volume_id,
+            expected_publication=body.publication,
             chapter_id=body.chapter_id,
             teaching_progress_chapter_id=body.teaching_progress_chapter_id,
             target_keys=body.target_keys,
@@ -129,11 +170,11 @@ def compute_assistant_candidates(
     diagnosis_service: DiagnosisProfileService,
     read_service: QuestionBankReadService,
     recommendations: PersonalizedRecommendationModule,
-    workspace: AssemblyWorkspaceService,
     class_id: str = "",
     class_ids: list[str] | None = None,
     session_ids: list[int] | None = None,
     curriculum_volume_id: str,
+    expected_publication: str | None = None,
     chapter_id: str = "",
     teaching_progress_chapter_id: str = "",
     target_keys: list[str] | None = None,
@@ -143,6 +184,7 @@ def compute_assistant_candidates(
     exclude_exam_originals: bool = True,
     exclude_recent: bool = True,
     recent_activity_count: int = 3, purpose: str = "training",
+    prepared: tuple | None = None,
 ) -> dict:
     """Shared per-request candidate compute path."""
     difficulty_min = float(difficulty_min)
@@ -158,24 +200,21 @@ def compute_assistant_candidates(
              "use_historical_fallback": False}
     exam_scope = {"mode": "manual" if session_ids else "semester", "session_ids": session_ids,
                   "curriculum_volume_id": curriculum_volume_id}
-    key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
-    diagnosis_key = (
-        key_fn(scope=scope, exam_scope=exam_scope) if callable(key_fn) else None
-    )
-    uploaded = _uploaded_generation(diagnosis_service)
 
     def _compute() -> dict:
-        build = getattr(diagnosis_service, "build_assembly_profiles", diagnosis_service.build_profiles)
-        diagnosis = build(
-            scope=scope, exam_scope=exam_scope,
-        )
+        if prepared is None:
+            build = getattr(diagnosis_service, "build_assembly_profiles", diagnosis_service.build_profiles)
+            diagnosis = build(scope=scope, exam_scope=exam_scope)
+            published = getattr(diagnosis_service, "published_mastery_for", None)
+            mastery = published(diagnosis) if callable(published) else None
+        else:
+            diagnosis, mastery = prepared
         graded_activities = diagnosis_service.graded_activities(
             [str(item["student_id"]) for item in diagnosis.get("students", [])]
         )
-        published = getattr(diagnosis_service, "published_mastery_for", None)
-        result = shortlist_candidates(
+        return shortlist_candidates(
             diagnosis=diagnosis, read_service=read_service,
-            published_mastery=published(diagnosis) if callable(published) else None,
+            published_mastery=mastery,
             volume_id=curriculum_volume_id, chapter_id=chapter_id,
             teaching_progress_chapter_id=teaching_progress_chapter_id,
             target_keys=target_keys, question_type=question_type,
@@ -186,10 +225,24 @@ def compute_assistant_candidates(
             graded_activities=graded_activities,
             recent_activity_count=recent_activity_count, purpose=purpose,
         )
-        return result
-
-    if not callable(key_fn):
+    key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
+    if prepared is not None or not callable(key_fn):
         return _compute()
+
+    publication = _assembly_publication(diagnosis_service, curriculum_volume_id, expected_publication)
+    diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope)
+    uploaded = _uploaded_generation(diagnosis_service)
+    data_version = _candidate_data_version(read_service.db_path)
+    if (isinstance(diagnosis_service, DiagnosisProfileService)
+            and not (session_ids or chapter_id or teaching_progress_chapter_id or question_type)
+            and (difficulty_min, difficulty_max, recent_activity_count, purpose) == _DEFAULT_ASSEMBLY_SELECTION
+            and target_keys):
+        result = _read_prepared_assembly(
+            diagnosis_service, curriculum_volume_id, _default_candidates_key(class_ids),
+            (diagnosis_key, uploaded, data_version, target_keys),
+        )
+        if result is not None:
+            return result
 
     def _compute_for_cache() -> tuple[dict, bool]:
         # Quick draft can already have used stale exam evidence in this request.
@@ -207,11 +260,8 @@ def compute_assistant_candidates(
         (
             "assistant-shortlist",
             str(read_service.db_path.resolve(strict=False)),
-            data_version_token(
-                read_service.db_path,
-                "materials", "training_records", "training_ops",
-            ) or commit_generation(read_service.db_path),
-            publication_identity(read_service.db_path, curriculum_volume_id),
+            data_version,
+            publication,
             diagnosis_key,
             uploaded,
             tuple(class_ids), tuple(session_ids),
@@ -230,6 +280,53 @@ def compute_assistant_candidates(
     return result
 
 
+def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *,
+                                profile, mastery, projections, causes):
+    """Publish the shared exam basis and the usual class shortlists with the term."""
+    roster = sorted({student["class_name"] for student in service.db.students.list_students()
+                     if student.get("class_name")})
+    if not roster:
+        return
+    basis = service.assembly_exam_basis(
+        class_ids=roster, volume_id=volume, prepared_causes=causes, prepared_projections=projections)
+    yield (_PUBLISHED_EXAM_BASIS, json.dumps(_exam_basis_key(service, roster, volume)),
+           pickle.dumps(basis, pickle.HIGHEST_PROTOCOL))
+    db_path = service.question_bank_db_path
+    read_service = QuestionBankReadService(db_path, data_root=service.data_root)
+    recommendations = PersonalizedRecommendationModule(db_path=db_path, data_root=service.data_root)
+    exam_scope = {"mode": "semester", "session_ids": [], "curriculum_volume_id": volume}
+    uploaded = _uploaded_generation(service)
+    version = _candidate_data_version(db_path)
+    difficulty_min, difficulty_max, recent_activity_count, purpose = _DEFAULT_ASSEMBLY_SELECTION
+    scopes = [roster, *([name] for name in roster)] if len(roster) > 1 else [roster]
+    for classes in scopes:
+        # The pane still chooses the target. A row is read only for a matching target and rules.
+        first = min(((question["class_rate"], skill["key"])
+                     for exam in basis.view(classes)["exams"] for question in exam["questions"]
+                     if question["class_rate"] < 0.7
+                     for skill in question["skills"] if skill["in_volume"]), default=None)
+        if first is None:
+            continue
+        scope = {"mode": "class", "class_ids": classes, "use_historical_fallback": False}
+        diagnosis = service.read_semester_profile(
+            scope=scope, exam_scope=exam_scope, include_unobserved=False, prepared=(profile, mastery))
+        target_keys = [first[1]]
+        members = {str(student["student_id"]) for student in diagnosis["students"]}
+        selected_values = {key: value for key, value in mastery.items()
+                           if key[0] in members and key[1] == first[1]}
+        try:
+            result = compute_assistant_candidates(
+                diagnosis_service=service, read_service=read_service, recommendations=recommendations,
+                class_ids=classes, curriculum_volume_id=volume, target_keys=target_keys,
+                difficulty_min=difficulty_min, difficulty_max=difficulty_max,
+                recent_activity_count=recent_activity_count, purpose=purpose, prepared=(diagnosis, selected_values),
+            )
+        except (ValueError, PersonalizedRecommendationError):
+            continue
+        key = (service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope), uploaded, version, target_keys)
+        yield (_default_candidates_key(classes), json.dumps(key), pickle.dumps(result, pickle.HIGHEST_PROTOCOL))
+
+
 @router.post("/assistant/exam-questions")
 def get_assistant_exam_questions(
     body: AssemblyExamQuestionsRequest,
@@ -237,28 +334,31 @@ def get_assistant_exam_questions(
 ) -> Any:
     classes = sorted({str(item) for item in body.class_ids})
     if isinstance(service, DiagnosisProfileService):
-        key = ("assembly-exam-questions",
-               service.tag_profile_cache_key(
-                   scope={"mode": "class", "class_ids": classes,
-                          "use_historical_fallback": False},
-                   exam_scope={"mode": "semester",
-                               "curriculum_volume_id": body.curriculum_volume_id}),
-               *_uploaded_generation(service), tuple(classes),
-               str(body.curriculum_volume_id),
-               publication_identity(service.question_bank_db_path,
-                                     body.curriculum_volume_id))
+        roster = sorted(set(body.roster_class_ids)) or classes
+        volume = body.curriculum_volume_id
         try:
-            result, stale = _EXAM_QUESTIONS_CACHE.get_or_compute(
-                key, lambda: (service.assembly_exam_questions(
-                                  class_ids=classes,
-                                  volume_id=body.curriculum_volume_id),
-                              service.stale_semester_publication))
+            if not set(classes).issubset(roster):
+                raise ValueError("The selection is outside the loaded roster")
+            publication = _assembly_publication(service, volume, body.publication)
+            basis_key = _exam_basis_key(service, roster, volume)
+            basis = (_read_prepared_assembly(service, volume, _PUBLISHED_EXAM_BASIS, basis_key)
+                     if body.roster_class_ids else None)
+            if basis is None:
+                basis, stale = _EXAM_QUESTIONS_CACHE.get_or_compute(
+                    ("assembly-exam-questions", basis_key, publication),
+                    lambda: (service.assembly_exam_basis(class_ids=roster, volume_id=volume),
+                             service.stale_semester_publication))
+                if stale:
+                    service.stale_semester_publication = True
+            result = basis.view(classes)
+            if body.roster_class_ids:
+                result["publication"] = publication[-1] if publication is not None else None
+                if roster == classes:
+                    result["class_views"] = {name: basis.view([name]) for name in roster} if len(roster) > 1 else {}
         except ValueError as exc:
             raise ApiError(422, "assembly_assistant_scope_invalid", "请确认班级与教学学期") from exc
         except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
             raise ApiError(503, "assembly_assistant_unavailable", "考试依据暂时无法读取") from exc
-        if stale:
-            service.stale_semester_publication = True
         return JSONResponse(result, headers=_refresh_headers(service.stale_semester_publication))
     try:
         return service.assembly_exam_questions(class_ids=classes, volume_id=body.curriculum_volume_id)
@@ -274,9 +374,10 @@ def quick_draft(
     diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
     read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
     recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
-    workspace: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
 ) -> dict:
     rules = body.rules.model_dump()
+    if body.publication is not None:
+        _assembly_publication(diagnosis_service, body.curriculum_volume_id, body.publication)
     source_generation = commit_generation(recommendations.db_path)
     evidence = diagnosis_service.assembly_exam_questions(
         class_ids=sorted({str(item) for item in body.class_ids}),
@@ -309,7 +410,7 @@ def quick_draft(
         if keys not in pools:
             try:
                 pools[keys] = compute_assistant_candidates(diagnosis_service=diagnosis_service, read_service=read_service,
-                    recommendations=recommendations, workspace=workspace, class_ids=body.class_ids, session_ids=body.session_ids,
+                    recommendations=recommendations, class_ids=body.class_ids, session_ids=body.session_ids,
                     curriculum_volume_id=body.curriculum_volume_id, target_keys=list(keys), difficulty_max=10,
                     recent_activity_count=body.rules.recent_activity_count, purpose=body.rules.purpose)['candidates']
             except ValueError:

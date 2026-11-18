@@ -1,34 +1,55 @@
-import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
+import { computed, reactive, ref, shallowRef, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion } from '../api/assembly'
+import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion } from '../api/assembly'
 import { ApiError } from '../api/errors'
-import { displayRefreshDelay, requestWithRefresh } from '../api/display-refresh'
+import { DISPLAY_REFRESH_INTERVAL_MS, DISPLAY_REFRESH_MAX_TRIES } from '../api/display-refresh'
 
-const STORAGE_KEY = 'ai-grading:assembly-assistant-filters:v1'
 const INITIAL_PAGE_SIZE = 4
 const PAGE_SIZE = 12
+type ExamState = 'idle' | 'loading' | 'ready' | 'error'
 
 export const useAssemblyAssistantStore = defineStore('assembly-assistant', () => {
-  let previous: Partial<AssemblyAssistantRequest> = {}
-  try { previous = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {} } catch { /* Empty preferences. */ }
   const filters = reactive<AssemblyAssistantRequest>({
-    class_id: typeof previous.class_id === 'string' ? previous.class_id : '',
-    class_ids: Array.isArray(previous.class_ids) ? previous.class_ids : previous.class_id ? [previous.class_id] : [],
+    class_id: '', class_ids: [],
     session_ids: [],
     curriculum_volume_id: '', chapter_id: '', teaching_progress_chapter_id: '', target_keys: null,
     question_type: '', difficulty_min: 1, difficulty_max: 8,
     exclude_exam_originals: true, exclude_recent: true,
   })
   const result = shallowRef<AssemblyAssistantResult | null>(null)
-  const examResult = shallowRef<AssemblyExamResult | null>(null)
-  const examState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-  // 服务端按上次结果先返回并在后台重算；重算期间加入、换一题、排序、移出
-  // 保持可用（保存时服务端复查组卷规则），只有快速起草等重算完成。
-  const examRefresh = reactive({ active: false, exhausted: false })
-  const candidateRefresh = reactive({ active: false, exhausted: false })
-  const refreshing = computed(() => examRefresh.active || candidateRefresh.active)
-  const refreshMessage = computed(() => examRefresh.exhausted || candidateRefresh.exhausted
-    ? '仍在后台计算，可稍后刷新页面' : '')
+  const roster = shallowRef<string[]>([])
+  const examBatch = shallowRef<AssemblyExamBatch | null>(null)
+  const batchState = ref<ExamState>('idle')
+  const subset = shallowRef<AssemblyExamResult | null>(null)
+  const subsetFailed = ref(false)
+  const readingBatch = ref(false)
+  const readingSubset = ref(false)
+  const readingBasis = computed(() => readingBatch.value || readingSubset.value)
+  const examPublicationPending = ref(false)
+  const candidatePublicationPending = ref(false)
+  const publicationPending = computed(() => examPublicationPending.value || candidatePublicationPending.value)
+  let refreshAttempts = 0
+  const refreshMessage = ref('')
+  let subsetController: AbortController | undefined
+  const publication = computed(() => examBatch.value?.publication ?? null)
+  const includedView = computed<AssemblyExamResult | null>(() => {
+    const batch = examBatch.value
+    const classes = filters.class_ids ?? []
+    if (!batch || !classes.length) return null
+    if (classes.length === roster.value.length) return batch
+    const id = classes[0]!
+    return classes.length === 1 && batch.class_views && Object.hasOwn(batch.class_views, id)
+      ? batch.class_views[id]! : null
+  })
+  const examResult = computed(() => includedView.value ?? subset.value)
+  const examState = computed<ExamState>(() => {
+    if (batchState.value !== 'ready') return batchState.value
+    if (subsetFailed.value) return 'error'
+    if (examResult.value) return 'ready'
+    return examPublicationPending.value && !readingSubset.value ? 'idle' : 'loading'
+  })
+  const examUsable = computed(() => examState.value === 'ready'
+    && (!examPublicationPending.value || Boolean(examResult.value?.exams.length)))
   const threshold = ref(70)
   const sort = ref<'weak' | 'rate'>('weak')
   let examController: AbortController | null = null
@@ -47,7 +68,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   let controller: AbortController | null = null
   const requestKey = computed(() => JSON.stringify(filters))
   const isStale = computed(() => Boolean(result.value) && appliedKey.value !== requestKey.value)
-  const canSearch = computed(() => examState.value === 'ready' && state.value !== 'loading')
+  const canSearch = computed(() => examUsable.value && state.value !== 'loading')
   const hasMore = computed(() => visibleCount.value < (result.value?.candidates.length ?? 0))
   const selectedKey = computed(() => filters.target_keys?.[0] ?? result.value?.selected_target_keys[0] ?? '')
 
@@ -57,46 +78,85 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     serial += 1
     controller?.abort()
     loadingMore.value = false
-    Object.assign(candidateRefresh, { active: false, exhausted: false })
   }
 
   function cancelExamRead(): void {
     examSerial += 1
     examController?.abort()
-    Object.assign(examRefresh, { active: false, exhausted: false })
+    readingBatch.value = false
   }
 
   function stopReading(): void {
-    if (state.value !== 'ready' || waiting.value || refreshing.value || refreshMessage.value) appliedKey.value = ''
-    if (examState.value === 'loading' || examRefresh.active || examRefresh.exhausted) examState.value = 'idle'
+    if (state.value !== 'ready' || waiting.value || publicationPending.value) appliedKey.value = ''
+    if (readingBasis.value || examPublicationPending.value) batchState.value = 'idle'
     cancelCandidateRead()
     cancelExamRead()
+    cancelSubset()
+    examPublicationPending.value = false
+    candidatePublicationPending.value = false
     state.value = result.value ? 'ready' : 'idle'
   }
   onScopeDispose(stopReading)
 
-  function changeScope(patch: Partial<Pick<AssemblyAssistantRequest, 'class_id' | 'class_ids' | 'curriculum_volume_id' | 'chapter_id' | 'teaching_progress_chapter_id'>>): void {
-    if (Object.entries(patch).every(([key, value]) => JSON.stringify(filters[key as keyof AssemblyAssistantRequest]) === JSON.stringify(value))) return
-    if (patch.class_ids !== undefined || patch.class_id !== undefined || patch.curriculum_volume_id !== undefined) {
-      cancelExamRead()
-      examResult.value = null
-      examState.value = 'idle'
-    }
+  function cancelSubset(clear = true): void {
+    subsetController?.abort()
+    subsetController = undefined
+    readingSubset.value = false
+    if (clear) subset.value = null
+    subsetFailed.value = false
+  }
+
+  function clearCandidates(): void {
     cancelCandidateRead()
-    Object.assign(filters, patch, { target_keys: null })
-    if (patch.class_ids) filters.class_id = patch.class_ids[0] ?? ''
-    else if (patch.class_id !== undefined) filters.class_ids = patch.class_id ? [patch.class_id] : []
+    candidatePublicationPending.value = false
     result.value = null
     questions.value = []
-    previewCache.clear()
-    resultCache.clear()
+    appliedKey.value = ''
     state.value = 'idle'
     message.value = ''
+  }
+
+  function resetBasis(): void {
+    cancelExamRead()
+    cancelSubset()
+    examPublicationPending.value = false
+    examBatch.value = null
+    batchState.value = 'idle'
+    previewCache.clear()
+    resultCache.clear()
+    filters.target_keys = null
+    clearCandidates()
+  }
+
+  function setRoster(classes: string[]): void {
+    if (JSON.stringify(classes) !== JSON.stringify(roster.value)) {
+      resetBasis()
+      roster.value = [...classes]
+    }
+    selectClasses(classes)
+  }
+
+  function setVolume(volume: string): void {
+    if (volume === filters.curriculum_volume_id) return
+    filters.curriculum_volume_id = volume
+    resetBasis()
+  }
+
+  function selectClasses(ids: string[]): void {
+    const classes = roster.value.filter(id => ids.includes(id))
+    if (JSON.stringify(classes) === JSON.stringify(filters.class_ids)) return
+    cancelSubset()
+    clearCandidates()
+    filters.class_ids = classes
+    filters.class_id = classes[0] ?? ''
+    filters.target_keys = null
+    if (examBatch.value && !includedView.value) void loadSubset()
   }
 
   function cacheSignature(body: AssemblyAssistantRequest): string {
     return JSON.stringify({
       class_id: body.class_id, class_ids: body.class_ids, session_ids: body.session_ids, curriculum_volume_id: body.curriculum_volume_id,
+      publication: body.publication ?? publication.value,
       chapter_id: body.chapter_id, question_type: body.question_type,
       teaching_progress_chapter_id: body.teaching_progress_chapter_id,
       difficulty_min: body.difficulty_min, difficulty_max: body.difficulty_max,
@@ -110,6 +170,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       ...filters,
       class_ids: filters.class_ids ? [...filters.class_ids] : undefined,
       session_ids: [],
+      publication: publication.value,
       target_keys: targetKeys ? [...targetKeys] : targetKeys,
     }
   }
@@ -123,12 +184,12 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     if (selectedKey.value === key && filters.target_keys?.length === 1
       && (state.value === 'loading' || (result.value && !isStale.value && state.value === 'ready'))) return
     filters.target_keys = [key]
-    const cached = refreshing.value || refreshMessage.value ? undefined : resultCache.get(`${cacheSignature(filters)}|${key}`)
+    const cached = publicationPending.value ? undefined : resultCache.get(`${cacheSignature(filters)}|${key}`)
     await search(true, cached)
   }
 
   function scheduleSearch(delay = 250): void {
-    if (examState.value !== 'ready' || (!result.value && state.value !== 'loading' && !waiting.value)) return
+    if (!examUsable.value || (!result.value && state.value !== 'loading' && !waiting.value)) return
     cancelCandidateRead()
     state.value = result.value ? 'ready' : 'idle'
     waiting.value = true
@@ -147,7 +208,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   async function search(reusePreviews = false, cached?: AssemblyAssistantResult): Promise<void> {
-    if (examState.value !== 'ready') return
+    if (!examUsable.value) return
     cancelCandidateRead()
     const token = serial
     controller = new AbortController()
@@ -157,49 +218,35 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       resultCache.clear()
     }
     const body = requestSnapshot()
-    let key = requestKey.value
+    const key = requestKey.value
     state.value = 'loading'
     message.value = ''
-    const refreshAborted = () => signal.aborted || token !== serial || key !== requestKey.value
-    let appliedWhileRefreshing = false
-    const apply = async (value: AssemblyAssistantResult, marked: boolean) => {
-      if (marked) {
-        candidateRefresh.active = true
-        resultCache.clear()
-        if (appliedWhileRefreshing) return
-        appliedWhileRefreshing = true
-      }
+    const obsolete = () => signal.aborted || token !== serial || key !== requestKey.value
+    try {
+      let pending = false
+      const value = cached ?? await fetchAssemblyCandidates(body, signal, marked => { pending = marked })
+      if (obsolete()) return
       const count = appliedKey.value === key ? visibleCount.value : INITIAL_PAGE_SIZE
       const ids = value.candidates.slice(0, count).map(item => item.question_id)
       const resolved = await previewsFor(ids, signal)
-      if (refreshAborted()) return
-      if (!marked) rememberResult(body, value)
-      body.target_keys = filters.target_keys = [...value.selected_target_keys]
-      key = appliedKey.value = requestKey.value
+      if (obsolete()) return
+      candidatePublicationPending.value = pending
+      if (pending) resultCache.clear()
+      else rememberResult(body, value)
+      filters.target_keys = [...value.selected_target_keys]
+      appliedKey.value = requestKey.value
       result.value = value
       questions.value = resolved
       visibleCount.value = count
       state.value = 'ready'
       message.value = resolved.length < ids.length ? '部分候选题已不可用，可更新候选题重新筛选。' : ''
-    }
-    try {
-      if (cached) await apply(cached, false)
-      else await requestWithRefresh(
-        onRefreshing => fetchAssemblyCandidates(body, signal, onRefreshing),
-        {
-          apply,
-          report: (value, exhausted) => {
-            candidateRefresh.active = value && !exhausted
-            candidateRefresh.exhausted = exhausted
-          },
-          aborted: refreshAborted,
-        },
-      )
-      if (refreshAborted()) return
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, class_ids: filters.class_ids })) } catch { /* In-memory results remain usable. */ }
     } catch (error) {
-      if (refreshAborted()) return
-      candidateRefresh.active = false
+      if (obsolete()) return
+      if (error instanceof ApiError && error.code === 'assembly_publication_changed') {
+        candidatePublicationPending.value = true
+        state.value = result.value ? 'ready' : 'idle'
+        return
+      }
       state.value = 'error'
       message.value = error instanceof ApiError && error.code === 'assembly_assistant_scope_invalid'
         ? '请确认已学到的章节或专项范围，再重新查看班级学情。'
@@ -228,48 +275,91 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     finally { if (token === serial) loadingMore.value = false }
   }
 
+  async function loadSubset(): Promise<void> {
+    const batch = examBatch.value
+    const classes = filters.class_ids ?? []
+    if (!batch || includedView.value || !classes.length) return
+    cancelSubset(false)
+    const request = new AbortController()
+    subsetController = request
+    readingSubset.value = true
+    try {
+      let pending = false
+      const next = await fetchAssemblyExams(classes, filters.curriculum_volume_id, request.signal, marked => { pending = marked },
+        { roster_class_ids: roster.value, publication: batch.publication })
+      if (request.signal.aborted) return
+      if (pending) examPublicationPending.value = true
+      if (!pending || next.exams.length || !subset.value) subset.value = next
+    } catch (error) {
+      if (request.signal.aborted) return
+      if (error instanceof ApiError && error.code === 'assembly_publication_changed') examPublicationPending.value = true
+      else subsetFailed.value = true
+    } finally {
+      if (subsetController === request) readingSubset.value = false
+    }
+  }
+
   async function loadExams(): Promise<void> {
+    if (readingBatch.value) return
     cancelExamRead()
-    const classIds = [...(filters.class_ids ?? [])]
+    const classIds = roster.value
     const volumeId = filters.curriculum_volume_id
-    if (!classIds.length || !volumeId) { examState.value = 'idle'; return }
+    if (!classIds.length || !volumeId) { batchState.value = 'idle'; return }
     const token = examSerial
     examController = new AbortController()
     const signal = examController.signal
     const examAborted = () => signal.aborted || token !== examSerial
-    examRefresh.active = Boolean(examResult.value)
-    examState.value = examResult.value ? 'ready' : 'loading'
-    resultCache.clear()
-    let appliedWhileRefreshing = false
+    readingBatch.value = true
+    batchState.value = examBatch.value ? 'ready' : 'loading'
     try {
-      await requestWithRefresh(
-        onRefreshing => fetchAssemblyExams(classIds, volumeId, signal, onRefreshing),
-        {
-          apply: (value, marked) => {
-            if (marked) {
-              examRefresh.active = true
-              if (!value.exams.length || appliedWhileRefreshing) return
-              appliedWhileRefreshing = true
-            }
-            examResult.value = value
-            examState.value = 'ready'
-          },
-          report: (value, exhausted) => {
-            examRefresh.active = value && !exhausted
-            examRefresh.exhausted = exhausted
-            if (exhausted && !examResult.value) examState.value = 'error'
-          },
-          aborted: examAborted,
-        },
-        delay => displayRefreshDelay(examResult.value ? Math.max(delay, 750) : delay),
+      let pending = false
+      const value = await fetchAssemblyExams(
+        classIds, volumeId, signal, marked => { pending = marked }, { roster_class_ids: classIds },
       )
+      if (examAborted()) return
+      examPublicationPending.value = pending
+      if (pending && !value.exams.length && examBatch.value) return
+      if ((examBatch.value && value.publication !== examBatch.value.publication)
+        || (!pending && candidatePublicationPending.value)) {
+        cancelCandidateRead()
+        candidatePublicationPending.value = false
+        appliedKey.value = ''
+        state.value = result.value ? 'ready' : 'idle'
+        resultCache.clear()
+        previewCache.clear()
+      }
+      cancelSubset(false)
+      examBatch.value = value
+      batchState.value = 'ready'
+      if (!includedView.value && (!pending || value.exams.length)) void loadSubset()
     } catch {
       if (examAborted()) return
-      examState.value = 'error'
-      examRefresh.active = false
+      batchState.value = 'error'
+    } finally {
+      if (!examAborted()) readingBatch.value = false
     }
   }
 
-  return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, changeScope, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, threshold, sort, loadExams, refreshing, refreshMessage, stopReading }
+  watch([publicationPending, readingBasis, state], ([pending, reading, candidateState], _previous, onCleanup) => {
+    if (!pending) {
+      refreshAttempts = 0
+      refreshMessage.value = ''
+      return
+    }
+    if (reading || candidateState === 'loading' || batchState.value === 'error') return
+    if (refreshAttempts >= DISPLAY_REFRESH_MAX_TRIES) {
+      refreshMessage.value = '仍在后台计算，可稍后刷新页面'
+      return
+    }
+    const minimum = examResult.value?.exams.length ? 750 : 50
+    const delay = Math.min(DISPLAY_REFRESH_INTERVAL_MS, Math.max(minimum, 50 * 2 ** refreshAttempts))
+    const timer = setTimeout(() => {
+      refreshAttempts += 1
+      void loadExams()
+    }, delay)
+    onCleanup(() => clearTimeout(timer))
+  })
+
+  return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, setRoster, selectClasses, setVolume, selectSkill, scheduleSearch, search, loadMore, previewsFor,
+    examResult, examState, publication, threshold, sort, loadExams, publicationPending, refreshMessage, readingBasis, stopReading }
 })

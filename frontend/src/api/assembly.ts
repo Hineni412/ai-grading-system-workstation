@@ -118,6 +118,7 @@ export interface AssemblyAssistantRequest {
   class_ids?: string[]
   session_ids?: number[]
   curriculum_volume_id: string
+  publication?: string | null
   chapter_id: string
   teaching_progress_chapter_id?: string
   target_keys: string[] | null
@@ -150,6 +151,10 @@ export interface AssemblyExam {
   average_score: number; questions: AssemblyExamQuestion[]
 }
 export interface AssemblyExamResult { student_count: number; exams: AssemblyExam[]; target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed' }
+export interface AssemblyExamBatch extends AssemblyExamResult {
+  publication?: string | null
+  class_views?: Record<string, AssemblyExamResult>
+}
 const isCount = isNonnegativeInteger
 const isStrings = isStringArray
 const isRate = (v: unknown) => v === null || (typeof v === 'number' && v >= 0 && v <= 1)
@@ -179,17 +184,28 @@ function isExamQuestion(v: unknown): v is AssemblyExamQuestion {
     && isCount(v.cause_unclassified_count)
     && (v.cause_availability === undefined || isCauseAvailability(v.cause_availability, v.cause_unclassified_count))
 }
-export function fetchAssemblyExams(class_ids: string[], curriculum_volume_id: string, signal?: AbortSignal, onRefreshing?: (refreshing: boolean) => void): Promise<AssemblyExamResult> {
+function isAssemblyExamResult(value: unknown): value is AssemblyExamResult {
+  return isRecord(value) && isCount(value.student_count) && Array.isArray(value.exams)
+    && (value.target_kind === undefined || ['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
+    && value.exams.every(e => isRecord(e) && isPositiveInteger(e.session_id) && typeof e.title === 'string' && typeof e.date === 'string'
+      && isStrings(e.class_ids) && isCount(e.student_count) && typeof e.average_score === 'number' && Number.isFinite(e.average_score)
+      && Array.isArray(e.questions) && e.questions.every(isExamQuestion))
+}
+
+export function fetchAssemblyExams(class_ids: string[], curriculum_volume_id: string, signal?: AbortSignal,
+  onRefreshing?: (refreshing: boolean) => void,
+  basis?: { roster_class_ids: string[]; publication?: string | null },
+): Promise<AssemblyExamBatch> {
   return apiClient.request('/api/question-assembly/assistant/exam-questions', {
-    method: 'POST', readOnly: true, body: { class_ids, curriculum_volume_id }, signal, timeoutMs: 120_000,
+    method: 'POST', readOnly: true, body: { class_ids, curriculum_volume_id, ...basis }, signal, timeoutMs: 120_000,
     onResponseHeaders: refreshHeaderHandler(onRefreshing),
     decode: value => {
-      if (!isRecord(value) || !isCount(value.student_count) || !Array.isArray(value.exams)
-        || (value.target_kind !== undefined && !['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
-        || !value.exams.every(e => isRecord(e) && isPositiveInteger(e.session_id) && typeof e.title === 'string' && typeof e.date === 'string'
-          && isStrings(e.class_ids) && isCount(e.student_count) && typeof e.average_score === 'number' && Number.isFinite(e.average_score)
-          && Array.isArray(e.questions) && e.questions.every(isExamQuestion))) throw new Error('Invalid exam evidence')
-      return value as unknown as AssemblyExamResult
+      if (!isRecord(value)
+        || (value.publication != null && typeof value.publication !== 'string')
+        || (value.class_views !== undefined
+          && (!isRecord(value.class_views) || !Object.values(value.class_views).every(isAssemblyExamResult)))
+        || !isAssemblyExamResult(value)) throw new Error('Invalid exam evidence')
+      return value
     },
   })
 }

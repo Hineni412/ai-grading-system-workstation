@@ -114,6 +114,7 @@ class AssemblyAssistantRequest(_AssemblyModel):
     class_ids: list[str] = Field(default_factory=list, max_length=100)
     session_ids: list[int] = Field(default_factory=list, max_length=100)
     curriculum_volume_id: str = Field(min_length=1, max_length=100)
+    publication: str | None = Field(default=None, max_length=100)
     chapter_id: str = Field(default="", max_length=100)
     teaching_progress_chapter_id: str = Field(default="", max_length=100)
     target_keys: list[str] | None = Field(default=None, max_length=100)
@@ -139,6 +140,8 @@ class AssemblyAssistantRequest(_AssemblyModel):
 class AssemblyExamQuestionsRequest(_AssemblyModel):
     class_ids: list[str] = Field(min_length=1, max_length=100)
     curriculum_volume_id: str = Field(min_length=1, max_length=100)
+    roster_class_ids: list[str] = Field(default_factory=list, max_length=100)
+    publication: str | None = Field(default=None, max_length=100)
 
 
 class AssemblyQuickDraftRequest(AssemblyAssistantRequest):

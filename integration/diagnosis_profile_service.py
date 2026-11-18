@@ -11,6 +11,7 @@ import threading
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -147,6 +148,80 @@ class DiagnosisSnapshot(TypedDict, total=False):
     unmapped_terms: list[Any]
     warnings: list[str]
     diagnosis_identity: str
+
+
+_ASSEMBLY_CAUSES = ("概念理解", "计算与化简", "审题与条件", "方法与思路", "过程与依据", "书写与规范", "未作答")
+_ASSEMBLY_REASONS = ("review", "carry_forward", "positive_only", "missing")
+
+
+@dataclass(frozen=True)
+class _AssemblyClassQuestion:
+    count: int
+    rate_sum: float
+    full_score: float
+    lost: int
+    classified: int
+    causes: Counter[str]
+    reasons: Counter[str]
+
+
+@dataclass(frozen=True)
+class _AssemblyExam:
+    fields: dict[str, Any]
+    participants: Counter[str]
+    totals: list[tuple[str, float]]
+    questions: list[tuple[dict[str, Any], str, dict[str, _AssemblyClassQuestion]]]
+
+
+@dataclass(frozen=True)
+class AssemblyExamBasis:
+    roster_counts: Counter[str]
+    target_kinds: dict[str, Any]
+    exams: list[_AssemblyExam]
+
+    def view(self, class_ids: Iterable[str]) -> dict[str, Any]:
+        classes = sorted(set(class_ids))
+        exams = []
+        for exam in self.exams:
+            present = [name for name in classes if exam.participants[name]]
+            if not present:
+                continue
+            count = sum(exam.participants[name] for name in present)
+            present_names = set(present)
+            questions = []
+            for fields, status, by_class in exam.questions:
+                included = [(name, by_class[name]) for name in present if name in by_class]
+                if not included:
+                    continue
+                rates = []
+                students = lost = classified = 0
+                rate_sum = 0.0
+                causes: Counter[str] = Counter()
+                reasons: Counter[str] = Counter()
+                for name, part in included:
+                    students += part.count
+                    lost += part.lost
+                    classified += part.classified
+                    rate_sum += part.rate_sum
+                    causes.update(part.causes)
+                    reasons.update(part.reasons)
+                    rates.append({"class_id": name, "student_count": part.count,
+                                  "class_rate": round(part.rate_sum / part.count, 4)})
+                questions.append({**fields, "student_count": students,
+                    "full_score": max(part.full_score for _, part in included),
+                    "class_rate": round(rate_sum / students, 4), "class_rates": rates,
+                    "cause_category_counts": None if lost and not classified else [
+                        {"category": category, "count": causes[category]} for category in _ASSEMBLY_CAUSES],
+                    "cause_unclassified_count": lost - classified,
+                    "cause_availability": {"status": status, "unclassified_by_reason": [
+                        {"reason": reason, "count": reasons[reason]} for reason in _ASSEMBLY_REASONS
+                        if reasons[reason]]}})
+            exams.append({**exam.fields, "class_ids": present, "student_count": count,
+                          "average_score": round(sum(score for name, score in exam.totals
+                                                      if name in present_names) / count, 2),
+                          "questions": questions})
+        return {**self.target_kinds, "student_count": sum(self.roster_counts[name] for name in classes),
+                "exams": exams}
 
 
 class DiagnosisProfileService:
@@ -380,7 +455,7 @@ class DiagnosisProfileService:
     def _read_semester_publication(self, read, *, volume_id):
         from integration.semester_mastery_store import SemesterMasteryStore, source_revision
 
-        store = SemesterMasteryStore(self.question_bank_db_path)
+        store = SemesterMasteryStore(self.question_bank_db_path, read_connection=self.question_bank_connection)
         revision = source_revision(self, volume_id)
         result = read(store, revision)
         if result is None:
@@ -1436,18 +1511,25 @@ class DiagnosisProfileService:
 
     def assembly_exam_questions(self, *, class_ids: list[str], volume_id: str) -> dict[str, Any]:
         """Read scored exam items through the existing evidence boundary; no persistence."""
+        return self.assembly_exam_basis(class_ids=class_ids, volume_id=volume_id).view(class_ids)
+
+    def assembly_exam_basis(self, *, class_ids: list[str], volume_id: str,
+                            prepared_causes=None, prepared_projections=None) -> AssemblyExamBasis:
+        """Read the term once and keep the inputs shared by all class filters."""
         from backend.config_generation.contract import iter_effective_rubric_item_refs
         from backend.scan_grading.grading_completeness import combined_scoring_groups
-        from question_bank.current_knowledge import CurrentKnowledgeResolver
         classes = set(class_ids)
-        students = {str(s["id"]): s for s in self.db.students.list_students()
+        students = {str(s["id"]): s["class_name"] for s in self.db.students.list_students()
                     if s.get("class_name") in classes}
+        roster_counts = Counter(students.values())
         sessions = [s for s in self.db.sessions.list_grading_sessions()
                     if not s.get("is_deleted") and s.get("curriculum_volume_id") == volume_id]
         published = None
         if self.materialized_mastery and students and sessions:
             from integration.semester_mastery_store import SemesterMasteryStore, source_revision
-            published = SemesterMasteryStore(self.question_bank_db_path).read_assembly(
+            published = SemesterMasteryStore(
+                self.question_bank_db_path, read_connection=self.question_bank_connection,
+            ).read_assembly(
                 volume_id, source_revision(self, volume_id), datetime.now(UTC),
                 session_ids=[int(s["id"]) for s in sessions], student_ids=students,
                 include_sources=True, include_error_details=False,
@@ -1459,14 +1541,16 @@ class DiagnosisProfileService:
                 resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
             except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error, TypeError, ValueError):
                 resolver = None
-            return {"student_count": len(students), "exams": [],
-                    "target_kind": chapter_target_kind(resolver, volume_id),
-                    "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
+            return AssemblyExamBasis(roster_counts, {
+                "target_kind": chapter_target_kind(resolver, volume_id),
+                "chapter_target_kinds": chapter_target_kinds(resolver, volume_id),
+            }, [])
         ids = [int(s["id"]) for s in sessions]
         rubrics = {sid: self.db.results._load_session_rubric(sid) for sid in ids}
         refs_by_session = {sid: list(iter_effective_rubric_item_refs(rubric)) for sid, rubric in rubrics.items()}
         sources = published[0][2] if published is not None and not published[1] else {}
         projections = {}
+        missing_sources = []
         for sid in ids:
             refs = refs_by_session[sid]
             saved = sources.get(str(sid), {})
@@ -1477,9 +1561,15 @@ class DiagnosisProfileService:
                         bank_question_id=saved[qid]["bank_question_id"],
                         tags={"knowledge_point": tuple(saved[qid]["direct_keys"])})
                     for qid, parent, _question, _item in refs))
+            elif prepared_projections is not None and sid in prepared_projections:
+                projections[sid] = prepared_projections[sid]
             else:
-                projections.update(self._tag_projections([sid], rubrics=rubrics))
-        if self.materialized_mastery:
+                missing_sources.append(sid)
+        if missing_sources:
+            projections.update(self._tag_projections(missing_sources, rubrics=rubrics, include_assessment=False))
+        if prepared_causes is not None:
+            cause_availability, causes = prepared_causes
+        elif self.materialized_mastery:
             cause_availability, causes = published[0][:2]
         else:
             causes = self._error_cause_index(ids)
@@ -1489,13 +1579,16 @@ class DiagnosisProfileService:
             include_diagnostics=False, include_assessment_state=False)
         score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid, rubric=rubrics[sid])["score"]
                       for sid in ids}
-        by_item: dict[tuple[int, str], dict[str, Any]] = {}
+        by_item: dict[tuple[int, str], dict[str, tuple[float, float]]] = {}
         for row in rows:
-            if row.get("score_awarded") is not None:
-                row = {**row, 'full_score': row.get('teacher_final_max_score') if row.get('teacher_final_max_score') is not None else score_maps[int(row['session_id'])].get(str(row['question_id']), 0)}
-                if float(row['full_score'] or 0) <= 0:
-                    continue
-                by_item.setdefault((int(row["session_id"]), str(row["question_id"])), {})[str(row["student_id"])] = row
+            if row.get("score_awarded") is None:
+                continue
+            sid, qid = int(row["session_id"]), str(row["question_id"])
+            maximum = row.get("teacher_final_max_score")
+            maximum = float((score_maps[sid].get(qid) if maximum is None else maximum) or 0)
+            if maximum > 0:
+                awarded = min(max(float(row["score_awarded"]), 0), maximum)
+                by_item.setdefault((sid, qid), {})[str(row["student_id"])] = awarded, maximum
         resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
         from question_bank.recommendation.target_matching import target_index
         from question_bank.taxonomy.curriculum_catalog import curriculum_volume
@@ -1533,8 +1626,8 @@ class DiagnosisProfileService:
                         batch,
                     ).fetchall()
                     bank_difficulty.update({int(row["id"]): difficulty_level(row["difficulty"]) for row in rows})
-        categories = ("概念理解", "计算与化简", "审题与条件", "方法与思路", "过程与依据", "书写与规范", "未作答")
         exams = []
+        skill_labels: dict[str, dict[str, Any]] = {}
         for session in sorted(sessions, key=lambda s: (str(s.get("created_at") or ""), int(s["id"])), reverse=True):
             sid = int(session["id"])
             projection = {p.item_ref: p for p in projections[sid].items}
@@ -1547,83 +1640,67 @@ class DiagnosisProfileService:
                 if isinstance(sid_rubric, dict) and isinstance(sid_rubric.get("rubric"), dict)
                 else sid_rubric
             )
-            member_group = {
-                member: group
+            combined_members = {
+                member
                 for group in combined_scoring_groups(sid_rubric_doc)
                 for member in group["question_ids"]
             }
             for qid, _parent, question, item in refs_by_session[sid]:
                 scored = by_item.get((sid, qid), {})
-                if qid in member_group:
+                if qid in combined_members:
                     # 合并给分组成员不展示单独得分率（只用极端学生会高估）；
                     # 成员明细仍计入本场总分。
-                    for student, row in scored.items():
+                    for student, (awarded, _) in scored.items():
                         participants.add(student)
-                        maximum = float(row.get("teacher_final_max_score") or row.get("full_score") or 0)
-                        awarded = min(max(float(row["score_awarded"]), 0), maximum)
                         totals[student] = totals.get(student, 0.0) + awarded
                     continue
                 if not scored:
                     continue
                 participants.update(scored)
-                per_class = []
-                rate_sum = 0.0
-                lost: set[str] = set()
-                classified: set[str] = set()
                 availability = cause_availability.get((sid, qid), {})
                 cause_status = availability.get("status", "missing")
-                members = {c: set() for c in categories}
-                for name in sorted(classes):
-                    values = [(student, row) for student, row in scored.items() if students[student].get("class_name") == name]
-                    full = sum(float(r.get("teacher_final_max_score") or r.get("full_score") or 0) for _, r in values)
-                    score = class_rate_sum = 0.0
-                    for student, row in values:
-                        maximum = float(row.get("teacher_final_max_score") or row.get("full_score") or 0)
-                        awarded = min(max(float(row["score_awarded"]), 0), maximum)
-                        score += awarded
-                        class_rate_sum += awarded / maximum if maximum > 0 else 0
+                reasons = availability.get("reasons_by_student", {})
+                by_class: dict[str, list[tuple[str, float, float]]] = defaultdict(list)
+                for student, (awarded, maximum) in scored.items():
+                    by_class[students[student]].append((student, awarded, maximum))
+                class_details = {}
+                for name, values in sorted(by_class.items()):
+                    rate_sum = full_score = 0.0
+                    lost = classified = 0
+                    categories: Counter[str] = Counter()
+                    unclassified_reasons: Counter[str] = Counter()
+                    for student, awarded, maximum in values:
+                        rate_sum += awarded / maximum
+                        full_score = max(full_score, maximum)
                         totals[student] = totals.get(student, 0) + awarded
+                        student_id = int(student)
+                        student_causes = {record["category"] for record in (causes.get((sid, student_id, qid)) or ())
+                                          if record.get("category") in _ASSEMBLY_CAUSES}
+                        categories.update(student_causes)
                         if awarded < maximum:
-                            lost.add(student)
-                        records = causes.get((sid, int(student), qid))
-                        for record in records or []:
-                            if record.get("category") in members:
-                                members[record["category"]].add(student)
-                                if awarded < maximum:
-                                    classified.add(student)
-                    if values:
-                        per_class.append({"class_id": name, "student_count": len(values), "class_rate": round(class_rate_sum / len(values), 4)})
-                    rate_sum += class_rate_sum
-                unclassified_reasons = Counter(
-                    availability.get("reasons_by_student", {}).get(int(student), "missing")
-                    for student in lost - classified
-                )
+                            lost += 1
+                            if student_causes:
+                                classified += 1
+                            else:
+                                unclassified_reasons[reasons.get(student_id, "missing")] += 1
+                    class_details[name] = _AssemblyClassQuestion(
+                        len(values), rate_sum, full_score, lost, classified, categories, unclassified_reasons)
                 projected = projection.get(qid)
                 keys = list(projected.tags.get("knowledge_point", ())) if projected else []
                 keys = [key for key in keys if is_training_target(key, resolver, volume_id)]
-                questions.append({"key": f"{sid}:{qid}", "session_id": sid, "question_id": qid,
+                for key in keys:
+                    if key not in skill_labels:
+                        node = resolver.node(key)
+                        skill_labels[key] = {"key": key, "label": node.display_name if node else key,
+                            "target_kind": target_kind_for_key(key, resolver, volume_id),
+                            "in_volume": volume_sections is None or anchors.get(key, {}).get("section") in volume_sections}
+                fields = {"key": f"{sid}:{qid}", "session_id": sid, "question_id": qid,
                     "question_type": {"choice": "选择题", "fill_blank": "填空题", "multi_choice": "多选题"}.get(question.get("question_type"), "解答题"),
-                    "full_score": max(float(r.get("full_score") or 0) for r in scored.values()),
-                    "class_rate": round(rate_sum / len(scored), 4),
-                    "class_rates": per_class, "student_count": len(scored),
-                    "cause_category_counts": None if lost and not classified else [{"category": c, "count": len(members[c])} for c in categories],
-                    "cause_unclassified_count": len(lost - classified),
-                    "cause_availability": {
-                        "status": cause_status,
-                        "unclassified_by_reason": [
-                            {"reason": reason, "count": unclassified_reasons[reason]}
-                            for reason in ("review", "carry_forward", "positive_only", "missing")
-                            if unclassified_reasons[reason]
-                        ],
-                    },
                     "bank_question_id": projected.bank_question_id if projected else None,
                     "difficulty": bank_difficulty.get(projected.bank_question_id) if projected else None,
-                    "skill_keys": keys, "skills": [{"key": key,
-                        "label": resolver.node(key).display_name if resolver.node(key) else key,
-                        "target_kind": target_kind_for_key(key, resolver, volume_id),
-                        "in_volume": volume_sections is None or anchors.get(key, {}).get("section") in volume_sections}
-                        for key in keys],
-                    "question_text": str(question.get("question_text") or item.get("question_text") or "")})
+                    "skill_keys": keys, "skills": [skill_labels[key] for key in keys],
+                    "question_text": str(question.get("question_text") or item.get("question_text") or "")}
+                questions.append((fields, cause_status, class_details))
             # 只存组总分的学生：合并给分计入本场总分与参与人数。
             for student_id, entries in (
                 self.db.results.get_session_combined_scores(sid).items()
@@ -1637,12 +1714,14 @@ class DiagnosisProfileService:
                         totals.get(student_key, 0.0) + float(entry["score"])
                     )
             if participants:
-                exams.append({"session_id": sid, "title": session.get("session_name") or session.get("exam_name") or session.get("name") or session.get("title") or f"考试 {sid}",
-                    "date": str(session.get("created_at") or ""), "class_ids": sorted({students[s].get("class_name") for s in participants}),
-                    "student_count": len(participants), "average_score": round(sum(totals.values()) / len(participants), 2), "questions": questions})
-        return {"student_count": len(students), "exams": exams,
-                "target_kind": chapter_target_kind(resolver, volume_id),
-                    "chapter_target_kinds": chapter_target_kinds(resolver, volume_id)}
+                fields = {"session_id": sid, "title": session.get("session_name") or session.get("exam_name") or session.get("name") or session.get("title") or f"考试 {sid}",
+                          "date": str(session.get("created_at") or "")}
+                exams.append(_AssemblyExam(fields, Counter(students[s] for s in participants),
+                    [(students[s], score) for s, score in totals.items()], questions))
+        return AssemblyExamBasis(roster_counts, {
+            "target_kind": chapter_target_kind(resolver, volume_id),
+            "chapter_target_kinds": chapter_target_kinds(resolver, volume_id),
+        }, exams)
 
     def _compute_assembly_cause_availability_index(
         self,
@@ -1824,6 +1903,7 @@ class DiagnosisProfileService:
         session_ids: Iterable[int],
         *,
         rubrics: Mapping[int, dict[str, Any]] | None = None,
+        include_assessment: bool = True,
     ) -> dict[int, QuestionTagProjection]:
         service = QuestionTagProjectionService(
             self.question_bank_db_path,
@@ -1836,6 +1916,7 @@ class DiagnosisProfileService:
             projections[session_id] = service.project_session(
                 grading_session_id=session_id,
                 rubric=rubric,
+                include_assessment=include_assessment,
             )
         return projections
 

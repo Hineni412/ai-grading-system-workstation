@@ -8,6 +8,7 @@ import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import { RouterLink } from 'vue-router'
 import {fetchStudents} from '../../api/students'
+import { ApiError } from '../../api/errors'
 import {defaultPaperRules,fetchAssemblyAddability,fetchAssemblyQuickDraft,type AssemblyAddabilityVerdict,type AssemblyExamQuestion,type AssemblyQuestion,type AssemblyContext} from '../../api/assembly'
 import {isEntranceQuestion,knowledgeLeafLabel} from '../../api/question-bank'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -158,7 +159,7 @@ async function moreCandidates(){if(relative.value){relativeLimit.value+=12;await
 const hasMore=computed(()=>relative.value?relativeLimit.value<candidatePool.value.length:assistant.hasMore)
 const busy=computed(()=>assistant.state==='loading'||assistant.waiting||assistant.isStale||assistant.examState==='loading'||relativeLoading.value)
 const canAct=computed(()=>!busy.value&&assistant.state!=='error'&&assistant.examState!=='error'&&rosterReady.value&&assembly.loadState!=='loading'&&assembly.loadState!=='error'&&!quickBusy.value)
-const canQuickDraft=computed(()=>canAct.value&&!assistant.refreshing&&!assistant.refreshMessage
+const canQuickDraft=computed(()=>canAct.value&&!assistant.publicationPending&&!assistant.readingBasis
  && failingQs.value.length>0&&assembly.selectedQuestionCount<rules.value.question_count)
 const sources=computed(()=>assembly.draft.assembly_context?.sources??{})
 function questionSkills(q:AssemblyQuestion){return q.skill_keys??sources.value[q.id]?.skill_keys??[]}
@@ -222,9 +223,13 @@ function needRatio(item:SkillItem){const evidence=item.evidence??0
  if(evidence<=0)return null
  const weak=Math.max(item.weak??0,0),den=Math.max(evidence,weak),strong=Math.min(Math.max(item.strong??0,0),weak)
  return{red:strong/den*100,amber:(weak-strong)/den*100,title:`明显薄弱 ${strong} 人 · 还不稳 ${weak-strong} 人 · 有证据 ${evidence} 人`}}
-async function changeClasses(ids:string[]){if(!ids.length)return;assistant.changeScope({class_ids:ids});scopeMessage.value='试卷保留；覆盖情况按新依据重算';await assistant.loadExams()}
-function toggleClass(n:string){void changeClasses(selectedClasses.value.includes(n)?selectedClasses.value.filter(v=>v!==n):[...selectedClasses.value,n])}
-function selectAllClasses(checked:boolean){void changeClasses(checked?[...classes.value]:selectedClasses.value.slice(0,1))}
+function changeClasses(ids:string[]){
+ if(!ids.length)return
+ assistant.selectClasses(ids)
+ scopeMessage.value=assembly.selectedQuestionCount?'试卷保留，覆盖情况按所选班级显示':''
+}
+function toggleClass(n:string){changeClasses(selectedClasses.value.includes(n)?selectedClasses.value.filter(v=>v!==n):[...selectedClasses.value,n])}
+function selectAllClasses(checked:boolean){changeClasses(checked?classes.value:selectedClasses.value.slice(0,1))}
 watch([selectedClasses,()=>assistant.filters.curriculum_volume_id],()=>{
  selectedNoSkillKey.value='';selectedOutSkillKey.value='';activeOriginalKey.value=''
  replacingId.value=null;relative.value='';originalExpanded.value=false
@@ -246,7 +251,7 @@ watch([needFlat,()=>assistant.result,()=>assistant.state],()=>{
 })
 watch(()=>[rules.value.recent_activity_count,rules.value.difficulty_max,rules.value.purpose],()=>{Object.assign(assistant.filters,{recent_activity_count:rules.value.recent_activity_count,difficulty_max:rules.value.difficulty_max,purpose:rules.value.purpose});assistant.scheduleSearch()},{immediate:true})
 watch(()=>assistant.filters.question_type,()=>assistant.scheduleSearch())
-watch(()=>currentOriginal.value?.bank_question_id,async (id,_previous,onCleanup)=>{
+watch([()=>currentOriginal.value?.bank_question_id,()=>assistant.publication],async ([id],_previous,onCleanup)=>{
  original.value=null
  if(!id)return
  const controller=new AbortController()
@@ -258,21 +263,25 @@ watch(()=>currentOriginal.value?.bank_question_id,async (id,_previous,onCleanup)
 },{immediate:true})
 let appliedSkill=''
 watch(()=>assistant.result,r=>{if(props.initialSkill&&r&&appliedSkill!==props.initialSkill){appliedSkill=props.initialSkill;if(r.weaknesses.some(p=>p.knowledge_key===props.initialSkill)||skillItems.value.some(i=>i.key===props.initialSkill))void assistant.selectSkill(props.initialSkill);else actionMessage.value=targetLabel.value+'不在当前班级与章节结果中，当前选择已保留。'}})
-watch(()=>curriculum.selectedVolumeId,id=>{if(assistant.filters.curriculum_volume_id!==(id??'')){assistant.changeScope({curriculum_volume_id:id??''});if(rosterReady.value)void assistant.loadExams()}},{immediate:true})
+watch([rosterReady,()=>curriculum.selectedVolumeId],([ready,id])=>{
+ assistant.setVolume(id??'')
+ if(ready)void assistant.loadExams()
+},{immediate:true})
 async function quickDraft(){
  if(!canQuickDraft.value)return
  quickBusy.value=true;actionMessage.value='正在为还没配题的失分题起草…'
  const signal=pageController.signal, evidence=assistant.examResult
  const scope=()=>JSON.stringify([assistant.filters,rules.value,assistant.threshold])
  const basis=scope()
- const isCurrent=()=>!signal.aborted&&assistant.examState==='ready'&&!assistant.refreshing&&!assistant.refreshMessage
+ const isCurrent=()=>!signal.aborted&&assistant.examState==='ready'&&!assistant.publicationPending&&!assistant.readingBasis
   &&assistant.examResult===evidence&&scope()===basis
  try{
   await assembly.whenSaved()
   if(!isCurrent()){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
   const revision=assembly.draft.revision
   // 后端只识别 'loss'：快速起草始终按全部失分题的最低得分率先配，与左侧章节筛选、只看未配题、排序无关
-  const r=await fetchAssemblyQuickDraft({...assistant.filters,question_ids:[...assembly.draft.order_ids],rules:{...rules.value},threshold:assistant.threshold,sort:'loss'},signal)
+  const r=await fetchAssemblyQuickDraft({...assistant.filters,publication:assistant.publication,
+   question_ids:[...assembly.draft.order_ids],rules:{...rules.value},threshold:assistant.threshold,sort:'loss'},signal)
   if(!isCurrent()||assembly.draft.revision!==revision){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
   const next=context()
   for(const a of r.additions)next.sources[a.question_id]={key:a.source.key,label:examTitle(a.source.session_id)+'·'+a.source.question_id,skill_keys:a.source.skill_keys}
@@ -280,7 +289,14 @@ async function quickDraft(){
   const ok=!r.question_ids.length||await assembly.save({...assembly.draft,practice_rules:{...rules.value},assembly_context:next,title:title.value,basket_ids:ids,order_ids:ids})
   const labels:Record<string,string>={skill:`同${targetLabel.value}已配`,written:'解答题已满',difficulty:'难度超限',similar:'相似',unavailable:'无可配题'}
   actionMessage.value=ok?'已起草 '+r.question_ids.length+' 题，试卷共 '+ids.length+' / '+rules.value.question_count+' 题。'+Object.entries(r.skipped).filter(([,n])=>n>0).map(([k,n])=>labels[k]+' '+n).join('；'):assembly.message
- }catch{if(!signal.aborted)actionMessage.value='起草暂时失败，原试卷保留，请重试。'}finally{quickBusy.value=false}
+ }catch(error){
+  if(!signal.aborted){
+   if(error instanceof ApiError&&error.code==='assembly_publication_changed'){
+    actionMessage.value='考试依据已更新，请重新起草。'
+    void assistant.loadExams()
+   }else actionMessage.value='起草暂时失败，原试卷保留，请重试。'
+  }
+ }finally{quickBusy.value=false}
 }
 async function proceed(){actionMessage.value='';const ok=await assembly.save({...assembly.draft,practice_rules:{...rules.value},assembly_context:context(),title:title.value});if(ok)emit('edit');else actionMessage.value=assembly.message}
 function switchSource(id:number){const source=sources.value[id]
@@ -301,7 +317,20 @@ function switchSource(id:number){const source=sources.value[id]
 function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more[open]').forEach(d=>{if(!(d instanceof HTMLElement))return;d.removeAttribute('open')})}
 function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
 async function keys(e:KeyboardEvent){if(e.key==='Escape'){closePops();return}if(e.ctrlKey||e.metaKey||e.altKey||(e.target instanceof Element&&e.target.closest('input,select,textarea,[contenteditable]')))return;if(e.key.toLowerCase()==='b'){basketOpen.value=!basketOpen.value;return}const d=e.key.toLowerCase()==='w'?-1:e.key.toLowerCase()==='s'?1:0;if(!d)return;e.preventDefault();const list=needFlat.value;const i=list.findIndex(item=>itemId(item)===selectedId.value);const item=list[Math.max(0,Math.min(list.length-1,i+d))];if(item)await selectItem(item);await nextTick();leftList.value?.querySelector('.is-selected')?.scrollIntoView?.({block:'nearest'})}
-onMounted(async()=>{window.addEventListener('keydown',keys);window.addEventListener('pointerdown',onDocPointer);void curriculum.initialize();if(assembly.loadState==='idle')void assembly.load();try{const students=await fetchStudents(pageController.signal);if(pageController.signal.aborted)return;classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));const valid=selectedClasses.value.filter(c=>classes.value.includes(c));assistant.changeScope({class_ids:valid.length?valid:classes.value.slice(0,1)});rosterReady.value=true;if(!assistant.examResult||assistant.examState!=='ready')await assistant.loadExams()}catch{if(!pageController.signal.aborted)actionMessage.value='班级名册暂时无法读取，请重试。'}})
+onMounted(async()=>{
+ window.addEventListener('keydown',keys)
+ window.addEventListener('pointerdown',onDocPointer)
+ void curriculum.initialize()
+ if(assembly.loadState==='idle')void assembly.load()
+ try{
+  const students=await fetchStudents(pageController.signal)
+  if(pageController.signal.aborted)return
+  classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))]
+   .sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}))
+  assistant.setRoster(classes.value)
+  rosterReady.value=true
+ }catch{if(!pageController.signal.aborted)actionMessage.value='班级名册暂时无法读取，请重试。'}
+})
 onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;relativeSerial++;window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
 </script>
 
@@ -319,12 +348,12 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         :title="selectedClasses.length === 1 && selectedClasses.includes(name) ? '至少保留一个班级' : undefined"
         @change="toggleClass(name)">{{ classLabel(name) }}</TCheckbox>
     </div>
-    <span class="ca-muted">合计 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span><span class="ca-scope-basis ca-muted">{{curriculum.selectedVolume?.label??'本学期'}} · 全部考试<template v-if="assistant.examState==='ready'">（{{exams.length}} 场）</template>与已发布训练<span v-if="assistant.examState==='loading'" role="status"> · 正在读取…</span><AppButton v-else-if="assistant.examState==='error'" variant="ghost" size="small" @click="assistant.loadExams()">重试读取依据</AppButton></span><span v-if="assistant.refreshing||assistant.refreshMessage" class="ca-refresh-pill" role="status">{{assistant.refreshing?(exams.length?'后台更新中…（先显示上次结果）':'后台更新中…（准备考试依据）'):assistant.refreshMessage}}</span><span class="ca-muted ca-scope-link">由你按失分点配题。按每名学生的薄弱点自动选题，<RouterLink :to="{ name: 'training', query: { mode: 'setup' } }">去出训练 →</RouterLink></span>
+    <span class="ca-muted">合计 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span><span class="ca-scope-basis ca-muted">{{curriculum.selectedVolume?.label??'本学期'}} · 全部考试<template v-if="assistant.examState==='ready'">（{{exams.length}} 场）</template>与已发布训练<span v-if="assistant.examState==='loading'" role="status"> · 正在读取…</span><AppButton v-else-if="assistant.examState==='error'" variant="ghost" size="small" @click="assistant.loadExams()">重试读取依据</AppButton></span><span v-if="assistant.publicationPending" class="ca-refresh-pill" role="status">{{assistant.refreshMessage || (exams.length?'后台更新中…（先显示上次结果）':'后台更新中…（准备考试依据）')}}</span><span class="ca-muted ca-scope-link">由你按失分点配题。按每名学生的薄弱点自动选题，<RouterLink :to="{ name: 'training', query: { mode: 'setup' } }">去出训练 →</RouterLink></span>
   </div>
  </div>
  <p v-if="scopeMessage" class="ca-scope-note" role="status">{{scopeMessage}}</p>
  <div class="ca-columns">
-  <section class="ca-panel ca-needs"><header class="ca-head"><h2>要补的点</h2><AppButton :disabled="!canQuickDraft" :title="assistant.refreshing||assistant.refreshMessage?'正在更新数据，请稍候':'按全部失分题的最低得分率先配题；章节筛选、只看未配题和排序不影响起草'" variant="secondary" @click="quickDraft">{{quickBusy?'起草中…':'快速起草'}}</AppButton></header><div class="ca-body">
+  <section class="ca-panel ca-needs"><header class="ca-head"><h2>要补的点</h2><AppButton :disabled="!canQuickDraft" :title="assistant.publicationPending?'正在更新数据，请稍候':'按全部失分题的最低得分率先配题；章节筛选、只看未配题和排序不影响起草'" variant="secondary" @click="quickDraft">{{quickBusy?'起草中…':'快速起草'}}</AppButton></header><div class="ca-body">
     <div class="need-filters">
      <div v-if="chapterOptions.length" class="nf-row"><span class="nf-label">章节</span><div class="nf-opts nf-opts--wrap"><button type="button" :aria-pressed="!needChapters.length" @click="needChapters=[]">全部</button><button v-for="c in chapterOptions" :key="c" type="button" :aria-pressed="needChapters.includes(c)" @click="toggleChapter(c)">{{c}}</button></div></div>
      <div class="nf-row"><span class="nf-label">排序</span><div class="app-segmented" role="group" :aria-label="`${targetLabel}排序`"><button type="button" :aria-pressed="assistant.sort==='weak'" @click="assistant.sort='weak'">薄弱人数</button><button type="button" :aria-pressed="assistant.sort==='rate'" @click="assistant.sort='rate'">原题得分率</button></div></div>
@@ -343,7 +372,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <div v-if="activeItem.related.length" class="ca-rel-strip"><span class="ca-rel-label">相关失分题</span><span class="ca-rel-scroll"><button v-for="q in activeItem.related.slice(0,3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q)">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span><span v-if="activeItem.related.length>3" class="ca-rel-more"><button type="button" class="ca-rel-chip ca-rel-chip--more" @click.stop="relMoreOpen=!relMoreOpen">+{{activeItem.related.length-3}} 道</button><span v-if="relMoreOpen" class="ca-pop ca-rel-pop"><button v-for="q in activeItem.related.slice(3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q);relMoreOpen=false">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span></span></div>
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>
     <template v-else-if="selectedNoSkill"><div class="ca-pt-head"><strong>{{examShortTitle(selectedNoSkill.session_id)}} · {{questionLabel(selectedNoSkill.question_id)}} · {{selectedNoSkill.question_type}}</strong><span class="ca-muted">未挂{{targetLabel}} · 只能加入原题</span></div></template>
-    <article v-if="currentOriginal" class="ca-original"><header class="ca-orig-head"><strong>{{examShortTitle(currentOriginal.session_id)}} · {{questionLabel(currentOriginal.question_id)}}</strong><span>{{currentOriginal.question_type}} · {{currentOriginal.full_score}} 分 · {{selectedClasses.length>1?'合计':'本班'}} {{percent(currentOriginal.class_rate)}}</span><AppButton variant="ghost" size="small" class="ca-orig-fold" @click="origCollapsed=!origCollapsed">{{origCollapsed?'展开原题':'收起原题'}}</AppButton></header><template v-if="!origCollapsed"><p v-if="selectedClasses.length>1" class="ca-muted">{{currentOriginal.class_rates.map(c=>classLabel(c.class_id)+' '+percent(c.class_rate)+'（'+c.student_count+'人）').join(' · ')}}</p><div :class="{'ca-clamp':!originalExpanded}"><QuestionContentRenderer :blocks="originalExpanded?original?.rich_content?.question_blocks:undefined" :fallback="(original?.question_text||currentOriginal.question_text).replace(/\[\[IMAGE:.*?\]\]/g,'').replace(/<u>\s*<\/u>/gi,'____').replace(/<\/?u>/gi,'')||'题干含图片，展开查看完整原题。'" media-mode="list" dense typeset-text /></div><AppButton variant="ghost" size="small" @click="originalExpanded=!originalExpanded">{{originalExpanded?'收起题干':'展开题干'}}</AppButton><template v-if="currentOriginal.cause_category_counts"><div class="ca-stack"><i v-for="(c,i) in currentOriginal.cause_category_counts" :key="c.category" :style="{background:COLORS[i],flex:c.count||0.001}" /></div><div class="ca-legend"><span v-for="c in nzCauses" :key="c.category"><i :style="{background:COLORS[c.color]}" />{{c.category}} {{c.count}}</span></div><p v-if="causeHint" class="ca-hint">{{causeHint}}</p></template><p v-if="causeAvailabilityMessage(currentOriginal)" class="ca-muted ca-cause-availability">{{causeAvailabilityMessage(currentOriginal)}}</p><div v-if="originalReasonCounts.length||currentOriginal.skills.length||recentDoneNote" class="ca-orig-meta"><div v-if="originalReasonCounts.length" class="ca-causes ca-cause-reasons"><span v-for="entry in originalReasonCounts" :key="entry.reason" class="ca-cause-reason" :data-cause-reason="entry.reason">{{causeReasonLabel(entry)}}</span></div><div class="ca-tags"><span v-for="skill in currentOriginal.skills" :key="skill.key">{{leaf(skill.label)}}</span></div><span v-if="recentDoneNote" class="ca-orig-recent ca-muted" :title="`本班最近 ${rules.recent_activity_count} 次已做过的原题，按出卷设置不重复出`">近期已做，不重复出</span></div><template v-if="!recentDoneNote&&currentOriginal.bank_question_id"><AppButton v-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.replace_question_id" variant="primary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''" @click="addByReplacing(currentOriginal.bank_question_id,addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!,examSource(currentOriginal))">替换第 {{assembly.draft.order_ids.indexOf(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!)+1}} 题</AppButton><AppButton v-else :disabled="!canAct||assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)||Boolean(addabilityOf(currentOriginal.bank_question_id)?.code)||addabilityStale(currentOriginal.bank_question_id)" variant="secondary" :title="addabilityOf(currentOriginal.bank_question_id)?.message??''" @click="add(currentOriginal.bank_question_id,examSource(currentOriginal))">{{assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)?'原题已加入':'加入原题'}}</AppButton><span v-if="addabilityStale(currentOriginal.bank_question_id)&&!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)" class="ca-block-note">检查中…</span><span v-else-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.code" class="ca-block-note" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''">{{addShortLabel(addabilityOf(currentOriginal.bank_question_id)!)}}</span></template></template></article>
+    <article v-if="currentOriginal" class="ca-original"><header class="ca-orig-head"><strong>{{examShortTitle(currentOriginal.session_id)}} · {{questionLabel(currentOriginal.question_id)}}</strong><span>{{currentOriginal.question_type}} · {{currentOriginal.full_score}} 分 · {{selectedClasses.length>1?'合计':'本班'}} {{percent(currentOriginal.class_rate)}}</span><span v-if="!origCollapsed && selectedClasses.length>1" class="ca-muted">{{currentOriginal.class_rates.map(c=>classLabel(c.class_id)+' '+percent(c.class_rate)+'（'+c.student_count+'人）').join(' · ')}}</span><AppButton variant="ghost" size="small" class="ca-orig-fold" @click="origCollapsed=!origCollapsed">{{origCollapsed?'展开原题':'收起原题'}}</AppButton></header><template v-if="!origCollapsed"><div :class="{'ca-clamp':!originalExpanded}"><QuestionContentRenderer :blocks="originalExpanded?original?.rich_content?.question_blocks:undefined" :fallback="(original?.question_text||currentOriginal.question_text).replace(/\[\[IMAGE:.*?\]\]/g,'').replace(/<u>\s*<\/u>/gi,'____').replace(/<\/?u>/gi,'')||'题干含图片，展开查看完整原题。'" media-mode="list" dense typeset-text /></div><AppButton variant="ghost" size="small" @click="originalExpanded=!originalExpanded">{{originalExpanded?'收起题干':'展开题干'}}</AppButton><template v-if="currentOriginal.cause_category_counts"><div class="ca-stack"><i v-for="(c,i) in currentOriginal.cause_category_counts" :key="c.category" :style="{background:COLORS[i],flex:c.count||0.001}" /></div><div class="ca-legend"><span v-for="c in nzCauses" :key="c.category"><i :style="{background:COLORS[c.color]}" />{{c.category}} {{c.count}}</span></div><p v-if="causeHint" class="ca-hint">{{causeHint}}</p></template><p v-if="causeAvailabilityMessage(currentOriginal)" class="ca-muted ca-cause-availability">{{causeAvailabilityMessage(currentOriginal)}}</p><div v-if="originalReasonCounts.length||currentOriginal.skills.length||recentDoneNote" class="ca-orig-meta"><div v-if="originalReasonCounts.length" class="ca-causes ca-cause-reasons"><span v-for="entry in originalReasonCounts" :key="entry.reason" class="ca-cause-reason" :data-cause-reason="entry.reason">{{causeReasonLabel(entry)}}</span></div><div class="ca-tags"><span v-for="skill in currentOriginal.skills" :key="skill.key">{{leaf(skill.label)}}</span></div><span v-if="recentDoneNote" class="ca-orig-recent ca-muted" :title="`本班最近 ${rules.recent_activity_count} 次已做过的原题，按出卷设置不重复出`">近期已做，不重复出</span></div><template v-if="!recentDoneNote&&currentOriginal.bank_question_id"><AppButton v-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.replace_question_id" variant="primary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''" @click="addByReplacing(currentOriginal.bank_question_id,addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!,examSource(currentOriginal))">替换第 {{assembly.draft.order_ids.indexOf(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!)+1}} 题</AppButton><AppButton v-else :disabled="!canAct||assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)||Boolean(addabilityOf(currentOriginal.bank_question_id)?.code)||addabilityStale(currentOriginal.bank_question_id)" variant="secondary" :title="addabilityOf(currentOriginal.bank_question_id)?.message??''" @click="add(currentOriginal.bank_question_id,examSource(currentOriginal))">{{assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)?'原题已加入':'加入原题'}}</AppButton><span v-if="addabilityStale(currentOriginal.bank_question_id)&&!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)" class="ca-block-note">检查中…</span><span v-else-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.code" class="ca-block-note" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''">{{addShortLabel(addabilityOf(currentOriginal.bank_question_id)!)}}</span></template></template></article>
     <p v-if="selectedNoSkill" class="ca-muted">{{selectedNoSkill.bank_question_id?`该题未挂${targetLabel}，只能加入原题`:`该题未挂${targetLabel}也未关联题库，无法配题`}}</p>
     <p v-else-if="activeOutOfVolume" class="ca-muted">{{currentOriginal?.bank_question_id?`该${targetLabel}不属于本册，只能加入原题`:`该${targetLabel}不属于本册，原题也未关联题库，无法配题`}}</p>
     <template v-if="!selectedNoSkill&&!activeOutOfVolume"><p v-if="paperFull&&!replacingId" class="ca-muted ca-cand-full">试卷已满 {{addabilityBase.length}}/{{rules.question_count}} 题：移出一道或到整理与出卷调高题数；同{{targetLabel}}的题可直接替换。</p><div class="ca-cand-bar"><strong>候选题 {{candidatePool.length}}</strong><AppHelpTooltip v-if="assistant.result?.selection_summary" label="候选筛选说明"><p>按所选目标、整题已学范围、有效资料和难度上限，预筛 {{assistant.result.selection_summary.scope_candidate_count}} 道题。近期原题随后按学生排除。</p><p>深圳参考原题保留 {{assistant.result.selection_summary.reference_reserved_count}} 道。其他中考题不因地区或深圳参照未匹配而排除。</p><p>核对目标、近期原题和学生适合难度后，{{assistant.result.selection_summary.student_fit_count}} 道题至少适合 1 名所选学生。</p><p>当前作答形式及难度范围保留 {{assistant.result.selection_summary.form_and_level_count}} 道；合并相似题 {{assistant.result.selection_summary.similar_folded_count}} 道，剩余 {{assistant.result.candidate_total}} 道。</p><p>其中 {{assistant.result.selection_summary.preferred_count}} 道符合深圳考情。同等补弱覆盖和匹配层次下优先；中考真题题卡以暖色浅底标出，符合深圳考情的再加主题色边框。当前卷的题数、同目标及解答题上限在加入时检查。</p></AppHelpTooltip><div v-if="originalDifficulty" class="app-segmented" role="group" aria-label="相对原题"><button v-for="label in ['','更基础','相当','更难']" :key="label" type="button" :aria-pressed="relative===label" @click="relative=label">{{label||'全部'}}</button></div><TSelect v-select-input v-model="assistant.filters.question_type" class="app-select" aria-label="题型"><TOption value="" label="全部题型" /><TOption value="选择题" label="选择题" /><TOption value="多选题" label="多选题" /><TOption value="填空题" label="填空题" /><TOption value="解答题" label="解答题" /></TSelect></div>

@@ -88,6 +88,7 @@ class QuestionTagProjectionService:
         *,
         grading_session_id: str | int,
         rubric: Mapping[str, Any],
+        include_assessment: bool = True,
     ) -> QuestionTagProjection:
         confirmed_links = {
             str(item["source_question_id"]): int(item["bank_question_id"])
@@ -104,7 +105,7 @@ class QuestionTagProjectionService:
             if parent_ref in confirmed_links
         }
         questions, tags_by_question = self._load_questions_and_tags(bank_question_ids)
-        feature_difficulties = self._active_feature_difficulties(bank_question_ids)
+        feature_difficulties = self._active_feature_difficulties(bank_question_ids) if include_assessment else {}
         from question_bank.solution_evidence.evidence_snapshot import (
             load_snapshot,
             resolve_evidence_part_id,
@@ -170,14 +171,18 @@ class QuestionTagProjectionService:
                         current_links.get(bank_question_id, {}), resolver,
                     )
                 covered_ids, item_steps = _covered_point_ids(_item)
+                targets = resolved_direct_keys(snapshot_question, covered_ids)
+                tags = {**tags, "knowledge_point": targets}
+                if not include_assessment:
+                    projected.append(ProjectedQuestionTags(
+                        item_ref=item_ref, parent_ref=parent_ref, bank_question_id=bank_question_id, tags=tags))
+                    continue
                 evidence_points = {
                     str(point.get("evidence_point_id")): point
                     for part in (snapshot_question.get("evidence") or {}).get("parts", ())
                     for point in part.get("evidence_points", ())
                 }
                 point_links = {str(pid): tuple(links) for pid, links in snapshot_question.get("links", {}).items()}
-                targets = resolved_direct_keys(snapshot_question, covered_ids)
-                tags = {**tags, "knowledge_point": targets}
                 step_point_map = {
                     str(step.get("step_id") or ""): resolved_direct_keys(
                         snapshot_question,

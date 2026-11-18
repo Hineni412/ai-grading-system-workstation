@@ -6,7 +6,7 @@ import json
 import os
 import pickle
 import sqlite3
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import blake2b
 from pathlib import Path
 
@@ -124,7 +124,9 @@ def source_revision(service, volume_id=None) -> str:
         return observed
     # Reads only consult the classified target. A new global write remains
     # visibly refreshing until tick classifies it, even when no fit is needed.
-    with closing(SemesterMasteryStore(service.question_bank_db_path)._connect()) as connection:
+    store = SemesterMasteryStore(service.question_bank_db_path,
+                                 read_connection=getattr(service, "question_bank_connection", None))
+    with store._read_transaction() as connection:
         row = connection.execute(
             "SELECT source_revision,observed_revision FROM semester_mastery_updates WHERE volume_id=?",
             (str(volume_id),)).fetchone()
@@ -186,22 +188,32 @@ def semester_source_revisions(service, volumes):
                     separators=(",", ":")) for volume, ids in sessions.items()}
 
 
-def publication_identity(db_path, volume_id):
+def publication_identity(db_path, volume_id, *, read_connection=None):
     """Cheap read of the volume's publication row; None when absent."""
     if not volume_id:
         return None
-    return SemesterMasteryStore(db_path).publication_identity(str(volume_id))
+    return SemesterMasteryStore(db_path, read_connection=read_connection).publication_identity(str(volume_id))
 
 
 class SemesterMasteryStore:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, read_connection: sqlite3.Connection | None = None):
         self.db_path = Path(db_path)
+        self._read_connection = read_connection
 
     def _connect(self, *, writable=False):
         uri = self.db_path.resolve().as_uri() + ("?mode=rw" if writable else "?mode=ro")
         connection = sqlite3.connect(uri, uri=True, timeout=5)
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
+
+    @contextmanager
+    def _read_transaction(self):
+        if self._read_connection is not None:
+            yield self._read_connection
+        else:
+            with closing(self._connect()) as connection:
+                connection.execute("BEGIN")
+                yield connection
 
     def read(self, volume_id, revision, as_of, parameters, *, student_ids=None,
              include_unobserved=True, target_keys=(), allow_stale=True):
@@ -210,8 +222,7 @@ class SemesterMasteryStore:
         A stale publication still answers: the caller flags the response for
         background refresh instead of waiting for the publish job.
         """
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
+        with self._read_transaction() as connection:
             publication = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version,value_contexts_blob "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
@@ -300,8 +311,7 @@ class SemesterMasteryStore:
                      include_unobserved=True, include_mastery=True, allow_stale=True):
         """Read selected students and their mastery from one published transaction."""
         column = "profile_blob" if view_kind == "diagnosis" else "overview_blob"
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
+        with self._read_transaction() as connection:
             row = connection.execute(
                 f"SELECT {column},source_revision,natural_week,parameter_version,value_contexts_blob FROM semester_mastery_publications "
                 "WHERE volume_id=?",
@@ -336,8 +346,7 @@ class SemesterMasteryStore:
     def read_assembly(self, volume_id, revision, as_of, *, session_ids, student_ids,
                       include_sources=False, include_error_details=True):
         """Read the published cause projection for the requested exam/student scope."""
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
+        with self._read_transaction() as connection:
             source_column = ",profile_blob" if include_sources else ""
             row = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version,assembly_ready " + source_column + " "
@@ -411,10 +420,9 @@ class SemesterMasteryStore:
                     (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
             return metadata, stale
 
-    def read_response(self, volume_id, request_key, revision, as_of, *, allow_stale=True):
+    def read_response(self, volume_id, request_key, revision, as_of, *, allow_stale=True, validity=None):
         """((content, validity), stale) like read/read_profile, or None."""
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
+        with self._read_transaction() as connection:
             row = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
@@ -427,8 +435,8 @@ class SemesterMasteryStore:
                 return None
             saved = connection.execute(
                 "SELECT content,validity FROM semester_mastery_responses "
-                "WHERE volume_id=? AND request_key=?",
-                (volume_id, request_key)).fetchone()
+                "WHERE volume_id=? AND request_key=? AND (? IS NULL OR validity=?)",
+                (volume_id, request_key, validity, validity)).fetchone()
             if saved is None:
                 return None
             return (stored_blob(saved[0]), saved[1]), stale
@@ -450,7 +458,7 @@ class SemesterMasteryStore:
 
     def publication_identity(self, volume_id):
         """(source_revision, natural_week, parameter_version, published_at) or None."""
-        with closing(self._connect()) as connection:
+        with self._read_transaction() as connection:
             row = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version,published_at "
                 "FROM semester_mastery_publications WHERE volume_id=?", (str(volume_id),),
