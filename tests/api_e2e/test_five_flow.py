@@ -235,6 +235,7 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     from backend.report_results import PersonalReportStore
     from backend.personal_reports import personal_report_states, render_personal_report
     from backend.repositories.students import StudentRecord
+    from backend.scan_grading.grading_run_store import GradingRunStore
 
     client = api_e2e.client
     db = api_e2e.db
@@ -305,6 +306,59 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert list(db.backup_dir.glob("grading_before_unlink_graded_paper_*.db"))
     db.students.upsert_students([StudentRecord("SYN-003", "Synthetic Correct Owner", "Synthetic Class")])
     owner = next(row for row in db.students.list_students() if row["student_code"] == "SYN-003")
+    preflight_url = base + "/scan/preflight"
+    pending = client.get(preflight_url).json()
+    assert pending["pending_issue_count"] == 1
+    archived_url = base + f"/papers/{paper_id}/unclaimed"
+    assignment_url = base + f"/papers/{paper_id}/assignment"
+    discard_request = {"expected_revision": pending["assignment_revision"]}
+    archive_bytes = archive_path.read_bytes()
+    original_page = client.get(archived_url + "/pages/front").content
+    discard = client.post(assignment_url + "/discard", json=discard_request)
+    assert discard.status_code == 200, discard.text
+    assert discard.json() == {"paper_id": paper_id, "discarded": True}
+    assert client.post(assignment_url + "/discard", json=discard_request).json() == discard.json()
+
+    # Re-running preflight sees the saved disposition, even if OCR still points to the old owner.
+    api_e2e.scan(session_id)
+    preflight = client.get(preflight_url).json()
+    assert preflight["pending_issue_count"] == 0
+    assert preflight["summary"]["ready_to_grade"] == 1
+    assert preflight["summary"]["invalid_papers"] == 0
+    assert preflight["summary"]["discarded_papers"] == 1
+    [excluded] = [item for item in preflight["groups"] + preflight["issues"] if item.get("discarded")]
+    assert excluded["assignment_paper_id"] == paper_id
+    run = GradingRunStore(db.db_path).latest(session_id)
+    assert run is not None
+    with monkeypatch.context() as model_profile:
+        model_profile.setattr(workspace, "config_fingerprint_resolver", lambda *_: run.config_fingerprint)
+        supplement = client.post(base + f"/grading/runs/{run.id}/supplement-new-matches")
+        assert supplement.status_code == 202, supplement.text
+        api_e2e.poll_job(supplement.json()["id"], "succeeded")
+    assert client.get(preflight_url).json()["summary"]["discarded_papers"] == 1
+
+    assignments = client.get(base + "/paper-assignments").json()
+    [retained] = [row for row in assignments["papers"] if row["student_id"] is None]
+    assert retained["paper_id"] == paper_id and retained["discarded"] is True
+    revision = assignments["revision"]
+    refused = client.post(assignment_url + "/claim", json={"student_id": owner["id"], "expected_revision": revision})
+    assert refused.status_code == 409
+    on_disk = client.get(archived_url).json()
+    assert on_disk["discarded"] is True
+    assert on_disk["score"] == 90 and on_disk["items"][0]["teacher_final"] is True
+    assert client.get(archived_url + "/pages/front").content == original_page
+    assert archive_path.read_bytes() == archive_bytes
+    assert api_e2e.result_scores(session_id) == {"SYN-002": 70.0}
+    assert not db.results.get_active_assessment_evidence(student_ids=[str(student_id), str(owner["id"])],
+                                                        session_ids=[session_id])
+
+    assert client.post(assignment_url + "/restore", json=discard_request).status_code == 409
+    restored = client.post(assignment_url + "/restore", json={"expected_revision": revision})
+    assert restored.status_code == 200, restored.text
+    assert restored.json() == {"paper_id": paper_id, "discarded": False}
+    assert client.get(preflight_url).json()["pending_issue_count"] == 1
+    assert client.get(archived_url).json()["discarded"] is False
+
     stale = client.post(base + f"/papers/{paper_id}/assignment/claim",
                         json={"student_id": owner["id"], "expected_revision": request["expected_revision"]})
     assert stale.status_code == 409

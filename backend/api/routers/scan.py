@@ -82,7 +82,7 @@ def get_paper_assignments(session_id: int, db: GradingRepositoryAccess = Depends
 
 
 @router.post("/sessions/{session_id}/papers/{paper_id}/assignment/{action}")
-def change_graded_paper_assignment(session_id: int, paper_id: int, action: Literal["unlink", "claim"],
+def change_graded_paper_assignment(session_id: int, paper_id: int, action: Literal["unlink", "claim", "discard", "restore"],
                                   request: PaperAssignmentRequest,
                                   db: GradingRepositoryAccess = Depends(get_grading_db),
                                   workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace)):
@@ -91,12 +91,16 @@ def change_graded_paper_assignment(session_id: int, paper_id: int, action: Liter
     reject_if_import_session(workspace.templates_root, session_id)
     service = PaperAssignmentService(db, workspace)
     try:
+        if action in {"discard", "restore"}:
+            return service.set_discarded(session_id, paper_id, request.expected_revision, discarded=action == "discard")
+        if request.student_id is None:
+            raise ApiError(422, "paper_assignment_student_required", "请先选择学生。")
         operation = service.unlink if action == "unlink" else service.claim
         return operation(session_id, paper_id, request.student_id, request.expected_revision)
     except PaperAssignmentError as exc:
         raise ApiError(409, "paper_assignment_changed", str(exc)) from exc
     except (OSError, sqlite3.Error) as exc:
-        raise ApiError(500, "paper_assignment_save_failed", "保存或备份失败，原有归属未更改，请刷新核对。") from exc
+        raise ApiError(500, "paper_assignment_save_failed", "保存或备份失败，请刷新核对答卷状态。") from exc
 
 
 @router.get("/sessions/{session_id}/papers/{paper_id}/unclaimed")

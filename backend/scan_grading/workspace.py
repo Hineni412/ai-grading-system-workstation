@@ -721,7 +721,7 @@ class ScanGradingWorkspace:
         blockers = list(preflight["grading_blockers"])
         if mode == "ai" and any(row["student_id"] is None for row in graded_paper_assignments(db, session_id)):
             blockers.append({"code": "unclaimed_graded_papers",
-                             "message": "本场有已批改的待认领答卷，请先认领或使用补批。"})
+                             "message": "本场有待认领或已弃用答卷，原批改资料需保留。可补批其他答卷。"})
         plan = build_grading_plan(
             session_id=session_id, mode=mode, scan_batch_id=batch_id, upload_revision=manifest["revision"],
             preflight=preflight, match_status=match_status, rubric=rubric,

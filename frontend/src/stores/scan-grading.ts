@@ -115,6 +115,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     uploadBatch.value?.batch_id ?? '',
     uploadBatch.value?.revision ?? -1,
     preflight.value?.revision ?? -1,
+    preflight.value?.assignment_revision ?? -1,
     preflightJobId.value ?? '',
   ].join(':'))
 

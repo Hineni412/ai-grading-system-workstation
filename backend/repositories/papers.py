@@ -11,6 +11,8 @@ from backend.status_contracts import validate_status
 if TYPE_CHECKING:
     from backend.repositories.results import ResultRepositoryGateway
 
+DISCARDED_PAPER_KEY_PREFIX = "discarded_scan_paper:"
+
 
 class PaperRepository:
     """Session-bound exam-paper SQL without transaction ownership."""
@@ -356,6 +358,10 @@ class PaperRepository:
         return max(0, int(cursor.rowcount))
 
     def delete_session_papers(self, session_id: int) -> int:
+        self.session.connection.execute(
+            "DELETE FROM app_settings WHERE setting_key GLOB ?",
+            (f"{DISCARDED_PAPER_KEY_PREFIX}{int(session_id)}:*",),
+        )
         cursor = self.session.connection.execute(
             "DELETE FROM exam_papers WHERE session_id = ?",
             (int(session_id),),

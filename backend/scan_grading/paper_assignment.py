@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from backend.file_access import ControlledFileForbidden, stored_file_location
+from backend.repositories.papers import DISCARDED_PAPER_KEY_PREFIX
 from path_manager import resolve_stored_file_path
 
 
@@ -15,14 +16,25 @@ class PaperAssignmentError(ValueError):
     pass
 
 
+_DISCARDED_JOIN = (
+    "LEFT JOIN app_settings discarded ON discarded.setting_key = ? || p.session_id || ':' || p.id"
+)
+
+
+def _graded_paper_assignments(conn, session_id: int) -> list[dict]:
+    return [dict(row) for row in conn.execute(
+        f"""SELECT p.id AS paper_id, p.front_image, p.back_image, p.student_id, p.match_status,
+                   s.name AS student_name, discarded.setting_key IS NOT NULL AS discarded
+            FROM exam_papers p LEFT JOIN students s ON s.id=p.student_id
+            {_DISCARDED_JOIN}
+            WHERE p.session_id=? AND p.processing_status='graded' ORDER BY p.id""",
+        (DISCARDED_PAPER_KEY_PREFIX, session_id),
+    )]
+
+
 def graded_paper_assignments(db, session_id: int) -> list[dict]:
     with closing(db._connect()) as conn:
-        return [dict(row) for row in conn.execute(
-            """SELECT p.id AS paper_id, p.front_image, p.back_image, p.student_id,
-                      s.name AS student_name
-               FROM exam_papers p LEFT JOIN students s ON s.id=p.student_id
-               WHERE p.session_id=? AND p.processing_status='graded' ORDER BY p.id""",
-            (session_id,))]
+        return _graded_paper_assignments(conn, session_id)
 
 
 def assignment_revision(conn) -> int:
@@ -66,8 +78,10 @@ def corrected_scan_decisions(
             field = "group_front_image" if kind == "group" else "issue_front_image"
             for index in by_target[field].pop(front_key, []):
                 result.pop(index, None)
-            decision = {field: str(item["front_image"]),
-                        "action": "match" if paper["student_id"] is not None else "pending"}
+            action = "invalid" if paper["discarded"] else "pending"
+            if paper["student_id"] is not None:
+                action = "match"
+            decision = {field: str(item["front_image"]), "action": action, "paper_id": paper["paper_id"]}
             if kind == "group":
                 decision["group_source_label"] = str(item.get("source_label") or "")
             else:
@@ -87,14 +101,15 @@ def overlay_graded_assignments(workspace, session_id: int, analysis: dict, paylo
         return
     from backend.repositories.grading_database import open_grading_repositories
     db = open_grading_repositories(workspace.grading_db_path)
-    assignments = graded_paper_assignments(db, session_id)
+    with closing(db._connect()) as conn, conn:
+        conn.execute("BEGIN")
+        payload["assignment_revision"] = assignment_revision(conn)
+        assignments = _graded_paper_assignments(conn, session_id)
     decisions = corrected_scan_decisions(
         analysis, [], assignments, data_root=workspace.data_root or workspace.exams_root.parent,
     )
     public = {(d["target_type"], d["target_id"]): d for d in payload["decisions"]}
-    student_names = {}
-    for paper in assignments:
-        student_names.setdefault(paper["student_id"], paper["student_name"])
+    papers = {paper["paper_id"]: paper for paper in assignments}
     for kind, items in (("group", analysis.get("groups", [])), ("issue", analysis.get("issues", []))):
         field = "group_front_image" if kind == "group" else "issue_front_image"
         by_front = {}
@@ -108,6 +123,7 @@ def overlay_graded_assignments(workspace, session_id: int, analysis: dict, paylo
             decision = by_front.get(front)
             if decision is None:
                 continue
+            paper = papers[decision["paper_id"]]
             target_id = workspace._group_id(item) if kind == "group" else str(item.get("issue_id") or "")
             public[(kind, target_id)] = {"target_type": kind, "target_id": target_id,
                                          "action": decision["action"],
@@ -115,9 +131,12 @@ def overlay_graded_assignments(workspace, session_id: int, analysis: dict, paylo
             row = by_id[target_id]
             row["assignment_locked"] = True
             row["unclaimed"] = decision["action"] == "pending"
+            if paper["student_id"] is None and paper["match_status"] == "unmatched":
+                row["assignment_paper_id"] = paper["paper_id"]
+                row["discarded"] = bool(paper["discarded"])
             if kind == "group":
                 row["student_id"] = decision.get("student_id")
-                row["student_name"] = student_names.get(decision.get("student_id")) or "待认领答卷"
+                row["student_name"] = paper["student_name"] or "待认领答卷"
     payload["decisions"] = list(public.values())
 
 
@@ -131,25 +150,34 @@ class PaperAssignmentService:
         return self.root / f"session_{session_id}" / "unclaimed_papers" / f"{paper_id}.json"
 
     def list(self, session_id: int) -> dict:
-        with closing(self.db._connect()) as conn:
+        with closing(self.db._connect()) as conn, conn:
+            conn.execute("BEGIN")
             revision = assignment_revision(conn)
             rows = [dict(row) for row in conn.execute(
-                """SELECT p.id AS paper_id, p.student_id, s.name AS student_name,
-                          r.id AS result_id
+                f"""SELECT p.id AS paper_id, p.student_id, s.name AS student_name,
+                           r.id AS result_id, discarded.setting_key IS NOT NULL AS discarded
                    FROM exam_papers p LEFT JOIN students s ON s.id=p.student_id
                    LEFT JOIN session_results r ON r.session_id=p.session_id
                        AND r.student_id=p.student_id AND r.paper_id=p.id
-                   WHERE p.session_id=? AND p.processing_status='graded' ORDER BY p.id""",
-                (session_id,))]
+                   {_DISCARDED_JOIN}
+                   WHERE p.session_id=? AND p.processing_status='graded'
+                     AND (p.student_id IS NOT NULL OR p.match_status='unmatched')
+                   ORDER BY p.id""",
+                (DISCARDED_PAPER_KEY_PREFIX, session_id))]
+        for row in rows:
+            row["discarded"] = bool(row["discarded"])
         return {"revision": revision, "papers": rows}
 
-    def _pending(self, conn, session_id: int, paper_id: int) -> dict:
+    def _retained(self, conn, session_id: int, paper_id: int) -> dict:
         row = conn.execute(
-            """SELECT * FROM exam_papers WHERE id=? AND session_id=?
-               AND student_id IS NULL AND match_status='unmatched'
-               AND processing_status='graded'""", (paper_id, session_id)).fetchone()
+            f"""SELECT p.id, p.front_image, p.back_image, discarded.setting_key IS NOT NULL AS discarded
+                FROM exam_papers p {_DISCARDED_JOIN}
+                WHERE p.id=? AND p.session_id=? AND p.student_id IS NULL
+                  AND p.match_status='unmatched' AND p.processing_status='graded'""",
+            (DISCARDED_PAPER_KEY_PREFIX, paper_id, session_id),
+        ).fetchone()
         if row is None:
-            raise PaperAssignmentError("这份答卷已不在待认领列表，请刷新后重试。")
+            raise PaperAssignmentError("这份答卷已离开待认领或已弃用列表，请刷新后重试。")
         return dict(row)
 
     def _read_archive(self, session_id: int, paper_id: int) -> dict:
@@ -162,13 +190,14 @@ class PaperAssignmentService:
             raise PaperAssignmentError("保留的批改资料无法读取，请保留现状并检查备份。") from exc
 
     def detail(self, session_id: int, paper_id: int) -> dict:
-        with closing(self.db._connect()) as conn:
-            paper = self._pending(conn, session_id, paper_id)
+        with closing(self.db._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            paper = self._retained(conn, session_id, paper_id)
             revision = assignment_revision(conn)
         saved = self._read_archive(session_id, paper_id)
         result = saved["results"][0]
         locks = {row["question_id"]: row for row in saved["locks"]}
-        return {"paper_id": paper_id, "revision": revision,
+        return {"paper_id": paper_id, "revision": revision, "discarded": bool(paper["discarded"]),
                 "released_from": saved["student"]["name"], "released_at": saved["released_at"],
                 "max_score": result["total_score"],
                 "score": sum(locks.get(row["question_id"], row)["score_awarded"]
@@ -183,7 +212,7 @@ class PaperAssignmentService:
 
     def page(self, session_id: int, paper_id: int, side: str) -> Path:
         with closing(self.db._connect()) as conn:
-            paper = self._pending(conn, session_id, paper_id)
+            paper = self._retained(conn, session_id, paper_id)
         path = resolve_stored_file_path(paper[f"{side}_image"], data_root=self.root.parent)
         if path is None or not path.is_file():
             raise FileNotFoundError("本面原卷图片不可用。")
@@ -200,6 +229,19 @@ class PaperAssignmentService:
             raise PaperAssignmentError("本场仍有进行中或暂停的任务，请先完成或取消任务。")
         if assignment_revision(conn) != expected_revision:
             raise PaperAssignmentError("成绩或学生对应已更新，请刷新后重新确认。")
+
+    def set_discarded(self, session_id: int, paper_id: int, expected_revision: int, *, discarded: bool) -> dict:
+        with self.workspace._lock(session_id), closing(self.db._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            paper = self._retained(conn, session_id, paper_id)
+            if bool(paper["discarded"]) != discarded:
+                self._writable(conn, session_id, expected_revision)
+                key = f"{DISCARDED_PAPER_KEY_PREFIX}{session_id}:{paper_id}"
+                if discarded:
+                    conn.execute("INSERT INTO app_settings (setting_key, setting_value) VALUES (?, '1')", (key,))
+                else:
+                    conn.execute("DELETE FROM app_settings WHERE setting_key=?", (key,))
+        return {"paper_id": paper_id, "discarded": discarded}
 
     def unlink(self, session_id: int, paper_id: int, student_id: int, expected_revision: int) -> dict:
         with self.workspace._lock(session_id), closing(self.db._connect()) as conn, conn:
@@ -260,7 +302,9 @@ class PaperAssignmentService:
             if current and current["student_id"] == student_id:
                 return {"paper_id": paper_id, "backup_created": True}
             self._writable(conn, session_id, expected_revision)
-            paper = self._pending(conn, session_id, paper_id)
+            paper = self._retained(conn, session_id, paper_id)
+            if paper["discarded"]:
+                raise PaperAssignmentError("这份答卷已弃用，请先恢复为待认领。")
             student = conn.execute("SELECT * FROM students WHERE id=?", (student_id,)).fetchone()
             if student is None:
                 raise PaperAssignmentError("学生已不在名单中，请重新选择。")

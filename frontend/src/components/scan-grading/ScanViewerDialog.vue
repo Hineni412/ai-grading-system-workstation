@@ -87,7 +87,7 @@ onBeforeUnmount(() => {
             :style="{ width: `${viewerZoom * 100}%` }"
           >
         </div>
-        <aside class="scan-viewer__decision">
+        <aside v-if="!activeViewerTarget.assignmentLocked" class="scan-viewer__decision">
           <span>识别结果</span>
           <strong>{{ activeViewerTarget.detectedName }}</strong>
           <small>{{ activeViewerTarget.title }}</small>

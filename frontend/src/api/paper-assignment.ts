@@ -6,11 +6,17 @@ export interface PaperAssignment {
   student_id: number | null
   student_name: string | null
   result_id: number | null
+  discarded: boolean
 }
 export interface PaperAssignments { revision: number; papers: PaperAssignment[] }
+export type PaperAssignmentChange =
+  | { action: 'unlink' | 'claim'; studentId: number }
+  | { action: 'discard' | 'restore' }
+
 export interface UnclaimedPaper {
   paper_id: number
   revision: number
+  discarded: boolean
   released_from: string
   released_at: string
   score: number
@@ -25,11 +31,13 @@ function decodeAssignments(value: unknown): PaperAssignments {
     || !value.papers.every(row => isRecord(row) && isPositiveInteger(row.paper_id)
       && (row.student_id === null || isPositiveInteger(row.student_id))
       && (row.student_name === null || typeof row.student_name === 'string')
+      && typeof row.discarded === 'boolean'
       && (row.result_id === null || isPositiveInteger(row.result_id)))) throw new Error('无法读取答卷对应，请重试。')
   return value as unknown as PaperAssignments
 }
 function decodePaper(value: unknown): UnclaimedPaper {
   if (!isRecord(value) || !isPositiveInteger(value.paper_id) || !isNonnegativeInteger(value.revision)
+    || typeof value.discarded !== 'boolean'
     || typeof value.released_from !== 'string' || typeof value.released_at !== 'string'
     || typeof value.score !== 'number' || typeof value.max_score !== 'number'
     || typeof value.front_available !== 'boolean' || typeof value.back_available !== 'boolean'
@@ -48,11 +56,18 @@ export const paperAssignmentsApi = {
   detail(sessionId: number, paperId: number) {
     return apiClient.request(`/api/sessions/${sessionId}/papers/${paperId}/unclaimed`, { decode: decodePaper })
   },
-  change(sessionId: number, paperId: number, studentId: number, revision: number, action: 'unlink' | 'claim') {
-    return apiClient.request(`/api/sessions/${sessionId}/papers/${paperId}/assignment/${action}`, {
-      method: 'POST', body: { student_id: studentId, expected_revision: revision },
+  change(sessionId: number, paperId: number, revision: number, change: PaperAssignmentChange) {
+    return apiClient.request(`/api/sessions/${sessionId}/papers/${paperId}/assignment/${change.action}`, {
+      method: 'POST',
+      body: {
+        expected_revision: revision,
+        ...('studentId' in change ? { student_id: change.studentId } : {}),
+      },
       decode(value) {
-        if (!isRecord(value) || value.paper_id !== paperId || value.backup_created !== true) throw new Error('保存结果无法确认，请刷新核对。')
+        if (!isRecord(value) || value.paper_id !== paperId
+          || ('studentId' in change ? value.backup_created !== true : value.discarded !== (change.action === 'discard'))) {
+          throw new Error('保存结果无法确认，请刷新核对。')
+        }
         return value
       },
     })

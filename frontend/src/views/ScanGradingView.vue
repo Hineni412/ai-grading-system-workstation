@@ -30,6 +30,7 @@ const store = useScanGradingStore()
 const resultsStore = useResultsCenterStore()
 const sessionStore = useSessionStore()
 const sessionId = computed(() => Number(route.params.sessionId))
+const examName = computed(() => sessionStore.sessions.find(session => session.id === sessionId.value)?.name ?? '')
 const gradingSubmissionPending = ref(false)
 const isImportSession = ref(false)
 const interventionQuestions = ref<ReviewQuestionSummary[]>([])
@@ -223,7 +224,9 @@ watch(
 <template>
   <article class="scan-grading">
     <PageHeader title="考试批改">
-      <template v-if="!isImportSession && store.workspace" #meta>答卷图像：{{ store.imageSourceLabel }}</template>
+      <template v-if="!isImportSession && store.workspace" #meta>
+        {{ activeStage === 'prepare' ? examName : `答卷图像：${store.imageSourceLabel}` }}
+      </template>
       <template #actions>
         <StepProgress
           v-if="!isImportSession"

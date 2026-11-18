@@ -149,6 +149,7 @@ class ScanPreflightSummaryResponse(BaseModel):
     matched_papers: int = Field(default=0, ge=0)
     unique_students: int = Field(default=0, ge=0)
     invalid_papers: int = Field(default=0, ge=0)
+    discarded_papers: int = Field(default=0, ge=0)
     unresolved_papers: int = Field(default=0, ge=0)
     conflicting_papers: int = Field(default=0, ge=0)
     conflicting_students: int = Field(default=0, ge=0)
@@ -170,6 +171,7 @@ class ScanPreflightIdentityResponse(BaseModel):
 class ScanPreflightResponse(BaseModel):
     scan_batch_id: str = Field(min_length=1)
     revision: int = Field(ge=0)
+    assignment_revision: int | None = Field(default=None, ge=0)
     enhance_images: bool = False
     input_changed: bool = False
     appended_file_count: int = Field(default=0, ge=0)
@@ -202,4 +204,4 @@ class ScanStudentMatchOptionsResponse(BaseModel):
 class PaperAssignmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=0)
-    student_id: int = Field(gt=0)
+    student_id: int | None = Field(default=None, gt=0)

@@ -219,7 +219,7 @@ class GradingService:
         saved_assignments = graded_paper_assignments(self.db, session_id)
         starts_fresh = not failed_only and not supplement_only and resume_run_id is None
         if starts_fresh and any(row["student_id"] is None for row in saved_assignments):
-            raise ValueError("本场有保留批改结果的待认领答卷，请先认领或使用补批，不能清空重批。")
+            raise ValueError("本场有待认领或已弃用答卷，原批改资料需保留。可补批其他答卷。")
         teacher_locks = (
             self.db.reviews.list_teacher_score_locks(
                 session_id,

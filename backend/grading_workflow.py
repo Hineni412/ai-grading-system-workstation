@@ -374,6 +374,11 @@ def preflight_match_status(
         (str(d.get("target_type")), str(d.get("target_id")))
         for d in preflight.get("decisions", []) if d.get("action") == "invalid"
     } & all_targets
+    discarded = {
+        (kind, str(item.get("id") or ""))
+        for kind, key in (("group", "groups"), ("issue", "issues"))
+        for item in preflight.get(key, []) if isinstance(item, dict) and item.get("discarded")
+    } & invalid
     valid = [p for p in papers if (p["target_type"], p["target_id"]) not in blocked]
     valid_targets = {(p["target_type"], p["target_id"]) for p in valid}
     pending_targets = all_targets - invalid - blocked - valid_targets
@@ -393,7 +398,8 @@ def preflight_match_status(
             "matched_papers": len(papers),
             "unique_students": len(by_student),
             "ready_to_grade": len(valid),
-            "invalid_papers": len(invalid),
+            "invalid_papers": len(invalid - discarded),
+            "discarded_papers": len(discarded),
             "unresolved_papers": pending,
             "conflicting_papers": len(blocked),
             "conflicting_students": len({conflict["student_id"] for conflict in conflicts}),

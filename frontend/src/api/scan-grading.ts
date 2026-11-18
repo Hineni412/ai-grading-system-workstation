@@ -124,6 +124,7 @@ export interface ScanPreflightIdentity {
 export interface ScanPreflight {
   scan_batch_id: string
   revision: number
+  assignment_revision?: number | null
   enhance_images?: boolean
   input_changed?: boolean
   appended_file_count?: number
@@ -297,6 +298,7 @@ export function decodeGradingWorkspace(value: unknown): GradingWorkspace {
 
 function decodePreflight(value: unknown): ScanPreflight {
   if (!isRecord(value) || !finiteInteger(value.revision)
+    || (value.assignment_revision != null && !finiteInteger(value.assignment_revision))
     || typeof value.scan_batch_id !== 'string' || !value.scan_batch_id
     || !Array.isArray(value.grading_blockers)
     || (value.enhance_images !== undefined && typeof value.enhance_images !== 'boolean')

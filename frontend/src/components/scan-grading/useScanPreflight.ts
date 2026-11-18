@@ -22,14 +22,15 @@ export interface ReviewRow {
   bucket: 'conflict' | 'unmatched' | 'auto' | 'done'
 }
 
-export type ReviewFilter = 'todo' | 'auto' | 'done' | 'all'
+export type ReviewFilter = 'todo' | 'auto' | 'done' | 'all' | 'discarded'
 export const REVIEW_FILTERS: { key: ReviewFilter; label: string }[] = [
   { key: 'todo', label: '需处理' },
   { key: 'auto', label: '自动匹配' },
   { key: 'done', label: '已处理' },
+  { key: 'discarded', label: '已弃用' },
   { key: 'all', label: '全部' },
 ]
-export const REVIEW_BUCKET_LABELS: Record<ReviewRow['bucket'], string> = {
+const REVIEW_BUCKET_LABELS: Record<ReviewRow['bucket'], string> = {
   conflict: '冲突', unmatched: '待匹配', auto: '自动匹配', done: '已处理',
 }
 
@@ -55,6 +56,7 @@ export interface ViewerTarget {
   targetId: string
   title: string
   detectedName: string
+  assignmentLocked: boolean
   frontUrl: string
   backUrl: string | null
 }
@@ -110,7 +112,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const pendingCount = computed(() => store.preflight?.pending_issue_count ?? 0)
   const matchConflicts = computed(() => store.preflight?.match_conflicts ?? [])
   const reviewMatchConflicts = computed(() => [...matchConflicts.value, ...store.decisionConflicts])
-  const invalidCount = computed(() => store.preflight?.summary.invalid_papers ?? 0)
   const preflightPageAssignment = computed(() => (
     store.preflight?.page_assignment
     ?? { first_page_role: 'front' as const, front_page_parity: 'odd' as const }
@@ -222,9 +223,10 @@ export function useScanPreflight(sessionId: Ref<number>) {
 
   const reviewCounts = computed<Record<ReviewFilter, number>>(() => {
     const counts: Record<ReviewFilter, number> = {
-      todo: 0, auto: 0, done: 0, all: reviewRows.value.length,
+      todo: 0, auto: 0, done: 0, all: reviewRows.value.length, discarded: 0,
     }
     for (const row of reviewRows.value) {
+      if (row.item.discarded) counts.discarded += 1
       if (row.bucket === 'conflict' || row.bucket === 'unmatched') counts.todo += 1
       else counts[row.bucket] += 1
     }
@@ -232,6 +234,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
   })
   const filteredReviewRows = computed<ReviewRow[]>(() => {
     if (reviewFilter.value === 'all') return reviewRows.value
+    if (reviewFilter.value === 'discarded') return reviewRows.value.filter(row => row.item.discarded)
     if (reviewFilter.value === 'todo') {
       return reviewRows.value.filter(
         (row) => row.bucket === 'conflict' || row.bucket === 'unmatched',
@@ -240,7 +243,8 @@ export function useScanPreflight(sessionId: Ref<number>) {
     return reviewRows.value.filter((row) => row.bucket === reviewFilter.value)
   })
   function defaultReviewFilter(): ReviewFilter {
-    return reviewCounts.value.todo > 0 ? 'todo' : 'auto'
+    if (reviewCounts.value.todo || reviewCounts.value.discarded) return 'todo'
+    return reviewCounts.value.auto > 0 ? 'auto' : 'done'
   }
   // 默认筛选只在首次预检载入（或换场次后重新载入）时计算，保存决定不再重置它。
   watch(() => store.preflight, (preflight) => {
@@ -333,9 +337,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     }
     return null
   })
-  const reviewNeedsHandling = computed(() => (
-    reviewCounts.value.todo > 0 || reviewCounts.value.auto > 0
-  ))
   const selectedConflict = computed(() => {
     const row = selectedRow.value
     if (!row) return null
@@ -356,12 +357,18 @@ export function useScanPreflight(sessionId: Ref<number>) {
     )
   })
   function rowDisplayName(row: ReviewRow): string {
+    if (typeof row.item.assignment_paper_id === 'number') return `答卷 #${row.item.assignment_paper_id}`
     const decision = decisionMap.value.get(row.key)
     if (decision?.action === 'match') {
       const student = store.students.find((item) => item.id === decision.student_id)
       if (student?.name) return student.name
     }
     return String(row.item.student_name || row.item.detected_name || '待核对姓名')
+  }
+  function rowStatusLabel(row: ReviewRow): string {
+    if (row.item.discarded) return '已弃用'
+    if (row.item.assignment_paper_id) return '待认领'
+    return REVIEW_BUCKET_LABELS[row.bucket]
   }
   function pendingPickName(row: ReviewRow): string {
     const studentId = selectedStudents.value[String(row.item.id)]
@@ -492,6 +499,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
       targetId,
       title: itemSourceLabel(item) || (targetType === 'group' ? '自动匹配答卷' : '异常答卷'),
       detectedName: itemText(item, 'student_name') || itemText(item, 'detected_name') || '未识别姓名',
+      assignmentLocked: Boolean(item.assignment_locked),
       frontUrl,
       backUrl: itemText(item, 'back_media_url') || null,
     }
@@ -752,7 +760,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     pendingCount,
     matchConflicts,
     reviewMatchConflicts,
-    invalidCount,
     preflightPageAssignment,
     preflightGroups,
     reviewFilter,
@@ -768,7 +775,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     selectedRow,
     selectedRowId,
     nextNonEmptyFilter,
-    reviewNeedsHandling,
     selectedConflict,
     otherConflictTargets,
     conflictCards,
@@ -788,6 +794,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     setReviewFilter,
     onReviewListKeydown,
     rowDisplayName,
+    rowStatusLabel,
     pendingPickName,
     rowSortName,
     preflightItem,

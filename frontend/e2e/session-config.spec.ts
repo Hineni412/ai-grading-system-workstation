@@ -38,7 +38,7 @@ async function begin(page: Page, data: Scenario) {
   await expect(page.getByRole('button', { name: '开始预检', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '开始预检', exact: true }).click()
   await expect(page.locator('[data-scan-reconciliation]')).toContainText(/有效可批改\s*2\s*份/)
-  await page.getByRole('button', { name: '下一步：批改', exact: true }).click()
+  await page.getByRole('button', { name: '进入批改', exact: true }).click()
   await page.locator('[data-grading-mode="ai"]').click()
   await expect(page.locator('.grading-plan')).toHaveAttribute('data-status', 'ready')
   expect(await calls(page, data.session_id)).toEqual([])
