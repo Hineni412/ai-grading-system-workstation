@@ -97,7 +97,11 @@ const chapterGroups = computed(() => {
 <template>
   <div class="qb-tag-bar">
     <nav class="qb-dimension-tabs" aria-label="标签维度">
-      <button v-for="dimension in TAG_DIMENSIONS" :key="dimension.key" type="button" :class="{ 'is-active': active === dimension.key }" :aria-pressed="active === dimension.key" @click="active = dimension.key">{{ dimension.label }}<sup v-if="selection[dimension.key].length">{{ selection[dimension.key].length }}</sup></button>
+      <button v-for="dimension in TAG_DIMENSIONS" :key="dimension.key" type="button"
+        :aria-pressed="active === dimension.key" @click="active = dimension.key">
+        <span class="qb-dimension-label">{{ dimension.label }}</span>
+        <sup v-if="selection[dimension.key].length">{{ selection[dimension.key].length }}</sup>
+      </button>
     </nav>
     <div class="qb-tag-bar-tools">
       <button type="button" class="qb-filter-chip" :class="{ 'is-active': !selected.length }" :aria-pressed="!selected.length" :aria-label="`不限${current.label}`" @click="emit('clear', active)">全部</button>
